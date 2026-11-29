@@ -284,3 +284,36 @@ fn the_master_without_a_database_says_how_to_set_one() {
         result.err
     );
 }
+
+/// A barrier's window counts real time: a suspend (time the boot clock counted, the
+/// monotonic one not) or a pause (time only the wall clock counted) past it closes it. A test
+/// can't suspend the machine: the window is made as one leaves it, its start that far back.
+#[test]
+fn a_barriers_window_closes_after_a_suspend_or_a_pause_and_when_the_wall_clock_goes_back() {
+    let wait = std::time::Duration::from_secs(10);
+    let open = Window::new(wait);
+    assert!(open.left() > std::time::Duration::from_secs(9), "just made");
+    let suspended = Window {
+        boot: schedr_agent::master_time::boot_now().saturating_sub(wait),
+        ..Window::new(wait)
+    };
+    assert_eq!(
+        suspended.left(),
+        std::time::Duration::ZERO,
+        "suspended past it"
+    );
+    let paused = Window {
+        wall: std::time::SystemTime::now() - wait,
+        ..Window::new(wait)
+    };
+    assert_eq!(paused.left(), std::time::Duration::ZERO, "paused past it");
+    let went_back = Window {
+        wall: std::time::SystemTime::now() + wait,
+        ..Window::new(wait)
+    };
+    assert_eq!(
+        went_back.left(),
+        std::time::Duration::ZERO,
+        "the wall clock went back"
+    );
+}

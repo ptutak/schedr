@@ -337,26 +337,59 @@ def _barrier_passed(barrier: Mapping[str, Wire] | None) -> bool:
 
     Says it waits by connecting to the worker's socket, then waits at most `wait_ms`, counted
     from before that, for a `g`, and replies `p` once through (`l`: too late). Anything else
-    keeps it shut: the master may have moved the cleanup. No barrier: through.
+    keeps it shut: the master may have moved the cleanup. No barrier: through. The window is
+    real time, as `schedr task-exec`'s: see `_Window`.
     """
     if barrier is None:
         return True
-    until = time.monotonic() + whole(barrier, "wait_ms") / 1000
+    window = _Window(whole(barrier, "wait_ms") / 1000)
     try:
         with socket.socket(socket.AF_UNIX) as stream:
-            stream.settimeout(max(until - time.monotonic(), 0.001))
+            stream.settimeout(max(window.left(), 0.001))
             stream.connect(text(barrier, "socket"))
-            left = until - time.monotonic()
+            left = window.left()
             if left <= 0:
                 return False
             stream.settimeout(left)
             if stream.recv(1) != b"g":
                 return False
-            passed = time.monotonic() < until
+            passed = window.left() > 0
             stream.sendall(b"p" if passed else b"l")
             return passed
     except OSError:
         return False
+
+
+def _boot_now() -> float:
+    """The boot clock in seconds, a suspend counted.
+
+    Linux's `CLOCK_BOOTTIME`; elsewhere (macOS) the monotonic clock, which counts one there too.
+    """
+    boottime = getattr(time, "CLOCK_BOOTTIME", None)
+    return time.monotonic() if boottime is None else time.clock_gettime(boottime)
+
+
+class _Window:
+    """A barrier's window: `wait` seconds from when it was made, in real time.
+
+    Its end on the boot clock, which counts a suspend, and on the wall clock, which also counts
+    a pause the boot clock doesn't see (a virtual machine stopped); either one past it closes
+    it, and so does the wall clock going back (its time can't be told then). A monotonic clock
+    let a machine woken from sleep pass a lease after the question, its cleanup moved meanwhile.
+    """
+
+    def __init__(self, wait: float, boot: float | None = None, wall: float | None = None) -> None:
+        """`wait` seconds from now, or from `boot` and `wall` given (tests)."""
+        self.wait = wait
+        self.boot = _boot_now() if boot is None else boot
+        self.wall = time.time() if wall is None else wall
+
+    def left(self) -> float:
+        """Seconds left by the clock that has run further; 0 once either is past it."""
+        walked = time.time() - self.wall
+        if walked < 0:
+            return 0.0
+        return max(self.wait - max(_boot_now() - self.boot, walked), 0.0)
 
 
 def _forget_server_exit_handlers() -> None:

@@ -186,27 +186,60 @@ pub const BARRIER_CLOSED: u8 = 75;
 /// once through. Anything else (no worker listening, the connection closed, the time over)
 /// keeps it shut: the master may have moved the cleanup, and only a word given within `wait`
 /// is sure it hadn't. The socket is closed on exec.
+///
+/// The window is real time: its end on the boot clock, which counts a suspend, and on the wall
+/// clock, which also counts a pause the boot clock doesn't see (a virtual machine stopped);
+/// either one past it closes the barrier. A monotonic clock let a machine woken from sleep pass
+/// a lease after the question, its cleanup moved meanwhile.
 fn barrier_passed(socket: &std::path::Path, wait: std::time::Duration) -> bool {
     use std::io::{Read as _, Write as _};
-    let until = std::time::Instant::now() + wait;
+    let window = Window::new(wait);
     let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) else {
         return false;
     };
     let mut word = [0_u8; 1];
     loop {
-        let left = until.saturating_duration_since(std::time::Instant::now());
+        let left = window.left();
         if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
             return false;
         }
         match stream.read(&mut word) {
             // Its reply: `p`, passed (it runs now: the cleanup started), or `l`, too late.
             Ok(1) if word[0] == b'g' => {
-                let passed = std::time::Instant::now() < until;
+                let passed = !window.left().is_zero();
                 return stream.write_all(if passed { b"p" } else { b"l" }).is_ok() && passed;
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             _ => return false,
         }
+    }
+}
+
+/// A barrier's window (B255): `wait` from when it was made, in real time (see
+/// [`barrier_passed`]).
+struct Window {
+    boot: std::time::Duration,
+    wall: std::time::SystemTime,
+    wait: std::time::Duration,
+}
+
+impl Window {
+    fn new(wait: std::time::Duration) -> Self {
+        Self {
+            boot: schedr_agent::master_time::boot_now(),
+            wall: std::time::SystemTime::now(),
+            wait,
+        }
+    }
+
+    /// What is left of it by the clock that has run further: none once either is past it, or
+    /// the wall clock went back (its time can't be told then: shut, the safe way).
+    fn left(&self) -> std::time::Duration {
+        let booted = schedr_agent::master_time::boot_now().saturating_sub(self.boot);
+        let Ok(walked) = std::time::SystemTime::now().duration_since(self.wall) else {
+            return std::time::Duration::ZERO;
+        };
+        self.wait.saturating_sub(booted.max(walked))
     }
 }
 

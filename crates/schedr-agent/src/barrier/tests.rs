@@ -96,3 +96,25 @@ async fn a_process_that_never_waits_is_a_failed_start() {
         "the master is asked only once the process waits"
     );
 }
+
+/// The user, 2026-11-27: waiting at the barrier the cleanup has started, the `g` confirms it
+/// started inside the window. A process that passed (its `p` written) ran, however late the
+/// worker reads it: told "unanswered", the worker tried it again, twice in all.
+#[tokio::test]
+async fn a_pass_the_worker_reads_late_still_counts() {
+    let (listener, path) = listening();
+    let process = tokio::spawn(async move {
+        let mut stream = UnixStream::connect(&path).await.unwrap();
+        let mut word = [0_u8; 1];
+        assert_eq!(stream.read(&mut word).await.unwrap(), 1);
+        // Frozen after its own check passed, past the worker's wait for the reply.
+        tokio::time::sleep(WAIT * 2).await;
+        stream.write_all(b"p").await.unwrap();
+        word[0]
+    });
+    assert_eq!(
+        exchange(&listener, WAIT, answered(true)).await,
+        Word::Passed
+    );
+    assert_eq!(process.await.unwrap(), b'g');
+}

@@ -6401,3 +6401,85 @@ async fn each_connection_is_numbered_one_higher() {
         assert_eq!(agent.register_message(vec![]).connection, n);
     }
 }
+
+/// A moved cleanup's assignment, under its hold's ID (decision 535).
+fn moved_cleanup(hold: &str) -> pb::MasterMessage {
+    let python = task_json(&json!({"kind": "python", "cleanup": {"run": "python",
+        "timeout_ms": 5_000, "retries": 0, "retry_delay_ms": 1}}));
+    let master_message::Message::AssignTask(mut whole) =
+        assign(hold, &python, "sync.py", false).message.unwrap()
+    else {
+        unreachable!()
+    };
+    whole.cleanup_only = Some(pb::CleanupOnly::default());
+    to_worker(master_message::Message::AssignTask(whole))
+}
+
+/// Decision 246 (Grok, on scenario 17): a moved cleanup given with no slot free waits in the
+/// queue ahead of the tasks already waiting there, and takes the next free slot.
+#[tokio::test]
+async fn a_moved_cleanup_waits_in_the_queue_ahead_of_its_tasks() {
+    let master = Scripted {
+        script: [
+            vec![registered()],
+            waits(&["a1"]),
+            quick(&["a2"]),
+            vec![moved_cleanup("c1_1")],
+        ]
+        .concat(),
+        late: Some((Duration::from_millis(400), vec![cancel_of("a1")])),
+        ..Scripted::default()
+    };
+    let (seen, _) = against_master(
+        1,
+        Start::With(vec![]),
+        master,
+        |sent| finished_at(sent, "a2").is_some(),
+        |agent| agent.settings.queue_depth = 2,
+    )
+    .await;
+    let (cleanup, task) = (started_at(&seen, "c1_1"), started_at(&seen, "a2"));
+    assert!(
+        cleanup.is_some() && cleanup < task,
+        "the cleanup first: {cleanup:?}, then the task: {task:?}"
+    );
+}
+
+/// Decision note 45, the user's option A: a slow queue gives back the tasks behind a moved
+/// cleanup first, then the cleanup itself, which the master places into a free slot elsewhere
+/// (not behind one worker's long tasks while others are free).
+#[tokio::test]
+async fn a_slow_queue_gives_back_its_tasks_before_a_moved_cleanup() {
+    let master = Scripted {
+        script: [
+            vec![registered()],
+            waits(&["a1"]),
+            vec![moved_cleanup("c1_1")],
+            quick(&["a2"]),
+        ]
+        .concat(),
+        ack_heartbeats: Some(Duration::ZERO),
+        slow_equals_ms: 100,
+        late: Some((Duration::from_millis(700), vec![cancel_of("a1")])),
+        ..Scripted::default()
+    };
+    let (seen, _) = against_master(
+        1,
+        Start::With(vec![]),
+        master,
+        |sent| rejected_as(sent, pb::RejectReason::Withdrawn).len() == 2,
+        |agent| {
+            agent.settings.queue_depth = 2;
+            agent.settings.setup.timeouts.queue_check = Duration::from_millis(50);
+        },
+    )
+    .await;
+    assert_eq!(
+        rejected_as(&seen, pb::RejectReason::Withdrawn),
+        ["a2", "c1_1"]
+    );
+    assert_eq!(
+        rejected_as(&seen, pb::RejectReason::NoFreeSlot),
+        Vec::<String>::new()
+    );
+}

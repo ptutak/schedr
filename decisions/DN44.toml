@@ -1,0 +1,20 @@
+title = "A cleanup waiting at its barrier has started: the go confirms it started inside the window; a pass is a try run"
+date = 2026-11-27
+by = "user"
+on = "D504"
+kind = "adds"
+summary = '''
+A `cleanup_anywhere` cleanup's process waiting at its barrier has started the cleanup; the
+master's `go` only confirms it started inside the window, half the worker lease from before the
+question, and a "no" (or no word) cancels it within that window. Whether the try ran is the
+process's alone to say: its `p` written, it ran, and the worker reads that reply however late it
+comes (once the process has ended), never trying a pass again. The window is real time: its end
+on the boot clock (a suspend counted) and on the wall clock (a pause counted; the clock going back
+closes it), in `schedr task-exec` and the fork server alike. Found by Claude when the user asked
+about a freeze right after the process's check (2026-11-27): the worker dropped the socket at its
+own wait, a late `p` ran the cleanup and the worker ran it a second time; a monotonic window let a
+machine woken from sleep pass a lease after the question. Not chosen: the process's exit code as
+the word (a cleanup exiting 75 of its own would read as not run). A cleanup let through, then its
+worker lost, still moves (decision 528).
+'''
+history = "JOURNAL.md#DN44"

@@ -3237,7 +3237,6 @@ impl<E: Executor> Agent<E> {
             || held.ids.contains(id);
         !here
             && self.drain.is_none()
-            && assign.cleanup_only.is_none()
             && !assigned_a_wait_step(assign)
             && self.free_slots() <= held.tasks
             && self.queue.len() < usize::try_from(self.settings.queue_depth).unwrap_or(usize::MAX)
@@ -3337,6 +3336,8 @@ impl<E: Executor> Agent<E> {
         if self.slow_equals.is_zero() || waited <= self.slow_equals {
             return;
         }
+        // From the tail: the tasks behind a moved cleanup first, then the cleanup itself, which
+        // the master places into a free slot elsewhere (decision note 45, the user's option A).
         if let Some(tail) = self.queue.pop_back() {
             let detail = format!(
                 "its queue's oldest task waited {:.1} s, past the cluster's {:.1} s",
@@ -3802,11 +3803,24 @@ impl<E: Executor> Agent<E> {
             }
             // No free slot: it waits for one, nothing of it written yet (decision 509).
             if self.queues(&assign, &held) {
-                self.queue.push_back(Queued {
-                    assign,
-                    sequence: None,
-                    since: tokio::time::Instant::now(),
-                });
+                // A moved cleanup ahead of the waiting tasks, behind the cleanups waiting
+                // already (decision 246): it takes the next free slot.
+                let at = if assign.cleanup_only.is_some() {
+                    self.queue
+                        .iter()
+                        .take_while(|q| q.assign.cleanup_only.is_some())
+                        .count()
+                } else {
+                    self.queue.len()
+                };
+                self.queue.insert(
+                    at,
+                    Queued {
+                        assign,
+                        sequence: None,
+                        since: tokio::time::Instant::now(),
+                    },
+                );
                 self.set_queue_gauge();
                 continue;
             }

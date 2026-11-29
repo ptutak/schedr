@@ -89,7 +89,7 @@ directory is unsafe if the task may still be writing to it, even if deleting an 
 directory is harmless.
 
 The moved cleanup uses the task's queue and the receiving worker's current code; it is
-assigned ahead of waiting tasks and is not held by limits. The master keeps the task result
+assigned ahead of waiting tasks, those in a worker's queue too, and is not held by limits. The master keeps the task result
 reported in `TaskEnded`, or records the task as `lost` if none arrived. The attempt stays
 open until cleanup finishes. Each move counts as a cleanup try: if the worker is lost after
 `cleanup_retries + 1` moves, cleanup ends `worker_lost` and fails the run. A refused

@@ -3975,3 +3975,27 @@ held it 40.3 s, trigger messages 25.9 s, of the rounds' 229.8 s. The round's p99
 5.79 s; M5.3i between them). The user chose to accept it (option S), the limit put at 7 s. Not
 chosen: the round served before queued turns (P), trigger messages in the round's queue as results
 are (Q, decision 505's pattern), smaller turns (R).
+
+### <a id="DN44"></a>2026-11-27: A cleanup waiting at its barrier has started: the go confirms it started inside the window; a pass is a try run (decision note 44; adds to D504)
+
+The user, asked what happens when the barrier's process freezes right after its own check passes:
+"process waiting on the barrier means the cleanup has started, we just check if it started inside
+the window, 'go' means it did", and "no" sent to the barrier is the cleanup's cancel. Claude's
+reading of the code then: the worker waited for the process's `p` only its own `wait`, then
+dropped the socket; a `p` written as it dropped it ran the cleanup, the worker counted the try
+unanswered and ran it again (twice, here or, refused, elsewhere). The process's window was on the
+monotonic clock, which skips a suspend. Fixed in 1.3.0: the reply read however late, the window on
+the boot and wall clocks. Not chosen: the exit code as the word (a cleanup's own exit 75).
+
+### <a id="DN45"></a>2026-11-27: A moved cleanup goes ahead of a worker's queued tasks too (decision note 45; adds to D246)
+
+Grok's analysis of scenario 17's failure (full Stress on 701a8882): w02 was lost on time, its
+moved cleanups waited 24 s for a slot while every worker's queue stayed full, and the attempts
+ended `lost` only after the check counted them, right at the heal. Placement asked moved cleanups
+for a free slot only, the queues (decision 509) filled first. The user chose B: fix it before
+1.3.0, with the check waiting for the losses (as 17b's did).
+
+A side agent's note, then the user's option A (2026-11-27): a queued moved cleanup kept from the
+slow give-back could wait behind one worker's long tasks while other workers were free. Given back
+last, after the tasks behind it, it is taken back without the minute's set-aside and placed only
+into a free slot (DN45 amended). Not chosen: B, kept on the worker until it frees a slot.

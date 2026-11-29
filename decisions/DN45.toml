@@ -1,0 +1,18 @@
+title = "A moved cleanup goes ahead of a worker's queued tasks too"
+date = 2026-11-27
+by = "user"
+on = "D246"
+kind = "adds"
+summary = '''
+A moved cleanup goes ahead of waiting tasks in a worker's queue too (decision 509's): placed
+before the round's tasks, it may take a queue's room when no slot is free; the worker puts it
+ahead of its queued tasks, behind the cleanups waiting already. A queue slower than the cluster
+gives back from its tail, the tasks behind a cleanup first, then the cleanup (the user's option A,
+2026-11-27, after a side agent's note: kept, it could wait behind one worker's long tasks while
+others were free); the master takes a cleanup given back as slow without the minute's set-aside
+and places it only into a free slot, as a task given back is (decision 509). Found by Grok in scenario 17's failure on 701a8882 (2026-11-27): on a cluster whose
+queues stayed full, a lost worker's cleanups waited 24 s for a slot, as long as the queues stayed
+full; decision 509 had made queued tasks the ones ahead of it. The user chose to fix it before
+1.3.0.
+'''
+history = "JOURNAL.md#DN45"

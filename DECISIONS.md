@@ -33,6 +33,8 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN45 | 2026-11-27 | user | adds to D246 | A moved cleanup goes ahead of a worker's queued tasks too |
+| DN44 | 2026-11-27 | user | adds to D504 | A cleanup waiting at its barrier has started: the go confirms it started inside the window; a pass is a try run |
 | DN43 | 2026-11-26 | user | corrects D530 | The registration path restructured in 1.3.0: one owner, changes under the core's lock, reads from a published copy (M5.3i) |
 | DN42 | 2026-11-26 | claude | corrects D524 | What a left registration keeps: only for one that would have been accepted, of a known worker, with no stream live or one it would replace |
 | DN41 | 2026-11-26 | claude | adds to D526 | The unanswered limit: at least two heartbeats, a share of 80 to 100 % per connection |

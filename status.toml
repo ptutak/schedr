@@ -1,12 +1,14 @@
 # STATUS.md's notes: only what the records can't show. `make records` writes STATUS.md from the
 # plan, decisions, questions, bugs, JOURNAL.md and this file. Rewrite it at each step's or
 # session's end (never append): what's half-done, what waits for the user, the rules in force.
-updated = 2026-11-26
+updated = 2026-11-27
 
 in_progress = [
-    "M5.3i done and pushed (d465ce38, d2227ae6): paired run within noise, the user accepted it; chaos seeds 2, 7, 11 on CI (45861804673), its result to report.",
-    "M5.3c building: schedr-ctx measured 3.65 ms against 10.52 ms (0.35); the library split and the program committed locally (9886af94). Waiting for the user: scripts opt in by calling schedr-ctx (option 1) or no script changes through a second schedr on PATH (option 2); then the worker's PATH, the wheel and images checked, the task-ctx tests against both, docs.",
-    "Then M5.3e, R1.3, 1.3.0rc1, then 1.3.0 (both approved, the tags pushed too).",
+    "1.3.0: not tagged. Version commit 98860e06 pushed (its CI passed); main on GitHub at cc0998c5 (the flaky agent test's fix). 1.3.0rc1 released (TestPyPI, pre-release, images); Kind on its images and chaos seeds 2, 7, 11 passed. The full Stress run on 701a8882 failed scenario 17 only.",
+    "Scenario 17 (Grok, session 0e36cabe, worktree schedr-grok-s17): w02 lost on time, its moved cleanups waited 24 s for a slot behind full worker queues; the check counted lost attempts once, as the link healed. The user chose B: both fixed before 1.3.0. Built, local, unpushed: bcec1291 (a moved cleanup takes a queue's room, queued ahead of tasks; DN45), 189af8af (barrier: a cleanup waiting at it has started, a pass read however late is a try run; the window on the boot and wall clocks, task-exec and fork server; DN44), 8fd16b57 (cut scenarios wait for a lost attempt), dba7bb05 (records, guide pages).",
+    "Next (the user chose A, 2026-11-27): a slow queue gives back a queued moved cleanup too (after the tasks behind it: agent check_queue back to pop_back); the master takes a slow give-back (RejectReason::Withdrawn) of a moved cleanup back without the minute's set-aside (take_back_cleanup, dispatch.rs:2858), marks it withdrawn, and places it only into a free slot (assign_cleanups: may_queue = !withdrawn; remove from withdrawn when assigned); a test each side failing first; DN45 and the workers page updated.",
+    "Then: one agy review over cc0998c5..HEAD (prompt draft in the job's tmp: agy-s17-prompt.md; worktree schedr-agy-s17 half-built, remove and redo); fix what holds; make check and make docs (stopped unfinished at the pause); push; Stress 17-21 and 1c, chaos seeds on CI; then tag v1.3.0 on the final commit (a new version commit not needed: 98860e06 has 1.3.0) and the user approves pypi. No migration changed: no rc2 (the user).",
+    "Seen once, not reproduced in 4 runs: a fork server test failed once (name not captured).",
 ]
 
 waiting = []

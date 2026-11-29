@@ -140,8 +140,12 @@ pub fn put(
     Ok(Barrier { plan, word })
 }
 
-/// The worker's side of the exchange, `wait` each for the process to say it waits, for the
-/// master's word and for the process's reply.
+/// The worker's side of the exchange, `wait` each for the process to say it waits and for the
+/// master's word. Its reply is read however late it comes: waiting at the barrier, the cleanup
+/// has started, and the `g` confirms it started inside the window (the user, 2026-11-27); the
+/// process alone knows whether it passed, its `p` written, and a pass is a try run, never one
+/// to try again. The socket ends when it runs the cleanup (closed on exec) or exits, and its
+/// word is read once the process has ended.
 async fn exchange(
     listener: &tokio::net::UnixListener,
     wait: Duration,
@@ -159,8 +163,8 @@ async fn exchange(
         return Word::Unanswered;
     }
     let mut reply = [0_u8; 1];
-    match tokio::time::timeout(wait, stream.read(&mut reply)).await {
-        Ok(Ok(1)) if reply[0] == b'p' => Word::Passed,
+    match stream.read(&mut reply).await {
+        Ok(1) if reply[0] == b'p' => Word::Passed,
         _ => Word::Unanswered,
     }
 }

@@ -7955,3 +7955,86 @@ async fn only_the_current_hold_gets_its_attempts_inputs() {
         "hold 0 isn't current"
     );
 }
+
+/// Decision 246 (Grok, on scenario 17): a moved cleanup goes ahead of waiting tasks, a worker's
+/// queue too: with no slot free anywhere, it takes the queue's room, and doesn't wait behind
+/// the tasks that fill it (on a busy cluster, as long as one keeps it full).
+#[tokio::test]
+async fn a_moved_cleanup_takes_a_queue_slot_when_no_slot_is_free() {
+    let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
+    let attempt = started_attempt(&mut dispatcher).await;
+    dispatcher
+        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .await
+        .unwrap();
+    // w2's slots are none of them free; its queue has room.
+    dispatcher
+        .register("w2", "i1", &[], 0, ts(NOW))
+        .await
+        .unwrap();
+    dispatcher.set_queue_depth("w2", 1);
+    let out = dispatcher
+        .step(&InRound::for_tests(), ts(NOW))
+        .await
+        .unwrap();
+    let moved = db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(
+        (moved.worker_id.as_str(), out.len()),
+        ("w2", 1),
+        "queued on w2: {out:?}"
+    );
+    assert!(assignment(&out[0]).cleanup_only.is_some());
+}
+
+/// Decision note 45, the user's option A: a moved cleanup given back from a slow queue isn't set
+/// aside: it goes into the next free slot, on any worker, never into a queue again.
+#[tokio::test]
+async fn a_moved_cleanup_given_back_as_slow_goes_into_a_free_slot_at_once() {
+    let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
+    let attempt = started_attempt(&mut dispatcher).await;
+    dispatcher
+        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .await
+        .unwrap();
+    dispatcher
+        .register("w2", "i1", &[], 0, ts(NOW))
+        .await
+        .unwrap();
+    dispatcher.set_queue_depth("w2", 1);
+    let out = dispatcher
+        .step(&InRound::for_tests(), ts(NOW))
+        .await
+        .unwrap();
+    let hold = assignment(&out[0]).attempt_id.clone();
+    // w3: no free slot, room in its queue; w2 gives the cleanup back as slow.
+    dispatcher
+        .register("w3", "i1", &[], 0, ts(NOW))
+        .await
+        .unwrap();
+    dispatcher.set_queue_depth("w3", 1);
+    dispatcher
+        .rejected(
+            &InRound::for_tests(),
+            "w2",
+            &rejected(&hold, pb::RejectReason::Withdrawn, "slow"),
+            ts(NOW),
+        )
+        .await
+        .unwrap();
+    let out = dispatcher
+        .step(&InRound::for_tests(), ts(NOW))
+        .await
+        .unwrap();
+    assert!(out.is_empty(), "not into a queue again: {out:?}");
+    // w4, a free slot: it takes the cleanup at once, no minute set aside.
+    dispatcher
+        .register("w4", "i1", &[], 1, ts(NOW))
+        .await
+        .unwrap();
+    let out = dispatcher
+        .step(&InRound::for_tests(), ts(NOW))
+        .await
+        .unwrap();
+    let moved = db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!((moved.worker_id.as_str(), out.len()), ("w4", 1), "{out:?}");
+}

@@ -848,3 +848,14 @@ def test_both_servers_hold_all_of_schedr_but_the_runner_and_testing() -> None:
     loaded = set(done.stdout.split())
     assert {"schedr.sensors", "schedr.chained", "schedr._model", "schedr.operators"} <= loaded
     assert "schedr.testing" not in loaded
+
+
+def test_a_barriers_window_closes_after_a_suspend_a_pause_or_the_wall_clock_going_back() -> None:
+    # A test can't suspend the machine: each window is made as one leaves it, its start that
+    # far back on the clock that counted it (the boot clock a suspend, the wall clock a pause).
+    window = fork_server._Window
+    boot_now = fork_server._boot_now
+    assert window(10.0).left() > 9.0
+    assert window(10.0, boot=boot_now() - 10.0).left() == 0.0
+    assert window(10.0, wall=time.time() - 10.0).left() == 0.0
+    assert window(10.0, wall=time.time() + 10.0).left() == 0.0

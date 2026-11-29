@@ -18,7 +18,8 @@ use crate::support::postgres_database;
 /// The worker lease the stress roles run with (`load::ROLE_ENV`).
 const LEASE: Duration = Duration::from_secs(20);
 /// Past the lease and the cleanup's move (decision 256: the cancel grace, 30 s, and the move
-/// wait, 10 s, after the lease): long enough for a cut worker's cleanups to move.
+/// wait after the lease, 1 s on the stress cluster, its `CLEANUP_MOVE_WAIT` in `support`): long
+/// enough for a cut worker's cleanups to move.
 const PAST_THE_MOVE: Duration = Duration::from_secs(75);
 
 /// A chaos scenario under way: the cluster, the workers' links, the processes watched.
@@ -117,13 +118,17 @@ impl Chaos {
     }
 
     /// The trouble must have cost attempts (else it hit nothing, and the scenario proves
-    /// nothing): at least one `lost`.
+    /// nothing): at least one `lost`, waited for up to [`PAST_THE_MOVE`]. A lost try with a
+    /// cleanup to move ends `lost` once that cleanup has run elsewhere (Grok, on scenario 17's
+    /// failure: counted once, as its link healed, none had yet).
     fn expect_lost(&mut self) {
+        let sql = "SELECT COUNT(*) FROM attempts WHERE status = 'lost'";
+        let since = Instant::now();
+        while self.stress.db.count(sql) == 0 && since.elapsed() < PAST_THE_MOVE {
+            std::thread::sleep(Duration::from_millis(200));
+        }
         #[allow(clippy::cast_precision_loss)]
-        let lost = self
-            .stress
-            .db
-            .count("SELECT COUNT(*) FROM attempts WHERE status = 'lost'") as f64;
+        let lost = self.stress.db.count(sql) as f64;
         self.report.at_least("lost_attempts", lost, 1.0);
     }
 
@@ -294,7 +299,6 @@ const BACK_WITHIN: Duration = Duration::from_secs(20);
 fn stress_17b_silent_address() {
     let mut chaos = Chaos::start("17b_silent_address", (6, 3), 4);
     let active = "SELECT COUNT(*) FROM workers WHERE worker_id = 'w01' AND state = 'active'";
-    let lost = "SELECT COUNT(*) FROM attempts WHERE status = 'lost'";
     chaos.under_way("w01");
     chaos.links.silence("w01", true);
     std::thread::sleep(SILENT);
@@ -312,10 +316,6 @@ fn stress_17b_silent_address() {
     #[allow(clippy::cast_precision_loss)]
     let back = chaos.stress.db.count(active) as f64;
     chaos.report.at_least("back_by_itself", back, 1.0);
-    // Its lost attempts are recorded once their cleanups may move.
-    while chaos.stress.db.count(lost) == 0 && answered.elapsed() < PAST_THE_MOVE {
-        std::thread::sleep(Duration::from_millis(200));
-    }
     chaos.expect_lost();
     chaos.finish(20 * MINUTE);
 }

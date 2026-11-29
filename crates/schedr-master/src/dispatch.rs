@@ -2855,7 +2855,15 @@ impl Dispatcher {
                 .entry(attempt.instance_id.clone())
                 .or_default()
                 .insert(worker_id.to_owned(), rejected.detail.clone());
-            self.take_back_cleanup(&attempt, now).await?;
+            // Given back from a slow queue (decision note 45): into a free slot only, at once,
+            // as a task given back is (decision 509); any other refusal sets it aside.
+            if rejected.reason == i32::from(pb::RejectReason::Withdrawn) {
+                self.workers.release(&attempt.id);
+                self.db.unassign_cleanup(&attempt.id).await?;
+                self.withdrawn.insert(attempt.instance_id.clone());
+            } else {
+                self.take_back_cleanup(&attempt, now).await?;
+            }
             return Ok(());
         }
         if attempt.worker_id != worker_id || attempt.status.is_some() || attempt.started {
@@ -4230,8 +4238,13 @@ impl Dispatcher {
             };
             // An extension task's cleanup is its plugin's: only a worker offering it can run it
             // (agy's review of M5.3d), none showing as no worker for the cleanup.
+            // Ahead of waiting tasks (decision 246), a worker's queue too: placed before this
+            // round's tasks, it takes a queue's room when no slot is free, and goes first in the
+            // worker's queue (Grok, on scenario 17: behind the queues kept full, it waited).
             let needs = Needs {
                 extension: extension_of(task),
+                // Not once given back from a slow queue: a free slot then (decision note 45).
+                may_queue: !self.withdrawn.contains(&ready.instance_id),
                 ..self.needs(&ready.dag, &task.settings.queue, &ready.parse_version)
             };
             // A worker that refused it may take it yet: it does when no other can.
@@ -4258,6 +4271,7 @@ impl Dispatcher {
                 .cleanup_message(&ready, &worker_id, &attempt_id)
                 .await?;
             self.workers.reserve(&worker_id, &attempt_id, now);
+            self.withdrawn.remove(&ready.instance_id);
             outgoing.push(Outgoing {
                 worker_id,
                 message: pb::MasterMessage {

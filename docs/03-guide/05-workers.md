@@ -111,6 +111,11 @@ memory: after a master restart such a task may be queued again). When every work
 busy, nothing goes back; at a burst's end, idle workers pull the median down, and a queue still
 holding work hands it to them.
 
+A moved cleanup goes ahead of the queued tasks (decision note 45): with no slot free, it takes
+a queue's room, waits at the queue's front behind any cleanups already there, and takes the next
+free slot. A slow queue gives back the tasks behind it first, then the cleanup, which then goes
+only into a free slot, on any worker, as a task given back does.
+
 A queued task cancelled goes back the same way (cancelled, no try made); a drain gives the whole
 queue back, and so does a worker that may have been counted lost (past its lease deadline, a
 cut one way) before it takes in the master's next word; a worker that loses its connection drops its queue, and the master takes those
