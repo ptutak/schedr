@@ -3986,3 +3986,40 @@ async fn listening_again_at_a_silent_address_ends_at_the_query_limit(
         "{error}"
     );
 }
+
+#[tokio::test]
+async fn a_timeline_is_unlogged_written_read_and_pruned_on_postgres() {
+    use schedr_db::timeline::{About, Level, TimelineLine};
+    // M5.3k: for people, not durability.
+    let db = fresh().await;
+    let run = "01a00000-0000-7000-8000-0000000000c1";
+    // Past one statement's chunk, in order.
+    let lines: Vec<TimelineLine> = (0..203)
+        .map(|n| TimelineLine {
+            about: About::Run {
+                run_id: run.to_owned(),
+                task: Some(("extract".to_owned(), Some(n))),
+            },
+            at: ts("2026-11-30T10:00:00Z"),
+            level: Level::Error,
+            message: format!("line {n}"),
+        })
+        .collect();
+    assert_eq!(db.add_timeline(&lines).await.unwrap(), 203);
+    let read = db.run_timeline(run, 300, None).await.unwrap();
+    assert_eq!(read.len(), 203);
+    assert_eq!(read[0].line, lines[202], "as written, newest first");
+    assert_eq!(
+        db.prune_timeline(&[run.to_owned()], &[], 1).await.unwrap(),
+        202
+    );
+    let schedr_db::database::Pool::Postgres(pool) = db.pool() else {
+        unreachable!("a Postgres database")
+    };
+    let unlogged: String =
+        sqlx::query_scalar("SELECT relpersistence::text FROM pg_class WHERE relname = 'timeline'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(unlogged, "u");
+}

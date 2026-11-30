@@ -143,11 +143,11 @@ trigger with its host, as a stuck wait step does, and it starts again from its b
 
 A worker may not run a trigger it is given: no free watcher slot, not the code it was given
 for, or a service its function calls not ready there. That is the worker's, not the trigger's
-failure: nothing is counted, no `run_retries` used, no one told. The trigger is placed again at
-once on another worker; the one that refused takes it back once its service has become ready
-there, or after the first restart wait (5 seconds) for any other reason. While it waits, its
-DAG's page says why. A task the worker can't read at all (written by another version) is the
-trigger's failure, `task_unreadable`, counted and notified as any other.
+failure: nothing is counted, no `run_retries` used, no one told. The trigger waits the first
+restart wait (5 seconds), then is placed again, the workers that refused it tried last. While it
+waits, its DAG's page says why, and its timeline keeps each refusal. A task the worker can't
+read at all (written by another version) is the trigger's failure, `task_unreadable`, counted
+and notified as any other.
 
 Use `new_files(folder="/tmp/schedr-incoming").override(...)` to set:
 

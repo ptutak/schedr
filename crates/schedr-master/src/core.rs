@@ -143,6 +143,8 @@ pub struct Settings {
     /// How extensions' reports are queued and written off the round (decision 521); its
     /// `records` and `events_kept` come from `worker_report` and `samples`.
     pub extension_reports: crate::extension_reports::ReportSettings,
+    /// The timeline's writer's limits (M5.3k).
+    pub timeline: crate::timeline::TimelineSettings,
 }
 
 /// How much one round or pass of the master does at most (B18's caps, decision 493), each a
@@ -317,6 +319,7 @@ impl Default for Settings {
             worker_stream_buffer: crate::service::STREAM_BUFFER,
             slow_equals: crate::slow_equals::SlowEqualsSettings::default(),
             extension_reports: crate::extension_reports::ReportSettings::default(),
+            timeline: crate::timeline::TimelineSettings::default(),
         }
     }
 }
@@ -1000,6 +1003,8 @@ pub struct MasterCore {
     connections: BTreeMap<String, Connection>,
     /// Extensions' reports' queue (decision 521), its writer started with the first.
     extension_reports: Option<crate::extension_reports::ExtensionReports>,
+    /// The timeline's ring (M5.3k), its writer started at the first lines published.
+    timeline: Option<crate::timeline::Timeline>,
     arrivals: Arrivals,
     /// Each worker's session (its current stream), written here alone, so under the core's
     /// lock, beside its connection and the dispatcher's worker (M5.3i, decision 531).
@@ -1088,6 +1093,7 @@ impl MasterCore {
                 .with_commands_per_round(settings.rounds.commands),
             connections: BTreeMap::new(),
             extension_reports: None,
+            timeline: None,
             arrivals,
             sessions: crate::session::SessionWriter::default(),
             metrics: MasterMetrics::default(),
@@ -1806,6 +1812,20 @@ impl MasterCore {
         self.extension_reports.get_or_insert_with(|| {
             crate::extension_reports::ExtensionReports::start(db.clone(), settings, metrics.clone())
         })
+    }
+
+    /// Publishes the timeline lines this round noted (M5.3k): called as the core's lock is let
+    /// go, when every write of the round has committed or been undone with its lines. The
+    /// writer starts at the first (on the runtime the core runs on).
+    pub fn publish_timeline(&mut self) {
+        let lines = self.dispatcher.take_timeline();
+        if lines.is_empty() {
+            return;
+        }
+        let (db, settings) = (&self.db, self.settings.timeline);
+        self.timeline
+            .get_or_insert_with(|| crate::timeline::Timeline::start(db.clone(), settings))
+            .publish(lines);
     }
 
     /// Waits until the extensions' reports handed over so far are written (or dropped).

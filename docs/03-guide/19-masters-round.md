@@ -277,6 +277,26 @@ The writer, a task of its own with no lock, takes what is queued at most once a
 A write failing or past its time drops its reports, counted in
 `schedr_master_extension_reports_dropped_total{reason}` (`full`, `failed`, `slow`, `many`).
 
+### Not in the round: timeline lines
+
+What a round decides about a run or a DAG (a task given out or given back, why it waits, an
+attempt's end, a trigger placed or not, a command) is noted as a timeline line (M5.3k,
+`timeline.rs`): pushed onto a list in the dispatcher's memory, where the step's writes are.
+That list is part of the memory a failed transaction puts back, so a rolled-back write takes its
+lines with it. When the core's lock is let go (`Held`'s drop, service.rs) every write under it
+has committed or been undone, and the list is moved, under a mutex of its own, into a ring of
+`MASTER__TIMELINE_QUEUE` (10 000) lines whose oldest goes when it is full. The round never
+waits on the database for it.
+
+A writer of its own takes the whole ring once a `MASTER__TIMELINE_FLUSH_INTERVAL` (1 s), or
+sooner when half of it is used, and stores it within `MASTER__TIMELINE_WRITE_TIMEOUT` (2 s),
+first a line saying how many of a run's or a DAG's were dropped if any were. Each statement takes
+one JSON parameter: 100 lines a statement on SQLite, on a connection of the writer's own whose
+commits don't wait for the disk (`synchronous = NORMAL`), so the one writer's lock is held
+about 5 ms each; 1,000 on Postgres, into an unlogged table, holding nothing the round needs.
+Once a `MASTER__TIMELINE_PRUNE_INTERVAL` (1 min) it keeps the newest `MASTER__TIMELINE_KEPT`
+(500) lines of each run and DAG it wrote to. A failed or slow write drops its lines, logged.
+
 ## The round's trace
 
 M5.2g timed every step and point of the round with a trace of its own

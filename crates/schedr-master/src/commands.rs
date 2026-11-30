@@ -252,6 +252,17 @@ impl Commander {
             Ok((status, reason, result)) => {
                 self.metrics.count_staged();
                 self.count(&pending, status, now);
+                // Stored: who asked for what, in the timeline it is about (M5.3k).
+                if let Ok(command) = &pending.command
+                    && let Some(line) = asked_line(
+                        command,
+                        &pending.requested_by,
+                        (status, reason.as_deref()),
+                        now,
+                    )
+                {
+                    dispatcher.note(line);
+                }
                 applied.decided.push(Decided {
                     id: pending.id,
                     status,
@@ -1148,4 +1159,81 @@ fn one_batch(item: schedr_model::RunEvent) -> schedr_model::RunEvent {
         key: item.key,
         at: None,
     }
+}
+
+/// The timeline line of a command stored, `by` someone (M5.3k): in the run's or DAG's timeline
+/// it is about; none for one about neither (a worker, a backfill, connections).
+fn asked_line(
+    command: &Command,
+    by: &str,
+    (status, reason): (CommandStatus, Option<&str>),
+    now: Timestamp,
+) -> Option<schedr_db::timeline::TimelineLine> {
+    use crate::timeline::{of_dag, of_run, of_task};
+    use schedr_db::timeline::Level;
+    let (level, done) = match (status, reason) {
+        (CommandStatus::Rejected, Some(why)) => (Level::Warning, format!(" (refused: {why})")),
+        (CommandStatus::Rejected, None) => (Level::Warning, " (refused)".to_owned()),
+        _ => (Level::Info, String::new()),
+    };
+    let line = match command {
+        Command::CancelRun { run_id } => {
+            of_run(run_id, level, format!("cancel asked by {by}{done}"), now)
+        }
+        Command::CancelTask {
+            run_id,
+            task_id,
+            map_index,
+        } => of_task(
+            (run_id, task_id, map_index.unwrap_or(-1)),
+            level,
+            format!("cancel asked by {by}{done}"),
+            now,
+        ),
+        Command::RetryTask {
+            run_id,
+            task_id,
+            map_index,
+        } => of_task(
+            (run_id, task_id, map_index.unwrap_or(-1)),
+            level,
+            format!("retry asked by {by}{done}"),
+            now,
+        ),
+        Command::TriggerRun { dag_id, .. } => of_dag(
+            dag_id.as_str(),
+            level,
+            format!("a run asked for by {by}{done}"),
+            now,
+        ),
+        Command::RestartTrigger { dag_id } => of_dag(
+            dag_id.as_str(),
+            level,
+            format!("the trigger restarted by {by}{done}"),
+            now,
+        ),
+        Command::SkipTriggerRun { dag_id } => of_dag(
+            dag_id.as_str(),
+            level,
+            format!("the trigger's run skipped by {by}{done}"),
+            now,
+        ),
+        Command::PauseDag { dag_id, .. } => {
+            of_dag(dag_id.as_str(), level, format!("paused by {by}{done}"), now)
+        }
+        Command::UnpauseDag { dag_id } => of_dag(
+            dag_id.as_str(),
+            level,
+            format!("unpaused by {by}{done}"),
+            now,
+        ),
+        Command::SwitchOnSensor { dag_id, sensor } => of_dag(
+            dag_id.as_str(),
+            level,
+            format!("wait step {sensor} switched on by {by}{done}"),
+            now,
+        ),
+        _ => return None,
+    };
+    Some(line)
 }

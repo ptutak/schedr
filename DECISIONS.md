@@ -87,6 +87,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D542 | 2026-11-30 | user | planned (M5.3k) | observability | A run's and a DAG's timeline: what the master did and why, cheap and lossy, written off the round |
 | D541 | 2026-11-30 | user | planned (M5.3j) | task-processes | The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension |
 | D540 | 2026-11-29 | user | planned (M5.3j) | task-processes | Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration |
 | D539 | 2026-11-29 | user | planned (M5.3j) | task-processes | A service in any language behind a Protocol's proxy, the arguments' JSON form public with a schema and a fingerprint per method |
@@ -891,6 +892,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### observability
 
+- D542: A run's and a DAG's timeline: what the master did and why, cheap and lossy, written off the round
 - D494: Throughput and start latency come from the attempts table
 - D492: The Metrics endpoints keep their final buckets between requests
 - D464: The master keeps a sample of each process a minute

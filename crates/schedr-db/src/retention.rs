@@ -80,6 +80,8 @@ impl Database {
         const UNLINK: &str = "UPDATE runs SET parent_run_id = NULL WHERE parent_run_id = $1{uuid}";
         const PASSED: &str = "DELETE FROM trigger_progress_passed WHERE item = $1";
         const DELETE: &str = "DELETE FROM runs WHERE id = $1{uuid}";
+        // Its timeline goes with it (M5.3k): no key ties them, the table being unlogged.
+        const TIMELINE: &str = "DELETE FROM timeline WHERE run_id = $1{uuid}";
         const BACKFILLS: &str = "DELETE FROM backfills WHERE created_at < $1{ts} \
             AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.backfill_id = backfills.id)";
         let eligible = format!("{OLD} AND NOT ({KEPT}) AND NOT ({HELD})");
@@ -113,6 +115,10 @@ impl Database {
                     .execute(&mut *tx)
                     .await?;
                 crate::query::query(sql(backend, PASSED))
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                crate::query::query(sql(backend, TIMELINE))
                     .bind(id)
                     .execute(&mut *tx)
                     .await?;
@@ -315,13 +321,14 @@ impl Database {
         const STILL_SQLITE: &str = "SELECT dag_id FROM dags WHERE dag_id = $1 \
             AND removed_at IS NOT NULL";
         const RUNS: &str = "SELECT 1 FROM runs WHERE dag_id = $1 LIMIT 1";
-        const DEPENDENTS: [&str; 10] = [
+        const DEPENDENTS: [&str; 11] = [
             "UPDATE dags SET current_version_id = NULL WHERE dag_id = $1",
             "DELETE FROM backfills WHERE dag_id = $1",
             "DELETE FROM dag_versions WHERE dag_id = $1",
             "DELETE FROM events WHERE dag_id = $1",
             "DELETE FROM trigger_progress WHERE dag_id = $1",
             "DELETE FROM trigger_progress_passed WHERE dag_id = $1",
+            "DELETE FROM timeline WHERE dag_id = $1",
             // B272's runs: a DAG whose ID appears again starts with none (agy's review).
             "DELETE FROM trigger_runs WHERE dag_id = $1",
             "DELETE FROM wait_step_strikes WHERE dag_id = $1",

@@ -51,10 +51,16 @@ from a copy of the 1.2 database instead.
   upstream outputs, resolved by the worker (`ExtensionTask(arguments=...)`). The stored JSON form
   is public, with a JSON Schema and a fingerprint per method (`python -m schedr_extension.schemas`).
   The codec moved to its own package, `schedr_codec`. Protocol 2.3 additions only.
-- **A trigger a worker won't run is placed again, not failed** (decision note 49): no free slot,
-  other code or a service not ready there counts no failure and uses no `run_retries`; it goes to
-  another worker, or back once that worker's service is ready, its DAG's page saying why while it
-  waits. A task the worker can't read is the trigger's failure, shown red.
+- **A run's and a DAG's timeline** (M5.3k): what the master did and why, in one place on their
+  pages and in the API (`/api/v1/runs/{run_id}/timeline`, `/api/v1/dags/{dag_id}/timeline`):
+  each task given to a worker or given back and why, why it waits, each attempt's end and its
+  retry, a lost worker, a moved cleanup, a trigger placed or not, the commands given. Cheap by
+  design: written off the master's round, lossy under load, the newest 500 lines kept.
+- **A trigger a worker won't run waits and is placed again, not failed** (decision note 49): no
+  free slot, other code or a service not ready there counts no failure and uses no
+  `run_retries`; it is placed again after a short wait, the workers that refused it tried last,
+  its DAG's page saying why while it waits. A task the worker can't read is the trigger's
+  failure, shown red.
 - **A moved cleanup is never stuck behind full queues** (decision note 45, found by the stress
   suite's scenario 17): it goes ahead of a worker's waiting tasks; given back from a slow
   queue, it waits for a free slot, not counted as that worker's refusal.

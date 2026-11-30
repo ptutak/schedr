@@ -23,7 +23,7 @@
 //! The dispatcher only builds messages; the gRPC server sends them (milestone 1.14).
 
 use schedr_model::hold::HoldId;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,6 +52,8 @@ use schedr_proto::pb;
 
 use crate::core::Arrivals;
 use crate::core::round::InRound;
+use schedr_db::timeline::Level;
+
 use crate::execution::{AttemptResult, Execution, ExecutionError, TaskCancel, TaskRetry, WaitEnd};
 use crate::limits::Active;
 use crate::mapping::{self, InputsError};
@@ -255,6 +257,11 @@ impl AssignReads {
 /// How long an extension task no worker of its queue offers waits before it is `unschedulable`
 /// (decision 529; `SCHEDR_HIDDEN__MASTER__UNOFFERED_WAIT`).
 pub const DEFAULT_UNOFFERED_WAIT: Duration = Duration::from_mins(10);
+
+/// The timeline lines held between the core's lock being taken and let go (M5.3k): a safety
+/// bound only, as they are published at every release; their room after that is the ring's,
+/// `MASTER__TIMELINE_QUEUE`.
+pub const TIMELINE_PENDING: usize = 10_000;
 
 /// The waiting kind of an extension task no worker of its queue offers.
 const UNOFFERED: &str = "unoffered";
@@ -490,9 +497,14 @@ pub struct Dispatcher {
     withdrawn: BTreeSet<String>,
     /// Task instances whose code a worker didn't have: since when, and which workers said so.
     code_missing: BTreeMap<String, CodeMissing>,
-    /// Workers that wouldn't run a DAG's trigger, by DAG: left out of its placement while their
-    /// refusal stands (agy's review of M5.3j). Rolled back with the rest.
-    trigger_refusals: BTreeMap<String, BTreeMap<String, TriggerRefusal>>,
+    /// The workers that wouldn't run a DAG's trigger since it last went to one that would
+    /// (agy's reviews of M5.3j, the user's A): tried last when it is placed again, a preference
+    /// only (its wait is in the database). Rolled back with the rest.
+    trigger_refusals: BTreeMap<String, BTreeSet<String>>,
+    /// The timeline's lines this round noted (M5.3k), shared with its execution, published
+    /// when the core's lock is let go: rolled back with the rest, so a line never tells of what
+    /// a failed write undid. At most [`TIMELINE_PENDING`], the oldest going first.
+    timeline: crate::timeline::Pending,
     /// Workers with new code of a root since their refusals (B285), at most each worker once:
     /// the next round forgets their "code missing" refusals and queues those tasks again.
     new_code: BTreeSet<String>,
@@ -603,7 +615,8 @@ pub struct Memory {
     rejections: BTreeMap<String, BTreeMap<String, String>>,
     withdrawn: BTreeSet<String>,
     code_missing: BTreeMap<String, CodeMissing>,
-    trigger_refusals: BTreeMap<String, BTreeMap<String, TriggerRefusal>>,
+    trigger_refusals: BTreeMap<String, BTreeSet<String>>,
+    timeline: VecDeque<schedr_db::timeline::TimelineLine>,
     new_code: BTreeSet<String>,
     refusals_dirty: bool,
     wants: BTreeMap<String, Wants>,
@@ -670,18 +683,6 @@ struct CodeMissing {
     service: BTreeMap<String, (Option<String>, u64)>,
 }
 
-/// A worker's refusal to run a DAG's trigger (agy's review of M5.3j): it stands until the
-/// service it named has become ready there since, or until its time is up, whatever it was (its
-/// slots, its code, a race with the service's start).
-#[derive(Debug, Clone)]
-struct TriggerRefusal {
-    /// Until when, in master time (B228).
-    until: Timestamp,
-    /// The service not ready it named, and how many times it had become ready on that worker
-    /// when the master heard of it.
-    service: Option<(String, u64)>,
-}
-
 /// The service a "not ready" refusal names, if `task` uses it: the agent's `extension
 /// `<name>`: why`, an extension task's own or one its function calls (decision 536); a name the
 /// task doesn't use is none. Read the same for a task's refusal and a trigger's.
@@ -720,8 +721,11 @@ impl Dispatcher {
     /// A dispatcher over `db` with no workers.
     #[must_use]
     pub fn new(db: Database, cancel_grace: Duration) -> Self {
+        let timeline = crate::timeline::Pending::default();
+        let mut execution = Execution::new(db.clone());
+        execution.set_timeline(timeline.clone());
         Self {
-            execution: Execution::new(db.clone()),
+            execution,
             scheduler: crate::scheduler::Scheduler::new(db.clone()),
             db,
             workers: Workers::new(),
@@ -734,6 +738,7 @@ impl Dispatcher {
             withdrawn: BTreeSet::new(),
             code_missing: BTreeMap::new(),
             trigger_refusals: BTreeMap::new(),
+            timeline,
             new_code: BTreeSet::new(),
             refusals_dirty: false,
             wants: BTreeMap::new(),
@@ -826,6 +831,7 @@ impl Dispatcher {
             withdrawn: self.withdrawn.clone(),
             code_missing: self.code_missing.clone(),
             trigger_refusals: self.trigger_refusals.clone(),
+            timeline: self.timeline.snapshot(),
             new_code: self.new_code.clone(),
             refusals_dirty: self.refusals_dirty,
             wants: self.wants.clone(),
@@ -853,6 +859,17 @@ impl Dispatcher {
         }
     }
 
+    /// Notes a timeline line (M5.3k): after the write that makes it true, as it rolls back with
+    /// the memory. Held until [`Self::take_timeline`], at most [`TIMELINE_PENDING`].
+    pub fn note(&mut self, line: schedr_db::timeline::TimelineLine) {
+        self.timeline.note(line, TIMELINE_PENDING);
+    }
+
+    /// The timeline's lines noted since the last call, oldest first.
+    pub fn take_timeline(&mut self) -> Vec<schedr_db::timeline::TimelineLine> {
+        self.timeline.take()
+    }
+
     /// The attempts started or ended since the last call (see `witnesses`), and none from now.
     pub fn take_witnesses(&mut self) -> Vec<(String, Witness)> {
         std::mem::take(&mut self.witnesses)
@@ -866,6 +883,7 @@ impl Dispatcher {
         self.withdrawn = memory.withdrawn;
         self.code_missing = memory.code_missing;
         self.trigger_refusals = memory.trigger_refusals;
+        self.timeline.restore(memory.timeline);
         self.new_code = memory.new_code;
         self.refusals_dirty = memory.refusals_dirty;
         self.wants = memory.wants;
@@ -1057,6 +1075,9 @@ impl Dispatcher {
             self.rejections.clear();
             self.code_missing.clear();
             self.wants.clear();
+            // An earlier incarnation's refusals of triggers aren't this one's (agy's review of
+            // M5.3j: its service counted from 1 again, below the refusal's count).
+            self.forget_trigger_refusals_of(worker_id);
         }
         Ok(())
     }
@@ -1213,6 +1234,14 @@ impl Dispatcher {
         }
     }
 
+    /// Forgets `worker_id`'s refusals of triggers: it is gone, or another incarnation.
+    fn forget_trigger_refusals_of(&mut self, worker_id: &str) {
+        self.trigger_refusals.retain(|_, by| {
+            by.remove(worker_id);
+            !by.is_empty()
+        });
+    }
+
     /// Forgets every refusal of `worker_id`, and its new code: it is gone.
     fn forget_refusals_of(&mut self, worker_id: &str) {
         self.code_missing.retain(|_, missing| {
@@ -1224,10 +1253,7 @@ impl Dispatcher {
             by.remove(worker_id);
             !by.is_empty()
         });
-        self.trigger_refusals.retain(|_, by| {
-            by.remove(worker_id);
-            !by.is_empty()
-        });
+        self.forget_trigger_refusals_of(worker_id);
         self.new_code.remove(worker_id);
         self.prune_wants();
     }
@@ -2550,6 +2576,14 @@ impl Dispatcher {
             if ready.queued_reason.as_deref() != Some(reason.as_str())
                 && tally.reasons.len() < self.rounds.waiting_reasons
             {
+                // Each change of why it waits, as it is stored (M5.3k): what it waits for is
+                // true whether or not the write gets through.
+                self.note(crate::timeline::of_task(
+                    (&ready.run_id, &ready.task_id, ready.map_index),
+                    Level::Warning,
+                    format!("waiting: {reason}"),
+                    now,
+                ));
                 tally.reasons.push((ready.instance_id.clone(), reason));
             }
             return Ok(None);
@@ -2651,6 +2685,12 @@ impl Dispatcher {
             self.unpick(&attempt_id, tally);
             return Ok(());
         };
+        self.note(crate::timeline::of_task(
+            (&ready.run_id, &ready.task_id, ready.map_index),
+            Level::Info,
+            format!("given to {worker_id} (try {try_number})"),
+            now,
+        ));
         outgoing.push(Outgoing { worker_id, message });
         Ok(())
     }
@@ -2969,7 +3009,33 @@ impl Dispatcher {
         self.db
             .undo_assignment(&attempt.id, state, ready_at, reason.as_deref(), now)
             .await?;
+        self.note_given_back(&attempt, worker_id, &rejected.detail, now);
         Ok(())
+    }
+
+    /// The timeline line of an attempt a worker gave back, saying why (M5.3k).
+    fn note_given_back(
+        &mut self,
+        attempt: &StoredAttempt,
+        worker_id: &str,
+        detail: &str,
+        now: Timestamp,
+    ) {
+        let why = if detail.is_empty() {
+            "no reason given"
+        } else {
+            detail
+        };
+        let message = format!(
+            "{worker_id} gave it back (try {}): {why}",
+            attempt.try_number
+        );
+        self.note(crate::timeline::of_task(
+            (&attempt.run_id, &attempt.task_id, attempt.map_index),
+            Level::Warning,
+            message,
+            now,
+        ));
     }
 
     /// A worker's task ended and its cleanup starts: the instance is `cleaning_up`, its
@@ -4068,6 +4134,12 @@ impl Dispatcher {
                 continue;
             }
             // Taken back like an expired assignment, queued again without using a retry (B17).
+            self.note(crate::timeline::of_task(
+                (&attempt.run_id, &attempt.task_id, attempt.map_index),
+                Level::Warning,
+                format!("{worker_id} was lost before starting it: given out again, no try used"),
+                now,
+            ));
             let status = AttemptStatus::AssignmentExpired;
             let end = AttemptEnd {
                 error_summary: Some(not_started_summary(worker_id)),
@@ -4096,6 +4168,15 @@ impl Dispatcher {
             .clear_replaced(std::slice::from_ref(&attempt.id))
             .await?;
         self.replaced_since.remove(&attempt.id);
+        self.note(crate::timeline::of_task(
+            (&attempt.run_id, &attempt.task_id, attempt.map_index),
+            Level::Error,
+            format!(
+                "its worker was lost (try {}): {summary}",
+                attempt.try_number
+            ),
+            now,
+        ));
         if results == KeptResults::Refused && attempt.result_kept {
             return self.end_refused(in_round, attempt, now).await;
         }
@@ -4328,6 +4409,12 @@ impl Dispatcher {
                 .await?;
             self.workers.reserve(&worker_id, &attempt_id, now);
             self.withdrawn.remove(&ready.instance_id);
+            self.note(crate::timeline::of_task(
+                (&ready.run_id, &ready.task_id, ready.map_index),
+                Level::Info,
+                format!("its cleanup given to {worker_id}"),
+                now,
+            ));
             outgoing.push(Outgoing {
                 worker_id,
                 message: pb::MasterMessage {
@@ -4914,7 +5001,11 @@ impl Dispatcher {
         };
         // Not where it was refused while that stands: with no one else, it waits unplaced, no
         // failure of its own (agy's review of M5.3j). Read first: `needs` borrows the rest.
-        let refused = self.standing_trigger_refusals(dag.id.as_str(), now);
+        let refused = self
+            .trigger_refusals
+            .get(dag.id.as_str())
+            .cloned()
+            .unwrap_or_default();
         let needs = Needs {
             wait_step: true,
             // A trigger's function calls services too (decision 536).
@@ -4923,7 +5014,15 @@ impl Dispatcher {
         };
         let root = &dag.location.root;
         self.current_code.get(root)?;
-        let worker_id = self.workers.pick(needs, &refused)?.to_owned();
+        let worker_id = self
+            .workers
+            .pick(needs, &refused)
+            .or_else(|| self.workers.pick(needs, &BTreeSet::new()))?
+            .to_owned();
+        // Gone to one that didn't refuse it: what refused it before is history.
+        if !refused.contains(&worker_id) {
+            self.trigger_refusals.remove(dag.id.as_str());
+        }
         let code = self.workers.get(&worker_id)?.roots.get(root)?.clone();
         let message = pb::AssignTrigger {
             instance_id: instance.to_owned(),
@@ -4963,54 +5062,19 @@ impl Dispatcher {
         self.workers.get(id)
     }
 
-    /// A worker wouldn't run DAG `dag_id`'s trigger, saying `detail` (agy's review of M5.3j):
-    /// its placement leaves that worker out until the service the refusal names has become ready
-    /// there since, or for `wait` at most (master time), whatever it was.
-    pub fn trigger_not_placed(
-        &mut self,
-        (dag_id, task): (&str, Option<&schedr_model::Task>),
-        (worker_id, detail): (&str, &str),
-        wait: SignedDuration,
-        now: Timestamp,
-    ) {
-        let service = task
-            .and_then(|task| refused_service(task, detail))
-            .map(|name| {
-                let readies = self
-                    .workers
-                    .get(worker_id)
-                    .and_then(|worker| worker.service_readies.get(&name).copied())
-                    .unwrap_or(0);
-                (name, readies)
-            });
-        let until = (self.steady)(now)
-            .checked_add(wait)
-            .unwrap_or(Timestamp::MAX);
+    /// The workers tried last for DAG `dag_id`'s trigger (tests).
+    #[cfg(test)]
+    pub(crate) fn trigger_refusers(&self, dag_id: &str) -> Option<&BTreeSet<String>> {
+        self.trigger_refusals.get(dag_id)
+    }
+
+    /// A worker wouldn't run DAG `dag_id`'s trigger: tried last when it is placed again
+    /// (agy's reviews of M5.3j, the user's A); its wait is in the database.
+    pub fn trigger_not_placed(&mut self, dag_id: &str, worker_id: &str) {
         self.trigger_refusals
             .entry(dag_id.to_owned())
             .or_default()
-            .insert(worker_id.to_owned(), TriggerRefusal { until, service });
-    }
-
-    /// The workers whose refusal of DAG `dag_id`'s trigger stands; those that don't any more
-    /// are forgotten, so what is kept is bounded by the refusals standing.
-    fn standing_trigger_refusals(&mut self, dag_id: &str, now: Timestamp) -> BTreeSet<String> {
-        let master_now = (self.steady)(now);
-        let workers = &self.workers;
-        let stands = |worker: &str, refusal: &TriggerRefusal| {
-            master_now < refusal.until
-                && refusal.service.as_ref().is_none_or(|(name, readies)| {
-                    !workers.service_ready_since(worker, name, *readies)
-                })
-        };
-        self.trigger_refusals.retain(|_, by| {
-            by.retain(|worker, refusal| stands(worker, refusal));
-            !by.is_empty()
-        });
-        self.trigger_refusals
-            .get(dag_id)
-            .map(|by| by.keys().cloned().collect())
-            .unwrap_or_default()
+            .insert(worker_id.to_owned());
     }
 
     /// A trigger keeps its watcher slot on the worker that came back with it.

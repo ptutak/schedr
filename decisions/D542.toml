@@ -1,0 +1,25 @@
+title = "A run's and a DAG's timeline: what the master did and why, cheap and lossy, written off the round"
+date = 2026-11-30
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "observability"  # a topic of design/README.md
+section = "Timelines"  # the subheading of the topic's page it goes under
+history = "JOURNAL.md#D542"  # <a id="D542"></a> starts its JOURNAL.md entry
+step = "M5.3k"  # the plan step that builds it; "later"; "n/a" for a rule
+code = ["crates/schedr-master/src/timeline.rs", "crates/schedr-db/src/timeline.rs", "crates/schedr-master/src/service.rs::Held", "crates/schedr-api/src/routes.rs::run_timeline", "crates/schedr-ui/templates/timeline.html"]
+summary = '''
+A run and a DAG each have a timeline: dated lines of what the master did and why (a task given
+to a worker, given back and why, why it waits, an attempt's end and its retry, a lost worker, a
+moved cleanup; a trigger placed, not placed and why, failing, its call's run passed; the
+commands people gave), on their pages and in the API, newest first. For visibility, not
+durability (the user: "super-cheap, we don't care about durability"): the round notes lines in
+the dispatcher's memory (rolled back with a failed write) and publishes them when the core's
+lock is let go, into a bounded ring whose oldest line goes when it is full; a writer of its own
+stores them in batches (the drops said by a line), into a table unlogged on Postgres, one JSON
+parameter a statement, on SQLite through a connection of its own that doesn't wait for the disk,
+100 lines a statement (about 5 ms of the one writer's lock; the user: writes mustn't block the
+core); the newest 500 per run and DAG kept, a run's going with it. A line is about a run (maybe
+one of its tasks) or a DAG's own, never both. Part of 1.3.0, before rc2 (the user). Not chosen:
+a ring in the master's memory asked over HTTP (a new link, lost on every restart); views over
+the existing rows (the refusals and waits aren't stored); a write per line in the round.
+'''

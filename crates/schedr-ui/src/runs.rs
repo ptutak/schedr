@@ -892,6 +892,8 @@ struct RunPage {
     tasks: Vec<TaskRow>,
     resources: Vec<ResourceRow>,
     commands: Vec<CommandRow>,
+    /// What the master did about the run and why (M5.3k), newest first.
+    timeline: TimelineSection,
     /// The open panel's HTML (rendered by [`PanelFragment`]), empty when none is open.
     panel: String,
 }
@@ -935,10 +937,11 @@ pub async fn run<T: Transport>(
         return no_deployment(&page, &deployment);
     };
     let client = &deployment.client;
-    let (detail, dag, commands) = tokio::join!(
+    let (detail, dag, commands, timeline) = tokio::join!(
         client.run(&run_id),
         client.run_dag(&run_id),
-        client.run_commands(&run_id)
+        client.run_commands(&run_id),
+        client.run_timeline(&run_id, TIMELINE_SHOWN)
     );
     let (detail, dag, commands) = match (detail, dag, commands) {
         (Ok(detail), Ok(dag), Ok(commands)) => (detail, dag, commands),
@@ -1007,6 +1010,7 @@ pub async fn run<T: Transport>(
                 .iter()
                 .map(|c| command_row(&page, c))
                 .collect(),
+            timeline: timeline_section(&page, timeline),
             resources: (detail.resources.iter())
                 .map(|r| resource_row(&run_href, r, &detail.tasks))
                 .collect(),
@@ -1018,6 +1022,71 @@ pub async fn run<T: Transport>(
         },
         StatusCode::OK,
     )
+}
+
+/// The timeline lines a page shows, the newest.
+pub(crate) const TIMELINE_SHOWN: u32 = 100;
+
+/// A timeline's line as shown (M5.3k).
+pub(crate) struct TimelineRow {
+    /// When, UTC and local.
+    pub at: String,
+    /// `info`, `warning` or `error`: its colour.
+    pub level: String,
+    /// The task it is about (`extract`, `extract[2]`), empty for the run's or the DAG's own.
+    pub task: String,
+    /// What happened and why.
+    pub message: String,
+}
+
+/// A page's timeline section (M5.3k): its rows, or why there are none to show.
+pub(crate) struct TimelineSection {
+    /// The lines, newest first.
+    pub rows: Vec<TimelineRow>,
+    /// Why they aren't shown (an older webserver, a failed read); empty when they are.
+    pub note: String,
+}
+
+/// A timeline section from what the webserver answered.
+pub(crate) fn timeline_section(
+    page: &Page,
+    read: Result<schedr_api::views::TimelineList, ClientError>,
+) -> TimelineSection {
+    let note = timeline_note(read.as_ref().err());
+    TimelineSection {
+        rows: timeline_rows(page, read.ok()),
+        note,
+    }
+}
+
+/// A timeline's rows, none when it couldn't be read.
+fn timeline_rows(page: &Page, list: Option<schedr_api::views::TimelineList>) -> Vec<TimelineRow> {
+    list.map(|list| list.lines)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|line| TimelineRow {
+            at: page.column_time(&line.at),
+            level: line.level,
+            task: match (line.task_id, line.map_index) {
+                (Some(task), Some(index)) => format!("{task}[{index}]"),
+                (Some(task), None) => task,
+                (None, _) => String::new(),
+            },
+            message: line.message,
+        })
+        .collect()
+}
+
+/// Why a timeline isn't shown, for a failed read: empty when it was read.
+fn timeline_note(error: Option<&ClientError>) -> String {
+    match error {
+        None => String::new(),
+        // A webserver older than 1.3.0 has none.
+        Some(ClientError::Server { status: 404, .. }) => {
+            "This deployment's webserver has no timeline (older than 1.3.0).".to_owned()
+        }
+        Some(error) => format!("The timeline couldn't be read: {error}"),
+    }
 }
 
 /// A run's page live: it follows the run, and reads its live parts again without the open

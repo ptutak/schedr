@@ -2730,3 +2730,55 @@ async fn a_triggers_view_says_why_it_wasnt_placed_while_it_waits() {
     let view = trigger_view(&active, Some(&running), false, heartbeat, ts(NOW)).unwrap();
     assert_eq!((view.state.as_str(), view.not_placed), ("running", None));
 }
+
+/// M5.3k: a run's and a DAG's timelines, newest first, paged, masked; a bad limit refused.
+#[tokio::test]
+async fn a_runs_and_a_dags_timelines_are_listed_newest_first_and_masked() {
+    use schedr_db::timeline::{About, Level, TimelineLine};
+    let (app, db, run_id) = api().await;
+    let dag = db.active_dags().await.unwrap().remove(0).dag.id.to_string();
+    let line = |about: About, message: &str| TimelineLine {
+        about,
+        at: ts(NOW),
+        level: Level::Warning,
+        message: message.to_owned(),
+    };
+    let task = About::Run {
+        run_id: run_id.clone(),
+        task: Some(("extract".to_owned(), Some(2))),
+    };
+    db.add_timeline(&[
+        line(task.clone(), "given to w1 (try 1)"),
+        line(task, "w1 gave it back (try 1): password=hunter22"),
+        line(About::Dag(dag.clone()), "the trigger given to w1"),
+    ])
+    .await
+    .unwrap();
+    let (status, body) = get(&app, &format!("/api/v1/runs/{run_id}/timeline?limit=1")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let newest = &body["lines"][0];
+    assert_eq!(
+        (&newest["task_id"], &newest["map_index"]),
+        (&json!("extract"), &json!(2))
+    );
+    let message = newest["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("w1 gave it back") && !message.contains("hunter22"),
+        "{message}"
+    );
+    let before = newest["id"].as_i64().unwrap();
+    let (_, older) = get(
+        &app,
+        &format!("/api/v1/runs/{run_id}/timeline?before={before}"),
+    )
+    .await;
+    assert_eq!(older["lines"][0]["message"], "given to w1 (try 1)");
+    let (_, own) = get(&app, &format!("/api/v1/dags/{dag}/timeline")).await;
+    assert_eq!(
+        own["lines"].as_array().unwrap().len(),
+        1,
+        "its own, no run's: {own}"
+    );
+    let (status, _) = get(&app, &format!("/api/v1/runs/{run_id}/timeline?limit=0")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

@@ -2873,6 +2873,67 @@
         },
         "type": "object"
       },
+      "TimelineLineView": {
+        "description": "A line of a run's or a DAG's timeline (M5.3k): what the master did and why.",
+        "properties": {
+          "at": {
+            "description": "When, master time.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "description": "Larger is newer: `before=` it lists those older.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "level": {
+            "description": "`info`, `warning` (held back by something outside it) or `error`.",
+            "type": "string"
+          },
+          "map_index": {
+            "description": "That task's map index, a mapped one's.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "message": {
+            "description": "What happened and why, masked.",
+            "type": "string"
+          },
+          "task_id": {
+            "description": "The task it is about, in a run's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "level",
+          "message"
+        ],
+        "type": "object"
+      },
+      "TimelineList": {
+        "description": "A page of a timeline, newest first. Not durable: the master may drop lines when it can't\nwrite them, and keeps the newest few hundred.",
+        "properties": {
+          "lines": {
+            "description": "The lines.",
+            "items": {
+              "$ref": "#/components/schemas/TimelineLineView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "lines"
+        ],
+        "type": "object"
+      },
       "TriggerList": {
         "description": "The triggers.",
         "properties": {
@@ -4529,6 +4590,67 @@
           }
         },
         "summary": "A task's last ended attempts' peak memory, all its runs and instances (decision 467).",
+        "tags": [
+          "dags"
+        ]
+      }
+    },
+    "/api/v1/dags/{dag_id}/timeline": {
+      "get": {
+        "operationId": "dag_timeline",
+        "parameters": [
+          {
+            "description": "The DAG's ID",
+            "in": "path",
+            "name": "dag_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many, 100 by default and 1,000 at most.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Those older than this line (its `id`).",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimelineList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "summary": "A DAG's own timeline, newest first (M5.3k): its trigger's, no run's.",
         "tags": [
           "dags"
         ]
@@ -6336,6 +6458,67 @@
           }
         },
         "summary": "Retry an `unschedulable` task of an unfinished run (`schedr tasks retry`). Applied by the\nmaster; poll the command for the decision.",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/{run_id}/timeline": {
+      "get": {
+        "operationId": "run_timeline",
+        "parameters": [
+          {
+            "description": "The run's ID",
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many, 100 by default and 1,000 at most.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Those older than this line (its `id`).",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimelineList"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "summary": "A run's timeline, newest first (M5.3k): what the master did about it and its tasks, and why.",
         "tags": [
           "runs"
         ]

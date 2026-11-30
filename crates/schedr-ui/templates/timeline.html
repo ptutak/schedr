@@ -1,0 +1,22 @@
+{#- A run's or a DAG's timeline (M5.3k): what the master did and why, newest first. Lossy by design:
+    the master may drop lines it can't write, and keeps the newest few hundred. -#}
+<h2>Timeline</h2>
+{% if !timeline.note.is_empty() %}
+<p class="empty">{{ timeline.note }}</p>
+{% else if timeline.rows.is_empty() %}
+<p class="empty">Nothing yet.</p>
+{% else %}
+<table class="list timeline">
+  <thead><tr><th>When</th><th>Task</th><th>What happened</th></tr></thead>
+  <tbody>
+  {% for line in timeline.rows %}
+    <tr class="{{ line.level }}">
+      <td class="time">{{ line.at }}</td>
+      <td class="mono">{{ line.task }}</td>
+      <td class="{{ line.level }}">{{ line.message }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="dim">The newest {{ timeline.rows.len() }}; the master keeps a few hundred, and may drop some when it is busy.</p>
+{% endif %}

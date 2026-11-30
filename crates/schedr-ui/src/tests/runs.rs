@@ -2049,3 +2049,54 @@ async fn an_older_webserver_is_asked_for_the_whole_dag_id_and_the_page_says_so()
     let (_, html) = get(&app, "/runs?state=failed", &[]).await;
     assert_eq!(texts(&html, ".banner.warning").len(), 2);
 }
+
+/// M5.3k: a run's page shows its timeline, newest first, each line's task and its colour; an
+/// older webserver without one is said so, the page shown all the same.
+#[tokio::test]
+async fn a_runs_page_shows_its_timeline_and_says_when_there_is_none() {
+    let base = [
+        (
+            "/api/v1/runs/r1",
+            200,
+            json!({"run": run_at("r1", "sync", "running", 2), "tasks": [], "code_hashes": []}),
+        ),
+        (
+            "/api/v1/runs/r1/dag",
+            200,
+            json!({"id": "sync", "tasks": [], "edges": []}),
+        ),
+        ("/api/v1/runs/r1/commands", 200, json!({"commands": []})),
+    ];
+    let mut answers = base.to_vec();
+    answers.push((
+        "/api/v1/runs/r1/timeline?limit=100",
+        200,
+        json!({"lines": [
+            {"id": 3, "at": "2026-10-15T01:00:09Z", "level": "error", "task_id": "extract",
+             "map_index": 2, "message": "failed (try 2): ValueError"},
+            {"id": 2, "at": "2026-10-15T01:00:05Z", "level": "warning", "task_id": "extract",
+             "message": "w1 gave it back (try 1): its slots are full"},
+            {"id": 1, "at": "2026-10-15T01:00:04Z", "level": "info",
+             "message": "the run ended: failed"},
+        ]}),
+    ));
+    let app = ui(vec![deployment("etl", scripted(&answers))]);
+    let (status, html) = get(&app, "/d/etl/runs/r1", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        attrs(&html, "table.timeline tbody tr", "class"),
+        ["error", "warning", "info"]
+    );
+    assert!(html.contains("extract[2]"), "{html}");
+    assert!(
+        html.contains("w1 gave it back (try 1): its slots are full"),
+        "{html}"
+    );
+    let app = ui(vec![deployment("etl", scripted(&base))]);
+    let (status, html) = get(&app, "/d/etl/runs/r1", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("has no timeline (older than 1.3.0)"),
+        "{html}"
+    );
+}

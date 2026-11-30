@@ -120,8 +120,9 @@ pub struct TriggerRecord {
     pub last_restart_at: Option<Timestamp>,
     /// When a poke's call last ended.
     pub last_poked_at: Option<Timestamp>,
-    /// Why the last worker given it wouldn't run it ([`TriggerEnd::NotPlaced`]), until a run of
-    /// it ends otherwise.
+    /// Why the last worker given it wouldn't run it ([`TriggerEnd::NotPlaced`]), until it is
+    /// given to a worker again: however that run ends (agy's review of M5.3j: a `wait_for`
+    /// trigger's clean end goes another way, and left it).
     pub not_placed: Option<String>,
 }
 
@@ -288,7 +289,8 @@ impl Database {
             VALUES ($1, $2, $3, $4, $5, $6{ts}) ON CONFLICT (dag_id) DO UPDATE SET \
             instance_id = excluded.instance_id, worker_id = excluded.worker_id, \
             dag_version_id = excluded.dag_version_id, code_hash = excluded.code_hash, \
-            started_at = excluded.started_at, stopped_why = NULL, stopped_on = NULL";
+            started_at = excluded.started_at, stopped_why = NULL, stopped_on = NULL, \
+            not_placed = NULL";
         const RUN: &str = "INSERT INTO trigger_runs (instance_id, dag_id, worker_id, started_at) \
             VALUES ($1, $2, $3, $4{ts}) ON CONFLICT (instance_id) DO NOTHING";
         // A new run means the ones before it ended, if nothing said so (a master stopped between

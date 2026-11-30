@@ -1468,3 +1468,30 @@ async fn a_trigger_not_placed_is_a_notice_and_its_last_error_an_error() {
         "{html}"
     );
 }
+
+/// M5.3k: a DAG's page shows its own timeline (its trigger's, people's commands).
+#[tokio::test]
+async fn a_dag_page_shows_its_own_timeline() {
+    let mut etl = etl();
+    etl.answers.insert(
+        "/api/v1/dags/sync/timeline?limit=100".to_owned(),
+        (
+            200,
+            json!({"lines": [
+                {"id": 2, "at": "2026-10-15T01:00:05Z", "level": "warning",
+                 "message": "not placed on w1: no free watcher slot"},
+                {"id": 1, "at": "2026-10-15T01:00:04Z", "level": "info",
+                 "message": "paused by alice"},
+            ]}),
+        ),
+    );
+    let app = ui(vec![deployment("etl", etl)]);
+    let (status, html) = get(&app, "/d/etl/dags/sync", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("<h2>Timeline</h2>"), "{html}");
+    assert!(
+        html.contains("not placed on w1: no free watcher slot"),
+        "{html}"
+    );
+    assert!(html.contains("paused by alice"), "{html}");
+}

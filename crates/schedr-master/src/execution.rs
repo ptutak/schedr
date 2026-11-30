@@ -5,6 +5,8 @@
 //! Assigning tasks to workers and the messages of the
 //! protocol use these operations (see archive/PROJECT.md, Task assignment).
 
+use schedr_db::timeline::Level;
+
 use crate::core::round::InRound;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -211,6 +213,8 @@ pub struct Execution {
     notifications: Arc<Notifications>,
     /// How much a round does at most (decision 493).
     rounds: crate::core::RoundLimits,
+    /// The timeline's lines noted, shared with the dispatcher (M5.3k).
+    timeline: crate::timeline::Pending,
 }
 
 impl Execution {
@@ -224,7 +228,51 @@ impl Execution {
             max_instances: DEFAULT_MAX_INSTANCES,
             notifications: Arc::default(),
             rounds: crate::core::RoundLimits::default(),
+            timeline: crate::timeline::Pending::default(),
         }
+    }
+
+    /// Notes `line` in the timeline (M5.3k): the dispatcher's pending lines, rolled back with
+    /// its memory.
+    fn note(&self, line: schedr_db::timeline::TimelineLine) {
+        self.timeline.note(line, crate::dispatch::TIMELINE_PENDING);
+    }
+
+    /// The line of a task's attempt ended: what it did, and what comes of it.
+    fn note_after_attempt(
+        &self,
+        run_id: &str,
+        instance: &StoredInstance,
+        state: TaskInstanceState,
+        (result, ready_at): (&AttemptResult, Option<Timestamp>),
+        now: Timestamp,
+    ) {
+        let tried = format!("try {}", instance.try_number);
+        let why = result
+            .error_kind
+            .as_deref()
+            .filter(|kind| !kind.is_empty())
+            .unwrap_or("an error");
+        let (level, message) = match state {
+            TaskInstanceState::Success => (Level::Info, format!("succeeded ({tried})")),
+            TaskInstanceState::UpForRetry => (
+                Level::Warning,
+                match ready_at {
+                    Some(at) => format!("failed ({tried}): {why}; retried at {at}"),
+                    None => format!("failed ({tried}): {why}; retried"),
+                },
+            ),
+            TaskInstanceState::Failed => (Level::Error, format!("failed ({tried}): {why}")),
+            TaskInstanceState::Queued => (Level::Info, format!("queued again ({tried})")),
+            other => (Level::Info, format!("{other} ({tried})")),
+        };
+        let task = (run_id, &instance.task_id, instance.map_index);
+        self.note(crate::timeline::of_task(task, level, message, now));
+    }
+
+    /// Notes its timeline lines in `timeline`: the dispatcher's, so they roll back with it.
+    pub fn set_timeline(&mut self, timeline: crate::timeline::Pending) {
+        self.timeline = timeline;
     }
 
     /// Wakes a finished run's DAG through `wakes` (a queued run may take its place).
@@ -266,6 +314,17 @@ impl Execution {
             self.notify_run(run_id, dag, result, now).await
         }))
         .await?;
+        let level = match result {
+            RunState::Success => Level::Info,
+            RunState::Failed => Level::Error,
+            _ => Level::Warning,
+        };
+        self.note(crate::timeline::of_run(
+            run_id,
+            level,
+            format!("the run ended: {result}"),
+            now,
+        ));
         self.metrics.run_finished(dag.id.as_str(), &result);
         self.wakes.wake(&dag.id, WakeReason::RunEnded);
         Ok(())
@@ -697,6 +756,7 @@ impl Execution {
         }
         self.notify_task((run_id, &run.dag), &instance, state, now)
             .await?;
+        self.note_after_attempt(run_id, &instance, state, (result, ready_at), now);
         let output = (state == TaskInstanceState::Success).then(|| {
             (
                 instance.id.clone(),

@@ -54,6 +54,9 @@ impl std::ops::DerefMut for Held<'_> {
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
+        // Every write under the lock has committed or been undone with its lines by now: what
+        // the round noted is true (M5.3k).
+        self.guard.publish_timeline();
         self.metrics.core_lock_held(self.by, self.since.elapsed());
     }
 }

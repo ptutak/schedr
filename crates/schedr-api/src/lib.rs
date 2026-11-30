@@ -50,6 +50,8 @@ pub use state::ApiState;
         routes::dag_trigger,
         routes::trigger_events,
         routes::list_trigger_runs,
+        routes::run_timeline,
+        routes::dag_timeline,
         routes::trigger_run_log,
         routes::restart_trigger,
         routes::skip_trigger_run,
@@ -194,6 +196,32 @@ fn metrics_routes() -> Router<ApiState> {
         )
 }
 
+/// What a run is: itself, its DAG, its commands, outputs and resources, and its timeline and
+/// its DAG's (M5.3k).
+fn run_routes() -> Router<ApiState> {
+    Router::new()
+        .route("/api/v1/runs/{run_id}", get(routes::get_run))
+        .route("/api/v1/runs/{run_id}/dag", get(routes::get_run_dag))
+        .route(
+            "/api/v1/runs/{run_id}/commands",
+            get(routes::list_run_commands),
+        )
+        .route(
+            "/api/v1/runs/{run_id}/tasks/{task_id}/output",
+            get(routes::get_output),
+        )
+        .route(
+            "/api/v1/runs/{run_id}/resources",
+            get(routes::list_run_resources),
+        )
+        .route(
+            "/api/v1/runs/{run_id}/resources/{resource}",
+            get(routes::get_run_resource),
+        )
+        .route("/api/v1/runs/{run_id}/timeline", get(routes::run_timeline))
+        .route("/api/v1/dags/{dag_id}/timeline", get(routes::dag_timeline))
+}
+
 /// The routes of `schedr triggers`.
 fn trigger_routes() -> Router<ApiState> {
     Router::new()
@@ -249,24 +277,7 @@ pub fn router(state: ApiState) -> Router {
                 .post(named_events::post_event)
                 .layer(axum::extract::DefaultBodyLimit::max(event_body)),
         )
-        .route("/api/v1/runs/{run_id}", get(routes::get_run))
-        .route("/api/v1/runs/{run_id}/dag", get(routes::get_run_dag))
-        .route(
-            "/api/v1/runs/{run_id}/commands",
-            get(routes::list_run_commands),
-        )
-        .route(
-            "/api/v1/runs/{run_id}/tasks/{task_id}/output",
-            get(routes::get_output),
-        )
-        .route(
-            "/api/v1/runs/{run_id}/resources",
-            get(routes::list_run_resources),
-        )
-        .route(
-            "/api/v1/runs/{run_id}/resources/{resource}",
-            get(routes::get_run_resource),
-        )
+        .merge(run_routes())
         .merge(trigger_routes())
         .merge(metrics_routes())
         .merge(run_control_routes())

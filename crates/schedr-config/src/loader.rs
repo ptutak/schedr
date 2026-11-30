@@ -397,7 +397,7 @@ fn check_not_zero(config: &Config) -> Result<(), ConfigError> {
 }
 
 /// The `SCHEDR_HIDDEN__*` variables of [`HiddenLimits`], read by [`hidden_limits`].
-const HIDDEN_LIMITS: [&str; 43] = [
+const HIDDEN_LIMITS: [&str; 45] = [
     "MASTER__WORKER_REPORT_RECORDS",
     "MASTER__WORKER_REPORT_TEXT",
     "MASTER__NOTIFICATION_BODY",
@@ -441,6 +441,8 @@ const HIDDEN_LIMITS: [&str; 43] = [
     "MASTER__EXTENSION_QUEUE",
     "MASTER__EXTENSION_EVENTS_PER_FLUSH",
     "MASTER__TRIGGER_RUNS_KEPT",
+    "MASTER__TIMELINE_QUEUE",
+    "MASTER__TIMELINE_KEPT",
 ];
 
 /// The hidden waiting queue's factor (decision 509): a fraction from 0 to 4, not a whole number.
@@ -527,6 +529,8 @@ fn hidden_limits(env: &BTreeMap<String, String>) -> Result<HiddenLimits, ConfigE
             Some("MASTER__TRIGGER_RUNS_KEPT") => &mut limits.trigger_runs_kept,
             Some("MASTER__EXTENSION_QUEUE") => &mut limits.extension_queue,
             Some("MASTER__EXTENSION_EVENTS_PER_FLUSH") => &mut limits.extension_events_per_flush,
+            Some("MASTER__TIMELINE_QUEUE") => &mut limits.timeline_queue,
+            Some("MASTER__TIMELINE_KEPT") => &mut limits.timeline_kept,
             Some("WEBSERVER__EVENTS_BACKLOG") => &mut limits.webserver_events_backlog,
             Some("UI__EVENTS_BACKLOG") => &mut limits.ui_events_backlog,
             Some("WEBSERVER__AUTH_REMEMBERED_MAX") => &mut limits.auth_remembered_max,
@@ -570,6 +574,9 @@ fn timing_named<'a>(timings: &'a mut Timings, key: &str) -> Option<&'a mut std::
         "MASTER__CLEANUP_MOVE_WAIT" => &mut timings.cleanup_move_wait,
         "MASTER__EXTENSION_FLUSH_INTERVAL" => &mut timings.extension_flush_interval,
         "MASTER__EXTENSION_WRITE_TIMEOUT" => &mut timings.extension_write_timeout,
+        "MASTER__TIMELINE_FLUSH_INTERVAL" => &mut timings.timeline_flush_interval,
+        "MASTER__TIMELINE_WRITE_TIMEOUT" => &mut timings.timeline_write_timeout,
+        "MASTER__TIMELINE_PRUNE_INTERVAL" => &mut timings.timeline_prune_interval,
         "MASTER__LISTEN_RETRY" => &mut timings.listen_retry,
         "WEBSERVER__REFRESH_INTERVAL" => &mut timings.refresh_interval,
         "WEBSERVER__WORKER_CONNECT_TIMEOUT" => &mut timings.worker_connect_timeout,

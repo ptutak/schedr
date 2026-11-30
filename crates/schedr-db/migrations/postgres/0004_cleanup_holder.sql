@@ -5,5 +5,23 @@ ALTER TABLE attempts ADD COLUMN cleanup_holder INTEGER NOT NULL DEFAULT 0;
 
 -- Why the last worker given a DAG's trigger wouldn't run it (its slots, its code, a service not ready
 -- there: agy's review of M5.3j): the worker's, not the trigger's failing, so not `last_error`. Set
--- when it isn't placed, cleared when a run of it ends otherwise; shown while it waits.
+-- when it isn't placed, cleared when it is given to a worker again; shown while it waits.
 ALTER TABLE trigger_progress ADD COLUMN not_placed TEXT;
+
+-- What the master did about a run, or about a DAG's trigger, and why (M5.3k): for people, not
+-- durability. Unlogged: no write-ahead log, emptied after a crash, not on a standby. Written in
+-- batches off the round, the newest few hundred kept per run and per DAG; a run's has its
+-- `run_id`, a DAG's own (its trigger's) its `dag_id` alone. `id` orders them.
+CREATE UNLOGGED TABLE timeline (
+    id         BIGSERIAL PRIMARY KEY,
+    dag_id     TEXT,
+    run_id     UUID,
+    task_id    TEXT,
+    map_index  INTEGER,
+    at         TIMESTAMPTZ NOT NULL,
+    level      TEXT NOT NULL CHECK (level IN ('info', 'warning', 'error')),
+    message    TEXT NOT NULL,
+    CHECK ((run_id IS NULL) <> (dag_id IS NULL))
+);
+CREATE INDEX timeline_of_run ON timeline (run_id, id);
+CREATE INDEX timeline_of_dag ON timeline (dag_id, id) WHERE run_id IS NULL;

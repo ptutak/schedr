@@ -6742,8 +6742,9 @@ async fn a_trigger_not_placed_counts_no_failure_and_goes_to_another_worker() {
         run.error.as_deref(),
         Some(&*format!("not placed on w1: {why}"))
     );
-    // Placed again at once, not where it was refused.
-    let (worker, again) = assigned_to(&core.tick(later(3)).await.unwrap()).unwrap();
+    // Placed again after the first restart wait (5 s), on a worker that didn't refuse it.
+    assert_eq!(assigned_to(&core.tick(later(3)).await.unwrap()), None);
+    let (worker, again) = assigned_to(&core.tick(later(8)).await.unwrap()).unwrap();
     assert_eq!(worker, "w2");
     assert_ne!(again.instance_id, assign.instance_id);
 }
@@ -6809,4 +6810,84 @@ async fn a_waiting_trigger_not_placed_keeps_its_run_and_uses_no_retry() {
     assert_ne!(again.instance_id, assign.instance_id);
     let handed = core.db.trigger_run_handed("sync").await.unwrap();
     assert_eq!(handed.map(|h| h.run), Some(first));
+}
+
+/// agy's reviews of M5.3j, the user's A: a refused trigger's wait is in the database, its
+/// next look its end: never left at "never" though its only worker refused it.
+#[tokio::test]
+async fn a_trigger_its_only_worker_refused_is_looked_at_again_when_its_wait_ends() {
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    core.handle_in_round("w1", not_placed(&assign, "no free watcher slot"), later(2))
+        .await
+        .unwrap();
+    assert_eq!(assigned_to(&core.tick(later(3)).await.unwrap()), None);
+    let next = core.db.next_fires().await.unwrap()[&DagId::new("sync").unwrap()];
+    assert_eq!(next, Some(later(7)), "the wait's end, not never");
+    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    assert_eq!((stored.failures, stored.not_before), (0, Some(later(7))));
+}
+
+/// agy's review of M5.3j, round 3: the write first, then the memory it makes true.
+#[tokio::test]
+async fn a_trigger_not_placed_whose_write_fails_keeps_its_slot_and_no_refusal() {
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    core.db.fail_write(1);
+    let failed = core
+        .handle("w1", not_placed(&assign, "no free watcher slot"), later(2))
+        .await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 1);
+    assert_eq!(core.dispatcher.trigger_refusers("sync"), None);
+}
+
+/// M5.3k: a DAG's own timeline says where its trigger went, and why it wasn't placed.
+#[tokio::test]
+async fn a_dags_timeline_says_where_its_trigger_went_and_why_not() {
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    core.handle_in_round("w1", not_placed(&assign, "no free watcher slot"), later(2))
+        .await
+        .unwrap();
+    let lines = core.dispatcher.take_timeline();
+    let said: Vec<(&str, &str)> = lines
+        .iter()
+        .map(|l| (l.level.as_str(), l.message.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("info", "the trigger given to w1"),
+            (
+                "warning",
+                "not placed on w1: no free watcher slot: placed again at 2026-10-21T08:00:07Z, \
+                 other workers first"
+            ),
+        ]
+    );
+    let dag = schedr_db::timeline::About::Dag("sync".to_owned());
+    assert!(lines.iter().all(|l| l.about == dag), "{lines:?}");
+}
+
+/// agy's fourth review of M5.3j: a trigger told to stop whose end can't be written keeps its
+/// stop and its slot, so handled again it is completed, not skipped.
+#[tokio::test]
+async fn a_stop_whose_write_fails_is_kept_for_its_next_handling() {
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    let dag = DagId::new("sync").unwrap();
+    core.db.set_paused(&dag, true).await.unwrap();
+    core.tick(later(3)).await.unwrap();
+    let ended = || {
+        worker_message::Message::TriggerStopped(pb::TriggerStopped {
+            dag_id: assign.dag_id.clone(),
+            instance_id: assign.instance_id.clone(),
+            struck: true,
+            ..pb::TriggerStopped::default()
+        })
+    };
+    core.db.fail_write(1);
+    assert!(core.handle("w1", ended(), later(4)).await.is_err());
+    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 1);
+    assert!(core.stopping_triggers.contains_key(&assign.instance_id));
+    core.handle("w1", ended(), later(5)).await.unwrap();
+    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 0);
+    assert!(!core.stopping_triggers.contains_key(&assign.instance_id));
 }

@@ -169,6 +169,21 @@ removed. See [Retention](04-master.md#retention).
 `schedr_notifications_sent_total` and `schedr_notifications_failed_total` count delivered and dropped
 notifications by channel. See [Notifications](16-notifications.md#delivery).
 
+## Timelines
+
+A run's and a DAG's **timeline** say what the master did and why in one place, on their pages
+(see [the UI](12-ui.md#timeline)) and at `GET /api/v1/runs/{run_id}/timeline` and
+`GET /api/v1/dags/{dag_id}/timeline` (newest first, `limit` up to 1,000, `before=` a line's
+`id` for older ones). They are cheap by design, for a quick look rather than an audit: the
+master notes lines as its round decides, publishes them once the round's writes are committed (a
+rolled-back round leaves none), and a writer of its own stores them a batch at a time, about
+once a second. On Postgres the table is unlogged (emptied after a crash, not on a standby); on
+SQLite the writer's own connection doesn't wait for the disk at each commit, and writes 100
+lines a statement, so the round's writes wait for it at most a few milliseconds. When the
+master holds more than it can write (`SCHEDR_HIDDEN__MASTER__TIMELINE_QUEUE`, 10,000 lines),
+the oldest unwritten go, and a line says how many. The newest 500 lines of each run and of each
+DAG are kept (`..._TIMELINE_KEPT`); a run's go with it.
+
 ## schedr's own logs
 
 Each role logs to stderr. `[log] format` is `auto` (JSON when stdout isn't a terminal, as in a

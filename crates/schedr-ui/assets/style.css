@@ -271,6 +271,8 @@ svg.dag text.sub { fill: var(--dim); font: 11px system-ui, sans-serif; }
 .tries .try { padding: 0 6px; }
 .tries .try.open { font-weight: 700; color: var(--text); }
 .error { color: var(--failed); }
+/* A timeline's line held back by something outside it (M5.3k): amber, an error's red above. */
+.timeline td.warning { color: var(--waiting); }
 tr.error-row td { border-top: none; padding-top: 0; }
 pre.log, pre.output {
   background: var(--surface);

@@ -14,11 +14,11 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 
 ## Recent
 
+- D542 (2026-11-30): A run's and a DAG's timeline
 - DN49 (2026-11-30): A trigger a worker won't run is the worker's, not the trigger's failure (adds to D536)
 - DN48 (2026-11-30): An extension's interface holds no code: services and plugins declared by Protocols, implemented in the program, checked by fingerprint (corrects D538)
 - DN47 (2026-11-30): A typed plugin's task: options by override, the newest version, no secret arguments, its fingerprint checked by the plugin (corrects D538)
 - DN46 (2026-11-30): 1.3.0rc2 first, its checks, then a stop before 1.3.0 (corrects D540)
-- D541 (2026-11-30): The task codec in a package of its own, schedr_codec
 - M5.3e (2026-11-27): Scenario 24's long rounds investigated
 - M5.3i (2026-11-26): A worker's session owned by the core: the registration path restructured
 - M5.3h (2026-11-26): One kind test on CI by hand, on 1.2.1's images

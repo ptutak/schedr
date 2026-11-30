@@ -230,6 +230,17 @@ pub fn master_outbox(
     })
 }
 
+/// The timeline's writer's limits (M5.3k), from `SCHEDR_HIDDEN__MASTER__TIMELINE_*`.
+fn timeline_settings(config: &Config) -> schedr_master::timeline::TimelineSettings {
+    schedr_master::timeline::TimelineSettings {
+        queue: config.limits.timeline_queue,
+        flush_interval: config.timings.timeline_flush_interval,
+        write_timeout: config.timings.timeline_write_timeout,
+        prune_interval: config.timings.timeline_prune_interval,
+        kept: config.limits.timeline_kept,
+    }
+}
+
 /// The master's timing, from the configuration.
 #[must_use]
 pub fn master_settings(config: &Config) -> Settings {
@@ -330,6 +341,7 @@ pub fn master_settings(config: &Config) -> Settings {
             // Set from `worker_report` and `samples` by the master.
             ..schedr_master::extension_reports::ReportSettings::default()
         },
+        timeline: timeline_settings(config),
     }
 }
 

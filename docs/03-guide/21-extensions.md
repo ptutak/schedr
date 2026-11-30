@@ -845,8 +845,8 @@ async def visit() -> int:
   versions its proxy lists, as an extension task goes to one offering its extension (decision
   527); none offering it, it waits as `unoffered`, naming the services. A worker whose service
   isn't ready at any of them gives it back with `EXTENSION_NOT_READY`, no try used, as for an
-  extension task; a trigger is not placed there, as for its code missing, and goes to another
-  worker, or back once the service is ready, no failure counted ([event
+  extension task; a trigger is not placed there, as for its code missing, and is placed again
+  after a short wait, the workers that refused it tried last, no failure counted ([event
   triggers](../02-dags/19-triggers.md#running-the-trigger)).
 - **Versions:** a proxy lists the versions it may call, oldest first. The agent calls at the last
   of them that worker's service serves, so a rolling upgrade runs on both;

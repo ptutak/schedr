@@ -8,6 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use schedr_db::dags::NO_FIRE;
 use schedr_db::run_of::{RunOfFrom, RunOfSeen};
 use schedr_db::runs::ActiveDag;
+use schedr_db::timeline::Level;
 use schedr_db::triggers::{STOPPED_BACK_PRESSURE, STOPPED_RETURNED, TriggerEnd, TriggerRecord};
 use schedr_db::{Database, DbError};
 use schedr_model::task::{EventNamed, SensorWaitFor, WaitSource};
@@ -694,6 +695,12 @@ impl MasterCore {
             self.dispatcher.trigger_released(&instance);
             return Err(error.into());
         }
+        self.dispatcher.note(crate::timeline::of_dag(
+            dag.dag.id.as_str(),
+            Level::Info,
+            format!("the trigger given to {}", message.worker_id),
+            now,
+        ));
         outgoing.push(message);
         Ok(())
     }
@@ -1145,7 +1152,6 @@ impl MasterCore {
         let dag = self.active_dag(&stopped.dag_id).await?;
         let waiting = dag.as_ref().and_then(|dag| waits_for(&dag.dag));
         if stopped.error_kind.is_empty() {
-            self.dispatcher.trigger_released(&stopped.instance_id);
             // Done with the run it was given (decision 353), the call ended in the same
             // statement: the next call gets the next. Asked to stop, it keeps its run. One that
             // returned an event was passed when it was stored; if it wasn't, it is handed again.
@@ -1163,6 +1169,7 @@ impl MasterCore {
                 now,
             )
             .await?;
+            self.dispatcher.trigger_released(&stopped.instance_id);
             return Ok(Vec::new());
         }
         if stopped.error_kind == TRIGGER_RETURNED {
@@ -1195,11 +1202,18 @@ impl MasterCore {
         if let (Some(dag), Some((_, Some(retries)))) = (&dag, waiting)
             && record.failures >= retries
         {
-            self.dispatcher.trigger_released(&stopped.instance_id);
             let tries = record.failures.saturating_add(1);
             let why = format!("failed {tries} times, the last: {why}");
             let call = Some(stopped.instance_id.as_str());
             let passed = pass_handed_run(&self.db, &dag.dag, &why, call).await?;
+            if passed.is_ok() {
+                self.dispatcher.note(crate::timeline::of_dag(
+                    &stopped.dag_id,
+                    Level::Warning,
+                    format!("its call for a run passed: {why}"),
+                    now,
+                ));
+            }
             // Its run ended with why, passed or not (agy's review, as above).
             let end = if passed.is_ok() {
                 TriggerEnd::Failed(&why)
@@ -1208,6 +1222,7 @@ impl MasterCore {
             };
             self.trigger_run_ended(&stopped.dag_id, &stopped.instance_id, end, None, now)
                 .await?;
+            self.dispatcher.trigger_released(&stopped.instance_id);
             return Ok(Vec::new());
         }
         self.trigger_failed(
@@ -1376,9 +1391,10 @@ impl MasterCore {
         stopped: &pb::TriggerStopped,
         now: Timestamp,
     ) -> Result<(), CoreError> {
-        let dag = self.stopping_triggers.remove(&stopped.instance_id);
-        self.unknown_stopping_since.remove(&stopped.instance_id);
-        self.dispatcher.trigger_released(&stopped.instance_id);
+        // The writes first: a failed one leaves the stop to be handled again, its call not
+        // forgotten (agy's fourth review of M5.3j: retried alone, it was skipped, its run handed
+        // twice).
+        let dag = self.stopping_triggers.get(&stopped.instance_id).cloned();
         if let Some((_, dag)) = dag {
             self.count_strike(&dag, None, stopped, now).await?;
             // Its call returned before the stop reached it: done with its run all the same,
@@ -1393,37 +1409,42 @@ impl MasterCore {
                 self.call_done(&dag, wait, None).await?;
             }
         }
+        self.stopping_triggers.remove(&stopped.instance_id);
+        self.unknown_stopping_since.remove(&stopped.instance_id);
+        self.dispatcher.trigger_released(&stopped.instance_id);
         Ok(())
     }
 
     /// A worker wouldn't run the trigger it was given (its slots, its code, a service not ready
     /// there): the worker's, not the trigger's failure (agy's review of M5.3j). No failure is
-    /// counted, no `run_retries` used, no one told; the run it was handed stays handed, and it is
-    /// placed again with that worker left out while its refusal stands.
+    /// counted, no `run_retries` used, no one told; the run it was handed stays handed. It waits
+    /// the first restart wait, in the database as a failure's backoff is (the user's A, after
+    /// agy's fourth review: a wait kept in memory needed wakes and clocks of its own), then is
+    /// placed again, the workers that refused it tried last.
     async fn trigger_not_placed(
         &mut self,
         worker_id: &str,
         stopped: &pb::TriggerStopped,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
-        let dag = self.active_dag(&stopped.dag_id).await?;
-        let task = dag.as_ref().and_then(|dag| match &dag.dag.trigger {
-            Trigger::Event { task, .. } => Some(&**task),
-            _ => None,
-        });
         let wait = SignedDuration::try_from(self.settings.timings.trigger_restart_backoff)
             .unwrap_or(SignedDuration::MAX);
-        self.dispatcher.trigger_not_placed(
-            (&stopped.dag_id, task),
-            (worker_id, &stopped.message),
-            wait,
-            now,
-        );
-        self.dispatcher.trigger_released(&stopped.instance_id);
+        let again = now.checked_add(wait).ok();
         let why = fit_error(&format!("not placed on {worker_id}: {}", stopped.message));
         let end = TriggerEnd::NotPlaced(&why);
-        self.trigger_run_ended(&stopped.dag_id, &stopped.instance_id, end, None, now)
+        // The write first: the memory changes after what makes them true.
+        self.trigger_run_ended(&stopped.dag_id, &stopped.instance_id, end, again, now)
             .await?;
+        self.dispatcher
+            .trigger_not_placed(&stopped.dag_id, worker_id);
+        self.dispatcher.trigger_released(&stopped.instance_id);
+        let when = again.map_or_else(String::new, |at| format!(" at {at}"));
+        self.dispatcher.note(crate::timeline::of_dag(
+            &stopped.dag_id,
+            Level::Warning,
+            format!("{why}: placed again{when}, other workers first"),
+            now,
+        ));
         tracing::info!(
             dag = stopped.dag_id,
             why,
@@ -1440,7 +1461,6 @@ impl MasterCore {
         why: &str,
         now: Timestamp,
     ) -> Result<(), CoreError> {
-        self.dispatcher.trigger_released(instance);
         let wait = backoff(
             failures.saturating_add(1),
             self.settings.timings.trigger_restart_backoff,
@@ -1468,6 +1488,16 @@ impl MasterCore {
             Ok::<_, CoreError>(())
         }))
         .await?;
+        self.dispatcher.trigger_released(instance);
+        let again = now
+            .checked_add(wait)
+            .map_or_else(|_| String::new(), |at| format!("; started again at {at}"));
+        self.dispatcher.note(crate::timeline::of_dag(
+            dag_id,
+            Level::Error,
+            format!("the trigger failed: {why}{again}"),
+            now,
+        ));
         tracing::warn!(dag = dag_id, why, "a trigger failed");
         Ok(())
     }
@@ -1626,9 +1656,9 @@ impl MasterCore {
             if reported.contains(instance) {
                 self.dispatcher.trigger_kept(worker_id, instance, now);
             } else {
-                self.dispatcher.trigger_released(instance);
                 self.trigger_run_ended(&record.dag_id, instance, TriggerEnd::Done, None, now)
                     .await?;
+                self.dispatcher.trigger_released(instance);
             }
         }
         // What it was told to stop: gone by itself, or still holding a slot of its count.

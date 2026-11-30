@@ -450,3 +450,82 @@ def test_what_only_documents_changes_no_fingerprint_and_a_field_named_so_does() 
     # A field named `title` is the model's: retyped, it changes the fingerprint; so does data.
     assert _fingerprint_of(Retyped) != plain
     assert _fingerprint_of(OtherDefault) != plain
+
+
+class StaticHook(Spark):
+    @staticmethod
+    async def on_closed(a: object, b: object) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]
+        del a, b
+
+
+class ClassHook(Spark):
+    @classmethod
+    async def on_closed(cls, a: object, b: object) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]
+        del a, b
+
+
+@pytest.mark.parametrize(
+    ("implementation", "says"),
+    [(StaticHook(), "is a staticmethod"), (ClassHook(), "is a classmethod")],
+)
+def test_a_hook_is_read_as_a_method_is(implementation: object, says: str) -> None:
+    # agy's review of M5.3j, round 3: accepted, it failed at its first call.
+    with pytest.raises(TypeError, match=says):
+        implemented(SPARK, implementation)
+
+
+def test_documentation_inside_a_field_named_as_a_keyword_changes_no_fingerprint() -> None:
+    from pydantic import BaseModel, Field  # noqa: PLC0415 (only this test)
+
+    class Plain(BaseModel):
+        default: str
+        const: int
+        enum: str
+
+    class Documented(BaseModel):
+        default: str = Field(description="fallback value", examples=["x"])
+        const: int = Field(title="The Const", description="constant")
+        enum: str = Field(description="enum label")
+
+    class Retyped(BaseModel):
+        default: int
+        const: int
+        enum: str
+
+    for model in (Documented, Retyped):
+        model.__name__ = model.__qualname__ = "Plain"
+    assert _fingerprint_of(Documented) == _fingerprint_of(Plain)
+    assert _fingerprint_of(Retyped) != _fingerprint_of(Plain), "the field is the model's"
+
+
+class KeywordHook(Spark):
+    async def on_closed(self, *, attempt: ServiceAttempt) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]
+        del attempt
+
+
+class KeywordsHook(Spark):
+    async def on_closed(self, **kwargs: object) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]
+        del kwargs
+
+
+@pytest.mark.parametrize("implementation", [KeywordHook(), KeywordsHook()])
+def test_a_hook_takes_its_arguments_by_position_as_the_worker_gives_them(
+    implementation: object,
+) -> None:
+    # agy's fourth review of M5.3j: accepted, it failed at its first call.
+    with pytest.raises(TypeError, match="takes the wrong arguments"):
+        implemented(SPARK, implementation)
+
+
+def test_a_discriminators_mapping_and_dependent_required_are_data() -> None:
+    from schedr_extension._typed import _without_docs  # noqa: PLC0415 (a private reader)
+
+    schema = {
+        "title": "Item",
+        "discriminator": {"propertyName": "kind", "mapping": {"title": "#/$defs/C"}},
+        "dependentRequired": {"description": ["a"]},
+    }
+    assert _without_docs(schema) == {
+        "discriminator": {"propertyName": "kind", "mapping": {"title": "#/$defs/C"}},
+        "dependentRequired": {"description": ["a"]},
+    }

@@ -86,6 +86,15 @@ pub struct Timings {
     /// The longest one write of extensions' reports may take; past it, they are dropped
     /// (decision 521), so a slow database never holds them up for long.
     pub extension_write_timeout: Duration,
+    /// How often the master writes the timeline's lines held (M5.3k), sooner when half its room
+    /// is used. (`MASTER__TIMELINE_FLUSH_INTERVAL`)
+    pub timeline_flush_interval: Duration,
+    /// The longest one write of timeline lines may take; past it, they are dropped, counted.
+    /// (`MASTER__TIMELINE_WRITE_TIMEOUT`)
+    pub timeline_write_timeout: Duration,
+    /// How often the runs and DAGs written to since are pruned to their newest lines.
+    /// (`MASTER__TIMELINE_PRUNE_INTERVAL`)
+    pub timeline_prune_interval: Duration,
     /// How often a master whose listening for commands failed to start (the database too slow
     /// to check for a pooler, or unreachable) tries again; it polls meanwhile.
     pub listen_retry: Duration,
@@ -314,6 +323,9 @@ impl Default for Timings {
             cleanup_move_wait: Duration::from_secs(10),
             extension_flush_interval: Duration::from_secs(1),
             extension_write_timeout: Duration::from_secs(2),
+            timeline_flush_interval: Duration::from_secs(1),
+            timeline_write_timeout: Duration::from_secs(2),
+            timeline_prune_interval: Duration::from_mins(1),
             listen_retry: Duration::from_mins(30),
             refresh_interval: Duration::from_secs(15),
             worker_connect_timeout: Duration::from_secs(5),
@@ -690,6 +702,11 @@ pub struct HiddenLimits {
     /// The events of one extension the master's writer keeps of a flush, the rest dropped
     /// (decision 521). (`MASTER__EXTENSION_EVENTS_PER_FLUSH`)
     pub extension_events_per_flush: usize,
+    /// The timeline lines the master holds for its writer (M5.3k): past them, the oldest go,
+    /// counted, never the round waiting. (`MASTER__TIMELINE_QUEUE`)
+    pub timeline_queue: usize,
+    /// The timeline lines kept per run and per DAG, the newest. (`MASTER__TIMELINE_KEPT`)
+    pub timeline_kept: usize,
     /// The changes a slow event stream may fall behind by before it gets `refresh`. (`WEBSERVER__EVENTS_BACKLOG`)
     pub webserver_events_backlog: usize,
     /// The changes a slow browser may fall behind by before it gets `refresh`. (`UI__EVENTS_BACKLOG`)
@@ -749,6 +766,8 @@ impl Default for HiddenLimits {
             trigger_runs_kept: 20,
             extension_queue: 10_000,
             extension_events_per_flush: 100,
+            timeline_queue: 10_000,
+            timeline_kept: 500,
             webserver_events_backlog: 1024,
             ui_events_backlog: 1024,
             auth_remembered_max: 1000,

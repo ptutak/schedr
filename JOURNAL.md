@@ -4057,3 +4057,22 @@ good: the user asked for at least a warning in the UI with the reason, and for a
 be read to be shown as an error, red. Claude first read the reason back from the trigger's last
 run, avoiding a migration it wrongly took as frozen by rc1; the user: migrations stay open until
 a real release (now a rule of the project-docs skill and `AI_PROJECT.md`).
+
+agy's fourth review found the in-memory exclusion still breeding holes (two clock reads letting
+a trigger fall to "never", a code refusal never answered): the user chose to keep the wait in
+the database as `not_before`, the refusers only tried last (A over B, faster placement with more
+state).
+
+### <a id="D542"></a>2026-11-30: A run's and a DAG's timeline (decision 542)
+
+The user asked for "something like an event log for a DAG or a Run ... all those messages in one
+place", then that it be part of 1.3.0 and before rc2, "super-cheap, we don't care about
+durability here, more about visibility and a quick insight". Claude laid out where a line
+could live between the master and the webserver: a non-durable table written off the round (A,
+chosen), a ring in the master's memory over HTTP, views over existing rows. Asked how the tail
+is emptied without dropping the newest, Claude made the queue a ring evicting the oldest, taken
+whole by the writer, the drops said by a line. A side agent noted SQLite's one writer: Claude
+measured (18 ms of lock per 100 lines) and, the user asking only that writes not block the core,
+moved to one JSON parameter a statement and a writer connection of its own without the disk
+wait (about 5 ms); Postgres keeps the unlogged table. Asked about isolation levels: not a lever
+for append-only writes (READ COMMITTED already, no reads).

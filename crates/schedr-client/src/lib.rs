@@ -14,7 +14,7 @@ use schedr_api::views::{
     CheckConnectionsRequest, CommandList, CommandView, ConnectionList, DagList, DagMemoryList,
     DagView, DeploymentView, EventList, ImportErrorList, LogChunk, MemoryTotals, NamedEventList,
     NamedEventView, OutputView, PauseRequest, PostEventRequest, ResourceList, RunDetail, RunList,
-    SampleSeriesList, SensorList, TaskFlowList, TestConnectionRequest, TriggerList,
+    SampleSeriesList, SensorList, TaskFlowList, TestConnectionRequest, TimelineList, TriggerList,
     TriggerLogChunk, TriggerRequest, TriggerRunList, TriggerView, WorkerList,
 };
 use schedr_model::commands::ConnectionsResult;
@@ -815,6 +815,40 @@ impl<T: Transport> Client<T> {
         self.call(
             Method::Get,
             format!("/api/v1/dags/{}/trigger/events?limit={limit}", path(dag)),
+            None,
+        )
+        .await
+    }
+
+    /// `GET /api/v1/runs/{run}/timeline?limit=`: what the master did about the run and why,
+    /// newest first (M5.3k).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] if the request fails or the answer doesn't read.
+    pub async fn run_timeline(
+        &self,
+        run_id: &str,
+        limit: u32,
+    ) -> Result<TimelineList, ClientError> {
+        self.call(
+            Method::Get,
+            format!("/api/v1/runs/{}/timeline?limit={limit}", path(run_id)),
+            None,
+        )
+        .await
+    }
+
+    /// `GET /api/v1/dags/{dag}/timeline?limit=`: a DAG's own (its trigger's), newest first
+    /// (M5.3k).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] if the request fails or the answer doesn't read.
+    pub async fn dag_timeline(&self, dag: &str, limit: u32) -> Result<TimelineList, ClientError> {
+        self.call(
+            Method::Get,
+            format!("/api/v1/dags/{}/timeline?limit={limit}", path(dag)),
             None,
         )
         .await

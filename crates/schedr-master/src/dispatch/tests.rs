@@ -8134,59 +8134,125 @@ async fn a_service_refusal_stays_its_workers_whatever_another_worker_refused_for
     assert_eq!(given, ["w1"], "{out:?}");
 }
 
-/// agy's review of M5.3j: a worker that refused a trigger for its service is left out of the
-/// trigger's placement until the service has become ready there since (or the wait is up),
-/// another's service or another DAG's refusal changing nothing; it is forgotten with the worker.
+/// M5.3k: a timeline line rolls back with the memory, so none tells of what a failed write
+/// undid; those kept are taken once, in order.
 #[tokio::test]
-async fn a_trigger_refused_for_a_service_stands_until_it_is_ready_there() {
-    let (mut dispatcher, _db, _) = with_run(extension_dag()).await;
+async fn a_timeline_line_rolls_back_with_the_memory() {
+    let (mut dispatcher, _db, run_id) = with_run(dag(0)).await;
+    let line = |message: &str| schedr_db::timeline::TimelineLine {
+        about: schedr_db::timeline::About::Run {
+            run_id: run_id.clone(),
+            task: None,
+        },
+        at: ts(NOW),
+        level: schedr_db::timeline::Level::Info,
+        message: message.to_owned(),
+    };
+    dispatcher.note(line("kept"));
+    let memory = dispatcher.memory();
+    dispatcher.note(line("undone"));
+    dispatcher.restore(memory);
+    dispatcher.note(line("after"));
+    let taken: Vec<String> = dispatcher
+        .take_timeline()
+        .into_iter()
+        .map(|l| l.message)
+        .collect();
+    assert_eq!(taken, ["kept", "after"]);
+    assert!(dispatcher.take_timeline().is_empty(), "taken once");
+}
+
+/// M5.3k: a run's timeline says what happened to its tasks and why, in order: given out,
+/// given back and why, given again, failed, retried; the run's end.
+#[tokio::test]
+async fn a_runs_timeline_says_what_happened_to_its_tasks_and_why() {
+    let (mut dispatcher, _db, run_id) = with_run(dag(1)).await;
+    let step = async |d: &mut Dispatcher| d.step(&InRound::for_tests(), ts(NOW)).await.unwrap();
+    let first = assignment(&step(&mut dispatcher).await[0])
+        .attempt_id
+        .clone();
     dispatcher
-        .register("w2", "i2", &[], 2, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            "w1",
+            &rejected(&first, pb::RejectReason::NoFreeSlot, "its slots are full"),
+            ts(NOW),
+        )
         .await
         .unwrap();
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 2)]));
-    let dag = extension_dag();
-    let task = dag.task(&TaskId::new("extract").unwrap()).unwrap();
-    let wait = SignedDuration::from_secs(60);
-    let refusal = "extension `spark`: its service is restarting";
-    dispatcher.trigger_not_placed(("sync", Some(task)), ("w1", refusal), wait, later(0));
-    dispatcher.trigger_not_placed(
-        ("sync", Some(task)),
-        ("w2", "no free watcher slot"),
-        wait,
-        later(0),
-    );
-    let standing = |d: &mut Dispatcher, at| d.standing_trigger_refusals("sync", at);
+    let second = assignment(&step(&mut dispatcher).await[0])
+        .attempt_id
+        .clone();
+    dispatcher
+        .started("w1", &started(&second), ts(NOW))
+        .await
+        .unwrap();
+    let failed = pb::Finished {
+        error_kind: "ValueError".to_owned(),
+        ..finished(&second, pb::AttemptStatus::Failed, &json!(null))
+    };
+    dispatcher
+        .finished(&InRound::for_tests(), "w1", &failed, ts(NOW))
+        .await
+        .unwrap();
+    let lines = dispatcher.take_timeline();
+    let said: Vec<(&str, &str)> = lines
+        .iter()
+        .map(|l| (l.level.as_str(), l.message.as_str()))
+        .collect();
+    assert_eq!(said[0], ("info", "given to w1 (try 1)"), "{said:?}");
     assert_eq!(
-        standing(&mut dispatcher, later(1)),
-        BTreeSet::from(["w1".to_owned(), "w2".to_owned()])
+        said[1],
+        ("warning", "w1 gave it back (try 1): its slots are full")
     );
+    assert_eq!(said[2], ("info", "given to w1 (try 1)"));
+    assert_eq!(said[3].0, "warning");
     assert!(
-        dispatcher
-            .standing_trigger_refusals("other", later(1))
-            .is_empty()
+        said[3]
+            .1
+            .starts_with("failed (try 1): ValueError; retried at "),
+        "{said:?}"
     );
-    // Another service of its, or the same count: it stands. One past it: answered.
-    dispatcher.report_services(
-        "w1",
-        BTreeMap::from([("spark".to_owned(), 2), ("store".to_owned(), 9)]),
+    let about = schedr_db::timeline::About::Run {
+        run_id: run_id.clone(),
+        task: Some(("extract".to_owned(), None)),
+    };
+    assert!(
+        lines.iter().all(|l| l.about == about),
+        "the task's, in its run's: {lines:?}"
     );
-    assert!(standing(&mut dispatcher, later(2)).contains("w1"));
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 3)]));
+}
+
+/// agy's reviews of M5.3j, the user's A: the workers that refused a DAG's trigger are tried last
+/// when it is placed again, a preference forgotten once it goes to one that didn't refuse it,
+/// with the worker, and with its incarnation.
+#[tokio::test]
+async fn a_triggers_refusers_are_tried_last_and_forgotten_once_it_goes_elsewhere() {
+    let (mut dispatcher, _db, _) = with_run(extension_dag()).await;
+    dispatcher.trigger_not_placed("sync", "w1");
+    dispatcher.trigger_not_placed("other", "w1");
     assert_eq!(
-        standing(&mut dispatcher, later(3)),
-        BTreeSet::from(["w2".to_owned()])
+        dispatcher.trigger_refusals.get("sync"),
+        Some(&BTreeSet::from(["w1".to_owned()]))
     );
-    // A refusal naming no service of the task's stands for the wait only.
-    assert!(standing(&mut dispatcher, later(59)).contains("w2"));
-    assert!(standing(&mut dispatcher, later(60)).is_empty());
-    // Forgotten with its worker, and nothing kept once none stands.
-    dispatcher.trigger_not_placed(
-        ("sync", Some(task)),
-        ("w2", "no free watcher slot"),
-        wait,
-        later(61),
+    // Gone with the same incarnation: kept; with another: forgotten.
+    dispatcher
+        .register("w1", "i1", &[], 2, later(1))
+        .await
+        .unwrap();
+    assert!(dispatcher.trigger_refusals.contains_key("sync"));
+    dispatcher
+        .register("w1", "i9", &[], 2, later(2))
+        .await
+        .unwrap();
+    assert!(
+        dispatcher.trigger_refusals.is_empty(),
+        "a new incarnation's are its own"
     );
-    dispatcher.forget_refusals_of("w2");
-    assert!(dispatcher.trigger_refusals.is_empty());
+    dispatcher.trigger_not_placed("sync", "w1");
+    dispatcher.forget_refusals_of("w1");
+    assert!(
+        dispatcher.trigger_refusals.is_empty(),
+        "gone with the worker"
+    );
 }

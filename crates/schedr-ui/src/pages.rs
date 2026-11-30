@@ -349,6 +349,9 @@ struct DagPage {
     memory: Vec<crate::task_memory::MemoryRow>,
     /// Why they can't be shown now (empty: they can).
     memory_unavailable: String,
+    /// What the master did about the DAG itself and why (M5.3k): its trigger, people's
+    /// commands; its runs' are on theirs.
+    timeline: crate::runs::TimelineSection,
 }
 
 /// The trigger dialog's run parameters (with an event's fields, for a DAG a trigger starts)
@@ -761,6 +764,10 @@ pub async fn dag<T: Transport>(
     let row = dag_row(&page, deployment, &dag);
     let (backfills, backfills_unavailable) = backfill_rows(&page, deployment, &row).await;
     let (memory, memory_unavailable) = memory_rows(deployment, &dag_id).await;
+    let read = deployment
+        .client
+        .dag_timeline(&dag_id, crate::runs::TIMELINE_SHOWN);
+    let timeline = crate::runs::timeline_section(&page, read.await);
     let (params_html, backfill_params_html) = match dialog_params(&dag) {
         Ok(html) => html,
         Err(error) => {
@@ -779,6 +786,7 @@ pub async fn dag<T: Transport>(
             backfills_unavailable,
             memory,
             memory_unavailable,
+            timeline,
             params_html,
             limits: dag.limits.iter().map(LimitRow::of).collect(),
             warnings: dag.warnings.clone(),

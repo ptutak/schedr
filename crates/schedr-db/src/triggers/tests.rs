@@ -400,10 +400,8 @@ async fn a_run_not_placed_says_why_and_counts_no_failure_of_the_triggers() {
     );
     // Why, kept for the page while it waits; a run that ends otherwise clears it.
     assert_eq!(record.not_placed.as_deref(), Some(why));
+    // Cleared as it is given to a worker again, however that run ends.
     db.trigger_assigned(dag.as_str(), "c", "w2", &version, "h1", at(5))
-        .await
-        .unwrap();
-    db.trigger_ended(dag.as_str(), "c", TriggerEnd::Done, None, (at(6), 20))
         .await
         .unwrap();
     let record = db.trigger(dag.as_str()).await.unwrap().unwrap();

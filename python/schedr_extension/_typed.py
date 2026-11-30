@@ -215,22 +215,35 @@ _DOCUMENTING = frozenset({"title", "description", "examples", "$comment"})
 
 
 def _without_docs(schema: object) -> object:
-    """``schema`` without what only documents, at any depth (a property named so is kept)."""
+    """``schema`` without what only documents, at any depth.
+
+    A schema's keywords are read as keywords; a map of names (``properties``, ``$defs``) as
+    names, each value a schema: a field named ``title`` or ``default`` is the model's (agy's
+    reviews). A value (``default``, ``const``, ``enum``) is data, kept whole.
+    """
     if isinstance(schema, list):
         return [_without_docs(item) for item in schema]
     if not isinstance(schema, dict):
         return schema
     kept: dict[str, object] = {}
     for key, value in schema.items():
-        if key in _DOCUMENTING and not isinstance(value, dict):
+        if key in _DOCUMENTING:
             continue
-        # A value, not a schema: kept whole (a default `{"title": "v1"}` is data; agy's review).
-        kept[key] = value if key in _VALUES else _without_docs(value)
+        if key in _VALUES:
+            kept[key] = value
+        elif key in _SCHEMA_MAPS and isinstance(value, dict):
+            kept[key] = {name: _without_docs(sub) for name, sub in value.items()}
+        else:
+            kept[key] = _without_docs(value)
     return kept
 
 
-_VALUES = frozenset({"default", "const", "enum"})
-"""A JSON Schema's keys whose values are data, not schemas."""
+_VALUES = frozenset({"default", "const", "enum", "discriminator", "dependentRequired"})
+"""A JSON Schema's keywords whose values are data, not schemas: a discriminator's tags and
+``dependentRequired``'s names are the model's (agy's fourth review)."""
+
+_SCHEMA_MAPS = frozenset({"properties", "$defs", "patternProperties", "dependentSchemas"})
+"""A JSON Schema's keywords whose values map names to schemas."""
 
 
 def extension_of(proxy: ServiceProxy) -> str:
@@ -397,6 +410,16 @@ def _methods(cls: type, what: str) -> dict[str, _Method]:
     return found
 
 
+def _takes_positionally(signature: inspect.Signature, arguments: int) -> bool:
+    """Whether a hook of ``signature`` (``self`` left out) takes exactly ``arguments``.
+
+    By position, as the worker calls it (agy's fourth review: `*, attempt` passed, then failed).
+    """
+    parameters = list(signature.parameters.values())
+    positional = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    return len(parameters) == arguments and all(p.kind in positional for p in parameters)
+
+
 def _check_hooks(cls: type, what: str) -> None:
     """``on_closed`` is defined, and every hook defined is ``async`` with its arguments.
 
@@ -404,7 +427,10 @@ def _check_hooks(cls: type, what: str) -> None:
         TypeError: For the first that isn't so, naming it and what it should be.
     """
     for name, arguments in HOOKS.items():
-        hook = getattr(cls, name, None)
+        # Read as the methods are (agy's review: a static or class method passed here, then
+        # failed at its first call): an instance method, `self` first.
+        found = method_of(cls, name, f"`{what}.{name}`")
+        hook = None if found is None else found[0]
         if hook is None:
             if name == "on_closed":
                 msg = (
@@ -418,7 +444,7 @@ def _check_hooks(cls: type, what: str) -> None:
         if not inspect.iscoroutinefunction(hook):
             msg = f"`{what}.{name}` isn't `async`: it is {shown}"
             raise TypeError(msg)
-        if len(inspect.signature(hook).parameters) != arguments + 1:
+        if found is not None and not _takes_positionally(found[1], arguments):
             msg = f"`{what}.{name}` takes the wrong arguments: it is {shown}"
             raise TypeError(msg)
 

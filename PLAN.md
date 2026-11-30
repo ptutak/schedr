@@ -297,7 +297,7 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.3c | A small `schedr-ctx` program for `schedr task-ctx`, if its start is measured faster | **next** | D532 |
 | M5.3e | Scenario 24's long rounds investigated | done 2026-11-27 |  |
 | M5.3j | Python service calls and typed extensions: create_service, create_plugin, connect_service | planned | D536, D537, D538, D539, D540, D541 |
-| M5.3k | A timeline per run and per DAG: what happened to it, in one place | planned |  |
+| M5.3k | A timeline per run and per DAG: what happened to it, in one place | planned | D542 |
 | R1.3 | Release 1.3.0 | planned |  |
 
 ## M6: Airflow migration tools
