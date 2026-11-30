@@ -2850,18 +2850,19 @@ impl Dispatcher {
             return Ok(());
         }
         if attempt.moving && attempt.worker_id == worker_id && attempt.status.is_none() {
-            // A moved cleanup goes on waiting, this worker asked last.
-            self.rejections
-                .entry(attempt.instance_id.clone())
-                .or_default()
-                .insert(worker_id.to_owned(), rejected.detail.clone());
-            // Given back from a slow queue (decision note 45): into a free slot only, at once,
-            // as a task given back is (decision 509); any other refusal sets it aside.
+            // A moved cleanup goes on waiting. Given back from a slow queue (decision note 45):
+            // into a free slot only, at once, as a task given back is (decision 509), and, as
+            // for a task, not a refusal by this worker (agy's review: recorded, it kept the
+            // worker off the task's next try). Any other refusal is recorded and sets it aside.
             if rejected.reason == i32::from(pb::RejectReason::Withdrawn) {
                 self.workers.release(&attempt.id);
                 self.db.unassign_cleanup(&attempt.id).await?;
                 self.withdrawn.insert(attempt.instance_id.clone());
             } else {
+                self.rejections
+                    .entry(attempt.instance_id.clone())
+                    .or_default()
+                    .insert(worker_id.to_owned(), rejected.detail.clone());
                 self.take_back_cleanup(&attempt, now).await?;
             }
             return Ok(());

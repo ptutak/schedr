@@ -83,6 +83,12 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D541 | 2026-11-30 | user | planned (M5.3j) | task-processes | The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension |
+| D540 | 2026-11-29 | user | planned (M5.3j) | task-processes | Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration, no rc2 |
+| D539 | 2026-11-29 | user | planned (M5.3j) | task-processes | connect_service: a typed shell for a service in another language, the arguments' JSON form public with a schema per method |
+| D538 | 2026-11-29 | user | planned (M5.3j) | task-processes | create_plugin: a typed factory of extension tasks, its arguments constants or upstream outputs |
+| D537 | 2026-11-29 | user | planned (M5.3j) | task-processes | create_service: a typed proxy of a service class, its hooks a Protocol, served by serve_service |
+| D536 | 2026-11-29 | user | planned (M5.3j) | task-processes | Python tasks, sensors and triggers call extension services that opt in, through the agent; the plugin's own link stays |
 | D535 | 2026-11-27 | user | built (B304 fixed) | cleanup | A hold of an attempt has its own ID: <attempt>_<n> for a moved cleanup's holder n |
 | D534 | 2026-11-27 | user | superseded by D535 | cleanup | A cleanup's holder is numbered: only its current holder's reports of it count |
 | D533 | 2026-11-27 | user | built (B304 fixed) | cleanup | A worker back while its own cleanup still waits to move gets it back, whatever handles it holds |
@@ -1053,6 +1059,12 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### task-processes
 
+- D541: The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension
+- D540: Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration, no rc2
+- D539: connect_service: a typed shell for a service in another language, the arguments' JSON form public with a schema per method
+- D538: create_plugin: a typed factory of extension tasks, its arguments constants or upstream outputs
+- D537: create_service: a typed proxy of a service class, its hooks a Protocol, served by serve_service
+- D536: Python tasks, sensors and triggers call extension services that opt in, through the agent; the plugin's own link stays
 - D521: Extensions never hold the master up: their reports are dropped first
 - D519: Shell plugins: declarations in config, configured only; status and link for command tasks
 - D518: An extension's service: one long-running process per worker beside its plugins

@@ -48,10 +48,10 @@ from schedr._serialization import (
     is_assignable,
     type_name,
 )
-from schedr._serialization.annotations import label, type_hints
 from schedr.connections import ConnectionsArg, declared_connections
 from schedr.context import HANDLES_PARAMETER, declaring, handle_classes
 from schedr.outcomes import Done, Outcome
+from schedr_codec.annotations import label, type_hints
 
 _VALUE_IN_DAG_BODY = (
     "an output can't be used as a value in the DAG file (it exists only at run time); "

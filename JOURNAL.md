@@ -3999,3 +3999,21 @@ A side agent's note, then the user's option A (2026-11-27): a queued moved clean
 slow give-back could wait behind one worker's long tasks while other workers were free. Given back
 last, after the tasks behind it, it is taken back without the minute's set-aside and placed only
 into a free slot (DN45 amended). Not chosen: B, kept on the worker until it frees a slot.
+
+### <a id="D536"></a>2026-11-29: Python service calls and typed extensions for 1.3.0 (decisions 536 to 540)
+
+The user's request (2026-11-29): `create_service` and `create_plugin`, so tasks, sensors and
+triggers call an extension service's async functions as typed methods, and a plugin is used in a
+DAG with its types and `.on(...)` routing. Claude's reading of the code: only a plugin reaches a
+service today (decision 518), through a socket per attempt; placement by extension (decision 527)
+covers extension tasks only. Discussed and decided with the user: a `Protocol` for the hooks and
+`serve_service` (in place of a base class and `.serve()`); the plugin's link kept, a new opt-in
+link for Python callers; other languages' services called through Python shells, their JSON form
+public (the user: "we go for everything"); a plugin's arguments from upstream outputs too (3B);
+protocol 2.3 additions only, no rc2. Then the user, the same day: the link through the agent (Q1 A),
+service use found automatically with `uses=` (Q2 A).
+<a id="D537"></a><a id="D538"></a><a id="D539"></a><a id="D540"></a>
+
+### <a id="D541"></a>2026-11-30: The task codec in a package of its own, schedr_codec (decision 541)
+
+Claude measured importing `schedr._serialization.codec`: it loads the whole `schedr` package (0.4 to 0.6 s more than `schedr_extension` alone on a loaded machine), a typed plugin's cost at every attempt. The user chose to move it, to a separate library both packages import.

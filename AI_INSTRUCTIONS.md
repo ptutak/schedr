@@ -83,6 +83,16 @@ I talk only to you. You design, write all code, docs and records, and decide wha
   your hypothesis, nor another colleague's findings.
 - **Findings are claims.** Reproduce or read each before acting; report confirmed, rejected and
   why. A confirmed one outside the step becomes a bug.
+- **You are the judge, and you keep the design** (the user, 2026-11-30). A reviewer sees a diff
+  and the prompt, not the whole design; it doesn't have to. Its findings are claims and its fixes
+  suggestions. Before acting on either, check it against the design as decided: the decisions it
+  touches, their design pages, the trust model (`AI_PROJECT.md` names it), read, not recalled.
+  It holds within the design: fix it, by the next rule. A decision accepts it: reject it, citing
+  the decision. It, or its fix, would change what was decided (a protocol, a link, a trust
+  boundary, a read-only path, a component's shape): not yours to apply, nor to log as a bug; it
+  comes to me as a design question, naming the decision it would change. The larger the change a
+  fix implies, the more this check matters. A prompt's intent and trust boundaries are quoted
+  from the decisions the same way, never written from memory.
 - **Before fixing a finding, step back** (the user, 2026-11-26, after M5.3g's six review rounds
   bred fixes of fixes): find every other place doing what the finding broke, name the rule they
   must all keep (an invariant), and fix that rule, kept in one place, before the spot. A proposed

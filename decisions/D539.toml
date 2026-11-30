@@ -1,0 +1,18 @@
+title = "connect_service: a typed shell for a service in another language, the arguments' JSON form public with a schema per method"
+date = 2026-11-29
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "task-processes"  # a topic of design/README.md
+section = "Extensions"  # the subheading of the topic's page it goes under
+summary = '''
+A service in another language is called from Python through a shell: a `Protocol` with its
+methods' signatures and no bodies, `connect_service(SparkApi, name=, versions=)` returning the
+typed proxy, over the same link as `create_service`'s. The JSON form of a task's types becomes
+public, documented, with a JSON schema per method the service's author can generate types from;
+the service's `hello` lists the methods it offers to tasks, and the agent refuses a call to one it
+doesn't, naming both. The user, 2026-11-29: "we go for everything". Not chosen: Python services
+only in 1.3.0, the rest later.
+'''
+history = "JOURNAL.md#D539"  # <a id="D539"></a> starts its JOURNAL.md entry
+step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
+code = []

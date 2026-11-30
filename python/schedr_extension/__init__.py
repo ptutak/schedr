@@ -37,9 +37,9 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, NotRequired, TypedDict
 
+from schedr_codec.output import CodecError, check_size
 from schedr_extension._errors import error_summary
 from schedr_extension._log import install as install_structured_logging
-from schedr_extension._output import CodecError, check_size
 from schedr_extension._protocol import (
     FD_ENV,
     Channel,
@@ -63,6 +63,16 @@ from schedr_extension._service import (
     ServiceError,
     serve,
 )
+from schedr_extension._typed import (
+    ServiceCaller,
+    ServiceHooks,
+    ServiceProxy,
+    at_version,
+    connect_service,
+    create_service,
+    install_caller,
+    serve_service,
+)
 
 __all__ = [
     "PROTOCOL",
@@ -76,11 +86,19 @@ __all__ = [
     "NotificationDeclaration",
     "PanelDeclaration",
     "ServiceAttempt",
+    "ServiceCaller",
     "ServiceCalls",
     "ServiceContext",
     "ServiceError",
+    "ServiceHooks",
+    "ServiceProxy",
+    "at_version",
+    "connect_service",
+    "create_service",
+    "install_caller",
     "main",
     "serve",
+    "serve_service",
 ]
 
 PROTOCOL = 1

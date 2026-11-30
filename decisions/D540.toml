@@ -1,0 +1,16 @@
+title = "Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration, no rc2"
+date = 2026-11-29
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "task-processes"  # a topic of design/README.md
+section = "Extensions"  # the subheading of the topic's page it goes under
+summary = '''
+Decisions 536 to 539 go into protocol 2.3 as additions only (new fields and messages; none of
+1.3.0rc1's changed, decision 456's rule), not 2.4: 1.3.0 isn't released, rc1 was a rehearsal no
+one runs (the user, 2026-11-29: "we're still before release so no need to bump protocol"). What a
+parsed task uses is stored in the DAG's JSON: no migration, so no rc2 (the user's rule), straight
+to 1.3.0.
+'''
+history = "JOURNAL.md#D540"  # <a id="D540"></a> starts its JOURNAL.md entry
+step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
+code = []

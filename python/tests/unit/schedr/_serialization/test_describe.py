@@ -17,9 +17,9 @@ from schedr._model import (
     TypedDictType,
     UnionType,
 )
-from schedr._serialization.annotations import TypeModelError
 from schedr._serialization.describe import describe
 from schedr.types import ProcessResult
+from schedr_codec.annotations import TypeModelError
 
 
 @dataclass

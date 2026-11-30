@@ -22,8 +22,10 @@ from schedr._model import (
     UnionType,
 )
 from schedr._model.types import ScalarName
-from schedr._serialization import models
-from schedr._serialization.annotations import (
+from schedr.outcomes import Outcome
+from schedr.types import ProcessResult
+from schedr_codec import models
+from schedr_codec.annotations import (
     MAPPING_ORIGINS,
     SEQUENCE_ORIGINS,
     TypeModelError,
@@ -34,9 +36,7 @@ from schedr._serialization.annotations import (
     type_hints,
     unwrap,
 )
-from schedr._serialization.models import Side
-from schedr.outcomes import Outcome
-from schedr.types import ProcessResult
+from schedr_codec.models import Side
 
 _SCALARS: dict[object, ScalarName] = {
     bool: "bool",

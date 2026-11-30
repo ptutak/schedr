@@ -25,8 +25,8 @@ from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 from typing import Any, Literal, cast, get_args, get_origin, is_typeddict
 
-from schedr._serialization import models
-from schedr._serialization.annotations import (
+from schedr_codec import models
+from schedr_codec.annotations import (
     MAPPING_ORIGINS,
     SEQUENCE_ORIGINS,
     TypeModelError,
@@ -37,8 +37,8 @@ from schedr._serialization.annotations import (
     type_hints,
     unwrap,
 )
-from schedr.outcomes import Outcome
-from schedr_extension._output import CodecError
+from schedr_codec.outcome import Outcome
+from schedr_codec.output import CodecError
 
 TAGS = frozenset({"$datetime", "$date", "$timedelta", "$tuple", "$dict"})
 """The keys of tagged values (``$dict`` escapes a dict that would read as a tag)."""

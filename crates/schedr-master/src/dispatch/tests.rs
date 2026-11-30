@@ -8021,6 +8021,15 @@ async fn a_moved_cleanup_given_back_as_slow_goes_into_a_free_slot_at_once() {
         )
         .await
         .unwrap();
+    // A slow give-back is temporary: w2 hasn't refused the task (agy's review: recorded, it
+    // was kept off the task's next try).
+    assert!(
+        !dispatcher
+            .rejections
+            .values()
+            .any(|by| by.contains_key("w2")),
+        "w2 recorded as refusing it"
+    );
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await

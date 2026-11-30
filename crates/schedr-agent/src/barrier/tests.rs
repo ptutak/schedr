@@ -6,6 +6,19 @@ use tokio::sync::oneshot;
 use super::*;
 
 const WAIT: Duration = Duration::from_millis(500);
+const DRAIN: Duration = Duration::from_millis(100);
+
+/// An exchange whose process doesn't end meanwhile.
+async fn exchanged(
+    listener: &UnixListener,
+    wait: Duration,
+    ask: impl FnOnce() -> oneshot::Receiver<bool>,
+) -> Word {
+    let (ended, running) = watch::channel(false);
+    let word = exchange(listener, (wait, DRAIN), running, ask).await;
+    drop(ended);
+    word
+}
 
 /// A listener on a fresh socket, and its path.
 fn listening() -> (UnixListener, PathBuf) {
@@ -41,7 +54,7 @@ async fn the_masters_go_lets_the_waiting_process_through() {
     let (listener, path) = listening();
     let process = tokio::spawn(process(path, b'p'));
     assert_eq!(
-        exchange(&listener, WAIT, answered(true)).await,
+        exchanged(&listener, WAIT, answered(true)).await,
         Word::Passed
     );
     assert_eq!(process.await.unwrap(), Some(b'g'));
@@ -52,7 +65,7 @@ async fn the_masters_no_keeps_it_shut_and_says_so() {
     let (listener, path) = listening();
     let process = tokio::spawn(process(path, b'p'));
     assert_eq!(
-        exchange(&listener, WAIT, answered(false)).await,
+        exchanged(&listener, WAIT, answered(false)).await,
         Word::Refused
     );
     // The process read the connection closed: no `g`.
@@ -65,7 +78,7 @@ async fn no_word_in_time_keeps_it_shut_and_counts_no_try() {
     let process = tokio::spawn(process(path, b'p'));
     // The agent's loop never answers (no stream): the oneshot is dropped.
     let never = || oneshot::channel::<bool>().1;
-    assert_eq!(exchange(&listener, WAIT, never).await, Word::Unanswered);
+    assert_eq!(exchanged(&listener, WAIT, never).await, Word::Unanswered);
     assert_eq!(process.await.unwrap(), None);
 }
 
@@ -75,7 +88,7 @@ async fn a_go_the_process_got_too_late_isnt_a_pass() {
     let (listener, path) = listening();
     let process = tokio::spawn(process(path, b'l'));
     assert_eq!(
-        exchange(&listener, WAIT, answered(true)).await,
+        exchanged(&listener, WAIT, answered(true)).await,
         Word::Unanswered
     );
     assert_eq!(process.await.unwrap(), Some(b'g'));
@@ -85,7 +98,7 @@ async fn a_go_the_process_got_too_late_isnt_a_pass() {
 async fn a_process_that_never_waits_is_a_failed_start() {
     let (listener, _path) = listening();
     let asked = std::sync::atomic::AtomicBool::new(false);
-    let word = exchange(&listener, Duration::from_millis(50), || {
+    let word = exchanged(&listener, Duration::from_millis(50), || {
         asked.store(true, std::sync::atomic::Ordering::SeqCst);
         oneshot::channel().1
     })
@@ -113,8 +126,80 @@ async fn a_pass_the_worker_reads_late_still_counts() {
         word[0]
     });
     assert_eq!(
-        exchange(&listener, WAIT, answered(true)).await,
+        exchanged(&listener, WAIT, answered(true)).await,
         Word::Passed
     );
     assert_eq!(process.await.unwrap(), b'g');
+}
+
+/// agy's second review: a process that never reached the barrier, ended, is a failed try at
+/// once, not after the wait to accept it (half the lease), nor taken for unanswered (tried again
+/// without end).
+#[tokio::test]
+async fn a_process_ended_before_it_waited_never_waited_at_once() {
+    let (listener, _path) = listening();
+    let (ended, ended_rx) = watch::channel(false);
+    let begun = std::time::Instant::now();
+    let word = tokio::spawn(async move {
+        exchange(
+            &listener,
+            (Duration::from_secs(30), DRAIN),
+            ended_rx,
+            || oneshot::channel().1,
+        )
+        .await
+    });
+    ended.send_replace(true);
+    assert_eq!(word.await.unwrap(), Word::NeverWaited);
+    assert!(
+        begun.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        begun.elapsed()
+    );
+}
+
+/// agy's first review: once the process has ended, whatever still holds the socket after the `g`
+/// (another process that reached its path) gets the drain, no longer: unanswered.
+#[tokio::test]
+async fn a_socket_held_after_its_process_ended_is_unanswered_within_the_drain() {
+    let (listener, path) = listening();
+    let held = tokio::spawn(async move {
+        let mut stream = UnixStream::connect(&path).await.unwrap();
+        let mut word = [0_u8; 1];
+        let _ = stream.read(&mut word).await;
+        std::future::pending::<()>().await;
+        drop(stream);
+    });
+    let (ended, ended_rx) = watch::channel(false);
+    let word =
+        tokio::spawn(
+            async move { exchange(&listener, (WAIT, DRAIN), ended_rx, answered(true)).await },
+        );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    ended.send_replace(true);
+    let word = tokio::time::timeout(Duration::from_secs(5), word)
+        .await
+        .expect("bounded by the drain");
+    assert_eq!(word.unwrap(), Word::Unanswered);
+    held.abort();
+}
+
+/// agy's third review: a `p` the process wrote before it ended is read after its end too: the
+/// reply is read before the end is (biased), never lost to the drain.
+#[tokio::test]
+async fn a_pass_buffered_before_its_process_ended_still_counts() {
+    let (listener, path) = listening();
+    let (ended, ended_rx) = watch::channel(false);
+    let process = tokio::spawn(async move {
+        let mut stream = UnixStream::connect(&path).await.unwrap();
+        let mut word = [0_u8; 1];
+        assert_eq!(stream.read(&mut word).await.unwrap(), 1);
+        stream.write_all(b"p").await.unwrap();
+        // Ended at once, its `p` in the socket: the worker is told before it reads it.
+        ended.send_replace(true);
+        stream
+    });
+    let word = exchange(&listener, (WAIT, Duration::ZERO), ended_rx, answered(true)).await;
+    assert_eq!(word, Word::Passed);
+    drop(process.await.unwrap());
 }

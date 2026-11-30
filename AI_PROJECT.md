@@ -62,6 +62,10 @@ job: `-f base=<ref>` with a filter, both builds in turn on one runner (docs/03-g
   release, but a migration changed after one needs another rc.
 - **Extensions are controllers:** no backend-specific recovery in schedr, only protocol
   capabilities.
+- **The trust model is decision 520** (`docs/03-guide/23-trust.md`): nodes are trusted (a
+  worker's process, plugins and tasks run as one user and can do what the worker can); a worker
+  acts only as itself, on its own attempts. A review's trust boundaries are quoted from it; a
+  worker misbehaving on its own attempts isn't a finding.
 - **The master's round:** a change to it updates `docs/03-guide/19-masters-round.md`.
 - **How to bump a pin** (age check, changelog, SHA): `archive/PROJECT.md`, CI supply-chain pins.
 

@@ -39,6 +39,10 @@ pub trait Process {
     /// Whether anything of its group still runs, after its leader ended (no default: a
     /// wrapper that forgot to forward it would leave a stopped task's children behind).
     fn group_alive(&self) -> bool;
+    /// Whether its leader has ended, asked of the system without waiting (no default, as
+    /// [`Process::group_alive`]): its end may not be seen by [`Process::wait`] yet (a worker
+    /// thawed, its `waitid` thread stopped with it; a shim's message not read yet).
+    fn leader_ended(&self) -> bool;
     /// What it used and whether it dumped core, once [`Process::wait`] returned; nothing
     /// known by default.
     fn ended(&self) -> crate::usage::Ended {
@@ -201,6 +205,12 @@ pub async fn supervise<P: Process>(
         termination = process.wait() => return Ok(ended(termination?, None, false)),
         () = deadline => StopReason::TimedOut,
     };
+    // Its end may not be seen by its wait yet (Grok, on scenario 21: a spawned cleanup's
+    // `waitid` thread stopped with the frozen worker, ready only after the timer; a forked
+    // one's shim message unread): asked of the system, a leader already ended isn't a timeout.
+    if reason == StopReason::TimedOut && process.leader_ended() {
+        return Ok(ended(process.wait().await?, None, false));
+    }
     if reason == StopReason::OomKilled {
         // Over its memory budget: a spike can't wait for a grace period.
         process.signal(Signal::Kill)?;

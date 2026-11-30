@@ -1,0 +1,28 @@
+title = "Python tasks, sensors and triggers call extension services that opt in, through the agent; the plugin's own link stays"
+date = 2026-11-29
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "task-processes"  # a topic of design/README.md
+section = "Extensions"  # the subheading of the topic's page it goes under
+summary = '''
+Besides a plugin's own link to its extension's service (decision 518, kept as it is), a Python
+task, a sensor and a trigger may call a service that offers methods to tasks (its `hello` lists
+them; a `serve(on_call)` service offers none and stays plugin-only). The call goes through the
+agent: the caller's existing channel to the worker carries it, the agent forwards it over one link
+of its own to the service, each caller (a task's attempt, a sensor's or trigger's instance) a
+caller of its own with its `on_closed` when it ends. The agent enforces in one place that a caller
+reaches only the services it uses, at its version, while the service is ready; a method the
+service doesn't offer is refused, naming both. The master places such a task, sensor or trigger
+as an extension task is (decision 527), and gives it back with `EXTENSION_NOT_READY` the same way.
+`on_drained`'s promise (no attempts meanwhile) is kept for these callers too, or restated, as
+building finds. Why (the user, 2026-11-29): tasks and sensors should call a service's async
+functions easily. Not chosen: a private socket per caller as plugins get (socket passing in the
+fork server and in watcher hosts, which run many triggers in one process); every service open to
+every task (a plugin-only method exposed). The user chose the agent's way (Q1 A), 2026-11-29. One call at a time per caller, as every other ask of
+a task's channel (secrets, connections, the API): callers call at once, the service serves them
+concurrently (the user, 2026-11-30, A). Not chosen: several calls at once per caller, by ID (the
+task channel no longer strictly ask and answer).
+'''
+history = "JOURNAL.md#D536"  # <a id="D536"></a> starts its JOURNAL.md entry
+step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
+code = []

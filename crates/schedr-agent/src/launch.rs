@@ -277,6 +277,13 @@ impl Process for TaskProcess {
         }
     }
 
+    fn leader_ended(&self) -> bool {
+        match self {
+            Self::Spawned(process) => process.leader_ended(),
+            Self::Forked(process) => process.leader_ended(),
+        }
+    }
+
     fn ended(&self) -> crate::usage::Ended {
         match self {
             Self::Spawned(process) => process.ended(),

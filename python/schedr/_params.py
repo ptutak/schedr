@@ -25,10 +25,11 @@ from schedr._model import (
     TypeDesc,
     UnionType,
 )
-from schedr._serialization import CodecError, models
-from schedr._serialization.annotations import TypeModelError, type_hints
-from schedr._serialization.codec import encode, json_form
+from schedr._serialization import CodecError
 from schedr._serialization.describe import describe
+from schedr_codec import models
+from schedr_codec.annotations import TypeModelError, type_hints
+from schedr_codec.codec import encode, json_form
 
 MAX_PARAMS_BYTES = 64 * 1024
 """At most this many bytes of a run's parameters as JSON, defaults included (decision 135)."""

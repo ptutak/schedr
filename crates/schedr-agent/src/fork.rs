@@ -1084,6 +1084,10 @@ impl Process for ForkedProcess {
         crate::process::group_running(self.group)
     }
 
+    fn leader_ended(&self) -> bool {
+        self.ended.is_some() || crate::process::leader_ended(self.group)
+    }
+
     fn ended(&self) -> Ended {
         self.usage
     }

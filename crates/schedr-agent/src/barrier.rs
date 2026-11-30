@@ -76,8 +76,25 @@ pub enum Word {
 pub struct Barrier {
     /// The try's plan, started through the barrier.
     pub plan: Plan,
-    /// How it went.
-    pub word: tokio::task::JoinHandle<Word>,
+    /// How it went, told once its process has ended.
+    pub word: BarrierWord,
+}
+
+/// How a try went at its barrier, read once its process has ended (decision note 44): the
+/// exchange runs meanwhile, and bounds its waits from the end (agy's two reviews).
+#[derive(Debug)]
+pub struct BarrierWord {
+    exchange: tokio::task::JoinHandle<Word>,
+    ended: watch::Sender<bool>,
+}
+
+impl BarrierWord {
+    /// Its word, the try's process having ended: told so, the exchange stops waiting for a
+    /// process that never connected, and for a reply past the drain.
+    pub async fn after_end(self) -> Word {
+        self.ended.send_replace(true);
+        self.exchange.await.unwrap_or(Word::Unanswered)
+    }
 }
 
 /// `plan`'s process put behind a barrier: `exec` (`schedr` itself) waits at a socket of its own
@@ -88,16 +105,18 @@ pub struct Barrier {
 ///
 /// [`NotRun`] if the socket can't be made or the program's path isn't text.
 pub fn put(
-    attempt_id: &str,
-    rest: bool,
+    (attempt_id, rest): (&str, bool),
     ask: &CleanupAsk,
     exec: &Path,
     plan: Plan,
+    drain: Duration,
 ) -> Result<Barrier, NotRun> {
     let wait = *ask.wait.borrow();
     let socket = socket_path().map_err(|error| not_run(&format!("no barrier socket: {error}")))?;
     let listener = tokio::net::UnixListener::bind(&socket)
         .map_err(|error| not_run(&format!("no barrier socket: {error}")))?;
+    // Removed whatever the end, an early return here too (agy's third review).
+    let file = SocketFile(socket.clone());
     let args = vec![
         "task-exec".to_owned(),
         "--barrier".to_owned(),
@@ -132,29 +151,49 @@ pub fn put(
         Plan::Command(process) => Plan::Command(wrap(process)?),
     };
     let (attempt_id, ask) = (attempt_id.to_owned(), Arc::clone(&ask.ask));
-    let word = tokio::spawn(async move {
-        let word = exchange(&listener, wait, || ask(attempt_id, rest)).await;
-        let _ = std::fs::remove_file(&socket);
+    let (ended, ended_rx) = watch::channel(false);
+    let exchange = tokio::spawn(async move {
+        let word = exchange(&listener, (wait, drain), ended_rx, || ask(attempt_id, rest)).await;
+        drop(file);
         word
     });
-    Ok(Barrier { plan, word })
+    Ok(Barrier {
+        plan,
+        word: BarrierWord { exchange, ended },
+    })
 }
 
-/// The worker's side of the exchange, `wait` each for the process to say it waits and for the
-/// master's word. Its reply is read however late it comes: waiting at the barrier, the cleanup
-/// has started, and the `g` confirms it started inside the window (the user, 2026-11-27); the
-/// process alone knows whether it passed, its `p` written, and a pass is a try run, never one
-/// to try again. The socket ends when it runs the cleanup (closed on exec) or exits, and its
-/// word is read once the process has ended.
+/// The worker's side of the exchange: `wait` (of `waits`) each for the process to say it waits
+/// and for the master's word, the first cut short once `ended` says the process has ended
+/// (it never reached the barrier: a failed try). Its reply is read however late it comes while
+/// the process runs: waiting at the barrier, the cleanup has started, and the `g` confirms it
+/// started inside the window (the user, 2026-11-27); the process alone knows whether it passed,
+/// its `p` written, and a pass is a try run, never one to try again. Once it has ended, at most
+/// the `drain` (the other of `waits`): a `p` it wrote is in the socket already, and whatever
+/// else holds the socket (another process that reached its path) can't keep the slot.
 async fn exchange(
     listener: &tokio::net::UnixListener,
-    wait: Duration,
+    (wait, drain): (Duration, Duration),
+    mut ended: watch::Receiver<bool>,
     ask: impl FnOnce() -> oneshot::Receiver<bool>,
 ) -> Word {
-    let Ok(Ok((mut stream, _))) = tokio::time::timeout(wait, listener.accept()).await else {
+    // Each wait ends with the process (agy's third review), what is known first: a connection
+    // it queued before it ended is its waiting (biased), not its never reaching the barrier.
+    let accepted = tokio::select! {
+        biased;
+        accepted = tokio::time::timeout(wait, listener.accept()) => accepted,
+        () = has_ended(&mut ended) => return Word::NeverWaited,
+    };
+    let Ok(Ok((mut stream, _))) = accepted else {
         return Word::NeverWaited;
     };
-    match tokio::time::timeout(wait, ask()).await {
+    // Ended while asked: it can't have passed, nothing is waited for.
+    let answer = tokio::select! {
+        biased;
+        answer = tokio::time::timeout(wait, ask()) => answer,
+        () = has_ended(&mut ended) => return Word::Unanswered,
+    };
+    match answer {
         Ok(Ok(true)) => {}
         Ok(Ok(false)) => return Word::Refused,
         _ => return Word::Unanswered,
@@ -163,10 +202,35 @@ async fn exchange(
         return Word::Unanswered;
     }
     let mut reply = [0_u8; 1];
-    match stream.read(&mut reply).await {
+    let read = tokio::select! {
+        biased;
+        read = stream.read(&mut reply) => read,
+        () = has_ended(&mut ended) => {
+            match tokio::time::timeout(drain, stream.read(&mut reply)).await {
+                Ok(read) => read,
+                Err(_) => return Word::Unanswered,
+            }
+        }
+    };
+    match read {
         Ok(1) if reply[0] == b'p' => Word::Passed,
         _ => Word::Unanswered,
     }
+}
+
+/// A barrier's socket file, removed when dropped.
+struct SocketFile(PathBuf);
+
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Once the try's process has ended (or its word is gone: the same).
+async fn has_ended(ended: &mut watch::Receiver<bool>) {
+    // Its guard dropped here, never held across another await.
+    let _ = ended.wait_for(|ended| *ended).await;
 }
 
 /// A fresh socket path in this process's own folder for them (only its user can reach it).

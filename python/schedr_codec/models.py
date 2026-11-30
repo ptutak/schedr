@@ -10,7 +10,7 @@ with ``model_validate_json(..., by_name=True)``: Pydantic's own JSON, keyed by a
 import sys
 from typing import Any, Literal
 
-from schedr._serialization.annotations import TypeModelError
+from schedr_codec.annotations import TypeModelError
 
 type Side = Literal["output", "input"]
 """An output's type (what is written) or a parameter's (what is read)."""

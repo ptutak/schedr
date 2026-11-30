@@ -21,13 +21,13 @@ from schedr import outcomes as _outcomes
 from schedr._model import EdgeKind, EmptyKind, ResourceRole, ScalarType, SecretDecl
 from schedr._model.tasks import DEFAULT_CLEANUP_RETRIES, DEFAULT_CLEANUP_RETRY_DELAY_MS
 from schedr._secrets import SecretsArg
-from schedr._serialization.annotations import type_hints, unwrap
 from schedr._serialization.describe import describe
 from schedr._templates import is_tstring
 from schedr.connections import ConnectionBase, ConnectionsArg, declared_connections
 from schedr.operators import CommandSettings, Operator, ScriptSettings, add_command, add_script
 from schedr.outcomes import RunIf
 from schedr.tasks import AsyncTaskFunction, Output, TaskFunction, is_async, task
+from schedr_codec.annotations import type_hints, unwrap
 
 NO_VALUE = (None, type(None))
 """What a setup without a value returns."""

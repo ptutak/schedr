@@ -5,14 +5,6 @@ the type checker (``Json`` bound on ``@task``), the parse-time check (:func:`des
 the run-time check (:func:`encode`).
 """
 
-from schedr._serialization.annotations import TypeModelError
-from schedr._serialization.codec import (
-    decode,
-    decode_any,
-    encode,
-    encode_any,
-    escaped,
-)
 from schedr._serialization.compatibility import (
     assignment_problem,
     follow_path,
@@ -20,7 +12,15 @@ from schedr._serialization.compatibility import (
     type_name,
 )
 from schedr._serialization.describe import describe
-from schedr_extension._output import CodecError, check_size, encoded_size
+from schedr_codec.annotations import TypeModelError
+from schedr_codec.codec import (
+    decode,
+    decode_any,
+    encode,
+    encode_any,
+    escaped,
+)
+from schedr_codec.output import CodecError, check_size, encoded_size
 
 __all__ = [
     "CodecError",

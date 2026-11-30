@@ -31,10 +31,10 @@ from schedr._model.tasks import SensorKind, SensorMode, SensorWaitFor, Task, Tas
 from schedr._model.trigger import EventTrigger as EventTriggerModel
 from schedr._secrets import SecretsArg
 from schedr._serialization import describe
-from schedr._serialization.annotations import type_hints
 from schedr.connections import ConnectionsArg, declared_connections
 from schedr.run_of import RunOf, RunResult, call_limit_ms, run_parameter
 from schedr.triggers import UNSET, Moment, Trigger, _Unset, _window
+from schedr_codec.annotations import type_hints
 
 if TYPE_CHECKING:
     from schedr.named_events import EventNamed

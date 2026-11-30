@@ -4,10 +4,13 @@
 parse-time check (see archive/PROJECT.md, Output serialization).
 """
 
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Self
+from typing import TYPE_CHECKING, Self
+
+# `Json` and `DataclassInstance` here for their users, defined in schedr_codec (decision 541).
+from schedr_codec.types import DataclassInstance, Json
+
+__all__ = ["DataclassInstance", "GiB", "Json", "KiB", "MiB", "ProcessResult"]
 
 KiB = 1024
 """One kibibyte, in bytes."""
@@ -17,33 +20,6 @@ MiB = 1024 * KiB
 
 GiB = 1024 * MiB
 """One gibibyte, in bytes."""
-
-
-class DataclassInstance(Protocol):
-    """Any dataclass instance (for type checkers)."""
-
-    __dataclass_fields__: ClassVar[dict[str, Any]]
-
-
-type Json = (
-    bool
-    | int
-    | float
-    | str
-    | datetime
-    | date
-    | timedelta
-    | Sequence[Json]
-    | Mapping[str, object]
-    | DataclassInstance
-    | None
-)
-"""What a ``@task`` may return, for type checkers.
-
-``Sequence`` and ``Mapping`` (not ``list`` / ``dict``, which are invariant) accept e.g.
-``list[int]``; ``Mapping[str, object]`` accepts ``TypedDict`` classes, whose values the type
-checker can't check (the parse-time check does).
-"""
 
 
 @dataclass(frozen=True, slots=True)

@@ -7,7 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from schedr._serialization import TypeModelError
-from schedr._serialization.models import (
+from schedr_codec.models import (
     check_version,
     dump,
     is_model,

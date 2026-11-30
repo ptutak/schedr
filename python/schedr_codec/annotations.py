@@ -21,6 +21,8 @@ from typing import (
     is_typeddict,
 )
 
+from schedr_codec.types import Json
+
 _QUALIFIERS = (Annotated, NotRequired, Required, ReadOnly)
 
 
@@ -44,8 +46,6 @@ def unwrap(annotation: object) -> object:
     Raises:
         TypeModelError: For a generic ``type`` alias with parameters (not supported yet).
     """
-    from schedr.types import Json  # noqa: PLC0415 (schedr.types reads this module)
-
     while True:
         if annotation is Json:
             return Any
@@ -128,7 +128,7 @@ def shaped_members(annotation: object, shape: type) -> list[object]:
     Returns:
         The fitting members (unwrapped).
     """
-    from schedr._serialization import models  # noqa: PLC0415 (models imports this module)
+    from schedr_codec import models  # noqa: PLC0415 (models imports this module)
 
     annotation = unwrap(annotation)
     if is_union(annotation):

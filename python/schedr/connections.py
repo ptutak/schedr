@@ -59,9 +59,9 @@ from schedr._serialization import (
     is_assignable,
     type_name,
 )
-from schedr._serialization.annotations import label, type_hints
 from schedr.context import ConnectionOpener, current_task
 from schedr.context import declared_connections as _declared_in_test
+from schedr_codec.annotations import label, type_hints
 
 __all__ = [
     "HTTP",

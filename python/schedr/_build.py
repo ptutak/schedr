@@ -71,7 +71,10 @@ from schedr._serialization import (
     schemas,
     type_name,
 )
-from schedr._serialization.annotations import (
+from schedr._templates import check_in_text, is_tstring
+from schedr._templates import to_template as tstring_to_template
+from schedr.outcomes import DEFAULT, TIMED_OUT_NAME, DagHint, OutcomeSpec, RunIf
+from schedr_codec.annotations import (
     MAPPING_ORIGINS,
     SEQUENCE_ORIGINS,
     is_union,
@@ -81,10 +84,7 @@ from schedr._serialization.annotations import (
     type_hints,
     unwrap,
 )
-from schedr._serialization.models import is_model
-from schedr._templates import check_in_text, is_tstring
-from schedr._templates import to_template as tstring_to_template
-from schedr.outcomes import DEFAULT, TIMED_OUT_NAME, DagHint, OutcomeSpec, RunIf
+from schedr_codec.models import is_model
 
 type Upstream = tuple[str, tuple[str, ...]]
 """An upstream task a value references, with the outcomes its edge is taken on (``()``: any)."""

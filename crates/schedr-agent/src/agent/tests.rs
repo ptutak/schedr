@@ -6483,3 +6483,57 @@ async fn a_slow_queue_gives_back_its_tasks_before_a_moved_cleanup() {
         Vec::<String>::new()
     );
 }
+
+/// agy's review (decision 219): a cancel of the task doesn't stop its cleanup, a moved one
+/// waiting in the queue either: it stays queued, nothing given back.
+#[tokio::test]
+async fn a_cancel_leaves_a_queued_moved_cleanup_in_the_queue() {
+    let master = Scripted {
+        script: [
+            vec![registered()],
+            waits(&["a1"]),
+            vec![moved_cleanup("c1_1")],
+        ]
+        .concat(),
+        late: Some((
+            Duration::from_millis(300),
+            vec![cancel_of("c1_1"), cancel_of("a1")],
+        )),
+        ..Scripted::default()
+    };
+    let (seen, _) = against_master(
+        1,
+        Start::With(vec![]),
+        master,
+        |sent| started_at(sent, "c1_1").is_some(),
+        |agent| agent.settings.queue_depth = 1,
+    )
+    .await;
+    assert_eq!(
+        rejected_as(&seen, pb::RejectReason::Withdrawn),
+        Vec::<String>::new()
+    );
+}
+
+/// agy's review: a moved cleanup taken in later goes ahead of the queued tasks; the queue's
+/// age is its oldest's, not its front's.
+#[tokio::test(start_paused = true)]
+async fn a_queues_age_is_its_oldest_not_its_front() {
+    let task = super::Queued {
+        assign: pb::AssignTask::default(),
+        sequence: None,
+        since: tokio::time::Instant::now(),
+    };
+    tokio::time::advance(Duration::from_secs(5)).await;
+    let cleanup = super::Queued {
+        assign: pb::AssignTask {
+            cleanup_only: Some(pb::CleanupOnly::default()),
+            ..pb::AssignTask::default()
+        },
+        sequence: None,
+        since: tokio::time::Instant::now(),
+    };
+    let queue = std::collections::VecDeque::from([cleanup, task]);
+    assert_eq!(super::oldest_wait(&queue), Some(Duration::from_secs(5)));
+    assert_eq!(super::oldest_wait(&std::collections::VecDeque::new()), None);
+}

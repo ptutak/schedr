@@ -162,7 +162,7 @@ def test_files_outside_the_root_are_not_its_dags(tmp_path: Path) -> None:
 
 def test_only_real_pydantic_counts_as_pydantic(tmp_path: Path) -> None:
     # B180.
-    from schedr._serialization.models import is_model  # noqa: PLC0415
+    from schedr_codec.models import is_model  # noqa: PLC0415
 
     root = _root(tmp_path, {"pydanticish/__init__.py": "class BaseModel:\n    pass\n"})
     extend_sys_path([str(root)])

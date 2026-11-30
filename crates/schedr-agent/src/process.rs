@@ -509,6 +509,10 @@ pub fn group_running(group: Pid) -> bool {
     if test_kill_process_group(group).is_err() {
         return false;
     }
+    // A `/proc` without `self` isn't one (agy's third review): the group may run.
+    if !proc_present(Path::new("/proc")) {
+        return true;
+    }
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return true;
     };
@@ -560,6 +564,84 @@ pub(crate) fn stat_fields(stat: &str) -> Option<(&str, i32)> {
     Some((state, pgrp))
 }
 
+/// Whether the process `pid` has ended, asked of `/proc` without waiting: none of its threads
+/// runs (its leader a zombie, or dead), or it is gone, reaped already (a forked task's shim reaps
+/// its own). If its threads can't be listed it may still run. Linux only (the user, 2026-11-30):
+/// elsewhere there is no `/proc`, every process would read as gone, and a timeout keeps its
+/// old behaviour (never ended here).
+#[cfg(not(target_os = "linux"))]
+pub(crate) const fn leader_ended(_pid: Pid) -> bool {
+    false
+}
+
+/// As above, on Linux.
+#[cfg(target_os = "linux")]
+pub(crate) fn leader_ended(pid: Pid) -> bool {
+    leader_ended_in(Path::new("/proc"), pid)
+}
+
+/// [`leader_ended`] in the `/proc` at `root`. A `root` without `self` isn't a `/proc` (a
+/// container without one, agy's second review): every process would read as gone, so none
+/// has ended there. A process gone between reading it and its threads is gone (agy's review).
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "Linux's only; its tests run anywhere")
+)]
+pub(crate) fn leader_ended_in(root: &Path, pid: Pid) -> bool {
+    if !proc_present(root) {
+        return false;
+    }
+    let process = root.join(pid.as_raw_nonzero().to_string());
+    match std::fs::metadata(&process) {
+        Err(error) => gone(&error),
+        Ok(_) => threads_ended(&process).unwrap_or(false),
+    }
+}
+
+/// Whether `root` is a `/proc`: one has `self`, a mount point without one (a container) hasn't.
+fn proc_present(root: &Path) -> bool {
+    root.join("self").exists()
+}
+
+/// Whether an error reading a process's entry says it is gone: not found, or `ESRCH` (a thread
+/// gone between opening its file and reading it). Anything else isn't known.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "Linux's only; its tests run anywhere")
+)]
+fn gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error())
+}
+
+/// Whether every thread of the process at `/proc/<pid>` has ended; `None` when that isn't
+/// known (agy's third review): a thread's state unreadable for any reason but its being gone,
+/// or unparseable. The process gone with its threads has ended.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "Linux's only; its tests run anywhere")
+)]
+fn threads_ended(process: &Path) -> Option<bool> {
+    let threads = match std::fs::read_dir(process.join("task")) {
+        Ok(threads) => threads,
+        Err(error) => return gone(&error).then_some(true),
+    };
+    for thread in threads {
+        let thread = thread.ok()?;
+        match std::fs::read_to_string(thread.path().join("stat")) {
+            Ok(stat) => {
+                let (state, _) = stat_fields(&stat)?;
+                if !ended(state) {
+                    return Some(false);
+                }
+            }
+            Err(error) if gone(&error) => {}
+            Err(_) => return None,
+        }
+    }
+    Some(true)
+}
+
 /// Whether a state means ended: a zombie, or dead.
 pub(crate) fn ended(state: &str) -> bool {
     matches!(state, "Z" | "X" | "x")
@@ -597,6 +679,10 @@ impl Process for OsProcess {
 
     fn group_alive(&self) -> bool {
         group_running(self.group)
+    }
+
+    fn leader_ended(&self) -> bool {
+        leader_ended(self.group)
     }
 
     fn ended(&self) -> Ended {

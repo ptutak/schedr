@@ -29,20 +29,7 @@ from schedr._serialization import (
     decode_any,
     encode,
     encoded_size,
-    models,
 )
-from schedr._serialization.annotations import (
-    MAPPING_ORIGINS,
-    SEQUENCE_ORIGINS,
-    TypeModelError,
-    is_union,
-    label,
-    shaped_members,
-    tuple_items,
-    type_hints,
-    unwrap,
-)
-from schedr._serialization.codec import escaped
 from schedr._templates import as_text
 from schedr.connections import ConnectionBase, ConnectionDeniedError, ConnectionNotFoundError
 from schedr.context import (
@@ -85,6 +72,19 @@ from schedr.runner.protocol import (
     whole,
 )
 from schedr.sensors import NOT_YET, NOT_YET_OUTCOME, output_hint
+from schedr_codec import models
+from schedr_codec.annotations import (
+    MAPPING_ORIGINS,
+    SEQUENCE_ORIGINS,
+    TypeModelError,
+    is_union,
+    label,
+    shaped_members,
+    tuple_items,
+    type_hints,
+    unwrap,
+)
+from schedr_codec.codec import escaped
 
 if TYPE_CHECKING:
     import asyncio

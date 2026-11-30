@@ -1592,11 +1592,10 @@ impl Sim {
             }
             master_message::Message::CancelAttempt(cancel) => {
                 let i = &mut self.instances[inst];
-                if let Some(at) = i
-                    .waiting
-                    .iter()
-                    .position(|(a, _)| a.attempt_id == cancel.attempt_id)
-                {
+                if let Some(at) = i.waiting.iter().position(|(a, _)| {
+                    // Not a moved cleanup: a cancel doesn't stop a cleanup (decision 219).
+                    a.attempt_id == cancel.attempt_id && a.cleanup_only.is_none()
+                }) {
                     // Queued: given back, never started (decision 509).
                     let (assign, number) = i.waiting.remove(at).unwrap();
                     lock(&i.time.outbox()).release(number);
@@ -1679,16 +1678,18 @@ impl Sim {
             return;
         }
         let i = &self.instances[inst];
-        // No slot: it waits in the queue, its number held (decision 509).
+        // No slot: it waits in the queue, its number held (decision 509); a moved cleanup ahead
+        // of the tasks waiting, behind the cleanups waiting already (decision note 45), as the
+        // agent does.
         if let Some(number) = number
             && i.procs.len() >= self.slots
             && !i.cut_off
-            && assign.cleanup_only.is_none()
             && i.waiting.len() < self.depth
         {
             let i = &mut self.instances[inst];
             lock(&i.time.outbox()).hold(number);
-            i.waiting.push_back((assign, number));
+            let at = queue_position(&i.waiting, &assign);
+            i.waiting.insert(at, (assign, number));
             return;
         }
         // Not once the master may have counted it lost, at the moment it would start (as the
@@ -1862,4 +1863,20 @@ fn group_of<'a>(batch: &'a mut Vec<(String, Group)>, id: &str) -> &'a mut Group 
 /// `id`'s hold, as a worker names it (decision 535).
 fn hold(id: &str) -> schedr_model::hold::HoldId {
     schedr_model::hold::HoldId::parse(id)
+}
+
+/// Where `assign` waits in a queue, as the agent puts it: a moved cleanup ahead of the tasks,
+/// behind the cleanups already there (decision note 45); a task last.
+fn queue_position(
+    waiting: &std::collections::VecDeque<(pb::AssignTask, u64)>,
+    assign: &pb::AssignTask,
+) -> usize {
+    if assign.cleanup_only.is_some() {
+        waiting
+            .iter()
+            .take_while(|(queued, _)| queued.cleanup_only.is_some())
+            .count()
+    } else {
+        waiting.len()
+    }
 }

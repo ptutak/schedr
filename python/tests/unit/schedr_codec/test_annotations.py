@@ -3,7 +3,7 @@ from typing import Annotated, Any, NewType, Optional, Union
 
 import pytest
 
-from schedr._serialization.annotations import TypeModelError, is_union, label, type_hints, unwrap
+from schedr_codec.annotations import TypeModelError, is_union, label, type_hints, unwrap
 
 type Alias = list[int]
 type Outer = Alias

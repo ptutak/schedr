@@ -60,6 +60,10 @@ impl Process for Fake {
     fn group_alive(&self) -> bool {
         self.group.load(Ordering::SeqCst)
     }
+
+    fn leader_ended(&self) -> bool {
+        self.ended.borrow().is_some()
+    }
 }
 
 const LIMITS: Limits = Limits {
@@ -377,4 +381,46 @@ async fn the_reason_and_the_grace_left_are_noted_at_sigterm_and_a_drain_shortens
         Some((StopReason::Cancelled, Duration::from_secs(2)))
     );
     assert!(supervising.await.unwrap().killed);
+}
+
+/// A process that has exited, its end not yet seen by its wait: as a spawned one after a thaw,
+/// its `waitid` thread stopped with the worker, or a forked one before its shim's message is
+/// read.
+struct ExitedUnseen;
+
+impl Process for ExitedUnseen {
+    async fn wait(&mut self) -> io::Result<Termination> {
+        // Not ready on its first poll, as the end not yet seen.
+        tokio::task::yield_now().await;
+        Ok(Termination::Exited(0))
+    }
+
+    fn signal(&mut self, _signal: Signal) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn group_alive(&self) -> bool {
+        false
+    }
+
+    fn leader_ended(&self) -> bool {
+        true
+    }
+}
+
+/// Grok, on scenario 21's failure (B261's rule, the deadline's side): a worker frozen past a
+/// cleanup's timeout after the cleanup exited found the deadline ready before the exit was
+/// seen, took it for a timeout and ran the cleanup again. Ended, it isn't a timeout.
+#[tokio::test(start_paused = true)]
+async fn a_process_ended_unseen_when_the_deadline_comes_is_not_a_timeout() {
+    // Due at the first look, as after a thaw past it, while the end isn't seen yet.
+    let limits = Limits {
+        timeout: Some(Duration::ZERO),
+        ..LIMITS
+    };
+    let supervised = supervise(&mut ExitedUnseen, limits, never()).await.unwrap();
+    assert_eq!(
+        (supervised.termination, supervised.stopped),
+        (Termination::Exited(0), None)
+    );
 }

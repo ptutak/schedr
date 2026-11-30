@@ -169,12 +169,7 @@ None.
 - `python/schedr/_params.py::declare` (D138)
 - `python/schedr/_secrets.py::Secrets` (D176)
 - `python/schedr/_secrets.py::declared` (D178)
-- `python/schedr/_serialization/codec.py::INTEGERS` (D105)
-- `python/schedr/_serialization/codec.py::_decode_time` (D60)
-- `python/schedr/_serialization/codec.py::_encode_time` (D63)
 - `python/schedr/_serialization/compatibility.py::assignment_problem` (D59)
-- `python/schedr/_serialization/models.py::parse_date` (D60)
-- `python/schedr/_serialization/models.py::validate` (D111)
 - `python/schedr/_serialization/schemas.py` (D60)
 - `python/schedr/_serialization/schemas.py::from_desc` (D59)
 - `python/schedr/_templates.py::text` (D177)
@@ -192,6 +187,11 @@ None.
 - `python/schedr/script.py::load` (D145)
 - `python/schedr/tasks.py::is_async` (D49)
 - `python/schedr/testing.py::__getitem__` (D85)
+- `python/schedr_codec/codec.py::INTEGERS` (D105)
+- `python/schedr_codec/codec.py::_decode_time` (D60)
+- `python/schedr_codec/codec.py::_encode_time` (D63)
+- `python/schedr_codec/models.py::parse_date` (D60)
+- `python/schedr_codec/models.py::validate` (D111)
 
 ## Open
 

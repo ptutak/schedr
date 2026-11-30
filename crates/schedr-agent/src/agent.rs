@@ -94,12 +94,13 @@ fn take_rest(spec: &mut AttemptSpec, handles: &AttemptHandles) -> bool {
 
 /// How a cleanup's try went at its barrier (`Passed` with none), said in its log when nothing
 /// ran.
+/// Read once its process has ended (see [`crate::barrier::BarrierWord`]).
 async fn barrier_word(
-    word: Option<tokio::task::JoinHandle<crate::barrier::Word>>,
+    word: Option<crate::barrier::BarrierWord>,
     log: &Path,
 ) -> crate::barrier::Word {
     let word = match word {
-        Some(word) => word.await.unwrap_or(crate::barrier::Word::Unanswered),
+        Some(word) => word.after_end().await,
         None => crate::barrier::Word::Passed,
     };
     match word {
@@ -1034,17 +1035,15 @@ impl ProcessExecutor {
         spec: &AttemptSpec,
         rest: bool,
         barrier: Option<&Result<(crate::barrier::CleanupAsk, PathBuf), NotRun>>,
-    ) -> (
-        Result<Plan, NotRun>,
-        Option<tokio::task::JoinHandle<crate::barrier::Word>>,
-    ) {
+    ) -> (Result<Plan, NotRun>, Option<crate::barrier::BarrierWord>) {
         let planned = match &spec.code_dir {
             Some(dir) => plan_at(spec, &self.setup, dir),
             None => crate::attempt::plan(spec, &self.setup),
         };
         match (planned, barrier) {
             (Ok(plan), Some(Ok((ask, exec)))) => {
-                match crate::barrier::put(&spec.attempt_id, rest, ask, exec, plan) {
+                let drain = self.setup.timeouts.output_drain;
+                match crate::barrier::put((&spec.attempt_id, rest), ask, exec, plan, drain) {
                     Ok(put) => (Ok(put.plan), Some(put.word)),
                     Err(not_run) => (Err(not_run), None),
                 }
@@ -1359,6 +1358,13 @@ struct Prepared {
     planned: Result<Plan, NotRun>,
     external: Option<Vec<u8>>,
     received: std::time::Instant,
+}
+
+/// How long the queue's oldest has waited: not always its front, a moved cleanup taken in
+/// later going ahead of the tasks waiting (decision note 45; agy's review: the front's age hid
+/// how long the tasks behind it waited).
+fn oldest_wait(queue: &VecDeque<Queued>) -> Option<Duration> {
+    queue.iter().map(|queued| queued.since.elapsed()).max()
 }
 
 /// An assignment in the worker's waiting queue (decision 509).
@@ -3217,16 +3223,15 @@ impl<E: Executor> Agent<E> {
         self.settings.queue_depth
     }
 
-    /// How long its waiting queue's head has waited, in ms: 0 with an empty queue.
+    /// How long its waiting queue's oldest has waited, in ms: 0 with an empty queue.
     fn queue_head_age_ms(&self) -> u64 {
-        self.queue.front().map_or(0, |head| {
-            u64::try_from(head.since.elapsed().as_millis()).unwrap_or(u64::MAX)
+        oldest_wait(&self.queue).map_or(0, |waited| {
+            u64::try_from(waited.as_millis()).unwrap_or(u64::MAX)
         })
     }
 
-    /// Whether `assign` waits in the queue: an ordinary task (not a wait step, not a moved
-    /// cleanup) finding no free slot (`held`'s taken too), with room in the queue, while not
-    /// draining.
+    /// Whether `assign` waits in the queue: a task or a moved cleanup (not a wait step) finding
+    /// no free slot (`held`'s taken too), with room in the queue, while not draining.
     fn queues(&self, assign: &pb::AssignTask, held: &Held) -> bool {
         let id = &assign.attempt_id;
         // One already here (running, starting, its result owed, in this group) isn't queued
@@ -3329,10 +3334,9 @@ impl<E: Executor> Agent<E> {
 
     /// The queue's head compared with the slow-equals: older, one task goes back from the tail.
     fn check_queue(&mut self, to_master: &ToMaster) {
-        let Some(head) = self.queue.front() else {
+        let Some(waited) = oldest_wait(&self.queue) else {
             return;
         };
-        let waited = head.since.elapsed();
         if self.slow_equals.is_zero() || waited <= self.slow_equals {
             return;
         }
@@ -3617,11 +3621,11 @@ impl<E: Executor> Agent<E> {
         } else if let Some(starting) = self.starting.get_mut(&cancel.attempt_id) {
             // Its record still being written (M5.2d): not launched once it is.
             starting.stop = Some(reason);
-        } else if let Some(at) = self
-            .queue
-            .iter()
-            .position(|q| q.assign.attempt_id == cancel.attempt_id)
-            && let Some(queued) = self.queue.remove(at)
+        } else if let Some(at) = self.queue.iter().position(|q| {
+            // A cancel doesn't stop a cleanup (decision 219), a moved one queued either (agy's
+            // review: evicted, it went back to the master as given back).
+            q.assign.attempt_id == cancel.attempt_id && q.assign.cleanup_only.is_none()
+        }) && let Some(queued) = self.queue.remove(at)
         {
             // Queued, never started (decision 509): given back, which the master takes as the
             // cancel's end, no try made.

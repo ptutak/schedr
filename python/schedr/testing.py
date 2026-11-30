@@ -39,9 +39,6 @@ from schedr._model import (
 )
 from schedr._model.values import covers
 from schedr._serialization import decode, decode_any
-from schedr._serialization.annotations import type_hints
-from schedr._serialization.codec import encode, encode_any, json_form
-from schedr._serialization.models import is_model
 from schedr.connections import ConnectionNotFoundError
 from schedr.context import (
     ApiCaller,
@@ -62,6 +59,9 @@ from schedr.runner.waiting import Batch
 from schedr.runner.waiting import run_trigger as run_trigger_function
 from schedr.sensors import output_hint
 from schedr.types import Json, ProcessResult
+from schedr_codec.annotations import type_hints
+from schedr_codec.codec import encode, encode_any, json_form
+from schedr_codec.models import is_model
 
 RUN_KINDS = frozenset({"scheduled", "manual", "backfill", "chained", "event"})
 """The run kinds ``task_context(kind=...)`` accepts."""
