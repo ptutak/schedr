@@ -1,7 +1,8 @@
-"""The counter extension's interface (decisions 537 to 539): what DAGs import, nothing else.
+"""The counter extension's interface (decisions 537 to 539, DN48): what DAGs import, no code.
 
-Its types, its service as a typed shell (the implementation and its dependencies stay in the
-extension's program, ``schedr-ext-counter``), and its typed plugin:
+Its types, its service's methods and its plugin's function, signatures only: the implementation
+and its dependencies stay in the extension's program, ``schedr-ext-counter``, checked against
+these at its start:
 
 - ``counter``, the service, one per worker: ``await counter.add("runs", by=2)`` from a Python
   task, a sensor or a trigger, the worker calling it on the task's behalf;
@@ -12,7 +13,7 @@ extension's program, ``schedr-ext-counter``), and its typed plugin:
 from typing import Protocol
 
 # Not `schedr`'s: the plugin imports this module at each attempt, `schedr_extension` alone.
-from schedr_extension import Data, ExtensionChannel, connect_service, create_plugin
+from schedr_extension import Data, ExtensionChannel, connect_plugin, connect_service
 
 
 class Count(Data):
@@ -43,21 +44,12 @@ class CounterApi(Protocol):
 counter = connect_service(CounterApi, name="counter", versions=["1.0"])
 
 
-async def report(channel: ExtensionChannel, name: str, seen: list[int]) -> Count | Empty:
-    """The plugin: counts what an upstream task saw, through the worker's log.
+class Report(Protocol):
+    """The plugin: counts what an upstream task saw; `Empty` when it saw none."""
 
-    Args:
-        channel: The worker's channel.
-        name: The counter.
-        seen: What an upstream task saw.
-
-    Returns:
-        ``Count`` with how many it saw, or ``Empty`` when it saw none.
-    """
-    await channel.status("counting", progress=1.0)
-    if not seen:
-        return Empty(name)
-    return Count(name, len(seen))
+    async def call(self, channel: ExtensionChannel, name: str, seen: list[int]) -> Count | Empty:
+        """Its function: the channel, then what a task gives it."""
+        ...
 
 
-tally = create_plugin(report, name="counter", versions=["1.0"])
+tally = connect_plugin(Report, name="counter", versions=["1.0"])

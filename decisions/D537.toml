@@ -1,31 +1,34 @@
-title = "create_service: a typed proxy of a service class, its hooks a Protocol, served by serve_service"
+title = "connect_service and serve_service: a service declared by a Protocol in its interface, implemented in its program, its hooks a Protocol"
 date = 2026-11-29
 by = "user"  # user, claude
 status = "active"  # active, superseded, dropped, untraced
 topic = "task-processes"  # a topic of design/README.md
 section = "Extensions"  # the subheading of the topic's page it goes under
 summary = '''
-`create_service(MyService(), name=, versions=)` returns the service typed as its own class: a
-proxy whose public methods, all `async` (one that isn't is refused, named), call the service with
-their arguments and result encoded as a task's (`Data`, dataclasses, the task types). The hooks:
-`on_closed(attempt)` required, in a `Protocol` (`ServiceHooks`) the type checker checks: the one
-whose absence is a bug when the service keeps something per caller; `start(context)`, `stop()`,
-`on_drained()`, `on_resumed()` optional, each one present checked when the service starts (async,
-its parameters), a wrong one refused, named (the user, 2026-11-30, option A); no base class, no
-`super()`. On the proxy they are refused at run time: they are the worker's to call.
-A caller may call any version the proxy lists (oldest first): placed on a
-worker serving one of them, the agent calls at the last of them that worker's service serves, so a
-rolling upgrade runs on both; `at_version(service, "1.0")` pins one (the user, 2026-11-30, A+B,
-after a side agent's note on Claude's first form, always the last, which stalled upgrades).
-Not chosen there: the last as the default (an upgrade stalls every unpinned task); no pin.
-`serve_service(service)` runs it (`if __name__ == "__main__": raise SystemExit(serve_service(
-service))`). A task, sensor or trigger using a service is found from the proxies its function
-refers to, logged, with `uses=[service]` for what that can't see (the user's Q2 A, 2026-11-29). The docs show an interface module (types, the proxy) apart from the
-implementation's dependencies. Not chosen: a base class with default hooks (the user: a
-Protocol); every hook required (boilerplate for the many no-ops); none required (a per-caller
-leak forgotten); a proxy carrying `.serve()` (its typed calls lost).
+An extension's interface, what a DAG imports, declares its service: `connect_service(SparkApi,
+name=, versions=)` from a `Protocol` of its methods' signatures, all `async`, no bodies (one not
+`async`, or not annotated, is refused, named), returns the proxy, typed as the `Protocol`: its
+methods call the service with their arguments and result encoded as a task's (`Data`,
+dataclasses, the task types). The extension's program runs it: `serve_service(spark,
+implementation=Spark())`, checked at its start against the interface (every method, each of the
+interface's fingerprint: decision note 48), a mismatch refused, naming both. The hooks are the
+implementation's: `on_closed(attempt)` required, in a `Protocol` (`ServiceHooks`): the one whose
+absence is a bug when the service keeps something per caller; `start(context)`, `stop()`,
+`on_drained()`, `on_resumed()` optional, each one present checked at its start (async, its
+parameters), a wrong one refused, named (the user, 2026-11-30, option A); no base class, no
+`super()`. On the proxy they are refused at run time: they are the worker's to call. A caller may
+call any version the proxy lists (oldest first): placed on a worker serving one of them, the
+agent calls at the last of them that worker's service serves, so a rolling upgrade runs on both;
+`at_version(service, "1.0")` pins one (the user, 2026-11-30, A+B, after a side agent's note on
+Claude's first form, always the last, which stalled upgrades). Not chosen there: the last as the
+default (an upgrade stalls every unpinned task); no pin. A task, sensor or trigger using a
+service is found from the proxies its function refers to, logged, with `uses=[service]` for what
+that can't see (the user's Q2 A, 2026-11-29). Not chosen: `create_service(MyService())`, the proxy
+made from the implementation (the user, 2026-11-30, decision note 48: the interface then holds the
+code); a base class with default hooks (the user: a Protocol); every hook required (boilerplate for
+the many no-ops); none required (a per-caller leak forgotten); a proxy carrying `.serve()`.
 '''
 history = "JOURNAL.md#D537"  # <a id="D537"></a> starts its JOURNAL.md entry
 step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
-code = ["python/schedr_extension/_typed.py::create_service", "python/schedr_extension/_typed.py::serve_service", "python/schedr_extension/_typed.py::at_version", "python/schedr/_build.py::services_of"]
+code = ["python/schedr_extension/_typed.py::connect_service", "python/schedr_extension/_typed.py::serve_service", "python/schedr_extension/_typed.py::implemented", "python/schedr_extension/_typed.py::at_version", "python/schedr/_build.py::services_of"]
 checked = 2026-11-30

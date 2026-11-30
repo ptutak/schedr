@@ -1428,3 +1428,43 @@ async fn a_dag_page_reads_its_triggers_log_a_run_at_a_time() {
         "it ended: no more reads ({more})"
     );
 }
+
+/// agy's review of M5.3j: why a worker wouldn't run the trigger is a waiting notice (amber), its
+/// own failing an error (red).
+#[tokio::test]
+async fn a_trigger_not_placed_is_a_notice_and_its_last_error_an_error() {
+    let mut etl = etl_with_trigger();
+    etl.answers.insert(
+        "/api/v1/dags/sync/trigger".to_owned(),
+        (
+            200,
+            json!({
+                "dag_id": "sync", "trigger": "found", "state": "waiting", "worker": null,
+                "bookmark": null, "stopped_why": null, "failures": 1,
+                "last_error": "task_unreadable: task: EOF while parsing", "not_before": null,
+                "started_at": null, "last_event_at": null, "last_poked_at": null,
+                "last_restart_at": null,
+                "not_placed": "not placed on w1: extension `spark`: its service is starting"
+            }),
+        ),
+    );
+    etl.answers.insert(
+        "/api/v1/dags/sync/trigger/events?limit=20".to_owned(),
+        (200, json!({"events": []})),
+    );
+    let app = ui(vec![deployment("etl", etl)]);
+    let (status, html) = get(&app, "/d/etl/dags/sync", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("<dt>Not placed</dt>"), "{html}");
+    assert!(html.contains(r#"<span class="badge waiting""#), "{html}");
+    assert!(
+        html.contains("not placed on w1: extension `spark`: its service is starting"),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            r#"<dd class="mono error">task_unreadable: task: EOF while parsing (1 in a row)"#
+        ),
+        "{html}"
+    );
+}

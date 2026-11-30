@@ -131,11 +131,35 @@ def _escapable(plain: Schema) -> Schema:
     return {"anyOf": [plain, _tagged("$dict", plain)]}
 
 
+def _tag_alone(schema: Schema) -> bool:
+    """Whether an object of fixed keys can hold one tag key alone: ``encode`` escapes it then.
+
+    The one test, for a TypedDict's schema and a model's objects alike (agy's review).
+    """
+    properties = schema.get("properties")
+    if schema.get("type") != "object" or not isinstance(properties, dict):
+        return False
+    listed = schema.get("required")
+    required = set(listed) if isinstance(listed, list) else set()
+    return any(key in TAGS and required <= {key} for key in properties)
+
+
+def _reference(name: str) -> Schema:
+    """A ``$ref`` to ``$defs``' ``name``, escaped.
+
+    A JSON Pointer's ``~`` and ``/``, and a URI fragment's ``%``: a generic's label may hold any
+    of them (``Box[Literal['a/b']]``).
+    """
+    escaped = name.replace("~", "~0").replace("/", "~1").replace("%", "%25")
+    return {"$ref": f"#/$defs/{escaped}"}
+
+
 @dataclasses.dataclass
 class _Defs:
     """The classes described so far: their schemas by name, and each class's name.
 
-    Two classes of one name get a name each.
+    Every ``$defs`` key is given here, unique: two classes of one name, or a model's own
+    definitions, never overwrite another (agy's review).
     """
 
     schemas: dict[str, Json] = dataclasses.field(default_factory=dict)
@@ -149,11 +173,22 @@ class _Defs:
         name = cls.__name__
         if given:
             name += "[" + ", ".join(label(arg) for arg in given.values()) + "]"
-        taken = set(self.names.values()) | set(self.schemas)
-        if name in taken:  # another class of that name: its module tells them apart
-            name = f"{cls.__module__}.{name}"
+        name = self.free(name, cls.__module__)
         self.names[key] = name
         return name, True
+
+    def free(self, wanted: str, module: str) -> str:
+        """A key no definition has: ``wanted``, else its module's, else numbered; held at once."""
+        taken = set(self.names.values()) | set(self.schemas)
+        name = wanted
+        if name in taken:  # another class of that name: its module tells them apart
+            name = f"{module}.{wanted}"
+        number = 2
+        while name in taken:  # one module's: numbered, in the order they are met
+            name = f"{module}.{wanted}-{number}"
+            number += 1
+        self.schemas.setdefault(name, {})
+        return name
 
 
 def _defined(cls: type, given: dict[object, object], defs: _Defs) -> Schema:
@@ -161,17 +196,23 @@ def _defined(cls: type, given: dict[object, object], defs: _Defs) -> Schema:
     # A generic class's parameters filled as `encode` fills them: a missing one its default.
     parameters = getattr(cls, "__parameters__", ())
     name, new = defs.name_of(cls, given)
-    reference: Schema = {"$ref": f"#/$defs/{name}"}
+    reference = _reference(name)
     if not new:
         return reference
     defs.schemas[name] = {}  # placed first: a recursive field refers to it
     if models.is_model(cls):
         made = models.schema(cls, "output")
         nested = made.pop("$defs", {})
+        # Its own definitions under keys of ours, its references to them moved with them.
+        moved: dict[str, Schema] = {}
         if isinstance(nested, dict):
+            for key in nested:
+                moved[f"#/$defs/{key}"] = _reference(defs.free(str(key), cls.__module__))
             for key, value in nested.items():
-                defs.schemas[key] = _escaping_dicts(value)
-        defs.schemas[name] = _escaping_dicts(made)
+                target = moved[f"#/$defs/{key}"]["$ref"]
+                assert isinstance(target, str)
+                defs.schemas[_unreferenced(target)] = _escaping_dicts(_moved(value, moved))
+        defs.schemas[name] = _escaping_dicts(_moved(made, moved))
         return reference
     hints = type_hints(cls, f"`{cls.__name__}`")
     if parameters:
@@ -185,8 +226,7 @@ def _defined(cls: type, given: dict[object, object], defs: _Defs) -> Schema:
             "additionalProperties": False,
         }
         # Escaped by `encode` when its only key is a tag: one it can hold alone.
-        alone = any(key in TAGS and required <= {key} for key in hints)
-        defs.schemas[name] = _escapable(body) if alone else body
+        defs.schemas[name] = _escapable(body) if _tag_alone(body) else body
         return reference
     fields = dataclasses.fields(cls)
     defs.schemas[name] = {
@@ -199,10 +239,30 @@ def _defined(cls: type, given: dict[object, object], defs: _Defs) -> Schema:
     return reference
 
 
-def _escaping_dicts(schema: Json) -> Json:
-    """A model's schema with each object holding any keys escapable.
+def _moved(schema: Json, moved: dict[str, Schema]) -> Json:
+    """``schema`` with each ``$ref`` that ``moved`` names pointed where it says."""
+    if isinstance(schema, list):
+        return [_moved(item, moved) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    target = schema.get("$ref")
+    walked: Schema = {key: _moved(value, moved) for key, value in schema.items()}
+    if isinstance(target, str) and target in moved:
+        walked["$ref"] = moved[target]["$ref"]
+    return walked
 
-    As `encode` escapes a model's dumped dicts; a model's own keys are its fields.
+
+def _unreferenced(target: str) -> str:
+    """The ``$defs`` key a ``_reference`` points at."""
+    key = target.removeprefix("#/$defs/")
+    return key.replace("%25", "%").replace("~1", "/").replace("~0", "~")
+
+
+def _escaping_dicts(schema: Json) -> Json:
+    """A model's schema with each object ``encode`` may escape escapable.
+
+    As `encode` escapes a model's dumped dicts (any of them whose one key is a tag): one holding
+    any keys, and one of fixed keys that can hold a tag key alone (a TypedDict in a model).
     """
     if isinstance(schema, list):
         return [_escaping_dicts(item) for item in schema]
@@ -213,7 +273,7 @@ def _escaping_dicts(schema: Json) -> Json:
         None,
         False,
     )
-    return _escapable(walked) if open_keys else walked
+    return _escapable(walked) if open_keys or _tag_alone(walked) else walked
 
 
 def arguments_schema(parameters: dict[str, tuple[object, bool]], returns: object) -> Schema:

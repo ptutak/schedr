@@ -332,6 +332,10 @@ pub enum RunnerMessage {
         method: String,
         /// Its arguments, by name, encoded as a task's values are.
         args: serde_json::Value,
+        /// The method's fingerprint in the caller's interface (decision note 48): refused
+        /// where the service's differs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
     },
     /// A running task registers a cleanup handle (`cleanup_handle(x)`); the agent answers
     /// [`AgentMessage::HandleAdded`] or [`AgentMessage::HandleRefused`].

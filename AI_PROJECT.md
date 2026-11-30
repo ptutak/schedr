@@ -56,10 +56,12 @@ job: `-f base=<ref>` with a filter, both builds in turn on one runner (docs/03-g
   port 0 for every port (`[ops] port` too). Browser tests don't count rows other tests also make.
 - **Fault injection (D98):** a master operation that writes gets a `Scenario` run by
   `fail_each_write` (`crates/schedr-master/src/faults.rs`).
-- **Migrations and the protocol change once per release:** one open migration per backend
-  (`crates/schedr-db/migrations/`), edited until it ships, never after; `PROTOCOL_VERSION`
-  (`crates/schedr-proto/src/version.rs`) bumped at the first step that needs it. An rc is not a
-  release, but a migration changed after one needs another rc.
+- **Migrations and the protocol until a real release** (the user, 2026-11-30): an rc or any
+  pre-release is not a release. Every migration (`crates/schedr-db/migrations/`) and
+  `PROTOCOL_VERSION` (`crates/schedr-proto/src/version.rs`) since the last real release's tag may
+  be edited as needed; what shipped in one never is. An rc is never a reason for a new migration
+  file, nor is an open one a limit: add one when it is the clearer shape. A migration changed
+  after an rc needs another rc.
 - **Extensions are controllers:** no backend-specific recovery in schedr, only protocol
   capabilities.
 - **The trust model is decision 520** (`docs/03-guide/23-trust.md`): nodes are trusted (a

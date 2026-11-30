@@ -616,7 +616,7 @@ class ExtensionKind:
         payload: What the plugin is asked to do: any JSON, stored and sent untouched.
         arguments: Its arguments by name (decision 538): constants or references to upstream
             outputs, resolved by the worker before the plugin is given them.
-        signature: A typed plugin's fingerprint of its function (``create_plugin``): the
+        signature: A typed plugin's fingerprint of its function (``connect_plugin``): the
             plugin serving it checks it is its own.
     """
 

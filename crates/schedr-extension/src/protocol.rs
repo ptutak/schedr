@@ -348,6 +348,10 @@ pub enum ServiceMessage {
         /// triggers, through the worker: decision 536); none, it serves its plugins alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         methods: Option<Vec<String>>,
+        /// Each offered method's fingerprint (its signature and types, decision note 48): a
+        /// caller's call written for another is refused; none listed, none checked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signatures: Option<std::collections::BTreeMap<String, String>>,
     },
     /// Started and serving, after the welcome: attempts may connect from now on.
     Ready,

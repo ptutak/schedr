@@ -251,9 +251,10 @@ struct Counted {
     /// Its processes' memory as last measured, 0 while none runs: its part of the worker's
     /// memory split (B281).
     memory: std::sync::atomic::AtomicU64,
-    /// The methods its hello offers to callers other than its plugins (decision 536), set at
-    /// each start: none, only its plugins call it.
-    offers: std::sync::Mutex<BTreeSet<String>>,
+    /// The methods its hello offers to callers other than its plugins (decision 536), each
+    /// with its fingerprint when it says one (decision note 48), set at each start: none, only
+    /// its plugins call it.
+    offers: std::sync::Mutex<Offers>,
 }
 
 impl Drop for Connected {
@@ -593,17 +594,13 @@ pub struct ServiceClient {
     extension: String,
     /// The version it was connected at.
     version: String,
-    offers: BTreeSet<String>,
+    offers: Offers,
     next: u64,
     _link: Link,
 }
 
 impl ServiceClient {
-    fn new(
-        link: Link,
-        (extension, version): (&str, &str),
-        offers: BTreeSet<String>,
-    ) -> Result<Self, String> {
+    fn new(link: Link, (extension, version): (&str, &str), offers: Offers) -> Result<Self, String> {
         let std = std::os::unix::net::UnixStream::from(
             link.fd
                 .try_clone()
@@ -641,13 +638,25 @@ impl ServiceClient {
     pub async fn call(
         &mut self,
         method: &str,
+        signature: Option<&str>,
         args: serde_json::Value,
     ) -> Result<serde_json::Value, CallError> {
-        if !self.offers.contains(method) {
+        let Some(offered) = self.offers.get(method) else {
             return Err(CallError::Refused(format!(
                 "the `{}` service offers no method `{method}` (it offers {})",
                 self.extension,
-                self.offers.iter().cloned().collect::<Vec<_>>().join(", ")
+                self.offers.keys().cloned().collect::<Vec<_>>().join(", ")
+            )));
+        };
+        // The caller's interface and the service's, both said: the same, or refused before
+        // anything is sent (decision note 48).
+        if let (Some(theirs), Some(ours)) = (offered, signature)
+            && theirs != ours
+        {
+            return Err(CallError::Refused(format!(
+                "the `{}` service's `{method}` is {theirs}, the caller's interface has {ours}: \
+                 parse the DAG against the version of the extension's interface its workers run",
+                self.extension
             )));
         }
         let id = self.next;
@@ -739,7 +748,7 @@ impl Callers {
         &self,
         extension: &str,
         versions: &[String],
-        method: &str,
+        (method, signature): (&str, Option<&str>),
         args: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let Some(allowed) = self.uses.get(extension) else {
@@ -784,7 +793,7 @@ impl Callers {
                     .await?
             }
         };
-        let answered = client.call(method, args).await;
+        let answered = client.call(method, signature, args).await;
         if !matches!(answered, Err(CallError::Broken(_))) {
             clients.insert(extension.to_owned(), client);
         }
@@ -1368,21 +1377,32 @@ async fn sleep_until_or_never(due: Option<tokio::time::Instant>) {
     }
 }
 
+/// The methods a service offers callers other than its plugins, each with its fingerprint when
+/// its hello says one.
+type Offers = BTreeMap<String, Option<String>>;
+
 /// The versions a service's hello serves of the configured ones, and the methods it offers to
-/// callers other than its plugins (decision 536).
+/// callers other than its plugins (decision 536) with their fingerprints (decision note 48).
 fn check_hello(
     spec: &ServiceSpec,
     hello: Result<ServiceMessage, ChannelError>,
-) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
-    let (mode, protocol, name, versions, methods) = match hello {
+) -> Result<(BTreeSet<String>, Offers), String> {
+    let (mode, protocol, name, versions, (methods, signatures)) = match hello {
         Ok(ServiceMessage::ServiceHello {
             mode,
             protocol,
             name,
             versions,
             methods,
+            signatures,
             ..
-        }) => (mode, protocol, name, versions, methods),
+        }) => (
+            mode,
+            protocol,
+            name,
+            versions,
+            (methods, signatures.unwrap_or_default()),
+        ),
         Ok(_) => return Err("its first message isn't `hello`".to_owned()),
         Err(e) => return Err(broken(&e)),
     };
@@ -1410,7 +1430,16 @@ fn check_hello(
             spec.versions.iter().cloned().collect::<Vec<_>>().join(", ")
         ));
     }
-    Ok((serves, methods.unwrap_or_default().into_iter().collect()))
+    let offers = methods
+        .unwrap_or_default()
+        .into_iter()
+        // Read, not taken: a method listed twice keeps its fingerprint (agy's review).
+        .map(|method| {
+            let signature = signatures.get(&method).cloned();
+            (method, signature)
+        })
+        .collect();
+    Ok((serves, offers))
 }
 
 /// Its declared secrets, read now, their values masked in its output from here on.

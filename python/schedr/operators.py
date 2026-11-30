@@ -838,8 +838,8 @@ class ExtensionTask[T = Json](Operator):
             (``a().rows``), which the worker resolves before giving them to the plugin as
             ``request.arguments``. Not secrets: the plugin reads those through ``secrets=``.
         argument_types: The types the arguments are checked against, by name, as a
-            ``@task``'s parameters (``create_plugin`` gives its function's); default: any.
-        signature: A typed plugin's fingerprint (``create_plugin`` gives it): the plugin
+            ``@task``'s parameters (``connect_plugin`` gives its function's); default: any.
+        signature: A typed plugin's fingerprint (``connect_plugin`` gives it): the plugin
             serving the task refuses one that isn't its own.
 
     Raises:

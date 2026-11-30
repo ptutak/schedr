@@ -853,6 +853,28 @@ extension shows each; agy's review fixed; Stress 25 and chaos on CI.
 status = "planned"
 
 [[steps]]
+id = "M5.3k"
+title = "A timeline per run and per DAG: what happened to it, in one place"
+scope = '''
+(the user, 2026-11-30, for 1.3.0: "something like an event log for a DAG or a run ... all those
+messages in one place") dated lines of what the master decided and why, today kept apart or only
+in its log: a task given to a worker, refused there (its code, a service not ready, no slot),
+moved, retried and when, failed, skipped or cleared by someone (the commands); a trigger placed,
+not placed and why, failing, passing a run. Shown on a run's page and a DAG's (its trigger's), in
+the API, To design first: what is written as rows now and what only
+in the log, the unit (one table of events or views over the existing rows), its write cost in the
+round. It must be super-cheap: for
+visibility and a quick insight, not durability (the user, 2026-11-30); lines may be lost (a
+restart, a full buffer), never the round slowed: a bounded ring in memory, or batched writes off
+the round, rather than a write per line inside it.
+'''
+done_when = '''
+a run's and a DAG's page show their timeline, each line dated (UTC and local) with its why; the
+API gives it; the guide's UI and failures pages say where to look; Stress shows no slower round.
+'''
+status = "planned"
+
+[[steps]]
 id = "R1.3"
 title = "Release 1.3.0"
 scope = '''

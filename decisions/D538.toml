@@ -1,22 +1,31 @@
-title = "create_plugin: a typed factory of extension tasks, its arguments constants or upstream outputs"
+title = "connect_plugin and serve_plugin: a typed factory of extension tasks declared by a Protocol, its arguments constants or upstream outputs"
 date = 2026-11-29
 by = "user"  # user, claude
 status = "active"  # active, superseded, dropped, untraced
 topic = "task-processes"  # a topic of design/README.md
 section = "Extensions"  # the subheading of the topic's page it goes under
 summary = '''
-`create_plugin(run, cleanup, name=, versions=)` returns a factory: `command(x=5, y=a().output)`
-makes an `ExtensionTask` whose `arguments` are `run`'s, encoded as a task's, constants or upstream
-outputs (the master sends their inputs at assignment and the worker resolves them before the
-plugin starts, as `request.arguments`; the user chose 3B, 2026-11-29), its output typed by `run`'s
-return annotation and routed with `.on(...)` as a task's; its ID and options through
-`command.override(task_id=..., ...)` (decision note 47). `cleanup` gets the handles typed as `run` registered them.
-The plugin's `--describe` carries a fingerprint of the signature, and each task its own; the
-plugin fails a task of another (decision note 47). The docs show the interface (types, the factory) apart from the
-implementation. Not chosen: the object used bare as a task (`a() >> command`: no task ID of its
-own, nowhere for its arguments); arguments constants only.
+An extension's interface declares its plugin: `tally = connect_plugin(Report, name=,
+versions=)` from a `Protocol` whose `call` method is the plugin's function (the channel first, then
+its arguments, each annotated) and whose optional `cleanup(self, channel, handles)` declares its
+cleanup, signatures only. The factory, called in a DAG as a `@task` (`tally(name="seen",
+seen=seen())`), makes an `ExtensionTask` whose `arguments` are the function's, encoded as a
+task's, constants or upstream outputs (the master sends their inputs at assignment and the worker
+resolves them before the plugin starts, as `request.arguments`; the user chose 3B, 2026-11-29),
+its output typed by the return annotation and routed with `.on(...)` as a task's (an outcome
+union or an `Outcome` enum); its ID the interface's name in snake case, another and its options
+through `.override(task_id=..., ...)` (decision note 47). The program runs it:
+`serve_plugin(tally, implementation=Reporter())`, an object of the same methods, checked at its
+start against the interface (the same fingerprints, a cleanup exactly when it declares one:
+decision note 48).
+The plugin's `--describe` carries the fingerprint, and each task its own; the plugin fails a task
+of another (decision note 47). Not chosen: `__call__` for the function (the user: rough; `call` types the same); functions given
+to `serve_plugin` (the program's side unlike a service's); `create_plugin(run)`, the factory made from the real
+function (the interface then holds the code); stub functions (`...` fails mypy --strict, either
+body draws basedpyright's unused parameters: decision note 48); the object used bare as a task
+(`a() >> command`: no task ID of its own, nowhere for its arguments); arguments constants only.
 '''
 history = "JOURNAL.md#D538"  # <a id="D538"></a> starts its JOURNAL.md entry
 step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
-code = ["python/schedr_extension/_typed_plugin.py::create_plugin", "python/schedr_extension/_typed_plugin.py::serve_plugin", "crates/schedr-agent/src/attempt.rs::extension_arguments", "python/schedr/operators.py::ExtensionTask"]
+code = ["python/schedr_extension/_typed_plugin.py::connect_plugin", "python/schedr_extension/_typed_plugin.py::serve_plugin", "crates/schedr-agent/src/attempt.rs::extension_arguments", "python/schedr/operators.py::ExtensionTask"]
 checked = 2026-11-30

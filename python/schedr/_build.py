@@ -90,7 +90,7 @@ from schedr_codec.annotations import (
     unwrap,
 )
 from schedr_codec.models import is_model
-from schedr_extension._typed import ServiceProxy, extension_of, versions_of
+from schedr_extension._typed import ServiceProxy, extension_of, proxy_of, versions_of
 
 _log = logging.getLogger(__name__)
 
@@ -315,7 +315,9 @@ def services_of(function: Callable[..., object]) -> list[ServiceProxy]:
     """The service proxies ``function`` refers to (decision 536).
 
     By name in its globals or its closure, through a module it names
-    (``my_extension.service``), in its nested functions, and in what it wraps.
+    (``my_extension.service``, ``my_extension.api.service``), in its nested functions, the
+    functions it calls (a module's too: ``helpers.submit()``), what it wraps, and a proxy's
+    method bound to a name (``add = counter.add``).
 
     Args:
         function: A task's, sensor's or trigger's function.
@@ -324,33 +326,43 @@ def services_of(function: Callable[..., object]) -> list[ServiceProxy]:
         The proxies, each once.
     """
     found: dict[int, ServiceProxy] = {}
-    seen: set[int] = set()
-    pending: list[object] = [function]
+    seen: set[tuple[int, frozenset[str]]] = set()
+    # A function, or a module with the names its referrer reads from it.
+    pending: list[tuple[object, frozenset[str]]] = [(function, frozenset())]
+
+    def take(value: object, names: frozenset[str]) -> None:
+        proxy = value if isinstance(value, ServiceProxy) else proxy_of(value)
+        if proxy is not None:
+            found[id(proxy)] = proxy
+        elif isinstance(value, types.ModuleType):
+            # An installed interface's module too: only the names read from it are looked at.
+            pending.append((value, names))
+        elif callable(value) and not _library_code(value):
+            pending.append((value, frozenset()))
+
     while pending:
-        current = pending.pop()
-        if id(current) in seen:
+        current, names = pending.pop()
+        if (id(current), names) in seen:
             continue
-        seen.add(id(current))
+        seen.add((id(current), names))
+        if isinstance(current, types.ModuleType):
+            # `my_ext.api.counter`, `helpers.submit()`: what it holds by those names (agy's
+            # review: a submodule and a function of the DAG's were missed).
+            for name in names:
+                take(getattr(current, name, None), names)
+            continue
         wrapped = getattr(current, "__wrapped__", None)
         if wrapped is not None:
-            pending.append(wrapped)
-        values, names = _referred(current)
+            pending.append((wrapped, frozenset()))
+        values, referred = _referred(current)
         for value in values:
-            if isinstance(value, ServiceProxy):
-                found[id(value)] = value
-            elif isinstance(value, types.ModuleType):
-                for name in names:
-                    attribute = getattr(value, name, None)
-                    if isinstance(attribute, ServiceProxy):
-                        found[id(attribute)] = attribute
-            elif callable(value) and not _library_code(value):
-                pending.append(value)
+            take(value, frozenset(referred))
     return list(found.values())
 
 
 _LIBRARY_PATHS = tuple(
     {
-        str(Path(path).resolve())
+        Path(path).resolve()
         for key in ("stdlib", "platstdlib", "purelib", "platlib")
         if (path := sysconfig.get_paths().get(key))
     }
@@ -371,7 +383,9 @@ def _library_code(function: object) -> bool:
     file = getattr(module, "__file__", None)
     if not isinstance(file, str):
         return module is not None and name != "__main__"
-    return str(Path(file).resolve()).startswith(_LIBRARY_PATHS)
+    # By path, not by text: `<stdlib>_dags/` isn't in the standard library (agy's review).
+    resolved = Path(file).resolve()
+    return any(resolved.is_relative_to(path) for path in _LIBRARY_PATHS)
 
 
 def log_found(who: str, found: Sequence[ServiceProxy]) -> None:

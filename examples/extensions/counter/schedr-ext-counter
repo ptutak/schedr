@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# pyright: reportImplicitRelativeImport=false
 """The counter extension's program: its service with ``--service``, its plugin otherwise.
 
 Configure it on a worker as::
@@ -8,16 +9,17 @@ Configure it on a worker as::
     service = ["/path/to/schedr-ext-counter", "--service"]
     versions = ["1.0"]
 
-Its interface, ``counter_api.py`` beside it, is what DAGs import (decisions 537, 538).
+Its interface, ``counter_api.py`` beside it, is what DAGs import (decisions 537, 538, DN48); the
+code is here, checked against it when the worker starts each.
 """
 
 import sys
 from collections import Counter
 
-# Beside it: a script's own folder is on `sys.path`.
-from counter_api import Count, tally  # pyright: ignore[reportImplicitRelativeImport]
+# Beside it: a script's own folder is on `sys.path` (pyright's relative-import rule, off above).
+from counter_api import Count, Empty, counter, tally
 
-from schedr_extension import ServiceAttempt, create_service, serve_plugin, serve_service
+from schedr_extension import ExtensionChannel, ServiceAttempt, serve_plugin, serve_service
 
 
 class CounterService:
@@ -41,9 +43,19 @@ class CounterService:
         print(f"caller {attempt.caller} of {attempt.attempt_id} closed", flush=True)
 
 
+class Reporter:
+    """The plugin: counts what an upstream task saw."""
+
+    async def call(self, channel: ExtensionChannel, name: str, seen: list[int]) -> Count | Empty:
+        """Its function, the interface's `call`."""
+        await channel.status("counting", progress=1.0)
+        if not seen:
+            return Empty(name)
+        return Count(name, len(seen))
+
+
 if __name__ == "__main__" and sys.argv[1:] == ["--service"]:
-    service = create_service(CounterService(), name="counter", versions=["1.0"])
-    raise SystemExit(serve_service(service))
+    raise SystemExit(serve_service(counter, implementation=CounterService()))
 
 if __name__ == "__main__":
-    raise SystemExit(serve_plugin(tally))
+    raise SystemExit(serve_plugin(tally, implementation=Reporter()))

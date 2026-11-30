@@ -129,3 +129,60 @@ class Holder(BaseModel):
 
 def test_a_models_dicts_may_be_escaped_as_encode_escapes_them() -> None:
     assert valid(Holder, Holder(data={"$date": 1}))
+
+
+@dataclass(frozen=True)
+class Item:
+    dc_field: str
+
+
+@dataclass(frozen=True)
+class Node:
+    name: str
+
+
+def _models() -> tuple[type[BaseModel], type[BaseModel], type[BaseModel]]:
+    """Models named as the dataclasses above, as another module would define them: an `Item`, a
+    model holding it, and a recursive `Node`."""
+
+    class Item(BaseModel):
+        pyd_field: int
+
+    class ItemHolder(BaseModel):
+        item: Item
+
+    class Node(BaseModel):
+        val: int
+        child: Node | None = None
+
+    Node.model_rebuild(_types_namespace={"Node": Node})
+    return Item, ItemHolder, Node
+
+
+class WithTagged(BaseModel):
+    tag: TaggedKey
+
+
+def _things() -> tuple[type, type, type]:
+    """Three classes named `Thing` in one module."""
+    made = [make_dataclass("Thing", [(field_name, int)], frozen=True) for field_name in "abc"]
+    return made[0], made[1], made[2]
+
+
+def test_every_definition_has_a_key_of_its_own_and_every_reference_resolves() -> None:
+    """agy's review, round 2: a model's own definitions, three classes of one name, a `/`."""
+    item, holder, node = _models()
+    pair = tuple[Item, holder]  # type: ignore[valid-type]
+    assert valid(pair, (Item("hi"), holder(item=item(pyd_field=7))))
+    nodes = tuple[Node, node]  # type: ignore[valid-type]
+    assert valid(nodes, (Node("n"), node(val=1, child=node(val=2))))
+    a, b, c = _things()
+    things = tuple[a, b, c]  # type: ignore[valid-type]
+    assert valid(things, (a(1), b(2), c(3)))
+    assert len(json_schema(things)["$defs"]) == 3
+    for text in ["a/b", "a~1b", "50%"]:
+        assert valid(Box[Literal[text]], Box(text)), text  # type: ignore[valid-type]
+
+
+def test_a_typeddict_in_a_model_may_be_escaped_as_encode_escapes_it() -> None:
+    assert valid(WithTagged, WithTagged(tag={"$date": 1}))  # pyright: ignore[reportArgumentType]

@@ -70,7 +70,6 @@ from schedr_extension._typed import (
     ServiceProxy,
     at_version,
     connect_service,
-    create_service,
     install_caller,
     serve_service,
 )
@@ -78,7 +77,7 @@ from schedr_extension._typed_plugin import (
     Outcomed,
     Plugin,
     PluginOptions,
-    create_plugin,
+    connect_plugin,
     serve_plugin,
 )
 
@@ -104,9 +103,8 @@ __all__ = [
     "ServiceHooks",
     "ServiceProxy",
     "at_version",
+    "connect_plugin",
     "connect_service",
-    "create_plugin",
-    "create_service",
     "install_caller",
     "main",
     "serve",

@@ -3126,6 +3126,13 @@
               "null"
             ]
           },
+          "not_placed": {
+            "description": "While it waits: why the last worker given it wouldn't run it (`not placed on w1:\nextension `spark`: its service is starting`), placed again elsewhere or later. The\nworker's, not the trigger's failing: that is `last_error`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "started_at": {
             "description": "When this run of it started.",
             "format": "date-time",

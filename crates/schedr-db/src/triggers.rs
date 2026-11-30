@@ -120,6 +120,9 @@ pub struct TriggerRecord {
     pub last_restart_at: Option<Timestamp>,
     /// When a poke's call last ended.
     pub last_poked_at: Option<Timestamp>,
+    /// Why the last worker given it wouldn't run it ([`TriggerEnd::NotPlaced`]), until a run of
+    /// it ends otherwise.
+    pub not_placed: Option<String>,
 }
 
 /// One run of a DAG's trigger on a worker (B272): where its log is.
@@ -169,63 +172,70 @@ pub const STOPPED_BACK_PRESSURE: &str = "back_pressure";
 /// Why a trigger isn't to run: its generator returned, until a new version or new code.
 pub const STOPPED_RETURNED: &str = "returned";
 
-type Row = (
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    i32,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
+/// How a run of a trigger ended, for [`Database::trigger_ended`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerEnd<'a> {
+    /// It ended without an error.
+    Done,
+    /// It failed, why: a failure counted, the trigger's last error.
+    Failed(&'a str),
+    /// A worker wouldn't run it, why (its code, its slots, a service not ready there): the
+    /// run's error, no failure of the trigger's.
+    NotPlaced(&'a str),
+}
+
+/// A trigger's row, by the query's columns (more than a tuple reads).
+#[derive(sqlx::FromRow)]
+struct Row {
+    dag_id: String,
+    instance_id: Option<String>,
+    worker_id: Option<String>,
+    dag_version_id: Option<String>,
+    code_hash: Option<String>,
+    bookmark: Option<String>,
+    last_planned_for: Option<String>,
+    last_error: Option<String>,
+    failures: i32,
+    not_before: Option<String>,
+    stopped_why: Option<String>,
+    stopped_on: Option<String>,
+    started_at: Option<String>,
+    last_event_at: Option<String>,
+    last_restart_at: Option<String>,
+    last_poked_at: Option<String>,
+    not_placed: Option<String>,
+}
 
 fn record(row: Row) -> Result<TriggerRecord, DbError> {
-    let (
-        dag_id,
-        instance_id,
-        worker_id,
-        version,
-        code_hash,
-        bookmark,
-        last,
-        last_error,
-        failures,
-        not_before,
-        stopped_why,
-        stopped_on,
-        started_at,
-        last_event_at,
-        last_restart_at,
-        last_poked_at,
-    ) = row;
     Ok(TriggerRecord {
-        dag_id,
-        instance_id,
-        worker_id,
-        dag_version_id: version,
-        code_hash,
-        bookmark,
-        last_planned_for: optional_time("trigger_progress.last_planned_for", last)?,
-        last_error,
-        failures: u32::try_from(failures).unwrap_or(0),
-        not_before: optional_time("trigger_progress.not_before", not_before)?,
-        stopped_why,
-        stopped_on,
-        started_at: optional_time("trigger_progress.started_at", started_at)?,
-        last_event_at: optional_time("trigger_progress.last_event_at", last_event_at)?,
-        last_restart_at: optional_time("trigger_progress.last_restart_at", last_restart_at)?,
-        last_poked_at: optional_time("trigger_progress.last_poked_at", last_poked_at)?,
+        dag_id: row.dag_id,
+        instance_id: row.instance_id,
+        worker_id: row.worker_id,
+        dag_version_id: row.dag_version_id,
+        code_hash: row.code_hash,
+        bookmark: row.bookmark,
+        last_planned_for: optional_time("trigger_progress.last_planned_for", row.last_planned_for)?,
+        last_error: row.last_error,
+        failures: u32::try_from(row.failures).unwrap_or(0),
+        not_before: optional_time("trigger_progress.not_before", row.not_before)?,
+        stopped_why: row.stopped_why,
+        stopped_on: row.stopped_on,
+        started_at: optional_time("trigger_progress.started_at", row.started_at)?,
+        last_event_at: optional_time("trigger_progress.last_event_at", row.last_event_at)?,
+        last_restart_at: optional_time("trigger_progress.last_restart_at", row.last_restart_at)?,
+        last_poked_at: optional_time("trigger_progress.last_poked_at", row.last_poked_at)?,
+        not_placed: row.not_placed,
     })
 }
+
+/// A trigger's columns, as [`record`] reads them: each named, a time read as text keeping its.
+const COLUMNS: &str = "dag_id, instance_id{text} AS instance_id, worker_id, \
+    dag_version_id{text} AS dag_version_id, code_hash, bookmark, \
+    {ts<}last_planned_for{>ts} AS last_planned_for, last_error, failures, \
+    {ts<}not_before{>ts} AS not_before, stopped_why, stopped_on, \
+    {ts<}started_at{>ts} AS started_at, {ts<}last_event_at{>ts} AS last_event_at, \
+    {ts<}last_restart_at{>ts} AS last_restart_at, {ts<}last_poked_at{>ts} AS last_poked_at, \
+    not_placed FROM trigger_progress";
 
 impl Database {
     /// Every trigger the master has run, by DAG.
@@ -234,13 +244,9 @@ impl Database {
     ///
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn triggers(&self) -> Result<Vec<TriggerRecord>, DbError> {
-        const ALL: &str = "SELECT dag_id, instance_id{text}, worker_id, dag_version_id{text}, \
-            code_hash, bookmark, {ts<}last_planned_for{>ts}, last_error, failures, {ts<}not_before{>ts}, \
-            stopped_why, stopped_on, {ts<}started_at{>ts}, {ts<}last_event_at{>ts}, \
-            {ts<}last_restart_at{>ts}, {ts<}last_poked_at{>ts} \
-            FROM trigger_progress ORDER BY dag_id";
+        let all = format!("SELECT {COLUMNS} ORDER BY dag_id");
         let rows: Vec<Row> = on_pool!(self, |pool, backend| {
-            crate::query::query_as(sql(backend, ALL))
+            crate::query::query_as(sql_text(backend, &all))
                 .fetch_all(pool)
                 .await?
         });
@@ -253,13 +259,9 @@ impl Database {
     ///
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn trigger(&self, dag_id: &str) -> Result<Option<TriggerRecord>, DbError> {
-        const ONE: &str = "SELECT dag_id, instance_id{text}, worker_id, dag_version_id{text}, \
-            code_hash, bookmark, {ts<}last_planned_for{>ts}, last_error, failures, {ts<}not_before{>ts}, \
-            stopped_why, stopped_on, {ts<}started_at{>ts}, {ts<}last_event_at{>ts}, \
-            {ts<}last_restart_at{>ts}, {ts<}last_poked_at{>ts} \
-            FROM trigger_progress WHERE dag_id = $1";
+        let one = format!("SELECT {COLUMNS} WHERE dag_id = $1");
         let row: Option<Row> = on_pool!(self, |pool, backend| {
-            crate::query::query_as(sql(backend, ONE))
+            crate::query::query_as(sql_text(backend, &one))
                 .bind(dag_id)
                 .fetch_optional(pool)
                 .await?
@@ -320,7 +322,7 @@ impl Database {
         Ok(())
     }
 
-    /// Records that this run of a DAG's trigger ended, with why if it failed, and when it may
+    /// Records that this run of a DAG's trigger ended, how ([`TriggerEnd`]), and when it may
     /// start again; what isn't this run any more is left alone. Gives whether it was. The run
     /// is kept among its DAG's trigger runs, ended at `now`, of which the newest `kept` stay.
     ///
@@ -331,7 +333,7 @@ impl Database {
         &self,
         dag_id: &str,
         instance_id: &str,
-        error: Option<&str>,
+        end: TriggerEnd<'_>,
         not_before: Option<Timestamp>,
         (now, kept): (Timestamp, usize),
     ) -> Result<bool, DbError> {
@@ -342,16 +344,24 @@ impl Database {
             ORDER BY started_at DESC, instance_id DESC LIMIT $2)";
         const END: &str = "UPDATE trigger_progress SET instance_id = NULL, worker_id = NULL, \
             dag_version_id = NULL, code_hash = NULL, last_error = COALESCE($1, last_error), \
-            failures = failures + $2, not_before = $3{ts} \
+            failures = failures + $2, not_before = $3{ts}, not_placed = $6 \
             WHERE dag_id = $4 AND instance_id = $5";
         let kept = i64::try_from(kept).unwrap_or(i64::MAX);
+        // A failure is the trigger's: counted, its last error. Not placed is the worker's: the
+        // run says why, the trigger's count and last error stay (agy's review of M5.3j).
+        let (failed, error, not_placed) = match end {
+            TriggerEnd::Done => (None, None, None),
+            TriggerEnd::Failed(why) => (Some(why), Some(why), None),
+            TriggerEnd::NotPlaced(why) => (None, Some(why), Some(why)),
+        };
         let ended = in_tx!(self, |tx, backend| {
             let ended = crate::query::query(sql(backend, END))
-                .bind(error)
-                .bind(i32::from(error.is_some()))
+                .bind(failed)
+                .bind(i32::from(failed.is_some()))
                 .bind(not_before.map(db_time))
                 .bind(dag_id)
                 .bind(instance_id)
+                .bind(not_placed)
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();

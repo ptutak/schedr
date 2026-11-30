@@ -1068,7 +1068,16 @@ async fn answer_to(
             versions,
             method,
             args,
-        } => crate::launch::service_answer(callers, (&extension, &versions), &method, args).await,
+            signature,
+        } => {
+            crate::launch::service_answer(
+                callers,
+                (&extension, &versions),
+                (&method, signature.as_deref()),
+                args,
+            )
+            .await
+        }
         RunnerMessage::ApiCall {
             method,
             path,

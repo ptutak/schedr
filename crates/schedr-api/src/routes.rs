@@ -684,6 +684,12 @@ fn trigger_view(
         stuck,
         called_for: None,
         instance_id: record.instance_id.clone(),
+        // Masked, as `last_error` is; only while it waits to be placed again.
+        not_placed: record
+            .not_placed
+            .as_deref()
+            .filter(|_| state == "waiting")
+            .map(schedr_config::masked::mask_text),
     })
 }
 

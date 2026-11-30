@@ -590,6 +590,16 @@
               "description": "The service's own version, not checked.",
               "type": "string"
             },
+            "signatures": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Each offered method's fingerprint (its signature and types, decision note 48): a\ncaller's call written for another is refused; none listed, none checked.",
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "type": {
               "const": "hello",
               "type": "string"

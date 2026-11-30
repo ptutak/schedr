@@ -83,7 +83,8 @@
   {% if !trigger.bookmark.is_empty() %}<dt>Bookmark</dt><dd class="mono">{{ trigger.bookmark }}</dd>{% endif %}
   {% if !trigger.called_for.is_empty() %}<dt>Called for run</dt><dd class="mono">{{ trigger.called_for }}</dd>{% endif %}
   {% for moment in trigger.moments %}<dt>{{ moment.0 }}</dt><dd class="time">{{ moment.1 }}</dd>{% endfor %}
-  {% if !trigger.last_error.is_empty() %}<dt>Last error</dt><dd class="mono">{{ trigger.last_error }} ({{ trigger.failures }} in a row)</dd>{% endif %}
+  {% if !trigger.not_placed.is_empty() %}<dt>Not placed</dt><dd><span class="badge waiting" title="A worker wouldn't run it: it is placed again on another, or there once this is answered">waiting</span> <span class="mono">{{ trigger.not_placed }}</span></dd>{% endif %}
+  {% if !trigger.last_error.is_empty() %}<dt>Last error</dt><dd class="mono error">{{ trigger.last_error }} ({{ trigger.failures }} in a row)</dd>{% endif %}
 </dl>
 <h3>Log</h3>
 {#- Read once, then kept across the page's live updates (`hx-preserve`); followed while it runs. -#}

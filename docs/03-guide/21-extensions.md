@@ -728,13 +728,50 @@ gets. One caller is one attempt of a task, or one instance of a sensor or a trig
 sees each as its own attempt, `attempt.caller` saying which (`task`, `sensor`, `trigger`;
 `plugin` for a plugin's). `examples/extensions/counter/` is a complete one.
 
-**The service** is a class whose public methods are `async` and annotated; `create_service`
-checks it and gives a proxy typed as the class itself, and `serve_service` runs it:
+### An interface and a program
+
+An extension with typed services and plugins is two parts (decision note 48):
+
+- **its interface**, what DAG authors install and DAG files import: the types, and `Protocol`s
+  of the service's methods and the plugin's function, signatures only;
+- **its program**, only on workers: the code, checked against the interface when the worker
+  starts it. A closed-source extension ships only its interface.
 
 ```python
-from schedr_extension import ServiceAttempt, create_service, serve_service
+# counter_api.py: the interface
+from typing import Protocol
 
-class Counter:
+from schedr_extension import Data, ExtensionChannel, connect_plugin, connect_service
+
+
+class Count(Data):
+    name: str
+    value: int
+
+
+class CounterApi(Protocol):
+    async def add(self, name: str, by: int = 1) -> Count: ...
+
+
+counter = connect_service(CounterApi, name="counter", versions=["1.0"])
+
+
+class Report(Protocol):
+    async def call(self, channel: ExtensionChannel, name: str, seen: list[int]) -> Count: ...
+
+
+tally = connect_plugin(Report, name="counter", versions=["1.0"])
+```
+
+```python
+# schedr-ext-counter: the program
+import sys
+
+from counter_api import Count, counter, tally
+from schedr_extension import ExtensionChannel, ServiceAttempt, serve_plugin, serve_service
+
+
+class CounterService:
     def __init__(self) -> None:
         self.counts: dict[str, int] = {}
 
@@ -745,19 +782,44 @@ class Counter:
     async def on_closed(self, attempt: ServiceAttempt) -> None:
         ...  # a caller ended: drop what was kept for it
 
-counter = create_service(Counter(), name="counter", versions=["1.0"])
 
+class Reporter:
+    async def call(self, channel: ExtensionChannel, name: str, seen: list[int]) -> Count:
+        return Count(name, len(seen))
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--service"]:
+    raise SystemExit(serve_service(counter, implementation=CounterService()))
 if __name__ == "__main__":
-    raise SystemExit(serve_service(counter))
+    raise SystemExit(serve_plugin(tally, implementation=Reporter()))
 ```
 
-- **Hooks:** `on_closed(attempt)` is required: a service keeping anything per caller must let it
-  go. `start(context)`, `stop()`, `on_drained()` and `on_resumed()` are optional; each one
-  defined is checked when the service starts, as for `serve`. They are the worker's to call: on
-  the proxy, they are refused.
-- **What it offers:** `serve_service` lists the class's methods in its `hello`; a service started
-  by `serve(on_call)` lists none and stays its plugin's alone. A call to a method not offered is
-  refused by the agent before anything is sent, naming both.
+A small open extension may keep both in one module; the four names are the same.
+
+**Fingerprints.** Each method of a service's interface, and a plugin's function, has a
+fingerprint: its parameters in order and the JSON Schema of their stored form and of its
+result's. A field added, dropped, renamed or retyped in a class it takes or gives changes it, as
+a parameter does; a docstring doesn't. They are checked twice:
+
+- **at the program's start:** `serve_service` and `serve_plugin` refuse code whose fingerprints
+  aren't the interface's (exit code 2, naming the method and both signatures), and a plugin's
+  cleanup given or missing against the interface;
+- **at each call or task:** a DAG parsed against another version of the interface is refused
+  where it meets the program. The service's `hello` lists its methods' fingerprints, each call
+  carries its proxy's, and the agent refuses a call whose method's differs, before anything is
+  sent; a plugin fails a task written for another fingerprint.
+
+### The service
+
+- **Declared** with `connect_service(Protocol, name=, versions=)`: each method `async` and
+  annotated (one that isn't is refused, named). The proxy is typed as the `Protocol`.
+- **Served** with `serve_service(proxy, implementation=...)`. The implementation's hooks:
+  `on_closed(attempt)` is required, a service keeping anything per caller must let it go;
+  `start(context)`, `stop()`, `on_drained()` and `on_resumed()` are optional, each checked at its
+  start, as for `serve`. They are the worker's to call: on the proxy, they are refused.
+- **What it offers:** `serve_service` lists the interface's methods in its `hello`; a service
+  started by `serve(on_call)` lists none and stays its plugin's alone. A call to a method not
+  offered is refused by the agent before anything is sent, naming both.
 - **Types:** the arguments and the result go as a task's do (`Data`, dataclasses, TypedDicts,
   Pydantic models, dates, durations, tuples), in [the stored JSON
   form](#the-json-form-and-a-schema-per-method).
@@ -765,7 +827,7 @@ if __name__ == "__main__":
 **In a DAG**, a task calls the proxy:
 
 ```python
-from counter_api import counter  # the extension's interface module
+from counter_api import counter
 
 @task
 async def visit() -> int:
@@ -773,16 +835,19 @@ async def visit() -> int:
 ```
 
 - **Found from its code:** when the DAG is read, the proxies a task's function refers to (by
-  name, through a module, in its nested functions and what it wraps) are the services it uses,
-  said in the parse's log (`task visit of DAG counted calls the service of counter`). A service
-  reached some other way is named with `uses=[counter]` (other entries of `uses=` stay
-  resources). A sensor's and a trigger's are found the same way (`@trigger(uses=[...])` takes
-  services only), and so are the cleanups: a resource's, and a task's own (`cleanup=`).
+  name, through a module, in its nested functions and what it wraps; not into libraries) are the
+  services it uses, said in the parse's log (`task visit of DAG counted calls the service of
+  counter`). A service reached some other way is named with `uses=[counter]` (other entries of
+  `uses=` stay resources). A sensor's and a trigger's are found the same way
+  (`@trigger(uses=[...])` takes services only), and so are the cleanups: a resource's, and a
+  task's own (`cleanup=`).
 - **Placed by them:** the task goes only to a worker offering each service it uses at one of the
   versions its proxy lists, as an extension task goes to one offering its extension (decision
   527); none offering it, it waits as `unoffered`, naming the services. A worker whose service
   isn't ready at any of them gives it back with `EXTENSION_NOT_READY`, no try used, as for an
-  extension task; a trigger is not placed there, as for its code missing.
+  extension task; a trigger is not placed there, as for its code missing, and goes to another
+  worker, or back once the service is ready, no failure counted ([event
+  triggers](../02-dags/19-triggers.md#running-the-trigger)).
 - **Versions:** a proxy lists the versions it may call, oldest first. The agent calls at the last
   of them that worker's service serves, so a rolling upgrade runs on both;
   `at_version(counter, "1.0")` pins one, made where the DAG sees it: bound outside the task
@@ -796,52 +861,44 @@ async def visit() -> int:
 - **An error** in the service, or the service gone, raises `ServiceError` in the task, retries
   applying.
 
-**An interface module.** A DAG file imports what it calls, and the DAG's parse imports the DAG
-file: the service's implementation and its dependencies don't belong there. Keep the types and
-the proxy in a module of their own, and the implementation in the extension's program.
-`connect_service` gives that proxy from a `Protocol` of the methods, with no implementation
-behind it:
-
-```python
-# counter_api.py: what DAGs import
-class CounterApi(Protocol):
-    async def add(self, name: str, by: int = 1) -> Count: ...
-
-counter = connect_service(CounterApi, name="counter", versions=["1.0"])
-```
-
-The same shell calls a service written in another language, with the same types, as long as it
+The same proxy calls a service written in another language, with the same types, as long as it
 speaks [the protocol](#building-a-service-in-another-language), lists its methods in its `hello`
-and takes their arguments in the stored JSON form.
+(their fingerprints too, if its callers are to be checked: the schemas command prints them) and
+takes their arguments in the stored JSON form.
 
 ## Typed plugins
 
-`create_plugin` turns a plugin's function into a factory of its tasks, typed by its signature
-(decision 538): the channel first, then its arguments, each annotated, and its result.
+`connect_plugin` turns a plugin's interface into a factory of its tasks, typed by its `call`
+method (decision 538): the channel first, then its arguments, each annotated, and its result. A
+`cleanup(self, channel, handles)` method beside it declares its cleanup. The program implements
+both in a class of the same methods, as a service's.
 
 ```python
-async def report(channel: ExtensionChannel, name: str, seen: list[int]) -> Count | Empty:
-    return Count(name, len(seen)) if seen else Empty(name)
+class Report(Protocol):
+    async def call(self, channel: ExtensionChannel, name: str, seen: list[int]) -> Count | Empty: ...
+    async def cleanup(self, channel: ExtensionChannel, handles: list[Handle]) -> None: ...
 
-tally = create_plugin(report, name="counter", versions=["1.0"])
+tally = connect_plugin(Report, name="counter", versions=["1.0"])
 
 with Dag("counted"):
     told(tally(name="seen", seen=seen()).on(Count))
 ```
 
 - **In a DAG,** the factory is called as a `@task` is: its arguments the function's, constants or
-  upstream outputs, checked against their types; the result typed as the function's, an
-  outcome union or an `Outcome` enum routing with `.on(...)`, as a `@task`'s. Its task's ID is
-  the function's name;
+  upstream outputs, checked against their types; the result typed as the function's, an outcome
+  union or an `Outcome` enum routing with `.on(...)`, as a `@task`'s. Its task's ID is the
+  interface's name in snake case (`Report` gives `report`);
   `tally.override(task_id="nightly", retries=2)` gives another, and any option of an
   `ExtensionTask`. A task is written for the newest of `versions`, matched exactly.
-- **In the plugin's program,** `serve_plugin(tally)` runs it: the worker's request decoded by the
-  same annotations, the function called, its result encoded and its outcome named.
-  `create_plugin(report, cleanup)` gives a cleanup, called with the handles each attempt
-  registered.
-- **A fingerprint** of the signature goes with each task and in the plugin's `--describe`; a
-  plugin given a task written for another signature fails it, naming both: parse the DAG
-  against the same version of the extension's interface.
+- **In the plugin's program,** `serve_plugin(tally, implementation=Reporter())` runs the code,
+  refused at its start (exit code 2, naming both) when its `call` isn't the interface's or it has
+  a `cleanup` the interface doesn't declare, or lacks one it does: the worker's request decoded
+  by the annotations, `call` called, its result encoded and its outcome named; `cleanup` called
+  with the handles each attempt registered. Each attempt is a process of its own: the object
+  lives for one attempt, or one cleanup.
+- **Its fingerprint** goes with each task and in the plugin's `--describe`: a plugin given a task
+  written for another fails it, naming both; parse the DAG against the version of the interface
+  the workers run.
 
 ## The JSON form, and a schema per method
 
@@ -867,7 +924,7 @@ each method:
 
 ```console
 $ python -m schedr_extension.schemas counter_api:counter
-{"add": {"arguments": {...}, "returns": {...}, "$defs": {...}}, "read": ...}
+{"add": {"arguments": {...}, "returns": {...}, "$defs": {...}, "fingerprint": "3f1c..."}, "read": ...}
 ```
 
 `arguments` is an object by parameter name (one with a default may be left out); `returns` is

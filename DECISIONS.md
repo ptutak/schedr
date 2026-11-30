@@ -33,6 +33,8 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN49 | 2026-11-30 | user | adds to D536 | A trigger a worker won't run is the worker's, not the trigger's failure: placed again, the reason shown; a task that can't be read is a failure |
+| DN48 | 2026-11-30 | user | corrects D538 | An extension's interface holds no code: services and plugins declared by Protocols, implemented in the program, checked by fingerprint |
 | DN47 | 2026-11-30 | claude | corrects D538 | A typed plugin's task: options by override, the newest version, no secret arguments, its fingerprint checked by the plugin |
 | DN46 | 2026-11-30 | user | corrects D540 | 1.3.0rc2 first, its checks, then a stop before 1.3.0 |
 | DN45 | 2026-11-27 | user | adds to D246 | A moved cleanup goes ahead of a worker's queued tasks too |
@@ -87,9 +89,9 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 |---|---|---|---|---|---|
 | D541 | 2026-11-30 | user | planned (M5.3j) | task-processes | The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension |
 | D540 | 2026-11-29 | user | planned (M5.3j) | task-processes | Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration |
-| D539 | 2026-11-29 | user | planned (M5.3j) | task-processes | connect_service: a typed shell for a service in another language, the arguments' JSON form public with a schema per method |
-| D538 | 2026-11-29 | user | planned (M5.3j) | task-processes | create_plugin: a typed factory of extension tasks, its arguments constants or upstream outputs |
-| D537 | 2026-11-29 | user | planned (M5.3j) | task-processes | create_service: a typed proxy of a service class, its hooks a Protocol, served by serve_service |
+| D539 | 2026-11-29 | user | planned (M5.3j) | task-processes | A service in any language behind a Protocol's proxy, the arguments' JSON form public with a schema and a fingerprint per method |
+| D538 | 2026-11-29 | user | planned (M5.3j) | task-processes | connect_plugin and serve_plugin: a typed factory of extension tasks declared by a Protocol, its arguments constants or upstream outputs |
+| D537 | 2026-11-29 | user | planned (M5.3j) | task-processes | connect_service and serve_service: a service declared by a Protocol in its interface, implemented in its program, its hooks a Protocol |
 | D536 | 2026-11-29 | user | planned (M5.3j) | task-processes | Python tasks, sensors and triggers call extension services that opt in, through the agent; the plugin's own link stays |
 | D535 | 2026-11-27 | user | built (B304 fixed) | cleanup | A hold of an attempt has its own ID: <attempt>_<n> for a moved cleanup's holder n |
 | D534 | 2026-11-27 | user | superseded by D535 | cleanup | A cleanup's holder is numbered: only its current holder's reports of it count |
@@ -1063,9 +1065,9 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 - D541: The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension
 - D540: Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration
-- D539: connect_service: a typed shell for a service in another language, the arguments' JSON form public with a schema per method
-- D538: create_plugin: a typed factory of extension tasks, its arguments constants or upstream outputs
-- D537: create_service: a typed proxy of a service class, its hooks a Protocol, served by serve_service
+- D539: A service in any language behind a Protocol's proxy, the arguments' JSON form public with a schema and a fingerprint per method
+- D538: connect_plugin and serve_plugin: a typed factory of extension tasks declared by a Protocol, its arguments constants or upstream outputs
+- D537: connect_service and serve_service: a service declared by a Protocol in its interface, implemented in its program, its hooks a Protocol
 - D536: Python tasks, sensors and triggers call extension services that opt in, through the agent; the plugin's own link stays
 - D521: Extensions never hold the master up: their reports are dropped first
 - D519: Shell plugins: declarations in config, configured only; status and link for command tasks

@@ -155,6 +155,8 @@ dl.facts dd { margin: 0; }
 .badge.active { background: var(--ok-bg); color: var(--ok); }
 .badge.paused { background: var(--waiting-bg); color: var(--waiting); }
 .badge.warning { background: var(--failed-bg); color: var(--failed); }
+/* Waiting on something outside it (a trigger not placed yet): amber, not an error's red. */
+.badge.waiting { background: var(--waiting-bg); color: var(--waiting); }
 
 /* Run and task states. */
 .state.success { background: var(--ok-bg); color: var(--ok); }

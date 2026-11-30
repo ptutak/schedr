@@ -490,6 +490,9 @@ pub struct Dispatcher {
     withdrawn: BTreeSet<String>,
     /// Task instances whose code a worker didn't have: since when, and which workers said so.
     code_missing: BTreeMap<String, CodeMissing>,
+    /// Workers that wouldn't run a DAG's trigger, by DAG: left out of its placement while their
+    /// refusal stands (agy's review of M5.3j). Rolled back with the rest.
+    trigger_refusals: BTreeMap<String, BTreeMap<String, TriggerRefusal>>,
     /// Workers with new code of a root since their refusals (B285), at most each worker once:
     /// the next round forgets their "code missing" refusals and queues those tasks again.
     new_code: BTreeSet<String>,
@@ -600,6 +603,7 @@ pub struct Memory {
     rejections: BTreeMap<String, BTreeMap<String, String>>,
     withdrawn: BTreeSet<String>,
     code_missing: BTreeMap<String, CodeMissing>,
+    trigger_refusals: BTreeMap<String, BTreeMap<String, TriggerRefusal>>,
     new_code: BTreeSet<String>,
     refusals_dirty: bool,
     wants: BTreeMap<String, Wants>,
@@ -666,6 +670,31 @@ struct CodeMissing {
     service: BTreeMap<String, (Option<String>, u64)>,
 }
 
+/// A worker's refusal to run a DAG's trigger (agy's review of M5.3j): it stands until the
+/// service it named has become ready there since, or until its time is up, whatever it was (its
+/// slots, its code, a race with the service's start).
+#[derive(Debug, Clone)]
+struct TriggerRefusal {
+    /// Until when, in master time (B228).
+    until: Timestamp,
+    /// The service not ready it named, and how many times it had become ready on that worker
+    /// when the master heard of it.
+    service: Option<(String, u64)>,
+}
+
+/// The service a "not ready" refusal names, if `task` uses it: the agent's `extension
+/// `<name>`: why`, an extension task's own or one its function calls (decision 536); a name the
+/// task doesn't use is none. Read the same for a task's refusal and a trigger's.
+fn refused_service(task: &schedr_model::Task, detail: &str) -> Option<String> {
+    let named = detail
+        .strip_prefix("extension `")
+        .and_then(|rest| rest.split_once('`'))
+        .map(|(name, _)| name)?;
+    let own = matches!(&task.kind, schedr_model::TaskKind::Extension { name, .. } if name == named);
+    let called = task.settings.services.iter().any(|s| s.name == named);
+    (own || called).then(|| named.to_owned())
+}
+
 /// A task's root, queue and parse's schedr version: what [`Dispatcher::needs`] reads.
 #[derive(Debug, Clone)]
 struct Wants {
@@ -704,6 +733,7 @@ impl Dispatcher {
             rejections: BTreeMap::new(),
             withdrawn: BTreeSet::new(),
             code_missing: BTreeMap::new(),
+            trigger_refusals: BTreeMap::new(),
             new_code: BTreeSet::new(),
             refusals_dirty: false,
             wants: BTreeMap::new(),
@@ -795,6 +825,7 @@ impl Dispatcher {
             rejections: self.rejections.clone(),
             withdrawn: self.withdrawn.clone(),
             code_missing: self.code_missing.clone(),
+            trigger_refusals: self.trigger_refusals.clone(),
             new_code: self.new_code.clone(),
             refusals_dirty: self.refusals_dirty,
             wants: self.wants.clone(),
@@ -834,6 +865,7 @@ impl Dispatcher {
         self.rejections = memory.rejections;
         self.withdrawn = memory.withdrawn;
         self.code_missing = memory.code_missing;
+        self.trigger_refusals = memory.trigger_refusals;
         self.new_code = memory.new_code;
         self.refusals_dirty = memory.refusals_dirty;
         self.wants = memory.wants;
@@ -1189,6 +1221,10 @@ impl Dispatcher {
             !missing.by.is_empty()
         });
         self.rejections.retain(|_, by| {
+            by.remove(worker_id);
+            !by.is_empty()
+        });
+        self.trigger_refusals.retain(|_, by| {
             by.remove(worker_id);
             !by.is_empty()
         });
@@ -2901,16 +2937,7 @@ impl Dispatcher {
         // The service a "not ready" refusal names, to forget it once that service is back: the
         // agent's `extension `<name>`: why`, an extension task's own or one a Python task calls
         // (decision 536); a name the task doesn't use is none.
-        let extension = task.and_then(|task| {
-            let named = rejected
-                .detail
-                .strip_prefix("extension `")
-                .and_then(|rest| rest.split_once('`'))
-                .map(|(name, _)| name)?;
-            let own = matches!(&task.kind, schedr_model::TaskKind::Extension { name, .. } if name == named);
-            let called = task.settings.services.iter().any(|s| s.name == named);
-            (own || called).then(|| named.to_owned())
-        });
+        let extension = task.and_then(|task| refused_service(task, &rejected.detail));
         let wants = run.as_ref().zip(task).map(|(run, task)| Wants {
             extension: extension_of(task).map(|(n, v)| (n.to_owned(), v.to_owned())),
             services: task.settings.services.clone(),
@@ -4885,6 +4912,9 @@ impl Dispatcher {
         let schedr_model::Trigger::Event { task, .. } = &dag.trigger else {
             return None;
         };
+        // Not where it was refused while that stands: with no one else, it waits unplaced, no
+        // failure of its own (agy's review of M5.3j). Read first: `needs` borrows the rest.
+        let refused = self.standing_trigger_refusals(dag.id.as_str(), now);
         let needs = Needs {
             wait_step: true,
             // A trigger's function calls services too (decision 536).
@@ -4893,7 +4923,7 @@ impl Dispatcher {
         };
         let root = &dag.location.root;
         self.current_code.get(root)?;
-        let worker_id = self.workers.pick(needs, &BTreeSet::new())?.to_owned();
+        let worker_id = self.workers.pick(needs, &refused)?.to_owned();
         let code = self.workers.get(&worker_id)?.roots.get(root)?.clone();
         let message = pb::AssignTrigger {
             instance_id: instance.to_owned(),
@@ -4931,6 +4961,56 @@ impl Dispatcher {
     #[must_use]
     pub fn worker(&self, id: &str) -> Option<&crate::workers::Worker> {
         self.workers.get(id)
+    }
+
+    /// A worker wouldn't run DAG `dag_id`'s trigger, saying `detail` (agy's review of M5.3j):
+    /// its placement leaves that worker out until the service the refusal names has become ready
+    /// there since, or for `wait` at most (master time), whatever it was.
+    pub fn trigger_not_placed(
+        &mut self,
+        (dag_id, task): (&str, Option<&schedr_model::Task>),
+        (worker_id, detail): (&str, &str),
+        wait: SignedDuration,
+        now: Timestamp,
+    ) {
+        let service = task
+            .and_then(|task| refused_service(task, detail))
+            .map(|name| {
+                let readies = self
+                    .workers
+                    .get(worker_id)
+                    .and_then(|worker| worker.service_readies.get(&name).copied())
+                    .unwrap_or(0);
+                (name, readies)
+            });
+        let until = (self.steady)(now)
+            .checked_add(wait)
+            .unwrap_or(Timestamp::MAX);
+        self.trigger_refusals
+            .entry(dag_id.to_owned())
+            .or_default()
+            .insert(worker_id.to_owned(), TriggerRefusal { until, service });
+    }
+
+    /// The workers whose refusal of DAG `dag_id`'s trigger stands; those that don't any more
+    /// are forgotten, so what is kept is bounded by the refusals standing.
+    fn standing_trigger_refusals(&mut self, dag_id: &str, now: Timestamp) -> BTreeSet<String> {
+        let master_now = (self.steady)(now);
+        let workers = &self.workers;
+        let stands = |worker: &str, refusal: &TriggerRefusal| {
+            master_now < refusal.until
+                && refusal.service.as_ref().is_none_or(|(name, readies)| {
+                    !workers.service_ready_since(worker, name, *readies)
+                })
+        };
+        self.trigger_refusals.retain(|_, by| {
+            by.retain(|worker, refusal| stands(worker, refusal));
+            !by.is_empty()
+        });
+        self.trigger_refusals
+            .get(dag_id)
+            .map(|by| by.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// A trigger keeps its watcher slot on the worker that came back with it.

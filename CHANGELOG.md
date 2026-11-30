@@ -11,7 +11,9 @@ Workers, their connections and moved cleanups made sound under faults found by a
 kind: a worker's new connection replaces one that died without a word, a moved cleanup runs and
 runs once, and a worker's session is read without the master's lock. Extension tasks go to the
 workers offering their extension at its version, and scripts get `schedr-ctx`. A migration
-(0004) and protocol 2.3: **upgrade the workers with the master**, the master first.
+(0004) and protocol 2.3: **upgrade the workers with the master**, the master first. A database
+migrated by 1.3.0rc1 isn't taken by 1.3.0rc2 or later (that migration changed after rc1): start
+from a copy of the 1.2 database instead.
 
 - **A worker's new connection replaces one that died without a word** (B301, decision 525): each
   `Register` numbers its connection; a newer one of the same process replaces the old stream at
@@ -38,15 +40,21 @@ workers offering their extension at its version, and scripts get `schedr-ctx`. A
   arguments, output and exit codes, starting in about 3.6 ms against 10.5 ms. The worker puts its
   own program's folder first on every task's `PATH`, so a task finds the `schedr-ctx` beside its
   `schedr`; `schedr task-ctx` stays.
-- **Typed extensions** (M5.3j, decisions 536 to 539): a Python task, sensor or trigger calls an
-  extension's service, `async` and typed, the worker calling it on the task's behalf
-  (`create_service`, `serve_service`; `connect_service` for one in another language). The services
-  a task calls are found from its code (or named in `uses=`), and it goes only to workers offering
-  them. `create_plugin` makes a plugin's tasks typed by its function, their arguments constants or
-  upstream outputs, resolved by the worker (`ExtensionTask(arguments=...)`); `serve_plugin` runs
-  it. The stored JSON form is public, with a JSON Schema per method
-  (`python -m schedr_extension.schemas`). The codec moved to its own package, `schedr_codec`.
-  Protocol 2.3 additions only.
+- **Typed extensions** (M5.3j, decisions 536 to 539, decision note 48): a Python task, sensor or
+  trigger calls an extension's service, `async` and typed, the worker calling it on the task's
+  behalf. An extension's interface, what DAG authors install, declares its service and its plugin
+  by `Protocol`s (`connect_service`, `connect_plugin`), signatures only; its program implements
+  them (`serve_service(..., implementation=...)`, `serve_plugin(..., implementation=...)`), checked
+  at its start and at each call or task by fingerprint, so a closed-source extension ships no code
+  to DAG authors. The services a task calls are found from its code (or named in `uses=`), and it
+  goes only to workers offering them. A plugin's tasks take its function's arguments, constants or
+  upstream outputs, resolved by the worker (`ExtensionTask(arguments=...)`). The stored JSON form
+  is public, with a JSON Schema and a fingerprint per method (`python -m schedr_extension.schemas`).
+  The codec moved to its own package, `schedr_codec`. Protocol 2.3 additions only.
+- **A trigger a worker won't run is placed again, not failed** (decision note 49): no free slot,
+  other code or a service not ready there counts no failure and uses no `run_retries`; it goes to
+  another worker, or back once that worker's service is ready, its DAG's page saying why while it
+  waits. A task the worker can't read is the trigger's failure, shown red.
 - **A moved cleanup is never stuck behind full queues** (decision note 45, found by the stress
   suite's scenario 17): it goes ahead of a worker's waiting tasks; given back from a slow
   queue, it waits for a free slot, not counted as that worker's refusal.

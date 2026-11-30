@@ -429,7 +429,16 @@ async fn answer_ask(ask: RunnerMessage, answers: TaskAnswers<'_>) -> AgentMessag
             versions,
             method,
             args,
-        } => service_answer(callers, (&extension, &versions), &method, args).await,
+            signature,
+        } => {
+            service_answer(
+                callers,
+                (&extension, &versions),
+                (&method, signature.as_deref()),
+                args,
+            )
+            .await
+        }
         RunnerMessage::ApiCall {
             method,
             path,
@@ -467,7 +476,7 @@ struct TaskAnswers<'a> {
 pub async fn service_answer(
     callers: Option<&crate::service::Callers>,
     (extension, versions): (&str, &[String]),
-    method: &str,
+    method: (&str, Option<&str>),
     args: serde_json::Value,
 ) -> AgentMessage {
     let Some(callers) = callers else {

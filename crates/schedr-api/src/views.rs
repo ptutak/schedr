@@ -918,6 +918,11 @@ pub struct TriggerView {
     /// The run of it a worker has now (B272): its log is `GET .../trigger/runs/{instance}/log`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
+    /// While it waits: why the last worker given it wouldn't run it (`not placed on w1:
+    /// extension `spark`: its service is starting`), placed again elsewhere or later. The
+    /// worker's, not the trigger's failing: that is `last_error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_placed: Option<String>,
 }
 
 /// The triggers.

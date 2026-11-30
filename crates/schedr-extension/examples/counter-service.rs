@@ -93,6 +93,9 @@ fn serve(mut control: UnixStream) -> io::Result<()> {
             name: "counter".to_owned(),
             versions: vec!["1.0".to_owned()],
             methods: Some(vec!["add".to_owned(), "read".to_owned()]),
+            // No fingerprints: they are the Python interface's; a service may list them (the
+            // `python -m schedr_extension.schemas` output), its callers then checked.
+            signatures: None,
         },
     )?;
     let (welcome, _) = receive(&mut control)?;

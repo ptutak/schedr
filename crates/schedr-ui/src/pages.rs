@@ -130,6 +130,8 @@ struct TriggerPanel {
     /// A running poke trigger with no call ended for long: its worker may hang.
     stuck: bool,
     last_error: String,
+    /// While it waits: why the last worker given it wouldn't run it.
+    not_placed: String,
     /// How long it has gone on, as people read it: label and moment.
     moments: Vec<(&'static str, String)>,
     /// Where it is started again.
@@ -250,6 +252,7 @@ async fn trigger_panel<T: Transport>(
         failures: trigger.failures,
         stuck: trigger.stuck,
         last_error: trigger.last_error.unwrap_or_default(),
+        not_placed: trigger.not_placed.unwrap_or_default(),
         moments,
         restart: format!("{actions}/restart"),
         called_for: trigger.called_for.unwrap_or_default(),

@@ -179,13 +179,16 @@ The service speaks first:
 
 ```json
 {"type": "hello", "schedr_version": "2.4.0", "mode": "service", "protocol": 1,
- "name": "spark", "versions": ["1.0", "1.1"], "methods": ["submit", "count"]}
+ "name": "spark", "versions": ["1.0", "1.1"], "methods": ["submit", "count"],
+ "signatures": {"submit": "3f1c09a2b7d4e851", "count": "9a0e44c1d2f37b60"}}
 ```
 
 `methods` is optional: the methods it offers to Python tasks, sensors and triggers besides its
 plugins ([calling a service from Python
 tasks](21-extensions.md#calling-a-service-from-python-tasks)). Without it, only its plugins call
-it, and the worker refuses any other caller.
+it, and the worker refuses any other caller. `signatures`, optional too, gives each of them its fingerprint
+([fingerprints](21-extensions.md#an-interface-and-a-program)): the worker refuses a caller's call
+written for another, before sending it; without one, a method isn't checked.
 
 The worker answers `{"type": "welcome", "secrets": [{"name": {"path": "spark/api", "key":
 "token"}, "value": "..."}]}` (its `service_secrets`, read for this start), or `{"type":
@@ -283,7 +286,7 @@ The worker sends nothing unasked after `extension_task`: a stop comes as `SIGTER
 
 | `type` | When | Answered with | In Python | On the wire |
 |---|---|---|---|---|
-| `hello` | First, always | `welcome` or `refused` | `serve(on_call, name="spark", versions=["1.0"])` sends it; `serve_service(...)` adds its `methods` | `{"type": "hello", "schedr_version": "2.4.0", "mode": "service", "protocol": 1, "name": "spark", "versions": ["1.0"], "methods": ["submit"]}` |
+| `hello` | First, always | `welcome` or `refused` | `serve(on_call, name="spark", versions=["1.0"])` sends it; `serve_service(...)` adds its `methods` and `signatures` | `{"type": "hello", "schedr_version": "2.4.0", "mode": "service", "protocol": 1, "name": "spark", "versions": ["1.0"], "methods": ["submit"]}` |
 | `ready` | After the welcome, within `service_ready_timeout`: attempts may connect | none | sent when `start(context)` returns | `{"type": "ready"}` |
 | `attempt_accepted` | For each `attempt_connected`, within `service_accept_timeout`: the attempt's plugin may start | none | sent by `serve` as it takes the connection | `{"type": "attempt_accepted", "attempt_id": "01a2..."}` |
 | `secret_get` | One of its `service_secrets`, read again | `secret` or `secret_failed` | `await context.secret("spark/api", "token")` | `{"type": "secret_get", "secret": {"path": "spark/api", "key": "token"}}` |

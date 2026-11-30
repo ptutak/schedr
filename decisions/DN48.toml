@@ -1,0 +1,23 @@
+title = "An extension's interface holds no code: services and plugins declared by Protocols, implemented in the program, checked by fingerprint"
+date = 2026-11-30
+by = "user"
+on = "D538"
+kind = "corrects"
+summary = '''
+An extension's interface holds no code: a plugin is declared by a `Protocol` as a service is
+(`connect_plugin(Report, ...)`: its `call` method the function, an optional `cleanup`), and
+`create_service`/`create_plugin` go; the program gives the code: `serve_service(counter,
+implementation=CounterService())`, `serve_plugin(tally, implementation=Reporter())` (an object of the same methods, as a service's),
+each refused at its start when a method's or the function's fingerprint isn't the interface's,
+naming both. A fingerprint is a method's parameters in order and the JSON Schema of their and its
+result's stored form, what only documents left out (after a side agent's note: types' names alone
+missed a class's fields). `serve_service` lists them in its `hello` (`signatures`, protocol 2.3,
+additions only), each call from a Python caller carries its proxy's, and the agent refuses a call
+whose method's differs, before anything is sent, naming both; a service listing none isn't
+checked. Why (the user, 2026-11-30: A, "add the fingerprint check for services too", option 1,
+then P, then `call` on both sides): a closed-source extension ships only its interface, the same shape for both. Not chosen:
+`create_*` kept beside (2: two ways, the one-module one leaking its code); stub functions for
+plugins (F: `...` fails mypy --strict, either body draws basedpyright's unused parameters); a
+plugin built by its own `create_plugin` on the program's side (2: drift caught only per call).
+'''
+history = "JOURNAL.md#DN48"

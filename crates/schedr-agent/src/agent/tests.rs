@@ -5160,9 +5160,14 @@ async fn a_trigger_that_cant_start_here_is_told_as_stopped() {
     let done = |m: &[pb::WorkerMessage]| trigger_stops(m).len() >= 3;
     let (seen, _) = against_script(2, Start::With(vec![]), script, done).await;
     let stopped = trigger_stops(&seen);
-    for (one, instance) in stopped.iter().zip(["t1", "t2", "t3"]) {
+    // A task that doesn't read is the trigger's failure; the rest are this worker's (M5.3j).
+    let kinds = ["task_unreadable", "not_placed", "not_placed"];
+    for (one, (instance, kind)) in stopped
+        .iter()
+        .zip(["t1", "t2", "t3"].into_iter().zip(kinds))
+    {
         assert_eq!(one.instance_id, instance);
-        assert_eq!(one.error_kind, "not_placed", "{}", one.message);
+        assert_eq!(one.error_kind, kind, "{}", one.message);
         assert_ne!(one.message, "");
     }
 }

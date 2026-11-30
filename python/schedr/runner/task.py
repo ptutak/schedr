@@ -249,7 +249,11 @@ def service_caller(channel: Asking) -> ServiceCaller:
     """
 
     async def call(
-        extension: str, versions: tuple[str, ...], method: str, args: dict[str, object]
+        extension: str,
+        versions: tuple[str, ...],
+        method: str,
+        args: dict[str, object],
+        signature: str,
     ) -> object:
         asked: dict[str, Wire] = {
             "type": "service_call",
@@ -257,6 +261,8 @@ def service_caller(channel: Asking) -> ServiceCaller:
             "versions": list(versions),
             "method": method,
             "args": cast("Wire", args),
+            # The method's in this task's interface: refused where the service's differs.
+            "signature": signature,
         }
         answer = await asyncio.to_thread(channel.ask, asked)
         if answer.get("type") == "service_answer":

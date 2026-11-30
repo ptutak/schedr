@@ -29,14 +29,16 @@ repos:
         language: system
         types: [rust]
         pass_filenames: false
+      # The project's ruff through uv, in the environment make uses (a ruff on PATH may be
+      # another version: 0.16 and 0.17 wrapped a line differently).
       - id: ruff-format
         name: ruff format
-        entry: ruff format --check
+        entry: bash -c 'p=$(pyenv prefix 2>/dev/null) && export UV_PROJECT_ENVIRONMENT=$p UV_PYTHON=$p/bin/python; unset VIRTUAL_ENV; exec uv run --no-sync ruff format --check "$@"' --
         language: system
         types: [python]
       - id: ruff-check
         name: ruff check
-        entry: ruff check
+        entry: bash -c 'p=$(pyenv prefix 2>/dev/null) && export UV_PROJECT_ENVIRONMENT=$p UV_PYTHON=$p/bin/python; unset VIRTUAL_ENV; exec uv run --no-sync ruff check "$@"' --
         language: system
         types: [python]
       - id: mypy

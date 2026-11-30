@@ -115,6 +115,16 @@ pub const fn acts_on_display(c: char) -> bool {
         )
 }
 
+/// A `TriggerStopped`'s `error_kind` when the worker wouldn't run the trigger (its code, its
+/// slots, a service not ready there): the worker's, never the trigger's failure (agy's review of
+/// M5.3j); the master places it again elsewhere.
+pub const TRIGGER_NOT_PLACED: &str = "not_placed";
+
+/// A `TriggerStopped`'s `error_kind` when the worker couldn't read the trigger's task (a task
+/// written by another version, say): the trigger's failure, counted and shown as its error,
+/// never retried quietly as a placement.
+pub const TRIGGER_TASK_UNREADABLE: &str = "task_unreadable";
+
 /// Whether a text can be an event's key.
 ///
 /// # Errors

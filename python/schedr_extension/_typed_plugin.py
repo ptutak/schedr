@@ -1,33 +1,38 @@
-"""Typed plugins (decision 538): a factory of extension tasks, typed by the plugin's function.
+"""Typed plugins (decision 538, DN48): a factory of extension tasks, typed by its interface.
 
-``create_plugin`` makes the factory, ``serve_plugin`` runs that function as the plugin.
+An extension's interface declares its plugin with ``connect_plugin`` from a ``Protocol``: its
+``call`` is the plugin's function, the channel first, then its arguments (a ``cleanup`` method
+beside it declares its cleanup), signatures only. The factory a DAG calls makes an
+``ExtensionTask`` whose arguments are the function's, constants or upstream outputs, its output
+typed by its return annotation::
 
-In the DAG, the factory makes an ``ExtensionTask`` whose arguments are its function's, constants
-or upstream outputs, its output typed by the function's return annotation::
+    class Submit(Protocol):
+        async def call(self, channel: ExtensionChannel, rows: Rows, days: int = 1) -> Done: ...
 
-    submit = create_plugin(run, name="spark", versions=["1.0"])
+    submit = connect_plugin(Submit, name="spark", versions=["1.0"])
 
     with Dag("etl"):
-        job = submit(load(), days=3)
-        report(job)
+        report(submit(load(), days=3))
 
-In the plugin's program, the worker's request is decoded by the same annotations::
+The extension's program implements it with a class of the same methods, checked against the
+interface at its start::
 
     if __name__ == "__main__":
-        raise SystemExit(serve_plugin(submit))
+        raise SystemExit(serve_plugin(submit, implementation=Submitter()))
 """
 
 import hashlib
 import inspect
 import json
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Concatenate, TypedDict, Unpack, cast
+from typing import TYPE_CHECKING, Concatenate, Protocol, TypedDict, Unpack, cast
 
 import schedr_extension
 from schedr_codec.annotations import label, type_hints, unwrap
 from schedr_codec.codec import decode, encode
 from schedr_codec.outcome import Outcome
-from schedr_extension._typed import by_name
+from schedr_extension._typed import by_name, fingerprint, method_of
 
 if TYPE_CHECKING:
     from datetime import timedelta
@@ -64,30 +69,46 @@ class PluginOptions(TypedDict, total=False):
     uses: Sequence[object]
 
 
-type Cleanup = Callable[["ExtensionChannel", Sequence["Handle"]], Awaitable[object]]
-"""A typed plugin's cleanup: given the handles its attempt registered, in order."""
+class PluginShape[**P, R](Protocol):
+    """What a plugin's interface and its implementation have: ``call``, the plugin's function.
+
+    A ``cleanup(self, channel, handles)`` beside it is its cleanup.
+    """
+
+    @property
+    def call(self) -> Callable[Concatenate[ExtensionChannel, P], Awaitable[R]]:
+        """The plugin's function: the worker's channel, then its arguments."""
+        ...
 
 
 class Plugin[**P, R]:
-    """A factory of extension tasks typed by a plugin's function: see :func:`create_plugin`."""
+    """A factory of extension tasks typed by a plugin's interface: see :func:`connect_plugin`."""
 
     def __init__(
         self,
-        run: Callable[Concatenate[ExtensionChannel, P], Awaitable[R]],
-        cleanup: Cleanup | None,
+        shell: type,
         named: tuple[str, tuple[str, ...]],
         options: tuple[str | None, PluginOptions],
     ) -> None:
-        """Binds it; :func:`create_plugin` makes one."""
-        self.run = run
-        self.cleanup = cleanup
+        """Binds it; :func:`connect_plugin` makes one.
+
+        ``shell``'s ``call`` and ``cleanup`` are the contract ``serve_plugin``'s implementation
+        is checked against.
+        """
+        self.shell = shell
         self.name, self.versions = named
         self.task_id, self.options = options
-        where = f"plugin `{self.name}`'s function `{getattr(run, '__name__', run)}`"
-        self._signature, self.hints = _checked(run, where)
-        if cleanup is not None:
-            _check_cleanup(cleanup, f"plugin `{self.name}`'s cleanup")
-        self.fingerprint = _fingerprint(self._signature, self.hints)
+        what = f"plugin `{self.name}`'s interface `{shell.__qualname__}`"
+        checked = _checked(shell, f"{what}'s `call`")
+        if checked is None:
+            msg = (
+                f"{what} has no `call`: it is `async def call(self, channel: ExtensionChannel, "
+                "...)`, the plugin's function"
+            )
+            raise TypeError(msg)
+        self._signature, self.hints = checked
+        self.cleanup_fingerprint = _check_cleanup(shell, f"{what}'s `cleanup`")
+        self.fingerprint = _after_channel(self._signature, self.hints)
 
     @property
     def run_signature(self) -> inspect.Signature:
@@ -110,14 +131,13 @@ class Plugin[**P, R]:
         bound = self._signature.bind(None, *args, **kwargs)
         arguments = dict(bound.arguments)
         arguments.pop(next(iter(self._signature.parameters)))
-        named = getattr(self.run, "__name__", None)
-        task_id = self.task_id or (named if isinstance(named, str) else self.name)
+        task_id = self.task_id or _snake(self.shell.__name__)
         task = ExtensionTask[object](
             task_id,
             name=self.name,
             version=self.versions[-1],
             returns=cast("type[object]", self.hints["return"]),
-            cleanup=self.cleanup is not None,
+            cleanup=self.cleanup_fingerprint is not None,
             arguments=arguments,
             argument_types=self.hints,
             signature=self.fingerprint,
@@ -131,7 +151,7 @@ class Plugin[**P, R]:
         """The same factory with other options: ``submit.override(task_id="nightly")(...)``.
 
         Args:
-            task_id: Its tasks' ID (default: the function's name).
+            task_id: Its tasks' ID (default: its interface's name, in snake case).
             **options: An ``ExtensionTask``'s options.
 
         Returns:
@@ -139,73 +159,107 @@ class Plugin[**P, R]:
         """
         given: PluginOptions = {**self.options, **options}
         named = (self.name, self.versions)
-        return Plugin(self.run, self.cleanup, named, (task_id or self.task_id, given))
+        return Plugin(self.shell, named, (task_id or self.task_id, given))
 
 
-def create_plugin[**P, R](
-    run: Callable[Concatenate[ExtensionChannel, P], Awaitable[R]],
-    cleanup: Cleanup | None = None,
+def connect_plugin[**P, R](
+    shell: Callable[..., PluginShape[P, R]],
     *,
     name: str,
     versions: Sequence[str],
 ) -> Plugin[P, R]:
-    """A factory of extension tasks typed by the plugin's function (decision 538).
+    """A factory of extension tasks typed by the plugin's interface (decision 538, DN48).
 
-    ``run`` is an ``async`` function given the worker's channel first, then its arguments, each
-    annotated: they are what a task made by the factory takes, constants or upstream outputs,
-    encoded as a ``@task``'s; its return annotation types the task's output (an outcome union
-    routes with ``.on(...)``). A task is written for the newest of ``versions`` (an extension
-    task's version is matched exactly, decision 527).
+    ``shell`` is a ``Protocol``, in the extension's interface, what a DAG imports: its
+    ``call`` is the plugin's function, ``async``, the worker's channel first, then its
+    arguments, each annotated; a ``cleanup(self, channel, handles)`` method declares its cleanup.
+    Signatures only, ``...`` for bodies. The function's arguments are what a task made by the
+    factory takes, constants or upstream outputs, encoded as a ``@task``'s; its return annotation
+    types the task's output (an outcome union or an ``Outcome`` enum routes with ``.on(...)``). A
+    task is written for the newest of ``versions`` (an extension task's version is matched
+    exactly, decision 527), its ID the interface's name in snake case unless ``.override`` gives
+    one. The program implements it: ``serve_plugin(factory, implementation=...)``.
 
     Args:
-        run: The plugin's function.
-        cleanup: Called after each attempt, whatever its end, with the handles it registered;
-            ``None``: no cleanup.
+        shell: The plugin's interface.
         name: The extension's name.
         versions: The versions the plugin serves, oldest first.
 
     Returns:
-        The factory: call it in a DAG as a ``@task``; ``serve_plugin`` runs it as the plugin.
+        The factory: call it in a DAG as a ``@task``.
 
     Raises:
-        TypeError: For a function that isn't ``async``, whose first parameter isn't the channel,
-            or a parameter without an annotation.
+        TypeError: For a ``shell`` that isn't a class, a ``call`` missing, not ``async``,
+            not taking the channel first or with a parameter not annotated; a ``cleanup`` not of
+            its form.
         ValueError: For no versions.
     """
+    # A callable, not `type[...]`: mypy refuses a Protocol class there (`type-abstract`).
+    if not isinstance(shell, type):
+        msg = f"connect_plugin takes a class (a `Protocol` with `call`), got {shell!r}"
+        raise TypeError(msg)
     if not versions:
         raise ValueError(f"plugin `{name}`: give the versions it serves (`versions=`)")
-    return Plugin(run, cleanup, (name, tuple(versions)), (None, {}))
+    return Plugin(shell, (name, tuple(versions)), (None, {}))
+
+
+def _snake(name: str) -> str:
+    """``SparkSubmit`` as ``spark_submit``: a task ID from a class's name."""
+    return "".join(f"_{c.lower()}" if c.isupper() else c for c in name).lstrip("_")
 
 
 def serve_plugin[**P, R](
     plugin: Plugin[P, R],
     *,
+    implementation: PluginShape[P, R],
     metrics: Sequence[MetricDeclaration] | Sequence[Mapping[str, object]] = (),
     panels: Sequence[PanelDeclaration] | Sequence[Mapping[str, object]] = (),
     notifications: Sequence[NotificationDeclaration] | Sequence[Mapping[str, object]] = (),
     argv: Sequence[str] | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> int:
-    """Runs a typed plugin: ``main`` with its function, the request decoded by its annotations.
+    """Runs ``implementation`` as the plugin ``plugin`` declares (decision note 48).
+
+    ``implementation`` has the interface's methods: ``call``, and ``cleanup`` exactly when the
+    interface has one, checked at its start (their fingerprints); the worker's request is decoded
+    by the annotations, the result encoded, its outcome named::
+
+        raise SystemExit(serve_plugin(tally, implementation=Reporter()))
 
     Args:
-        plugin: What ``create_plugin`` made.
-        argv: The arguments (``sys.argv[1:]`` by default).
-        environ: The environment (``os.environ`` by default).
+        plugin: What ``connect_plugin`` made.
+        implementation: The plugin's object.
         metrics: Its metrics' declarations, as ``main``'s.
         panels: Its page's panels, as ``main``'s.
         notifications: Its notification events, as ``main``'s.
+        argv: The arguments (``sys.argv[1:]`` by default).
+        environ: The environment (``os.environ`` by default).
 
     Returns:
-        ``main``'s exit code.
+        ``main``'s exit code; 2 when the implementation doesn't fit the interface.
     """
-    run = _typed_run(plugin)
-    cleanup = None if plugin.cleanup is None else _typed_cleanup(plugin.cleanup)
+    try:
+        _fits(plugin, implementation)
+    except TypeError as e:
+        print(e, file=sys.stderr)
+        return 2
+    run = _typed_run(plugin, cast("Callable[..., Awaitable[object]]", implementation.call))
+    # `_fits` checked it is there, `async` and of its form, exactly when the interface has one.
+    typed_cleanup = (
+        None
+        if plugin.cleanup_fingerprint is None
+        else _typed_cleanup(
+            cast(
+                "Callable[[ExtensionChannel, Sequence[Handle]], Awaitable[object]]",
+                getattr(implementation, "cleanup"),  # noqa: B009 (not on PluginShape)
+            )
+        )
+    )
     return schedr_extension.main(
         run,
         name=plugin.name,
         versions=plugin.versions,
-        cleanup=cleanup,
+        cleanup=typed_cleanup,
         argv=argv,
         environ=environ,
         signature=plugin.fingerprint,
@@ -215,8 +269,54 @@ def serve_plugin[**P, R](
     )
 
 
+def _fits[**P, R](plugin: Plugin[P, R], implementation: object) -> None:
+    """``implementation`` has what ``plugin``'s interface declares, of its fingerprints.
+
+    ``call``, and ``cleanup`` exactly when the interface has one.
+
+    Raises:
+        TypeError: For a method missing or another signature or types, or a cleanup the
+            interface doesn't declare, naming both sides.
+    """
+    cls = type(implementation)
+    where = f"plugin `{plugin.name}`'s implementation `{cls.__qualname__}`"
+    checked = _checked(cls, f"{where}'s `call`")
+    if checked is None:
+        msg = f"{where} has no `call`: its interface's is `async def call{plugin.run_signature}`"
+        raise TypeError(msg)
+    signature, hints = checked
+    given = _after_channel(signature, hints)
+    if given != plugin.fingerprint:
+        msg = (
+            f"{where} doesn't fit its interface: `call` is {plugin.run_signature} there "
+            f"({plugin.fingerprint}), {signature} here ({given})"
+        )
+        raise TypeError(msg)
+    found = _check_cleanup(cls, f"{where}'s `cleanup`")
+    if plugin.cleanup_fingerprint is None:
+        if found is not None:
+            msg = f"{where} has a `cleanup` its interface doesn't declare: drop it, or declare it"
+            raise TypeError(msg)
+        return
+    if found is None:
+        msg = f"{where} has no `cleanup`: its interface declares one"
+        raise TypeError(msg)
+    if found != plugin.cleanup_fingerprint:
+        msg = (
+            f"{where}'s `cleanup` doesn't fit its interface's "
+            f"({plugin.cleanup_fingerprint} there, {found} here)"
+        )
+        raise TypeError(msg)
+
+
+def _after_channel(signature: inspect.Signature, hints: Mapping[str, object]) -> str:
+    """The fingerprint of a plugin's function or cleanup, its channel aside."""
+    after = list(signature.parameters.values())[1:]
+    return fingerprint(signature.replace(parameters=after), hints)
+
+
 def _typed_run[**P, R](
-    plugin: Plugin[P, R],
+    plugin: Plugin[P, R], implementation: Callable[..., Awaitable[object]]
 ) -> Callable[[ExtensionRequest, ExtensionChannel], Awaitable[object]]:
     """``main``'s run for ``plugin``: arguments decoded, output encoded, outcome named."""
 
@@ -235,7 +335,7 @@ def _typed_run[**P, R](
             for key, value in request.arguments.items()
         }
         # By name, decoded from the request: its signature, not `P`, checks them at the call.
-        run = cast("Callable[..., Awaitable[R]]", plugin.run)
+        run = implementation
         args, kwargs = by_name(
             plugin.run_signature.replace(
                 parameters=list(plugin.run_signature.parameters.values())[1:]
@@ -253,7 +353,7 @@ def _typed_run[**P, R](
 
 
 def _typed_cleanup(
-    cleanup: Cleanup,
+    cleanup: Callable[[ExtensionChannel, Sequence[Handle]], Awaitable[object]],
 ) -> Callable[[ExtensionRequest, ExtensionChannel], Awaitable[object]]:
     """``main``'s cleanup: the handles given."""
 
@@ -297,18 +397,25 @@ def _outcome(request: ExtensionRequest, result: object) -> str:
     return named
 
 
-def _checked(run: Callable[..., object], where: str) -> tuple[inspect.Signature, dict[str, object]]:
-    """``run``'s signature and annotations, checked as a typed plugin's function."""
-    if not inspect.iscoroutinefunction(run):
+def _checked(cls: type, where: str) -> tuple[inspect.Signature, dict[str, object]] | None:
+    """``cls``'s ``call`` checked as a typed plugin's function; ``None`` when it has none.
+
+    Returns:
+        Its signature without ``self``, and its annotations.
+    """
+    found = method_of(cls, "call", where)
+    if found is None:
+        return None
+    function, signature = found
+    if not inspect.iscoroutinefunction(function):
         raise TypeError(f"{where} isn't `async`: a plugin's function is `async def`")
-    signature = inspect.signature(run)
     parameters = list(signature.parameters.values())
     if not parameters or parameters[0].kind not in (
         inspect.Parameter.POSITIONAL_ONLY,
         inspect.Parameter.POSITIONAL_OR_KEYWORD,
     ):
         raise TypeError(f"{where} takes the worker's channel first (`channel: ExtensionChannel`)")
-    hints = type_hints(run, where)
+    hints = type_hints(function, where)
     for parameter in parameters[1:]:
         if parameter.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
             raise TypeError(f"{where} takes `*{parameter.name}`: name each argument")
@@ -316,35 +423,35 @@ def _checked(run: Callable[..., object], where: str) -> tuple[inspect.Signature,
             raise TypeError(f"{where}: parameter `{parameter.name}` has no annotation")
     if "return" not in hints:
         raise TypeError(f"{where} has no return annotation: it types the task's output")
+    hints.pop("self", None)
     hints.pop(parameters[0].name, None)
     return signature, hints
 
 
-def _check_cleanup(cleanup: object, where: str) -> None:
-    """A typed plugin's cleanup: ``async``, given the channel and the handles.
+def _check_cleanup(cls: type, where: str) -> str | None:
+    """``cls``'s ``cleanup``: ``async``, given the channel and the handles; ``None`` when none.
+
+    Returns:
+        Its fingerprint, the channel aside.
 
     Raises:
-        TypeError: For one that isn't so, at the DAG's load, not at its first cleanup.
+        TypeError: For one that isn't so, when the factory is made, not at its first cleanup.
     """
-    if not inspect.iscoroutinefunction(cleanup):
-        raise TypeError(f"{where} isn't `async`: it is `async def cleanup(channel, handles)`")
+    found = method_of(cls, "cleanup", where)
+    if found is None:
+        return None
+    function, signature = found
+    if not inspect.iscoroutinefunction(function):
+        raise TypeError(f"{where} isn't `async`: it is `async def cleanup(self, channel, handles)`")
     try:
-        inspect.signature(cleanup).bind(None, ())
+        signature.bind(None, ())
     except TypeError as e:
         raise TypeError(f"{where} takes the channel and the handles: {e}") from None
-
-
-def _fingerprint(signature: inspect.Signature, hints: Mapping[str, object]) -> str:
-    """A short hash of the arguments and output a plugin's function takes and gives.
-
-    The same on both sides: a DAG's task and the plugin serving it.
-    """
-    parameters = list(signature.parameters.values())[1:]
-    shape = {
-        "parameters": [
-            [p.name, label(hints[p.name]), p.default is not inspect.Parameter.empty]
-            for p in parameters
-        ],
-        "returns": label(hints["return"]),
-    }
-    return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()[:16]
+    # Its form is fixed (the channel, the handles): their names and types' labels tell a stub
+    # and its implementation apart, as the handles' types change.
+    hints = type_hints(function, where)
+    shape = [
+        [name, label(hints[name]) if name in hints else ""]
+        for name in list(signature.parameters)[1:]
+    ]
+    return hashlib.sha256(json.dumps(shape).encode()).hexdigest()[:16]

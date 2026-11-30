@@ -3208,6 +3208,13 @@
               "description": "The method.",
               "type": "string"
             },
+            "signature": {
+              "description": "The method's fingerprint in the caller's interface (decision note 48): refused\nwhere the service's differs.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "const": "service_call",
               "type": "string"

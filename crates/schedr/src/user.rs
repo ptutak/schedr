@@ -341,8 +341,11 @@ fn trigger_row(trigger: &TriggerView) -> Vec<String> {
         trigger.dag_id.clone(),
         trigger.trigger.clone(),
         // Its worker may hang: `schedr triggers restart` starts it again.
+        // A worker wouldn't run it: placed again, why in `--json` and on the DAG's page.
         if trigger.stuck {
             format!("{} (stuck)", trigger.state)
+        } else if trigger.not_placed.is_some() {
+            format!("{} (not placed)", trigger.state)
         } else {
             trigger.state.clone()
         },

@@ -4032,3 +4032,28 @@ task_id=...)` as decision 538 wrote it can't be typed: the ID and the options we
 secrets are stand-ins: a secret is refused (the master's validator, and the worker). The
 fingerprint is checked by the plugin at run time; reporting it at a worker's registration needs
 the fingerprint in each offer and is left as a question for the user.
+
+### <a id="DN48"></a>2026-11-30: An extension's interface holds no code: services and plugins declared by Protocols, implemented in the program, checked by fingerprint (decision note 48; corrects D538)
+
+Claude found, after agy's review, that `serve_plugin` ran the function `create_plugin` was given:
+a typed plugin's interface module had to hold its code. The user chose option A (the program gives
+the code to `serve_plugin`, checked at its start), the same check for services, then option 1
+(the same four names for both: `connect_service`/`serve_service`, `connect_plugin`/`serve_plugin`,
+`create_*` gone), then P: building showed a stub function fails mypy --strict or draws
+basedpyright's warnings, and a `Protocol` with `__call__` types the factory in both checkers (Claude
+had first said it typed badly, untried). The user found `__call__` rough: a method named `call`
+types the same (checked in both), and the program implements it in a class too, `cleanup=` gone. A side agent's note: a fingerprint of types' names missed a
+class's fields; it became the stored form's schema.
+
+### <a id="DN49"></a>2026-11-30: A trigger a worker won't run is the worker's, not the trigger's failure (decision note 49; adds to D536)
+
+agy's second review of M5.3j found that the master counted a worker's `not_placed` stop of a
+trigger as the trigger's failure: backoff, a notification past `failing_after`, and, for a
+`wait_for` trigger with `run_retries` used up, its upstream run passed though it never ran; and
+it placed the trigger again with no worker left out. It had been so for code not there; M5.3j
+added a service not ready, common on a worker just started. The user chose to fix it before rc2
+(A). A side agent noted that a task the worker can't read would then be retried quietly for
+good: the user asked for at least a warning in the UI with the reason, and for a task that can't
+be read to be shown as an error, red. Claude first read the reason back from the trigger's last
+run, avoiding a migration it wrongly took as frozen by rc1; the user: migrations stay open until
+a real release (now a rule of the project-docs skill and `AI_PROJECT.md`).

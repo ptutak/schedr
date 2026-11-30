@@ -3,35 +3,44 @@
 import types
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 import pytest
 
 from schedr import Dag, resource, task
+from schedr._build import services_of
 from schedr._model import registry
-from schedr_extension import ServiceAttempt, at_version, create_service
+from schedr_extension import at_version, connect_service
+from schedr_extension._typed import extension_of
 
 
-class Spark:
-    async def submit(self, job: str) -> str:
-        return job
-
-    async def on_closed(self, attempt: ServiceAttempt) -> None:
-        pass
+class Spark(Protocol):
+    async def submit(self, job: str) -> str: ...
 
 
-class Store:
-    async def put(self, key: str) -> None:
-        pass
-
-    async def on_closed(self, attempt: ServiceAttempt) -> None:
-        pass
+class Store(Protocol):
+    async def put(self, key: str) -> None: ...
 
 
-spark = create_service(Spark(), name="spark", versions=["1.0", "1.1"])
-store = create_service(Store(), name="store", versions=["2.0"])
+spark = connect_service(Spark, name="spark", versions=["1.0", "1.1"])
+store = connect_service(Store, name="store", versions=["2.0"])
 extension = types.ModuleType("acme_extension")
 extension.store = store  # pyright: ignore[reportAttributeAccessIssue]
+# `import acme.api`: a proxy in a submodule; `import helpers`: a DAG's own function in a module.
+package = types.ModuleType("acme")
+package.api = types.ModuleType("acme.api")  # pyright: ignore[reportAttributeAccessIssue]
+# Named in no global of this module: found through the submodule alone.
+package.api.deep = connect_service(Spark, name="deep", versions=["1.0"])  # pyright: ignore[reportAttributeAccessIssue]
+
+
+async def _put_in_store() -> None:
+    await store.put("k")
+
+
+helpers = types.ModuleType("helpers")
+helpers.put = _put_in_store  # pyright: ignore[reportAttributeAccessIssue]
+submit_job = spark.submit  # a proxy's method bound to a name
+hidden = {"store": store}  # a service reached so that only `uses=` can name it
 
 
 def services_of_the_dag() -> dict[str, Any]:
@@ -98,7 +107,7 @@ def test_a_service_named_in_uses_is_added_and_a_pin_narrows_its_versions() -> No
 
 
 def test_a_service_called_at_no_common_version_is_refused() -> None:
-    newer = create_service(Spark(), name="spark", versions=["2.0"])
+    newer = connect_service(Spark, name="spark", versions=["2.0"])
 
     @task(uses=[newer])
     async def clash() -> str:
@@ -163,13 +172,12 @@ def test_a_resources_cleanup_and_a_tasks_own_cleanup_are_scanned_too() -> None:
 def test_a_triggers_uses_names_its_services_and_refuses_anything_else() -> None:
     from schedr import Event, trigger  # noqa: PLC0415 (only this test)
 
-    def indirectly() -> object:
-        return store
-
-    @trigger(uses=[store])
-    async def watch(after: str | None) -> AsyncIterator[Event[int]]:
-        indirectly()
+    async def watching(after: str | None) -> AsyncIterator[Event[int]]:
+        await hidden["store"].put("k")
         yield Event(f"k{after}", 1)
+
+    assert services_of(watching) == []  # named by `uses=` alone
+    watch = trigger(uses=[store])(watching)
 
     with Dag("d", trigger=watch()):
         pass
@@ -192,5 +200,39 @@ def test_library_code_isnt_followed_for_services() -> None:
         return spark
 
     assert _library_code(json.dumps)
-    assert _library_code(create_service)
+    assert _library_code(connect_service)
     assert not _library_code(helper)
+
+
+def test_a_service_reached_through_a_submodule_a_modules_function_or_a_bound_method_is_found() -> (
+    None
+):
+    async def through_a_submodule() -> str:
+        return await package.api.deep.submit("j")  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
+
+    async def through_a_helper() -> None:
+        await helpers.put()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
+
+    async def through_a_bound_method() -> str:
+        return await submit_job("j")
+
+    assert [extension_of(p) for p in services_of(through_a_submodule)] == ["deep"]
+    assert services_of(through_a_helper) == [store]
+    assert services_of(through_a_bound_method) == [spark]
+
+
+def test_a_dag_beside_a_library_folder_isnt_library_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys  # noqa: PLC0415 (only this test)
+    import sysconfig  # noqa: PLC0415
+
+    from schedr._build import _library_code  # noqa: PLC0415
+
+    beside = types.ModuleType("beside_stdlib")
+    beside.__file__ = sysconfig.get_paths()["stdlib"] + "_dags/dag.py"
+    monkeypatch.setitem(sys.modules, "beside_stdlib", beside)
+
+    def in_it() -> None:
+        pass
+
+    in_it.__module__ = "beside_stdlib"
+    assert not _library_code(in_it)

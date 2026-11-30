@@ -79,8 +79,10 @@ What works:
 - **Extensions:** `ExtensionTask` runs a task kind's plugin, in any language (`schedr_extension`
   for Python, `schedr extension shell` for a script), found by configuration or on the worker's
   `PATH`; it reports its status, links, metrics and events, and may keep a service on each
-  worker, which Python tasks, sensors and triggers call too, typed (`create_service`,
-  `connect_service`). `create_plugin` makes a plugin's tasks typed by its function, their
+  worker, which Python tasks, sensors and triggers call too, typed. An extension's interface
+  declares its service and its plugin by `Protocol`s (`connect_service`, `connect_plugin`), its
+  program implements them (`serve_service`, `serve_plugin`), checked by fingerprint; a plugin's
+  tasks are typed by its function, their
   arguments constants or upstream outputs. A Kubernetes plugin runs each task as a pod.
 - **Notifications and retention:** webhooks and email on eight events (`Dag(notify=...)`,
   `channel.send` from tasks); `[retention]` for runs, outputs, events and commands.

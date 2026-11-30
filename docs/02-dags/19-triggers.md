@@ -141,6 +141,14 @@ failure count. The next call waits for a failed one's `asyncio.to_thread` calls,
 `def` poke's call, to stop; one still running after the cancel grace (blocked in C) ends the
 trigger with its host, as a stuck wait step does, and it starts again from its bookmark.
 
+A worker may not run a trigger it is given: no free watcher slot, not the code it was given
+for, or a service its function calls not ready there. That is the worker's, not the trigger's
+failure: nothing is counted, no `run_retries` used, no one told. The trigger is placed again at
+once on another worker; the one that refused takes it back once its service has become ready
+there, or after the first restart wait (5 seconds) for any other reason. While it waits, its
+DAG's page says why. A task the worker can't read at all (written by another version) is the
+trigger's failure, `task_unreadable`, counted and notified as any other.
+
 Use `new_files(folder="/tmp/schedr-incoming").override(...)` to set:
 
 - `queue=`: the worker queue for the trigger.

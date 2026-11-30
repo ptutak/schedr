@@ -163,9 +163,15 @@ async fn only_the_run_of_a_trigger_it_names_is_ended() {
     .unwrap();
     let later = ts("2026-10-14T03:00:00Z");
     assert!(
-        !db.trigger_ended(dag.as_str(), "old", Some("boom"), Some(later), (later, 20))
-            .await
-            .unwrap(),
+        !db.trigger_ended(
+            dag.as_str(),
+            "old",
+            TriggerEnd::Failed("boom"),
+            Some(later),
+            (later, 20)
+        )
+        .await
+        .unwrap(),
         "a stale instance changes nothing"
     );
     assert_eq!(
@@ -173,9 +179,15 @@ async fn only_the_run_of_a_trigger_it_names_is_ended() {
         Some("new")
     );
     assert!(
-        db.trigger_ended(dag.as_str(), "new", Some("boom"), Some(later), (later, 20))
-            .await
-            .unwrap()
+        db.trigger_ended(
+            dag.as_str(),
+            "new",
+            TriggerEnd::Failed("boom"),
+            Some(later),
+            (later, 20)
+        )
+        .await
+        .unwrap()
     );
     let now = &db.triggers().await.unwrap()[0];
     assert_eq!(now.instance_id, None);
@@ -295,11 +307,17 @@ async fn a_triggers_runs_are_kept_the_newest_with_their_ends() {
         runs.iter().map(|r| r.instance_id.clone()).collect()
     };
     assign("a", 1).await;
-    db.trigger_ended(dag.as_str(), "a", Some("boom"), None, (at(2), 2))
-        .await
-        .unwrap();
+    db.trigger_ended(
+        dag.as_str(),
+        "a",
+        TriggerEnd::Failed("boom"),
+        None,
+        (at(2), 2),
+    )
+    .await
+    .unwrap();
     assign("b", 3).await;
-    db.trigger_ended(dag.as_str(), "b", None, None, (at(4), 2))
+    db.trigger_ended(dag.as_str(), "b", TriggerEnd::Done, None, (at(4), 2))
         .await
         .unwrap();
     assign("c", 5).await;
@@ -310,7 +328,7 @@ async fn a_triggers_runs_are_kept_the_newest_with_their_ends() {
         (runs[2].error.as_deref(), runs[2].ended_at),
         (Some("boom"), Some(at(2)))
     );
-    db.trigger_ended(dag.as_str(), "c", None, None, (at(6), 2))
+    db.trigger_ended(dag.as_str(), "c", TriggerEnd::Done, None, (at(6), 2))
         .await
         .unwrap();
     let runs = db.trigger_runs(dag.as_str(), 10).await.unwrap();
@@ -321,9 +339,15 @@ async fn a_triggers_runs_are_kept_the_newest_with_their_ends() {
     assign("e", 8).await;
     let d = db.trigger_run(dag.as_str(), "d").await.unwrap().unwrap();
     assert_eq!(d.ended_at, Some(at(8)));
-    db.trigger_ended(dag.as_str(), "d", Some("late"), None, (at(9), 1))
-        .await
-        .unwrap();
+    db.trigger_ended(
+        dag.as_str(),
+        "d",
+        TriggerEnd::Failed("late"),
+        None,
+        (at(9), 1),
+    )
+    .await
+    .unwrap();
     let runs = db.trigger_runs(dag.as_str(), 10).await.unwrap();
     assert_eq!(names(&runs), ["e"], "the running one kept, the newest");
     assert_eq!(
@@ -331,4 +355,57 @@ async fn a_triggers_runs_are_kept_the_newest_with_their_ends() {
         None,
         "another DAG's"
     );
+}
+
+#[tokio::test]
+async fn a_run_not_placed_says_why_and_counts_no_failure_of_the_triggers() {
+    // agy's review of M5.3j: a worker that wouldn't run it isn't the trigger failing.
+    let (db, dag, version) = with_dag().await;
+    let at = |hour: u32| ts(&format!("2026-10-14T{hour:02}:00:00Z"));
+    db.trigger_assigned(dag.as_str(), "a", "w1", &version, "h1", at(1))
+        .await
+        .unwrap();
+    db.trigger_ended(
+        dag.as_str(),
+        "a",
+        TriggerEnd::Failed("boom"),
+        None,
+        (at(2), 20),
+    )
+    .await
+    .unwrap();
+    db.trigger_assigned(dag.as_str(), "b", "w1", &version, "h1", at(3))
+        .await
+        .unwrap();
+    let why = "not placed on w1: extension `spark`: its service is starting";
+    assert!(
+        db.trigger_ended(
+            dag.as_str(),
+            "b",
+            TriggerEnd::NotPlaced(why),
+            None,
+            (at(4), 20)
+        )
+        .await
+        .unwrap()
+    );
+    let record = db.trigger(dag.as_str()).await.unwrap().unwrap();
+    assert_eq!(record.failures, 1, "the failure before, not this");
+    assert_eq!(record.last_error.as_deref(), Some("boom"));
+    assert_eq!(record.instance_id, None, "not running: placed again");
+    let run = db.trigger_run(dag.as_str(), "b").await.unwrap().unwrap();
+    assert_eq!(
+        (run.error.as_deref(), run.ended_at),
+        (Some(why), Some(at(4)))
+    );
+    // Why, kept for the page while it waits; a run that ends otherwise clears it.
+    assert_eq!(record.not_placed.as_deref(), Some(why));
+    db.trigger_assigned(dag.as_str(), "c", "w2", &version, "h1", at(5))
+        .await
+        .unwrap();
+    db.trigger_ended(dag.as_str(), "c", TriggerEnd::Done, None, (at(6), 20))
+        .await
+        .unwrap();
+    let record = db.trigger(dag.as_str()).await.unwrap().unwrap();
+    assert_eq!(record.not_placed, None);
 }

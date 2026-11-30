@@ -8,6 +8,7 @@ use pretty_assertions::assert_eq;
 use schedr_db::Database;
 use schedr_db::dags::{DagChange, NewParse};
 use schedr_db::runs::NewRun;
+use schedr_db::triggers::TriggerEnd;
 use schedr_model::{RunKind, RunState, TaskInstanceState};
 use serde_json::{Value as Json, json};
 use tower::ServiceExt;
@@ -2543,9 +2544,15 @@ async fn a_triggers_runs_are_listed_and_their_logs_read_from_their_workers_maske
         "its log is named by its run"
     );
     let ended = "connecting to postgres://etl:hunter22@db/x failed";
-    db.trigger_ended("sync", instance, Some(ended), None, (ts(NOW), 20))
-        .await
-        .unwrap();
+    db.trigger_ended(
+        "sync",
+        instance,
+        TriggerEnd::Failed(ended),
+        None,
+        (ts(NOW), 20),
+    )
+    .await
+    .unwrap();
     let (_, body) = get(&app, runs).await;
     let error = body["runs"][0]["error"].as_str().unwrap();
     assert!(!error.contains("hunter22"), "masked: {error}");
@@ -2689,4 +2696,37 @@ fn versions_are_ordered_by_their_parts_as_numbers_then_text() {
             "1.0", "1.00", "1.9", "1.010", "1.10", "1.10-rc1", "1.a", "10"
         ]
     );
+}
+
+/// agy's review of M5.3j: why a worker wouldn't run the trigger, masked, on its view while it
+/// waits; not once a worker has it.
+#[tokio::test]
+async fn a_triggers_view_says_why_it_wasnt_placed_while_it_waits() {
+    let (_app, db, _) = api().await;
+    let mut active = db.active_dags().await.unwrap().remove(0);
+    let mut dag = serde_json::to_value(&*active.dag).unwrap();
+    let mut task = dag["tasks"][0].clone();
+    task["id"] = json!("found");
+    dag["trigger"] = json!({"kind": "event", "task": task});
+    active.dag = std::sync::Arc::new(serde_json::from_value(dag).unwrap());
+    active.paused = false;
+    let record = schedr_db::triggers::TriggerRecord {
+        dag_id: active.dag.id.to_string(),
+        not_placed: Some("not placed on w2: extension `spark`: password=hunter22".to_owned()),
+        ..schedr_db::triggers::TriggerRecord::default()
+    };
+    let heartbeat = std::time::Duration::from_secs(5);
+    let view = trigger_view(&active, Some(&record), false, heartbeat, ts(NOW)).unwrap();
+    assert_eq!(view.state, "waiting");
+    let said = view.not_placed.unwrap();
+    assert!(
+        said.starts_with("not placed on w2") && !said.contains("hunter22"),
+        "{said}"
+    );
+    let running = schedr_db::triggers::TriggerRecord {
+        instance_id: Some("i1".to_owned()),
+        ..record
+    };
+    let view = trigger_view(&active, Some(&running), false, heartbeat, ts(NOW)).unwrap();
+    assert_eq!((view.state.as_str(), view.not_placed), ("running", None));
 }

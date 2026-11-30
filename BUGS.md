@@ -55,6 +55,24 @@ step touches their code or the user schedules them.
 |---|---|---|---|---|---|
 | 1 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
 | 2 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 3 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+
+## B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected)
+
+- **Rating:** severity **low**, probability **rare**, tests (score 1): The standalone test calling the Rust counter service failed once, after 68 s, run with the 20 other extension tests; its output wasn't kept. Alone and in four reruns of the group it passed (4 s; the group 27 s).
+- **Found:** Claude, 2026-11-30, checking agy's second round of M5.3j: the group run by
+  `it.sh -p schedr --test standalone -E 'test(service) | test(extension) | test(plugin) |
+  test(trigger)'`, right after a Rust change to `schedr-agent`. The runner kept only the FAIL
+  and Summary lines.
+- **What may be behind it:** the test builds the example service itself (`cargo build -p
+  schedr-extension --example counter-service`, `rust_counter_service`), inside the run, beside
+  20 tests running at once: a slow build only delays it, but what it then waits for (the
+  service ready, a run of each event, the callers closed) has time limits. Unconfirmed.
+- **How it would be confirmed:** the group's whole output when it fails again (the scratchpad
+  runner `it-full.sh` keeps it), or a run under load right after a change to the crates the
+  example depends on.
+- **A fix:** depends on the cause; if it is the build, the example built once before the tests
+  (a setup script), not inside one.
 
 ## B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7)
 

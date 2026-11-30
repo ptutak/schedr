@@ -1,0 +1,21 @@
+title = "A trigger a worker won't run is the worker's, not the trigger's failure: placed again, the reason shown; a task that can't be read is a failure"
+date = 2026-11-30
+by = "user"
+on = "D536"
+kind = "adds"
+summary = '''
+A worker's `not_placed` stop of a trigger (no free watcher slot, other code, a service not ready
+there) counts no failure, uses no `run_retries`, tells no one and keeps the run it was handed; the
+master places it again at once, that worker left out until its service has become ready there
+since or the first restart wait is up (rolled back with the dispatcher's memory, forgotten with
+the worker), so a trigger is never placed back on a worker still refusing it. Why is kept as
+`trigger_progress.not_placed` and shown on its DAG's page while it waits, amber (the user: "at
+least a warning in the UI to know why it wasn't placed"), the trigger's last error red. A task
+the worker can't read (`task_unreadable`) is the trigger's failure, counted, notified and shown
+red (the user: "a parse error ... should clearly be shown in the UI as an error"). Why: after
+agy's review of M5.3j, a trigger on a worker whose service was still starting counted failures
+and, with `run_retries` used up, passed its upstream run unrun (the user chose A, a fix before
+rc2). Not chosen: logging it as a bug for after rc2 (B); the reason read back from the trigger's
+last run (a column of its own, in the open migration).
+'''
+history = "JOURNAL.md#DN49"

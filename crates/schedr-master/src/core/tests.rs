@@ -6698,3 +6698,115 @@ fn an_earlier_holds_late_finished_leaves_the_moved_cleanups_assignment_known() {
         "the moved cleanup's assignment is still known, and never started"
     );
 }
+
+fn not_placed(assign: &pb::AssignTrigger, why: &str) -> worker_message::Message {
+    worker_message::Message::TriggerStopped(pb::TriggerStopped {
+        dag_id: assign.dag_id.clone(),
+        instance_id: assign.instance_id.clone(),
+        error_kind: schedr_model::trigger::TRIGGER_NOT_PLACED.to_owned(),
+        message: why.to_owned(),
+        ..pb::TriggerStopped::default()
+    })
+}
+
+fn assigned_to(outgoing: &[Outgoing]) -> Option<(String, pb::AssignTrigger)> {
+    outgoing.iter().find_map(|o| match message(o) {
+        master_message::Message::AssignTrigger(assign) => {
+            Some((o.worker_id.clone(), assign.clone()))
+        }
+        _ => None,
+    })
+}
+
+/// agy's review of M5.3j: a worker that wouldn't run the trigger isn't the trigger failing.
+#[tokio::test]
+async fn a_trigger_not_placed_counts_no_failure_and_goes_to_another_worker() {
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    core.register(&register("w2", "i2", vec![]), later(2))
+        .await
+        .unwrap();
+    let why = "extension `spark`: its service is starting";
+    core.handle_in_round("w1", not_placed(&assign, why), later(2))
+        .await
+        .unwrap();
+    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    assert_eq!((stored.failures, stored.last_error), (0, None));
+    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 0);
+    let run = core
+        .db
+        .trigger_run("sync", &assign.instance_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        run.error.as_deref(),
+        Some(&*format!("not placed on w1: {why}"))
+    );
+    // Placed again at once, not where it was refused.
+    let (worker, again) = assigned_to(&core.tick(later(3)).await.unwrap()).unwrap();
+    assert_eq!(worker, "w2");
+    assert_ne!(again.instance_id, assign.instance_id);
+}
+
+#[tokio::test]
+async fn a_trigger_its_only_worker_refused_waits_unplaced_for_the_refusal_then_goes_back() {
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    core.handle_in_round("w1", not_placed(&assign, "no free watcher slot"), later(2))
+        .await
+        .unwrap();
+    // No other worker: it waits, counting nothing, until the refusal's time (the restart
+    // backoff's first wait, 5 s) is up.
+    assert_eq!(assigned_to(&core.tick(later(3)).await.unwrap()), None);
+    for _ in 0..3 {
+        assert_eq!(assigned_to(&core.tick(later(4)).await.unwrap()), None);
+    }
+    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    assert_eq!(stored.failures, 0);
+    let (worker, _) = assigned_to(&core.tick(later(8)).await.unwrap()).unwrap();
+    assert_eq!(worker, "w1");
+}
+
+#[tokio::test]
+async fn a_waiting_trigger_not_placed_keeps_its_run_and_uses_no_retry() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    let mut core = MasterCore::new(db, Settings::default());
+    let (_, outgoing) = core
+        .register(&register("w1", "i1", vec![]), ts(NOW))
+        .await
+        .unwrap();
+    let master_message::Message::AssignParse(job) = message(&outgoing[0]) else {
+        panic!("expected AssignParse")
+    };
+    // `run_retries=0`: a failure would pass its run at once.
+    core.upload(
+        upload_of(&job.parse_job_id, &waiting_trigger_file(Some(0))),
+        ts(NOW),
+    )
+    .await
+    .unwrap();
+    for dag in ["sync", "orders"] {
+        core.db
+            .set_paused_at(&DagId::new(dag).unwrap(), false, later(1))
+            .await
+            .unwrap();
+    }
+    let first = orders_succeeded(&core, ts("2026-10-21T00:00:00Z"), later(2)).await;
+    let (_, assign) = assigned_to(&core.tick(later(3)).await.unwrap()).unwrap();
+    core.handle_in_round("w1", not_placed(&assign, "code_mismatch"), later(4))
+        .await
+        .unwrap();
+    let handed = core.db.trigger_run_handed("sync").await.unwrap();
+    assert_eq!(
+        handed.map(|h| h.run),
+        Some(first.clone()),
+        "kept, not passed"
+    );
+    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    assert_eq!(stored.failures, 0);
+    // Placed again once the refusal is up, with the same run.
+    let (_, again) = assigned_to(&core.tick(later(10)).await.unwrap()).unwrap();
+    assert_ne!(again.instance_id, assign.instance_id);
+    let handed = core.db.trigger_run_handed("sync").await.unwrap();
+    assert_eq!(handed.map(|h| h.run), Some(first));
+}

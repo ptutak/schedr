@@ -6,8 +6,8 @@ its author generates types from::
 
     python -m schedr_extension.schemas my_extension.api:spark
 
-prints them for the service (``create_service``, ``connect_service``) or the plugin
-(``create_plugin``) that module names, as one JSON object by method.
+prints them for the service (``connect_service``) or the plugin (``connect_plugin``) that module
+names, as one JSON object by method, each with its fingerprint.
 """
 
 import importlib
@@ -25,24 +25,29 @@ def method_schemas(target: object) -> dict[str, Schema]:
     """Each method's schemas: its arguments by name, and its result.
 
     Args:
-        target: A service's proxy, typed as its class (what ``create_service`` and
-            ``connect_service`` give), or a typed plugin (its one method is ``run``).
+        target: A service's proxy, typed as its ``Protocol`` (what ``connect_service``
+            gives), or a typed plugin (``connect_plugin``'s; its one method is ``run``).
 
     Returns:
-        By method name: ``{"arguments": ..., "returns": ..., "$defs": ...}``.
+        By method name: ``{"arguments": ..., "returns": ..., "$defs": ..., "fingerprint": ...}``.
 
     Raises:
         TypeError: For anything else.
     """
     if isinstance(target, Plugin):
         parameters = list(target.run_signature.parameters.values())[1:]
-        return {"run": _schemas(parameters, target.hints)}
+        return {"run": {**_schemas(parameters, target.hints), "fingerprint": target.fingerprint}}
     if isinstance(target, ServiceProxy):
+        # Each with its fingerprint: a service in another language lists them in its hello, its
+        # callers then checked as a Python service's are (decision note 48).
         return {
-            name: _schemas(list(method.signature.parameters.values()), method.hints)
+            name: {
+                **_schemas(list(method.signature.parameters.values()), method.hints),
+                "fingerprint": method.fingerprint,
+            }
             for name, method in methods_of(target).items()
         }
-    msg = f"{target!r} is neither a service (create_service) nor a plugin (create_plugin)"
+    msg = f"{target!r} is neither a service (connect_service) nor a plugin (connect_plugin)"
     raise TypeError(msg)
 
 

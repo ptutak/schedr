@@ -1411,3 +1411,22 @@ async fn a_triggers_runs_are_listed_and_its_newest_log_followed() {
     assert_eq!(printed, "watching\nfound\n", "followed while it ran");
     assert_eq!(logs.asked_from.lock().unwrap().len(), 2);
 }
+
+#[test]
+fn a_trigger_a_worker_wouldnt_run_is_marked_not_placed() {
+    // DN49: the reason is in `--json` and on its DAG's page; the table says it waits on that.
+    let view = |not_placed: Option<&str>| -> TriggerView {
+        serde_json::from_value(serde_json::json!({
+            "dag_id": "sync", "trigger": "found", "state": "waiting", "worker": null,
+            "bookmark": null, "stopped_why": null, "failures": 0, "last_error": null,
+            "not_before": null, "started_at": null, "last_event_at": null,
+            "last_poked_at": null, "last_restart_at": null, "not_placed": not_placed
+        }))
+        .unwrap()
+    };
+    assert_eq!(trigger_row(&view(None))[2], "waiting");
+    let refused = view(Some(
+        "not placed on w1: extension `spark`: its service is starting",
+    ));
+    assert_eq!(trigger_row(&refused)[2], "waiting (not placed)");
+}

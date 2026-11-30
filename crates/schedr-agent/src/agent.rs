@@ -38,6 +38,7 @@ use schedr_model::runner::{
     CleanupHandle, DAG_FILE_MISSING, ErrorSummary, ParseRequest, ParsedFile,
 };
 use schedr_model::task::{CleanupRun, TaskCleanup, default_outcomes};
+use schedr_model::trigger::{TRIGGER_NOT_PLACED, TRIGGER_TASK_UNREADABLE};
 use schedr_proto::PROTOCOL_VERSION;
 use schedr_proto::convert::attempt_status_from_proto;
 use schedr_proto::convert::{parse_upload_parts, parsed_file_to_proto};
@@ -4316,7 +4317,7 @@ impl<E: Executor> Agent<E> {
             ))
         };
         if let Some((_, detail)) = self.cannot_take(true) {
-            let _ = to_master.send(stopped("not_placed", detail.to_owned()));
+            let _ = to_master.send(stopped(TRIGGER_NOT_PLACED, detail.to_owned()));
             return;
         }
         if self.triggers.contains_key(&assign.instance_id) {
@@ -4344,19 +4345,21 @@ impl<E: Executor> Agent<E> {
         };
         let mut spec = match AttemptSpec::from_assign(&task_assign, None) {
             Ok(spec) => spec,
+            // A task this worker can't read won't read the next time either: the trigger's
+            // failure, counted and shown as its error, not a placement to try again.
             Err(error) => {
-                let _ = to_master.send(stopped("not_placed", error.to_string()));
+                let _ = to_master.send(stopped(TRIGGER_TASK_UNREADABLE, error.to_string()));
                 return;
             }
         };
         if let Some(detail) = self.code_mismatch(&task_assign) {
-            let _ = to_master.send(stopped("not_placed", detail));
+            let _ = to_master.send(stopped(TRIGGER_NOT_PLACED, detail));
             return;
         }
         // A service its function calls not ready here: not placed, as its code missing is
         // (agy's review of M5.3j: a task's refusal, kept in one place for every caller).
         if let Some(detail) = self.services_refusal(&spec.task) {
-            let _ = to_master.send(stopped("not_placed", detail));
+            let _ = to_master.send(stopped(TRIGGER_NOT_PLACED, detail));
             return;
         }
         let instance_id = assign.instance_id.clone();
@@ -4375,7 +4378,7 @@ impl<E: Executor> Agent<E> {
         let plan = match self.plan(&mut spec, &task_assign) {
             Ok(plan) => plan,
             Err(NotRun::Rejected { detail, .. }) => {
-                let _ = to_master.send(stopped("not_placed", detail));
+                let _ = to_master.send(stopped(TRIGGER_NOT_PLACED, detail));
                 return;
             }
             Err(NotRun::Failed { kind, message }) => {

@@ -14,7 +14,7 @@ use schedr_db::dags::{DagChange, NewParse};
 use schedr_db::instances::InstanceUpdate;
 use schedr_db::reads::RunFilter;
 use schedr_db::runs::NewRun;
-use schedr_db::triggers::Poked;
+use schedr_db::triggers::{Poked, TriggerEnd};
 use schedr_db::{Backend, Database, DbError, Pool, SchemaStatus};
 use schedr_model::commands::{Command, CommandStatus};
 use schedr_model::runner::{ErrorSummary, ParsedFile};
@@ -2813,7 +2813,7 @@ async fn a_trigger_s_events_and_bookmark_are_stored() {
         !db.trigger_ended(
             "sync",
             "01a00000-0000-7000-8000-000000000009",
-            None,
+            TriggerEnd::Done,
             None,
             (ts(NOW), 20)
         )
@@ -2825,7 +2825,7 @@ async fn a_trigger_s_events_and_bookmark_are_stored() {
         db.trigger_ended(
             "sync",
             "01a00000-0000-7000-8000-000000000001",
-            Some("failed"),
+            TriggerEnd::Failed("failed"),
             Some(ts(NOW)),
             (ts(NOW), 20),
         )

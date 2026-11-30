@@ -8133,3 +8133,60 @@ async fn a_service_refusal_stays_its_workers_whatever_another_worker_refused_for
     let given: Vec<&str> = out.iter().map(|o| o.worker_id.as_str()).collect();
     assert_eq!(given, ["w1"], "{out:?}");
 }
+
+/// agy's review of M5.3j: a worker that refused a trigger for its service is left out of the
+/// trigger's placement until the service has become ready there since (or the wait is up),
+/// another's service or another DAG's refusal changing nothing; it is forgotten with the worker.
+#[tokio::test]
+async fn a_trigger_refused_for_a_service_stands_until_it_is_ready_there() {
+    let (mut dispatcher, _db, _) = with_run(extension_dag()).await;
+    dispatcher
+        .register("w2", "i2", &[], 2, ts(NOW))
+        .await
+        .unwrap();
+    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 2)]));
+    let dag = extension_dag();
+    let task = dag.task(&TaskId::new("extract").unwrap()).unwrap();
+    let wait = SignedDuration::from_secs(60);
+    let refusal = "extension `spark`: its service is restarting";
+    dispatcher.trigger_not_placed(("sync", Some(task)), ("w1", refusal), wait, later(0));
+    dispatcher.trigger_not_placed(
+        ("sync", Some(task)),
+        ("w2", "no free watcher slot"),
+        wait,
+        later(0),
+    );
+    let standing = |d: &mut Dispatcher, at| d.standing_trigger_refusals("sync", at);
+    assert_eq!(
+        standing(&mut dispatcher, later(1)),
+        BTreeSet::from(["w1".to_owned(), "w2".to_owned()])
+    );
+    assert!(
+        dispatcher
+            .standing_trigger_refusals("other", later(1))
+            .is_empty()
+    );
+    // Another service of its, or the same count: it stands. One past it: answered.
+    dispatcher.report_services(
+        "w1",
+        BTreeMap::from([("spark".to_owned(), 2), ("store".to_owned(), 9)]),
+    );
+    assert!(standing(&mut dispatcher, later(2)).contains("w1"));
+    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 3)]));
+    assert_eq!(
+        standing(&mut dispatcher, later(3)),
+        BTreeSet::from(["w2".to_owned()])
+    );
+    // A refusal naming no service of the task's stands for the wait only.
+    assert!(standing(&mut dispatcher, later(59)).contains("w2"));
+    assert!(standing(&mut dispatcher, later(60)).is_empty());
+    // Forgotten with its worker, and nothing kept once none stands.
+    dispatcher.trigger_not_placed(
+        ("sync", Some(task)),
+        ("w2", "no free watcher slot"),
+        wait,
+        later(61),
+    );
+    dispatcher.forget_refusals_of("w2");
+    assert!(dispatcher.trigger_refusals.is_empty());
+}

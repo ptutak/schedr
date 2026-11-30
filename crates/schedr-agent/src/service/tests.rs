@@ -64,8 +64,9 @@ def recv():
 mode = os.environ["MODE"]
 hello = {"type": "hello", "schedr_version": "x", "mode": "service", "protocol": 1,
          "name": "fake", "versions": ["1.0", "2.0"]}
-if mode == "offer":
-    hello["methods"] = ["echo", "fail", "slow"]
+if mode in ("offer", "offer-twice"):
+    hello["methods"] = ["echo", "fail", "slow"] + (["echo"] if mode == "offer-twice" else [])
+    hello["signatures"] = {"echo": "fp-echo"}
 send(hello)
 welcome = recv()
 if mode == "never_ready":
@@ -112,7 +113,7 @@ def answer_calls(fd, caller, version):
             c.sendall(struct.pack(">I", len(r)) + r)
         except OSError:
             return
-if mode in ("serve", "offer"):
+if mode in ("serve", "offer", "offer-twice"):
     while True:
         h, anc, _, _ = s.recvmsg(4, socket.CMSG_SPACE(4))
         if not h:
@@ -125,7 +126,7 @@ if mode in ("serve", "offer"):
             b += s.recv(n - len(b))
         m = json.loads(b)
         if m["type"] == "attempt_connected":
-            if mode == "offer":
+            if mode in ("offer", "offer-twice"):
                 fd = struct.unpack("i", anc[0][2][:4])[0]
                 threading.Thread(target=answer_calls,
                                  args=(fd, m.get("caller"), m["task"]["version"]),
@@ -482,7 +483,7 @@ async fn a_caller_is_connected_at_its_newest_version_served_and_its_calls_answer
         .await
         .unwrap();
     let answer = client
-        .call("echo", serde_json::json!({"x": 1}))
+        .call("echo", None, serde_json::json!({"x": 1}))
         .await
         .unwrap();
     assert_eq!(answer["args"], serde_json::json!({"x": 1}));
@@ -491,7 +492,7 @@ async fn a_caller_is_connected_at_its_newest_version_served_and_its_calls_answer
         (&serde_json::json!("task"), &serde_json::json!("2.0"))
     );
     let refused = client
-        .call("nope", serde_json::json!({}))
+        .call("nope", None, serde_json::json!({}))
         .await
         .unwrap_err();
     assert!(
@@ -537,7 +538,12 @@ async fn a_caller_reaches_only_the_services_it_uses() {
     let versions = ["1.0".to_owned()];
     for x in [1, 2] {
         let answer = callers
-            .call("fake", &versions, "echo", serde_json::json!({"x": x}))
+            .call(
+                "fake",
+                &versions,
+                ("echo", None),
+                serde_json::json!({"x": x}),
+            )
             .await
             .unwrap();
         assert_eq!(answer["args"], serde_json::json!({"x": x}));
@@ -547,7 +553,7 @@ async fn a_caller_reaches_only_the_services_it_uses() {
         );
     }
     let refused = callers
-        .call("spark", &versions, "submit", serde_json::json!({}))
+        .call("spark", &versions, ("submit", None), serde_json::json!({}))
         .await
         .unwrap_err();
     assert!(
@@ -577,7 +583,7 @@ async fn a_service_call_is_answered_or_failed_saying_why() {
     let answer = crate::launch::service_answer(
         Some(&callers),
         ("fake", &versions),
-        "echo",
+        ("echo", None),
         serde_json::json!({}),
     )
     .await;
@@ -585,9 +591,13 @@ async fn a_service_call_is_answered_or_failed_saying_why() {
         matches!(&answer, AgentMessage::ServiceAnswer { result } if result["caller"] == "task"),
         "{answer:?}"
     );
-    let failed =
-        crate::launch::service_answer(None, ("fake", &versions), "echo", serde_json::json!({}))
-            .await;
+    let failed = crate::launch::service_answer(
+        None,
+        ("fake", &versions),
+        ("echo", None),
+        serde_json::json!({}),
+    )
+    .await;
     assert!(
         matches!(&failed, AgentMessage::ServiceFailed { message } if message.contains("uses=")),
         "{failed:?}"
@@ -614,7 +624,7 @@ async fn a_callers_connection_keeps_to_its_dags_versions_and_is_dropped_only_whe
         let callers = &callers;
         async move {
             callers
-                .call("fake", &versions, method, serde_json::json!({}))
+                .call("fake", &versions, (method, None), serde_json::json!({}))
                 .await
         }
     };
@@ -650,5 +660,63 @@ async fn no_version_allowed_is_never_ready() {
     fake.until("ready", |f| matches!(f.state(), State::Ready(_)))
         .await;
     assert!(fake.services.callers_not_ready("fake", &[]).is_some());
+    let _ = fake.stop.send(true);
+}
+
+/// Decision note 48: a call whose method's fingerprint differs from the one the service's hello
+/// lists is refused before anything is sent, naming both; the same, or none said, goes through.
+#[tokio::test]
+async fn a_call_written_for_another_signature_is_refused() {
+    let fake = start("offer", |_| {});
+    fake.until("ready", |f| matches!(f.state(), State::Ready(_)))
+        .await;
+    let mut client = fake
+        .services
+        .connect_caller((ServiceCaller::Task, "a-3"), "fake", &["1.0".to_owned()])
+        .await
+        .unwrap();
+    let same = client
+        .call("echo", Some("fp-echo"), serde_json::json!({}))
+        .await;
+    assert!(same.is_ok(), "{same:?}");
+    let refused = client
+        .call("echo", Some("fp-other"), serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, CallError::Refused(why) if why.contains("is fp-echo, the caller's interface has fp-other")),
+        "{refused:?}"
+    );
+    // A method the hello lists no fingerprint for, or a caller saying none: not checked.
+    assert!(
+        client
+            .call("slow", Some("fp-x"), serde_json::json!({}))
+            .await
+            .is_ok()
+    );
+    assert!(
+        client
+            .call("echo", None, serde_json::json!({}))
+            .await
+            .is_ok()
+    );
+    let _ = fake.stop.send(true);
+}
+
+/// agy's review: a method its hello lists twice keeps its fingerprint, still checked.
+#[tokio::test]
+async fn a_method_listed_twice_keeps_its_fingerprint() {
+    let fake = start("offer-twice", |_| {});
+    fake.until("ready", |f| matches!(f.state(), State::Ready(_)))
+        .await;
+    let mut client = fake
+        .services
+        .connect_caller((ServiceCaller::Task, "a-3"), "fake", &["1.0".to_owned()])
+        .await
+        .unwrap();
+    let refused = client
+        .call("echo", Some("fp-other"), serde_json::json!({}))
+        .await;
+    assert!(matches!(refused, Err(CallError::Refused(_))), "{refused:?}");
     let _ = fake.stop.send(true);
 }

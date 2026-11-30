@@ -278,6 +278,8 @@ class _Hooks:
     on_resumed: Callable[[], Awaitable[None]] | None
     methods: Sequence[str] | None = None
     """What it offers callers other than its plugins; none, only its plugins call it."""
+    signatures: Mapping[str, str] | None = None
+    """Each method's fingerprint (decision note 48): a call of another is refused."""
 
 
 def serve(
@@ -292,6 +294,7 @@ def serve(
     on_resumed: Callable[[], Awaitable[None]] | None = None,
     environ: Mapping[str, str] | None = None,
     methods: Sequence[str] | None = None,
+    signatures: Mapping[str, str] | None = None,
 ) -> int:
     """Runs a service until the worker stops it (``SIGTERM``) or goes away.
 
@@ -309,6 +312,8 @@ def serve(
         methods: The methods it offers to Python tasks, sensors and triggers, besides its
             plugins (decision 536); none, only its plugins call it. ``serve_service`` gives
             its class's.
+        signatures: Each of ``methods``' fingerprint, its signature and types: the worker
+            refuses a call written for another (decision note 48). ``serve_service`` gives them.
 
     Returns:
         The exit code: 0 when stopped, 1 when the worker's socket failed, 2 on a wrong start.
@@ -325,7 +330,7 @@ def serve(
     sock.setblocking(True)
     control = Channel(sock)
     try:
-        hooks = _Hooks(start, on_closed, stop, on_drained, on_resumed, methods)
+        hooks = _Hooks(start, on_closed, stop, on_drained, on_resumed, methods, signatures)
         return asyncio.run(_run(control, on_call, (name, versions), hooks))
     except ProtocolError as e:
         print(f"worker control socket: {e}", file=sys.stderr)
@@ -334,7 +339,11 @@ def serve(
         control.close()
 
 
-def _hello(name: str, versions: Sequence[str], methods: Sequence[str] | None) -> Message:
+def _hello(
+    name: str,
+    versions: Sequence[str],
+    offered: tuple[Sequence[str] | None, Mapping[str, str] | None],
+) -> Message:
     """A service's hello: its extension and versions, and what it offers other callers."""
     from schedr_extension import _plugin_version  # noqa: PLC0415 (a cycle otherwise)
 
@@ -346,9 +355,12 @@ def _hello(name: str, versions: Sequence[str], methods: Sequence[str] | None) ->
         "name": name,
         "versions": [*versions],
     }
+    methods, signatures = offered
     if methods is not None:
         # Offered to Python tasks, sensors and triggers too (decision 536).
         hello["methods"] = [*methods]
+    if signatures:
+        hello["signatures"] = dict(signatures)
     return hello
 
 
@@ -360,7 +372,8 @@ async def _run(
 ) -> int:
     name, versions = named
     start, on_closed, stop = hooks.start, hooks.on_closed, hooks.stop
-    await asyncio.to_thread(control.send, _hello(name, versions, hooks.methods))
+    offered = (hooks.methods, hooks.signatures)
+    await asyncio.to_thread(control.send, _hello(name, versions, offered))
     reply = await asyncio.to_thread(control.receive)
     if reply["type"] == "refused":
         print(f"the worker refused the service: {reply.get('reason', '')}", file=sys.stderr)
