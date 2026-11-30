@@ -40,8 +40,16 @@ from schedr._secrets import SecretsArg
 from schedr._serialization.describe import describe
 from schedr._templates import is_tstring, shell_text
 from schedr.connections import ConnectionBase, ConnectionsArg, declared_connections
-from schedr.outcomes import DefaultOutcome, Done, Outcome, RunIf, for_command, from_declaration
-from schedr.tasks import Output
+from schedr.outcomes import (
+    DefaultOutcome,
+    Done,
+    Outcome,
+    RunIf,
+    for_command,
+    from_declaration,
+    from_return_type,
+)
+from schedr.tasks import Output, TaskFunction
 from schedr.types import Json, ProcessResult
 
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -826,11 +834,18 @@ class ExtensionTask[T = Json](Operator):
         cleanup_anywhere: Whether the cleanup may run on another worker when this one is lost.
         cleanup_handles: The handle types the attempt may register; default: any.
         uses: The resources it needs (decision 259).
+        arguments: Its arguments by name (decision 538): constants, or upstream outputs
+            (``a().rows``), which the worker resolves before giving them to the plugin as
+            ``request.arguments``. Not secrets: the plugin reads those through ``secrets=``.
+        argument_types: The types the arguments are checked against, by name, as a
+            ``@task``'s parameters (``create_plugin`` gives its function's); default: any.
+        signature: A typed plugin's fingerprint (``create_plugin`` gives it): the plugin
+            serving the task refuses one that isn't its own.
 
     Raises:
         RuntimeError: Outside ``with Dag(...)``.
-        TypeError: For a payload that isn't JSON, or a ``cleanup_*`` option without
-            ``cleanup=True``.
+        TypeError: For a payload that isn't JSON, a ``cleanup_*`` option without
+            ``cleanup=True``, or an argument not fitting its type.
         ValueError: For an invalid name or version.
     """
 
@@ -860,6 +875,9 @@ class ExtensionTask[T = Json](Operator):
         cleanup_anywhere: bool | None = None,
         cleanup_handles: Sequence[str] | None = None,
         uses: Sequence[object] | None = None,
+        arguments: Mapping[str, object] | None = None,
+        argument_types: Mapping[str, object] | None = None,
+        signature: str | None = None,
     ) -> None:
         """Records the extension task in the DAG being defined."""
         builder = _build.require_active("ExtensionTask")
@@ -906,13 +924,38 @@ class ExtensionTask[T = Json](Operator):
             secrets=_secrets.declared(secrets, where),
             connections=declared_connections(connections, where),
         )
+        upstream: list[_build.Upstream] = []
+        types = argument_types or {}
+        values = {
+            key: TaskFunction._argument(
+                builder,
+                (task_id, value),
+                types.get(key, Any),
+                f"{where}, argument `{key}`",
+                upstream,
+            )
+            for key, value in (arguments or {}).items()
+        }
+        returned: object = Json if returns is None else returns
+        # Its outcomes as a `@task`'s: the classes of a union it returns (decision 538).
+        spec = from_return_type(returned, where)
+        outcome_types = (
+            {n: describe(c) for n, c in zip(spec.names, spec.classes, strict=True)}
+            if spec.is_union
+            else {}
+        )
         builder.add_task(
             task_id,
-            ExtensionKind(name, version, payload),
-            describe(Json if returns is None else returns),
+            ExtensionKind(name, version, payload, values, signature),
+            # An `Outcome` enum's member is its outcome, with no output: as a `@task`'s.
+            describe(returned if spec.enum is DefaultOutcome else None),
             options,
+            spec,
+            outcome_types,
             cleanup=_build.CleanupWanted(handles=handles, extension=True) if cleanup else None,
         )
+        for up, on in dict.fromkeys(upstream):
+            builder.add_edge(up, task_id, EdgeKind.DATA, on)
         self._task_id = task_id
         self._dag = builder
 

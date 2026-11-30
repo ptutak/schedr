@@ -69,6 +69,9 @@ class ServiceAttempt:
     """Its extension."""
     version: str
     """The version its task is written for."""
+    caller: str = "plugin"
+    """Who calls on it: ``plugin``, its attempt's plugin; ``task``, ``sensor`` or ``trigger``,
+    a Python one whose calls the worker makes on its behalf (decision 536)."""
 
 
 @dataclass
@@ -273,6 +276,8 @@ class _Hooks:
     stop: Callable[[], Awaitable[None]] | None
     on_drained: Callable[[], Awaitable[None]] | None
     on_resumed: Callable[[], Awaitable[None]] | None
+    methods: Sequence[str] | None = None
+    """What it offers callers other than its plugins; none, only its plugins call it."""
 
 
 def serve(
@@ -286,6 +291,7 @@ def serve(
     on_drained: Callable[[], Awaitable[None]] | None = None,
     on_resumed: Callable[[], Awaitable[None]] | None = None,
     environ: Mapping[str, str] | None = None,
+    methods: Sequence[str] | None = None,
 ) -> int:
     """Runs a service until the worker stops it (``SIGTERM``) or goes away.
 
@@ -300,6 +306,9 @@ def serve(
             meanwhile, and a service acting on its own may pause; it keeps running.
         on_resumed: Called when the worker is resumed after that.
         environ: The environment (``os.environ`` by default).
+        methods: The methods it offers to Python tasks, sensors and triggers, besides its
+            plugins (decision 536); none, only its plugins call it. ``serve_service`` gives
+            its class's.
 
     Returns:
         The exit code: 0 when stopped, 1 when the worker's socket failed, 2 on a wrong start.
@@ -316,7 +325,7 @@ def serve(
     sock.setblocking(True)
     control = Channel(sock)
     try:
-        hooks = _Hooks(start, on_closed, stop, on_drained, on_resumed)
+        hooks = _Hooks(start, on_closed, stop, on_drained, on_resumed, methods)
         return asyncio.run(_run(control, on_call, (name, versions), hooks))
     except ProtocolError as e:
         print(f"worker control socket: {e}", file=sys.stderr)
@@ -325,14 +334,8 @@ def serve(
         control.close()
 
 
-async def _run(
-    control: Channel,
-    on_call: OnCall,
-    named: tuple[str, Sequence[str]],
-    hooks: _Hooks,
-) -> int:
-    name, versions = named
-    start, on_closed, stop = hooks.start, hooks.on_closed, hooks.stop
+def _hello(name: str, versions: Sequence[str], methods: Sequence[str] | None) -> Message:
+    """A service's hello: its extension and versions, and what it offers other callers."""
     from schedr_extension import _plugin_version  # noqa: PLC0415 (a cycle otherwise)
 
     hello: Message = {
@@ -343,7 +346,21 @@ async def _run(
         "name": name,
         "versions": [*versions],
     }
-    await asyncio.to_thread(control.send, hello)
+    if methods is not None:
+        # Offered to Python tasks, sensors and triggers too (decision 536).
+        hello["methods"] = [*methods]
+    return hello
+
+
+async def _run(
+    control: Channel,
+    on_call: OnCall,
+    named: tuple[str, Sequence[str]],
+    hooks: _Hooks,
+) -> int:
+    name, versions = named
+    start, on_closed, stop = hooks.start, hooks.on_closed, hooks.stop
+    await asyncio.to_thread(control.send, _hello(name, versions, hooks.methods))
     reply = await asyncio.to_thread(control.receive)
     if reply["type"] == "refused":
         print(f"the worker refused the service: {reply.get('reason', '')}", file=sys.stderr)
@@ -363,10 +380,12 @@ async def _run(
     def connected(message: Message, fd: int) -> None:
         task = obj(message.get("task") or {}, "`attempt`: `task`")
         name, version = task.get("name"), task.get("version")
+        caller = message.get("caller")
         attempt = ServiceAttempt(
             text(message, "attempt_id"),
             name if isinstance(name, str) else "",
             version if isinstance(version, str) else "",
+            caller if isinstance(caller, str) else "plugin",
         )
         handled = loop.create_task(_attempt(control, attempt, fd, (on_call, times), on_closed))
         attempts.add(handled)

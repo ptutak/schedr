@@ -1,4 +1,5 @@
 use super::*;
+use schedr_extension::protocol::ServiceCaller;
 
 #[test]
 fn restarts_wait_longer_each_time_up_to_the_most() {
@@ -43,7 +44,7 @@ fn python() -> PathBuf {
 
 /// The fake service: `MODE` says what it does after its hello.
 const FAKE: &str = r#"
-import json, os, socket, struct, sys, time
+import json, os, socket, struct, sys, threading, time
 s = socket.socket(fileno=int(os.environ["SCHEDR_SERVICE_FD"]))
 def send(m):
     b = json.dumps(m).encode()
@@ -61,8 +62,11 @@ def recv():
         b += s.recv(n - len(b))
     return json.loads(b)
 mode = os.environ["MODE"]
-send({"type": "hello", "schedr_version": "x", "mode": "service", "protocol": 1,
-      "name": "fake", "versions": ["1.0", "2.0"]})
+hello = {"type": "hello", "schedr_version": "x", "mode": "service", "protocol": 1,
+         "name": "fake", "versions": ["1.0", "2.0"]}
+if mode == "offer":
+    hello["methods"] = ["echo", "fail", "slow"]
+send(hello)
 welcome = recv()
 if mode == "never_ready":
     time.sleep(60)
@@ -76,7 +80,39 @@ send({"type": "ready"})
 if mode == "flood":
     for _ in range(50000):
         send({"type": "secret_get", "secret": {"path": "svc", "key": "token"}})
-if mode == "serve":
+CONNECTIONS = [0]
+def answer_calls(fd, caller, version):
+    # A caller's connection: each call answered with its arguments, who it is, the version and
+    # which connection it came on; `fail` fails, `slow` answers after 2 s.
+    CONNECTIONS[0] += 1
+    connection = CONNECTIONS[0]
+    c = socket.socket(fileno=fd)
+    while True:
+        h = b""
+        while len(h) < 4:
+            got = c.recv(4 - len(h))
+            if not got:
+                return
+            h += got
+        n = struct.unpack(">I", h)[0]
+        b = b""
+        while len(b) < n:
+            b += c.recv(n - len(b))
+        m = json.loads(b)
+        if m["method"] == "fail":
+            r = {"type": "call_failed", "id": m["id"], "message": "upstream connection broke"}
+        else:
+            if m["method"] == "slow":
+                time.sleep(2)
+            r = {"type": "answer", "id": m["id"],
+                 "result": {"args": m["args"], "caller": caller, "version": version,
+                            "connection": connection}}
+        r = json.dumps(r).encode()
+        try:
+            c.sendall(struct.pack(">I", len(r)) + r)
+        except OSError:
+            return
+if mode in ("serve", "offer"):
     while True:
         h, anc, _, _ = s.recvmsg(4, socket.CMSG_SPACE(4))
         if not h:
@@ -89,6 +125,11 @@ if mode == "serve":
             b += s.recv(n - len(b))
         m = json.loads(b)
         if m["type"] == "attempt_connected":
+            if mode == "offer":
+                fd = struct.unpack("i", anc[0][2][:4])[0]
+                threading.Thread(target=answer_calls,
+                                 args=(fd, m.get("caller"), m["task"]["version"]),
+                                 daemon=True).start()
             send({"type": "attempt_accepted", "attempt_id": m["attempt_id"]})
         elif m["type"] in ("drained", "resumed"):
             send({"type": "status", "phase": m["type"]})
@@ -299,6 +340,23 @@ async fn an_attempt_connects_the_drain_is_told_and_the_stop_waits_for_it() {
         .await;
     assert_eq!(fake.services.not_ready("fake", "1.0"), None);
     assert!(fake.services.not_ready("fake", "9.9").is_some());
+    // A Python caller (decision 536): ready at any one of its versions; no service, refused.
+    let versions = |v: &[&str]| v.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        fake.services
+            .callers_not_ready("fake", &versions(&["9.9", "1.0"])),
+        None
+    );
+    assert!(
+        fake.services
+            .callers_not_ready("fake", &versions(&["9.9"]))
+            .is_some()
+    );
+    let (why, _) = fake
+        .services
+        .callers_not_ready("spark", &versions(&["1.0"]))
+        .unwrap();
+    assert!(why.contains("no service"), "{why}");
     let task = ServiceTask {
         name: "fake".to_owned(),
         version: "1.0".to_owned(),
@@ -407,4 +465,190 @@ async fn a_services_memory_is_measured_for_the_split_and_none_once_stopped() {
     fake.until("stopped", |fake| fake.state() == State::Stopped)
         .await;
     assert_eq!(fake.services.memory(), 0);
+}
+
+/// Decision 536: the worker calls a service for a Python task, sensor or trigger, a plugin's
+/// stand-in: at the last version the caller lists that the service serves, the caller's kind
+/// told; a method it doesn't offer is refused before anything is sent.
+#[tokio::test]
+async fn a_caller_is_connected_at_its_newest_version_served_and_its_calls_answered() {
+    let fake = start("offer", |_| {});
+    fake.until("ready", |f| matches!(f.state(), State::Ready(_)))
+        .await;
+    let versions = ["1.0".to_owned(), "2.0".to_owned(), "3.0".to_owned()];
+    let mut client = fake
+        .services
+        .connect_caller((ServiceCaller::Task, "a-1"), "fake", &versions)
+        .await
+        .unwrap();
+    let answer = client
+        .call("echo", serde_json::json!({"x": 1}))
+        .await
+        .unwrap();
+    assert_eq!(answer["args"], serde_json::json!({"x": 1}));
+    assert_eq!(
+        (&answer["caller"], &answer["version"]),
+        (&serde_json::json!("task"), &serde_json::json!("2.0"))
+    );
+    let refused = client
+        .call("nope", serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, CallError::Refused(why) if why.contains("offers no method `nope`")),
+        "{refused:?}"
+    );
+    let none = fake
+        .services
+        .connect_caller((ServiceCaller::Task, "a-2"), "fake", &["9.9".to_owned()])
+        .await
+        .unwrap_err();
+    assert!(none.contains("serves 1.0, 2.0, the caller 9.9"), "{none}");
+    let _ = fake.stop.send(true);
+}
+
+/// Decision 536: a service offering no methods serves its plugins alone.
+#[tokio::test]
+async fn a_service_offering_no_methods_is_refused_to_other_callers() {
+    let fake = start("serve", |_| {});
+    fake.until("ready", |f| matches!(f.state(), State::Ready(_)))
+        .await;
+    let refused = fake
+        .services
+        .connect_caller((ServiceCaller::Sensor, "s-1"), "fake", &["1.0".to_owned()])
+        .await
+        .unwrap_err();
+    assert!(refused.contains("offers no methods"), "{refused}");
+    let _ = fake.stop.send(true);
+}
+
+/// Decision 536: a caller reaches only the services its DAG says it uses; the refusal names
+/// them and says how to add one. One it uses is called through its own connection.
+#[tokio::test]
+async fn a_caller_reaches_only_the_services_it_uses() {
+    let fake = start("offer", |_| {});
+    fake.until("ready", |f| matches!(f.state(), State::Ready(_)))
+        .await;
+    let callers = Callers::new(
+        fake.services.clone(),
+        (ServiceCaller::Trigger, "t-1"),
+        BTreeMap::from([("fake".to_owned(), vec!["1.0".to_owned()])]),
+    );
+    let versions = ["1.0".to_owned()];
+    for x in [1, 2] {
+        let answer = callers
+            .call("fake", &versions, "echo", serde_json::json!({"x": x}))
+            .await
+            .unwrap();
+        assert_eq!(answer["args"], serde_json::json!({"x": x}));
+        assert_eq!(
+            (&answer["caller"], &answer["connection"]),
+            (&serde_json::json!("trigger"), &serde_json::json!(1))
+        );
+    }
+    let refused = callers
+        .call("spark", &versions, "submit", serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("doesn't use the `spark` service (it uses fake)")
+            && refused.contains("`uses=`"),
+        "{refused}"
+    );
+    let _ = fake.stop.send(true);
+}
+
+/// Decision 536: a runner's `service_call` is answered with the service's result, or failed
+/// with why: a task the agent made no callers for (its DAG names no service) is told to name
+/// one in `uses=`.
+#[tokio::test]
+async fn a_service_call_is_answered_or_failed_saying_why() {
+    use schedr_model::runner::AgentMessage;
+
+    let fake = start("offer", |_| {});
+    fake.until("ready", |f| matches!(f.state(), State::Ready(_)))
+        .await;
+    let versions = vec!["1.0".to_owned()];
+    let callers = Callers::new(
+        fake.services.clone(),
+        (ServiceCaller::Task, "a-9"),
+        BTreeMap::from([("fake".to_owned(), vec!["1.0".to_owned()])]),
+    );
+    let answer = crate::launch::service_answer(
+        Some(&callers),
+        ("fake", &versions),
+        "echo",
+        serde_json::json!({}),
+    )
+    .await;
+    assert!(
+        matches!(&answer, AgentMessage::ServiceAnswer { result } if result["caller"] == "task"),
+        "{answer:?}"
+    );
+    let failed =
+        crate::launch::service_answer(None, ("fake", &versions), "echo", serde_json::json!({}))
+            .await;
+    assert!(
+        matches!(&failed, AgentMessage::ServiceFailed { message } if message.contains("uses=")),
+        "{failed:?}"
+    );
+    let _ = fake.stop.send(true);
+}
+
+/// Rule B of agy's review of M5.3j: a caller calls only at a version its DAG allows (a call
+/// allowing others is held to them, one allowing none refused naming both), over one
+/// connection at one version; a handler's own failure keeps the connection, a call cancelled
+/// part-way drops it and the next connects again.
+#[tokio::test]
+async fn a_callers_connection_keeps_to_its_dags_versions_and_is_dropped_only_when_unsound() {
+    let fake = start("offer", |_| {});
+    fake.until("ready", |f| matches!(f.state(), State::Ready(_)))
+        .await;
+    let v = |versions: &[&str]| versions.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+    let callers = Callers::new(
+        fake.services.clone(),
+        (ServiceCaller::Task, "a-7"),
+        BTreeMap::from([("fake".to_owned(), v(&["1.0"]))]),
+    );
+    let call = |method: &'static str, versions: Vec<String>| {
+        let callers = &callers;
+        async move {
+            callers
+                .call("fake", &versions, method, serde_json::json!({}))
+                .await
+        }
+    };
+    // The proxy allows 1.0 and 2.0, the DAG only 1.0: at 1.0, though 2.0 is served too.
+    let first = call("echo", v(&["1.0", "2.0"])).await.unwrap();
+    assert_eq!(
+        (&first["version"], &first["connection"]),
+        (&serde_json::json!("1.0"), &serde_json::json!(1))
+    );
+    let none = call("echo", v(&["2.0"])).await.unwrap_err();
+    assert!(none.contains("at 2.0, its DAG allows 1.0"), "{none}");
+    // A handler's failure, its message saying "connection broke" too: the connection stays.
+    let failed = call("fail", v(&["1.0"])).await.unwrap_err();
+    assert!(failed.contains("upstream connection broke"), "{failed}");
+    let again = call("echo", v(&["1.0"])).await.unwrap();
+    assert_eq!(again["connection"], 1, "kept after the handler's failure");
+    // Cancelled while it waits for the answer: dropped, the next call on a new connection.
+    let cancelled =
+        tokio::time::timeout(Duration::from_millis(300), call("slow", v(&["1.0"]))).await;
+    assert!(cancelled.is_err(), "{cancelled:?}");
+    let after = call("echo", v(&["1.0"])).await.unwrap();
+    assert_eq!(
+        after["connection"], 2,
+        "a fresh connection after the cancel"
+    );
+    let _ = fake.stop.send(true);
+}
+
+/// agy's review of M5.3j: a task allowing no version of a service isn't taken for ready.
+#[tokio::test]
+async fn no_version_allowed_is_never_ready() {
+    let fake = start("offer", |_| {});
+    fake.until("ready", |f| matches!(f.state(), State::Ready(_)))
+        .await;
+    assert!(fake.services.callers_not_ready("fake", &[]).is_some());
+    let _ = fake.stop.send(true);
 }

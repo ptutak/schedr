@@ -17,7 +17,8 @@ executable on its `PATH` with the single argument `--describe`, before it regist
 then:
 
 - prints one line of JSON to standard output and exits 0:
-  `{"name": "spark", "versions": ["1.0", "1.1"], "protocol": 1}`;
+  `{"name": "spark", "versions": ["1.0", "1.1"], "protocol": 1}`, with `"signature"` too for a
+  [typed plugin](21-extensions.md#typed-plugins) (its function's fingerprint);
 - does so within **5 seconds**, in at most **64 KiB** of output;
 - reads nothing: its standard input is empty, and its environment holds only `PATH`.
 
@@ -96,6 +97,8 @@ After `welcome`, the worker sends one `extension_task`:
 |---|---|
 | `task.name`, `task.version` | the extension and the exact version the task is written for |
 | `task.payload` | the task's JSON payload, as the DAG gave it |
+| `arguments` | the task's `arguments=`, resolved by the worker (upstream outputs filled in), by name, in [the stored JSON form](21-extensions.md#the-json-form-and-a-schema-per-method); absent when it has none |
+| `task.signature` | a [typed plugin](21-extensions.md#typed-plugins)'s task: the fingerprint of the function it was written for |
 | `task.settings.max_output_size` | the most the output may take, in bytes of JSON |
 | `run` | the run: `run_id`, `try_number`, `planned_for` and more |
 | `secrets` | the secrets the task declared, already read by the worker |
@@ -176,8 +179,13 @@ The service speaks first:
 
 ```json
 {"type": "hello", "schedr_version": "2.4.0", "mode": "service", "protocol": 1,
- "name": "spark", "versions": ["1.0", "1.1"]}
+ "name": "spark", "versions": ["1.0", "1.1"], "methods": ["submit", "count"]}
 ```
+
+`methods` is optional: the methods it offers to Python tasks, sensors and triggers besides its
+plugins ([calling a service from Python
+tasks](21-extensions.md#calling-a-service-from-python-tasks)). Without it, only its plugins call
+it, and the worker refuses any other caller.
 
 The worker answers `{"type": "welcome", "secrets": [{"name": {"path": "spark/api", "key":
 "token"}, "value": "..."}]}` (its `service_secrets`, read for this start), or `{"type":
@@ -187,7 +195,7 @@ after which it exits. Then:
 | From | Message | |
 |---|---|---|
 | service | `{"type": "ready"}` | Within `service_ready_timeout` of its start: attempts may connect from now on |
-| worker | `{"type": "attempt_connected", "attempt_id": ..., "task": {"name": ..., "version": ...}}` | With one descriptor (`SCM_RIGHTS`, on the message's first byte): the service's end of the attempt's channel (3) |
+| worker | `{"type": "attempt_connected", "attempt_id": ..., "task": {"name": ..., "version": ...}, "caller": ...}` | With one descriptor (`SCM_RIGHTS`, on the message's first byte): the service's end of the attempt's channel (3). `caller`, when present: `task`, `sensor` or `trigger`, a Python one the worker calls for; absent, the attempt's plugin |
 | service | `{"type": "attempt_accepted", "attempt_id": ...}` | Within `service_accept_timeout`; only then does the plugin start. Unanswered, the attempt fails |
 | service | `{"type": "secret_get", "secret": {"path": ..., "key": ...}}` | One of its declared secrets again; answered `secret` or `secret_failed` as a plugin's |
 | service | `{"type": "status", "phase": ..., "message": ...}` | What it does, an event on the extension's page; no answer |
@@ -212,6 +220,11 @@ several calls may be in flight, their answers in any order:
 The connection's end is the attempt's: the plugin closing it (its process ended) tells the
 service the attempt is gone; the service closing it (it crashed) fails the plugin's calls in
 flight. The worker reads neither side of it.
+
+For a Python caller (`caller` set), the worker itself is on the other end, calling for the task:
+the same messages, one call at a time, at the version `attempt_connected` names, and only the
+methods the `hello` listed. The connection closes when the task's attempt, or the sensor's or
+trigger's instance, ends.
 
 ## Compatibility
 
@@ -270,7 +283,7 @@ The worker sends nothing unasked after `extension_task`: a stop comes as `SIGTER
 
 | `type` | When | Answered with | In Python | On the wire |
 |---|---|---|---|---|
-| `hello` | First, always | `welcome` or `refused` | `serve(on_call, name="spark", versions=["1.0"])` sends it | `{"type": "hello", "schedr_version": "2.4.0", "mode": "service", "protocol": 1, "name": "spark", "versions": ["1.0"]}` |
+| `hello` | First, always | `welcome` or `refused` | `serve(on_call, name="spark", versions=["1.0"])` sends it; `serve_service(...)` adds its `methods` | `{"type": "hello", "schedr_version": "2.4.0", "mode": "service", "protocol": 1, "name": "spark", "versions": ["1.0"], "methods": ["submit"]}` |
 | `ready` | After the welcome, within `service_ready_timeout`: attempts may connect | none | sent when `start(context)` returns | `{"type": "ready"}` |
 | `attempt_accepted` | For each `attempt_connected`, within `service_accept_timeout`: the attempt's plugin may start | none | sent by `serve` as it takes the connection | `{"type": "attempt_accepted", "attempt_id": "01a2..."}` |
 | `secret_get` | One of its `service_secrets`, read again | `secret` or `secret_failed` | `await context.secret("spark/api", "token")` | `{"type": "secret_get", "secret": {"path": "spark/api", "key": "token"}}` |
@@ -283,7 +296,7 @@ The worker sends nothing unasked after `extension_task`: a stop comes as `SIGTER
 |---|---|---|---|
 | `welcome` | The hello is accepted, with its `service_secrets` read for this start | `start(context)`: `context.secret_value("spark/api", "token")` | `{"type": "welcome", "secrets": [{"name": {"path": "spark/api", "key": "token"}, "value": "s3cret"}]}` |
 | `refused` | The hello isn't (another protocol, another extension, no configured version served): it exits | `serve` returns 2 | `{"type": "refused", "reason": "it serves none of the configured versions (1.0)"}` |
-| `attempt_connected` | An attempt's connection; its descriptor comes with the message (`SCM_RIGHTS`, on its first byte) | its calls reach `on_call(attempt, ...)`, `attempt.attempt_id`; its end reaches `on_closed(attempt)` | `{"type": "attempt_connected", "attempt_id": "01a2...", "task": {"name": "spark", "version": "1.0"}}` + one descriptor |
+| `attempt_connected` | An attempt's connection; its descriptor comes with the message (`SCM_RIGHTS`, on its first byte); `caller` for a Python task's, sensor's or trigger's | its calls reach `on_call(attempt, ...)`, `attempt.attempt_id`, `attempt.caller`; its end reaches `on_closed(attempt)` | `{"type": "attempt_connected", "attempt_id": "01a2...", "task": {"name": "spark", "version": "1.0"}, "caller": "task"}` + one descriptor |
 | `drained` | The worker drained for maintenance: no attempts meanwhile; it keeps running | `on_drained()` | `{"type": "drained"}` |
 | `resumed` | The worker resumed | `on_resumed()` | `{"type": "resumed"}` |
 | `secret` | A secret's value | `context.secret(...)` returns it | `{"type": "secret", "value": "s3cret"}` |

@@ -262,6 +262,8 @@ class Dag:
             # While the DAG is still the active one: a group's ends are read through it.
             if exc_type is None and builder is not None:
                 resources = builder.finish_resources()
+                # Once every task exists: a resource's cleanup is one (agy's review of M5.3j).
+                builder.finish_services()
                 builder.make_group_dependencies()
                 builder.wait_for_cleanups(resources)
         finally:

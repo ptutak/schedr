@@ -4017,3 +4017,18 @@ service use found automatically with `uses=` (Q2 A).
 ### <a id="D541"></a>2026-11-30: The task codec in a package of its own, schedr_codec (decision 541)
 
 Claude measured importing `schedr._serialization.codec`: it loads the whole `schedr` package (0.4 to 0.6 s more than `schedr_extension` alone on a loaded machine), a typed plugin's cost at every attempt. The user chose to move it, to a separate library both packages import.
+
+### <a id="DN46"></a>2026-11-30: 1.3.0rc2 first, its checks, then a stop before 1.3.0 (decision note 46; corrects D540)
+
+The user, 2026-11-30: "once you build everything (j), release rc2 make tests with it and stop".
+Decision 540 had gone straight to 1.3.0 (no migration in M5.3j, so no rc by the user's rule); the
+release goes through 1.3.0rc2 and its checks, and stops there.
+
+### <a id="DN47"></a>2026-11-30: A typed plugin's task: options by override, the newest version, no secret arguments, its fingerprint checked by the plugin (decision note 47; corrects D538)
+
+Building piece 6 of M5.3j. PEP 612 allows no keyword beside `**P.kwargs`, so `command(x=5,
+task_id=...)` as decision 538 wrote it can't be typed: the ID and the options went to
+`.override(...)`, as `@task`'s. A plugin's arguments are resolved at planning, when the attempt's
+secrets are stand-ins: a secret is refused (the master's validator, and the worker). The
+fingerprint is checked by the plugin at run time; reporting it at a worker's registration needs
+the fingerprint in each offer and is left as a question for the user.

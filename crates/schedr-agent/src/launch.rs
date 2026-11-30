@@ -379,6 +379,8 @@ pub struct PythonTask {
     /// An extension attempt's connection to its service (decision 518): its plugin's end,
     /// passed as `SCHEDR_SERVICE_FD`; none without a service.
     pub service: Option<crate::service::Link>,
+    /// A Python task's calls to the services it uses (decision 536); none: it uses none.
+    pub callers: Option<Arc<crate::service::Callers>>,
 }
 
 impl From<TaskRequest> for PythonTask {
@@ -391,7 +393,94 @@ impl From<TaskRequest> for PythonTask {
             api: None,
             reports: None,
             service: None,
+            callers: None,
         }
+    }
+}
+
+/// The answer to one of a task's asks answered in turn: a secret, a handle, a connection, a
+/// service call, an API call.
+async fn answer_ask(ask: RunnerMessage, answers: TaskAnswers<'_>) -> AgentMessage {
+    let TaskAnswers {
+        secrets,
+        handles,
+        api,
+        callers,
+        ..
+    } = answers;
+    match ask {
+        RunnerMessage::SecretGet { secret } => secret_answer(secrets, &secret).await,
+        RunnerMessage::HandleAdd { handle } => {
+            let added = match handles {
+                Some(handles) => handles.add(handle).await,
+                None => Err(HandleError::NoCleanup),
+            };
+            added.map_or_else(
+                |error| AgentMessage::HandleRefused {
+                    message: error.to_string(),
+                },
+                |()| AgentMessage::HandleAdded,
+            )
+        }
+        RunnerMessage::ConnectionGet { name } => connection_answer(secrets, &name).await,
+        // One call at a time per caller (the user, decision 536).
+        RunnerMessage::ServiceCall {
+            extension,
+            versions,
+            method,
+            args,
+        } => service_answer(callers, (&extension, &versions), &method, args).await,
+        RunnerMessage::ApiCall {
+            method,
+            path,
+            body,
+            idempotency_key,
+        } => {
+            let request = crate::api::ApiRequest {
+                method,
+                path,
+                body,
+                idempotency_key,
+                masked: false,
+            };
+            plugin_call(api, secrets, request).await
+        }
+        other => AgentMessage::ServiceFailed {
+            message: format!("not an ask answered here: {other:?}"),
+        },
+    }
+}
+
+/// What a task's conversation answers its runner with: its secrets, handles, API caller,
+/// reports and service calls, each none where the task has none.
+#[derive(Clone, Copy)]
+struct TaskAnswers<'a> {
+    secrets: Option<&'a AttemptSecrets>,
+    handles: Option<&'a AttemptHandles>,
+    api: Option<&'a crate::api::ApiCaller>,
+    reports: Option<&'a crate::reports::AttemptReports>,
+    callers: Option<&'a crate::service::Callers>,
+}
+
+/// A [`RunnerMessage::ServiceCall`]'s answer: the call made through the caller's own
+/// connections (decision 536), or why not.
+pub async fn service_answer(
+    callers: Option<&crate::service::Callers>,
+    (extension, versions): (&str, &[String]),
+    method: &str,
+    args: serde_json::Value,
+) -> AgentMessage {
+    let Some(callers) = callers else {
+        return AgentMessage::ServiceFailed {
+            message: format!(
+                "this process calls no service: the `{extension}` service wasn't found among \
+                 what it uses when its DAG was read; name it in `uses=`"
+            ),
+        };
+    };
+    match callers.call(extension, versions, method, args).await {
+        Ok(result) => AgentMessage::ServiceAnswer { result },
+        Err(message) => AgentMessage::ServiceFailed { message },
     }
 }
 
@@ -401,13 +490,14 @@ impl From<TaskRequest> for PythonTask {
 async fn task_conversation(
     stream: &mut UnixStream,
     request: TaskRequest,
-    (secrets, handles, api, reports): (
-        Option<&AttemptSecrets>,
-        Option<&AttemptHandles>,
-        Option<&crate::api::ApiCaller>,
-        Option<&crate::reports::AttemptReports>,
-    ),
+    answers: TaskAnswers<'_>,
 ) -> (Option<RunnerMessage>, Option<Duration>) {
+    let TaskAnswers {
+        secrets,
+        api,
+        reports,
+        ..
+    } = answers;
     let request = if matches!(request.task.kind, schedr_model::TaskKind::Extension { .. }) {
         AgentMessage::ExtensionTask(Box::new(request))
     } else {
@@ -428,47 +518,14 @@ async fn task_conversation(
                 import.get_or_insert_with(|| sent.elapsed());
             }
             // Served in turn: the runner waits for each answer.
-            Ok(RunnerMessage::SecretGet { secret }) => {
-                let answer = secret_answer(secrets, &secret).await;
-                if write_message(stream, &answer).await.is_err() {
-                    return (None, import);
-                }
-            }
-            Ok(RunnerMessage::HandleAdd { handle }) => {
-                let added = match handles {
-                    Some(handles) => handles.add(handle).await,
-                    None => Err(HandleError::NoCleanup),
-                };
-                let answer = added.map_or_else(
-                    |error| AgentMessage::HandleRefused {
-                        message: error.to_string(),
-                    },
-                    |()| AgentMessage::HandleAdded,
-                );
-                if write_message(stream, &answer).await.is_err() {
-                    return (None, import);
-                }
-            }
-            Ok(RunnerMessage::ConnectionGet { name }) => {
-                let answer = connection_answer(secrets, &name).await;
-                if write_message(stream, &answer).await.is_err() {
-                    return (None, import);
-                }
-            }
-            Ok(RunnerMessage::ApiCall {
-                method,
-                path,
-                body,
-                idempotency_key,
-            }) => {
-                let request = crate::api::ApiRequest {
-                    method,
-                    path,
-                    body,
-                    idempotency_key,
-                    masked: false,
-                };
-                let answer = plugin_call(api, secrets, request).await;
+            Ok(
+                ask @ (RunnerMessage::SecretGet { .. }
+                | RunnerMessage::HandleAdd { .. }
+                | RunnerMessage::ConnectionGet { .. }
+                | RunnerMessage::ServiceCall { .. }
+                | RunnerMessage::ApiCall { .. }),
+            ) => {
+                let answer = answer_ask(ask, answers).await;
                 if write_message(stream, &answer).await.is_err() {
                     return (None, import);
                 }
@@ -684,6 +741,7 @@ pub async fn run_python(
         api,
         reports,
         service,
+        callers,
     } = task.into();
     // Its service connection counted until the attempt has ended (decision 518).
     let (service, _service_hold) = service.map(crate::service::Link::split).unzip();
@@ -764,12 +822,13 @@ pub async fn run_python(
     };
     let forked = matches!(process, TaskProcess::Forked(_));
     // Sent while supervised: a runner that doesn't read is stopped on time all the same (B56).
-    let answers = (
-        secrets.as_deref(),
-        handles.as_deref(),
-        api.as_ref(),
-        reports.as_deref(),
-    );
+    let answers = TaskAnswers {
+        secrets: secrets.as_deref(),
+        handles: handles.as_deref(),
+        api: api.as_ref(),
+        reports: reports.as_deref(),
+        callers: callers.as_deref(),
+    };
     let result = task_conversation(&mut stream, request, answers);
     let ((runner_result, import), supervised) = {
         // Boxed: the attempt's future stays small.

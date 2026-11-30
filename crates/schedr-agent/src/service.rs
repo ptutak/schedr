@@ -40,8 +40,8 @@ use std::time::{Duration, Instant};
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use rustix::process::{Pid, Signal, kill_process_group};
 use schedr_extension::protocol::{
-    SERVICE_PROTOCOL, SecretName as WireSecretName, SecretValue, ServiceMessage, ServiceTask,
-    ToService,
+    CallMessage, SERVICE_PROTOCOL, SecretName as WireSecretName, SecretValue, ServiceCaller,
+    ServiceMessage, ServiceTask, ToService,
 };
 use schedr_model::extension::{Declarations, EventKind, ExtensionEvent};
 use schedr_model::secret::SecretName;
@@ -251,6 +251,9 @@ struct Counted {
     /// Its processes' memory as last measured, 0 while none runs: its part of the worker's
     /// memory split (B281).
     memory: std::sync::atomic::AtomicU64,
+    /// The methods its hello offers to callers other than its plugins (decision 536), set at
+    /// each start: none, only its plugins call it.
+    offers: std::sync::Mutex<BTreeSet<String>>,
 }
 
 impl Drop for Connected {
@@ -264,6 +267,8 @@ impl Drop for Connected {
 struct Connect {
     attempt_id: String,
     task: ServiceTask,
+    /// Who calls on it, when not a plugin (decision 536).
+    caller: Option<ServiceCaller>,
     reply: oneshot::Sender<Result<Link, String>>,
 }
 
@@ -356,6 +361,24 @@ impl Services {
     #[must_use]
     pub fn has(&self, extension: &str) -> bool {
         self.by_extension.contains_key(extension)
+    }
+
+    /// Why a Python task calling `extension`'s service at one of `versions` can't start now
+    /// (decision 536): the worker runs no service for it, or it is ready at none of them.
+    #[must_use]
+    pub fn callers_not_ready(&self, extension: &str, versions: &[String]) -> Option<(String, u64)> {
+        if !self.has(extension) {
+            return Some(("this worker runs no service for it".to_owned(), 0));
+        }
+        if versions.is_empty() {
+            return Some(("the task allows none of its versions".to_owned(), 0));
+        }
+        // Ready at any one of them is ready (decision 537); else the last one's reason.
+        let mut why = None;
+        for version in versions {
+            why = Some(self.not_ready(extension, version)?);
+        }
+        why
     }
 
     /// Why an attempt of `extension` at `version` can't connect now, and how many times its
@@ -460,6 +483,7 @@ impl Services {
         let connect = Connect {
             attempt_id: attempt_id.to_owned(),
             task,
+            caller: None,
             reply,
         };
         handle
@@ -470,6 +494,310 @@ impl Services {
         answer
             .await
             .map_err(|_| "its service ended before connecting the attempt".to_owned())?
+    }
+
+    /// A Python task's, sensor's or trigger's connection to `extension`'s service, its calls
+    /// made by the worker on its behalf (decision 536): at the last of `versions` (the caller's,
+    /// oldest first) the service serves, as `caller` numbered `id` (an attempt, or a sensor's or
+    /// trigger's instance). Its end, dropped, is the caller's: the service is told it closed.
+    ///
+    /// # Errors
+    ///
+    /// Why not: no service, not ready, offering no methods to such callers, serving none of
+    /// `versions`, or the connection not made or not accepted.
+    pub async fn connect_caller(
+        &self,
+        (caller, id): (ServiceCaller, &str),
+        extension: &str,
+        versions: &[String],
+    ) -> Result<ServiceClient, String> {
+        let handle = self
+            .by_extension
+            .get(extension)
+            .ok_or_else(|| format!("extension `{extension}` has no service on this worker"))?;
+        let served = match &*handle.state.borrow() {
+            State::Ready(served) => served.clone(),
+            other => return Err(other.not_ready("").unwrap_or_default()),
+        };
+        let offers = handle
+            .counted
+            .offers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if offers.is_empty() {
+            return Err(format!(
+                "the `{extension}` service offers no methods to tasks, sensors or triggers: only \
+                 its plugins call it"
+            ));
+        }
+        let version = versions
+            .iter()
+            .rev()
+            .find(|version| served.contains(*version))
+            .ok_or_else(|| {
+                format!(
+                    "the `{extension}` service here serves {}, the caller {}",
+                    served.iter().cloned().collect::<Vec<_>>().join(", "),
+                    versions.join(", ")
+                )
+            })?
+            .clone();
+        let (reply, answer) = oneshot::channel();
+        let connect = Connect {
+            attempt_id: id.to_owned(),
+            task: ServiceTask {
+                name: extension.to_owned(),
+                version: version.clone(),
+            },
+            caller: Some(caller),
+            reply,
+        };
+        handle
+            .connects
+            .send(connect)
+            .await
+            .map_err(|_| "its service has stopped".to_owned())?;
+        let link = answer
+            .await
+            .map_err(|_| "its service ended before connecting the caller".to_owned())??;
+        ServiceClient::new(link, (extension, &version), offers)
+    }
+}
+
+/// Why a caller's call has no result (decision 536): what the client can tell apart, so a
+/// connection is dropped only when its state isn't known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallError {
+    /// Refused before anything was sent (a method the service doesn't offer): the connection
+    /// is as it was.
+    Refused(String),
+    /// The service's handler failed: its answer came, the connection is as it was.
+    Failed(String),
+    /// The connection broke, or its state is unknown: it can't be used again.
+    Broken(String),
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Refused(why) | Self::Failed(why) | Self::Broken(why)) = self;
+        f.write_str(why)
+    }
+}
+
+/// The worker's end of a caller's connection to a service (decision 536): the calls of a
+/// Python task, sensor or trigger, one at a time (the user's choice, as its other asks).
+#[derive(Debug)]
+pub struct ServiceClient {
+    stream: tokio::net::UnixStream,
+    extension: String,
+    /// The version it was connected at.
+    version: String,
+    offers: BTreeSet<String>,
+    next: u64,
+    _link: Link,
+}
+
+impl ServiceClient {
+    fn new(
+        link: Link,
+        (extension, version): (&str, &str),
+        offers: BTreeSet<String>,
+    ) -> Result<Self, String> {
+        let std = std::os::unix::net::UnixStream::from(
+            link.fd
+                .try_clone()
+                .map_err(|e| format!("the caller's connection can't be kept: {e}"))?,
+        );
+        std.set_nonblocking(true)
+            .map_err(|e| format!("the caller's connection can't be kept: {e}"))?;
+        let stream = tokio::net::UnixStream::from_std(std)
+            .map_err(|e| format!("the caller's connection can't be kept: {e}"))?;
+        Ok(Self {
+            stream,
+            extension: extension.to_owned(),
+            version: version.to_owned(),
+            offers,
+            next: 1,
+            _link: link,
+        })
+    }
+
+    /// The version it was connected at.
+    #[must_use]
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// Calls `method` with `args`, the service's answer.
+    ///
+    /// Not cancel-safe: a call dropped part-way leaves the connection's framing unknown, so a
+    /// caller drops the client then (as [`Callers`] does).
+    ///
+    /// # Errors
+    ///
+    /// [`CallError`]: a method the service doesn't offer (nothing sent), its handler's failure,
+    /// or the connection gone, naming the service.
+    pub async fn call(
+        &mut self,
+        method: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, CallError> {
+        if !self.offers.contains(method) {
+            return Err(CallError::Refused(format!(
+                "the `{}` service offers no method `{method}` (it offers {})",
+                self.extension,
+                self.offers.iter().cloned().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        let id = self.next;
+        self.next += 1;
+        let call = CallMessage::Call {
+            id,
+            method: method.to_owned(),
+            args,
+        };
+        let broke = |e: ChannelError| {
+            CallError::Broken(format!(
+                "the `{}` service's connection broke: {e}",
+                self.extension
+            ))
+        };
+        crate::channel::write_message(&mut self.stream, &call)
+            .await
+            .map_err(broke)?;
+        loop {
+            match crate::channel::read_message(&mut self.stream).await {
+                Ok(CallMessage::Answer {
+                    id: answered,
+                    result,
+                }) if answered == id => {
+                    return Ok(result);
+                }
+                Ok(CallMessage::CallFailed {
+                    id: answered,
+                    message,
+                }) if answered == id => {
+                    return Err(CallError::Failed(format!(
+                        "the `{}` service: {message}",
+                        self.extension
+                    )));
+                }
+                // Not this call's: the service's mistake, or an earlier call's.
+                Ok(_) => {}
+                Err(e) => return Err(broke(e)),
+            }
+        }
+    }
+}
+
+/// A Python task's, sensor's or trigger's calls to the services it uses (decision 536): one
+/// connection to each, opened at its first call, closed with it (the service told the caller
+/// ended); one call at a time.
+#[derive(Debug)]
+pub struct Callers {
+    services: Services,
+    caller: ServiceCaller,
+    id: String,
+    /// The services it uses, by extension, each at the versions its DAG allows (oldest first).
+    uses: BTreeMap<String, Vec<String>>,
+    clients: tokio::sync::Mutex<BTreeMap<String, ServiceClient>>,
+}
+
+impl Callers {
+    /// The calls of `caller` numbered `id` (an attempt, or a sensor's or trigger's instance) to
+    /// the services in `uses`, each at the versions its DAG allows.
+    #[must_use]
+    pub fn new(
+        services: Services,
+        (caller, id): (ServiceCaller, &str),
+        uses: BTreeMap<String, Vec<String>>,
+    ) -> Self {
+        Self {
+            services,
+            caller,
+            id: id.to_owned(),
+            uses,
+            clients: tokio::sync::Mutex::default(),
+        }
+    }
+
+    /// Calls `method` of `extension`'s service with `args`, at the last of `versions` its DAG
+    /// allows too that the service serves.
+    ///
+    /// The one place a caller is held to what its DAG says (decision 536): only a service it
+    /// uses, only at a version both its DAG and the call allow (one connection per service, at
+    /// one version). The connection is out of the map while it is used, and put back only when
+    /// it is known to be sound: a call cancelled or broken drops it (the service told the caller
+    /// closed), and the next connects again.
+    ///
+    /// # Errors
+    ///
+    /// A service the caller doesn't use, a version its DAG doesn't allow, or what
+    /// [`Services::connect_caller`] and [`ServiceClient::call`] refuse.
+    pub async fn call(
+        &self,
+        extension: &str,
+        versions: &[String],
+        method: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let Some(allowed) = self.uses.get(extension) else {
+            let uses = self.uses.keys().cloned().collect::<Vec<_>>().join(", ");
+            return Err(format!(
+                "this {} doesn't use the `{extension}` service (it uses {}): the services its \
+                 code calls are found when its DAG is read; name any other in `uses=`",
+                caller_name(&self.caller),
+                if uses.is_empty() { "none" } else { &uses }
+            ));
+        };
+        let both: Vec<String> = versions
+            .iter()
+            .filter(|version| allowed.contains(version))
+            .cloned()
+            .collect();
+        if both.is_empty() {
+            return Err(format!(
+                "this {} calls the `{extension}` service at {}, its DAG allows {}: parse the \
+                 DAG again against the proxy it calls",
+                caller_name(&self.caller),
+                versions.join(", "),
+                allowed.join(", ")
+            ));
+        }
+        let mut clients = self.clients.lock().await;
+        let mut client = match clients.remove(extension) {
+            Some(client) if both.iter().any(|v| v == client.version()) => client,
+            Some(client) => {
+                let at = client.version().to_owned();
+                clients.insert(extension.to_owned(), client);
+                return Err(format!(
+                    "this {} is connected to the `{extension}` service at {at}, this call \
+                     allows {}: one caller calls one version",
+                    caller_name(&self.caller),
+                    both.join(", ")
+                ));
+            }
+            None => {
+                self.services
+                    .connect_caller((self.caller.clone(), &self.id), extension, &both)
+                    .await?
+            }
+        };
+        let answered = client.call(method, args).await;
+        if !matches!(answered, Err(CallError::Broken(_))) {
+            clients.insert(extension.to_owned(), client);
+        }
+        answered.map_err(|e| e.to_string())
+    }
+}
+
+/// What a caller is, in a message.
+const fn caller_name(caller: &ServiceCaller) -> &'static str {
+    match caller {
+        ServiceCaller::Task => "task",
+        ServiceCaller::Sensor => "sensor",
+        ServiceCaller::Trigger => "trigger",
     }
 }
 
@@ -831,7 +1159,13 @@ async fn serve_control(
     }
     let hello = starting!(messages.next::<ServiceMessage>(), "no hello");
     let versions = match check_hello(spec, hello) {
-        Ok(versions) => versions,
+        Ok((versions, offers)) => {
+            *counted
+                .offers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = offers;
+            versions
+        }
         Err(why) => {
             let refused = ToService::ServiceRefused {
                 reason: why.clone(),
@@ -1034,19 +1368,21 @@ async fn sleep_until_or_never(due: Option<tokio::time::Instant>) {
     }
 }
 
-/// The versions a service's hello serves of the configured ones.
+/// The versions a service's hello serves of the configured ones, and the methods it offers to
+/// callers other than its plugins (decision 536).
 fn check_hello(
     spec: &ServiceSpec,
     hello: Result<ServiceMessage, ChannelError>,
-) -> Result<BTreeSet<String>, String> {
-    let (mode, protocol, name, versions) = match hello {
+) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    let (mode, protocol, name, versions, methods) = match hello {
         Ok(ServiceMessage::ServiceHello {
             mode,
             protocol,
             name,
             versions,
+            methods,
             ..
-        }) => (mode, protocol, name, versions),
+        }) => (mode, protocol, name, versions, methods),
         Ok(_) => return Err("its first message isn't `hello`".to_owned()),
         Err(e) => return Err(broken(&e)),
     };
@@ -1074,7 +1410,7 @@ fn check_hello(
             spec.versions.iter().cloned().collect::<Vec<_>>().join(", ")
         ));
     }
-    Ok(serves)
+    Ok((serves, methods.unwrap_or_default().into_iter().collect()))
 }
 
 /// Its declared secrets, read now, their values masked in its output from here on.
@@ -1371,6 +1707,7 @@ async fn connect_attempt(
     let message = ToService::AttemptConnected {
         attempt_id: connect.attempt_id.clone(),
         task: connect.task.clone(),
+        caller: connect.caller.clone(),
     };
     let service = OwnedFd::from(service);
     talk.send(&message, Some(&service)).await?;

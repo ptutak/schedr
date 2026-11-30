@@ -8047,3 +8047,89 @@ async fn a_moved_cleanup_given_back_as_slow_goes_into_a_free_slot_at_once() {
     let moved = db.attempt(&attempt).await.unwrap().unwrap();
     assert_eq!((moved.worker_id.as_str(), out.len()), ("w4", 1), "{out:?}");
 }
+
+/// `extract` a Python task calling the `spark` service at 1.0 or 1.1 (decision 536), then
+/// `load`.
+fn service_dag() -> Dag {
+    let mut value = serde_json::to_value(dag(0)).unwrap();
+    value["tasks"][0]["settings"]["services"] =
+        json!([{"name": "spark", "versions": ["1.0", "1.1"]}]);
+    serde_json::from_value(value).unwrap()
+}
+
+/// Decisions 536 and 537: a task calling a service goes only to a worker offering it at one of
+/// the versions its DAG lists, any of them (a rolling upgrade runs on both); none offering it,
+/// it waits, saying so.
+#[tokio::test]
+async fn a_task_calling_a_service_goes_to_a_worker_offering_one_of_its_versions() {
+    let (mut dispatcher, db, run_id) = with_run(service_dag()).await;
+    // w1 offers nothing: the task waits, naming the service.
+    dispatcher.set_extensions("w1", BTreeSet::new());
+    let out = dispatcher
+        .step(&InRound::for_tests(), ts(NOW))
+        .await
+        .unwrap();
+    assert!(out.is_empty(), "{out:?}");
+    let reason = reason_of(&db, &run_id, "extract").await;
+    assert!(
+        reason
+            .as_deref()
+            .is_some_and(|r| r.contains("`spark` at 1.0 or 1.1")),
+        "{reason:?}"
+    );
+    // w2 offers the older of its versions: it takes it.
+    dispatcher
+        .register("w2", "i1", &[], 1, ts(NOW))
+        .await
+        .unwrap();
+    dispatcher.set_extensions("w2", spark_offer());
+    let out = dispatcher
+        .step(&InRound::for_tests(), ts(NOW))
+        .await
+        .unwrap();
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0].worker_id, "w2");
+}
+
+/// Rule A of agy's review of M5.3j: each worker's "service not ready" refusal keeps the service
+/// it named. A task calling `spark`, refused by w1 for its `spark` starting and by w2 for its
+/// code, past the code wait: w1's `spark` ready again queues it for w1, w2's code refusal
+/// changing nothing of it (it had erased the service the task waited for).
+#[tokio::test]
+async fn a_service_refusal_stays_its_workers_whatever_another_worker_refused_for() {
+    let (dispatcher, db, run_id) = with_run(service_dag()).await;
+    let mut dispatcher = dispatcher.with_code_wait(Duration::from_secs(30));
+    dispatcher
+        .register("w2", "i1", &[], 1, ts(NOW))
+        .await
+        .unwrap();
+    for worker in ["w1", "w2"] {
+        dispatcher.set_extensions(worker, spark_offer());
+        dispatcher.report_services(worker, BTreeMap::from([("spark".to_owned(), 0)]));
+    }
+    let off = pb::RejectReason::ExtensionNotReady;
+    let code = pb::RejectReason::CodeMismatch;
+    let states = refused_by(
+        &mut dispatcher,
+        &db,
+        &run_id,
+        &[
+            ("w1", off, "extension `spark`: its service is starting"),
+            // Last: on its own, it had set the task's one extension to none.
+            ("w2", code, "the code isn't here yet"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        states.last(),
+        Some(&TaskInstanceState::Unschedulable),
+        "{states:?}"
+    );
+    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 1)]));
+    let out = dispatcher
+        .step(&InRound::for_tests(), later(210))
+        .await
+        .unwrap();
+    let given: Vec<&str> = out.iter().map(|o| o.worker_id.as_str()).collect();
+    assert_eq!(given, ["w1"], "{out:?}");
+}

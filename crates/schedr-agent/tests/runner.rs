@@ -207,6 +207,7 @@ fn request(dir: &Path, dag: &Dag, task: &str, inputs: serde_json::Value) -> Task
         secrets: Vec::new(),
         connection_test: None,
         cleanup: None,
+        arguments: std::collections::BTreeMap::new(),
     }
 }
 

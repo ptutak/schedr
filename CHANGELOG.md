@@ -38,6 +38,23 @@ workers offering their extension at its version, and scripts get `schedr-ctx`. A
   arguments, output and exit codes, starting in about 3.6 ms against 10.5 ms. The worker puts its
   own program's folder first on every task's `PATH`, so a task finds the `schedr-ctx` beside its
   `schedr`; `schedr task-ctx` stays.
+- **Typed extensions** (M5.3j, decisions 536 to 539): a Python task, sensor or trigger calls an
+  extension's service, `async` and typed, the worker calling it on the task's behalf
+  (`create_service`, `serve_service`; `connect_service` for one in another language). The services
+  a task calls are found from its code (or named in `uses=`), and it goes only to workers offering
+  them. `create_plugin` makes a plugin's tasks typed by its function, their arguments constants or
+  upstream outputs, resolved by the worker (`ExtensionTask(arguments=...)`); `serve_plugin` runs
+  it. The stored JSON form is public, with a JSON Schema per method
+  (`python -m schedr_extension.schemas`). The codec moved to its own package, `schedr_codec`.
+  Protocol 2.3 additions only.
+- **A moved cleanup is never stuck behind full queues** (decision note 45, found by the stress
+  suite's scenario 17): it goes ahead of a worker's waiting tasks; given back from a slow
+  queue, it waits for a free slot, not counted as that worker's refusal.
+- **A cleanup waiting at its barrier has started** (decision note 44, on decision 504): `go` confirms it in
+  time, `no` or no word cancels it within half the lease; the barrier's waits end when its process
+  does, and its socket file is always removed.
+- **A cleanup that exited just before its deadline isn't run again** (found by scenario 21): on
+  Linux, a deadline finding its process already ended takes the end, not a timeout.
 - A worker's connection to the master is kept in one place the master's hot paths read without its
   lock (M5.3i, decision 531): deliveries, the stream readers' checks and heartbeat answers no longer
   wait behind a round.

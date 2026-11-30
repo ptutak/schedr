@@ -10,7 +10,9 @@ few types they need: `Outcome`'s base, `Json`, `ProcessResult`) move to a top-le
 their own, `schedr_codec`, in the same `schedr` distribution; `schedr` and `schedr_extension`
 both import it, it imports neither. A move, not a copy: one place, the public names
 (`schedr.outcomes.Outcome`, `schedr.types.Json`) importable as before, the same objects.
-Describing and schemas stay in `schedr`. Why: a `create_plugin` plugin decodes its typed
+Describing and the parameters' schemas stay in `schedr`; `Data` (an outcome class's base, so an
+extension's interface module declares outcomes without loading `schedr`) and the stored form's
+JSON Schema (decision 539) are the codec's (Claude, 2026-11-30, by this decision's rule). Why: a `create_plugin` plugin decodes its typed
 arguments once per attempt, and the codec inside `schedr` loaded the whole DAG API (decision
 note 34's B283 cost); the user, 2026-11-30: "move it but to a separate library that both can
 import". Not chosen: into `schedr_extension` (the codec isn't the extension API's); left in
@@ -18,4 +20,5 @@ import". Not chosen: into `schedr_extension` (the codec isn't the extension API'
 '''
 history = "JOURNAL.md#D541"  # <a id="D541"></a> starts its JOURNAL.md entry
 step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
-code = []
+code = ["python/schedr_codec/codec.py", "python/schedr_codec/outcome.py::Data"]
+checked = 2026-11-30

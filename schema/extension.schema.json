@@ -536,12 +536,42 @@
       ],
       "type": "object"
     },
+    "ServiceCaller": {
+      "description": "A caller of a service other than its plugin (decision 536).",
+      "oneOf": [
+        {
+          "const": "task",
+          "description": "A Python task's attempt.",
+          "type": "string"
+        },
+        {
+          "const": "sensor",
+          "description": "A sensor's instance.",
+          "type": "string"
+        },
+        {
+          "const": "trigger",
+          "description": "A trigger's instance.",
+          "type": "string"
+        }
+      ]
+    },
     "ServiceMessage": {
       "description": "A message from an extension's service to its worker, on its control socket\n(`SCHEDR_SERVICE_FD`, decision 518).",
       "oneOf": [
         {
           "description": "The first message, naming the extension and the versions it serves.",
           "properties": {
+            "methods": {
+              "description": "The methods it offers to callers other than its plugins (Python tasks, sensors and\ntriggers, through the worker: decision 536); none, it serves its plugins alone.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "mode": {
               "description": "Always `service`.",
               "type": "string"
@@ -822,8 +852,19 @@
           "description": "An attempt's private connection: the descriptor of its end of a socket pair comes with\nthis message (`SCM_RIGHTS`, on its first byte). The other end is the attempt's plugin's\n`SCHEDR_SERVICE_FD`; its closing is the attempt's end.",
           "properties": {
             "attempt_id": {
-              "description": "The attempt.",
+              "description": "The attempt; for a sensor or a trigger, its instance.",
               "type": "string"
+            },
+            "caller": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ServiceCaller"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Who calls on it, when not the attempt's plugin: a Python task, sensor or trigger,\nits calls made by the worker on its behalf (decision 536)."
             },
             "task": {
               "$ref": "#/$defs/ServiceTask",

@@ -79,6 +79,10 @@ SHOWCASE_DAGS = $(wildcard examples/showcase/dags/*.py)
 # target/ (it reads `.py` files only).
 EXTENSION_DAGS = $(wildcard examples/extensions/*.py)
 PLUGINS = $(wildcard examples/extensions/*/schedr-ext-*) crates/schedr/tests/stress/schedr-ext-chaos
+# A plugin imports the modules beside it (an extension's interface, counter_api.py): mypy looks
+# in its folder, and they are copied beside the copies.
+PLUGIN_MODULES = $(wildcard examples/extensions/*/*.py)
+PLUGIN_PATH = examples/extensions/counter
 PLUGIN_COPIES = target/plugin-types
 
 lint:            ## Run clippy, ruff, mypy, mypy and basedpyright over DAG code and extension plugins, shellcheck over the shell scripts
@@ -88,12 +92,14 @@ lint:            ## Run clippy, ruff, mypy, mypy and basedpyright over DAG code 
 	uv run mypy --strict $(DAG_TYPED)
 	uv run mypy --strict $(DEMO_DAGS)
 	uv run mypy --strict $(SHOWCASE_DAGS)
-	uv run mypy --strict $(EXTENSION_DAGS)
-	uv run mypy --strict --scripts-are-modules $(PLUGINS)
+	# A DAG imports its extension's interface through its root (examples/).
+	MYPYPATH=examples uv run mypy --strict $(EXTENSION_DAGS)
+	MYPYPATH=$(PLUGIN_PATH) uv run mypy --strict --scripts-are-modules $(PLUGINS)
 	uv run basedpyright --project pyproject.toml
 	mkdir -p $(PLUGIN_COPIES)
 	rm -f $(PLUGIN_COPIES)/*.py
 	for plugin in $(PLUGINS); do cp "$$plugin" "$(PLUGIN_COPIES)/$$(basename "$$plugin" | tr - _).py"; done
+	cp $(PLUGIN_MODULES) $(PLUGIN_COPIES)/
 	uv run basedpyright --project pyproject.toml $(PLUGIN_COPIES)/*.py
 	uv run ruff check $(PLUGIN_COPIES)
 	# Tracked and new scripts alike (agy's review of M5.2i7: a new one was skipped till staged).
@@ -285,12 +291,16 @@ STANDALONE_PREPARE = prepare() { \
 # winning. And the Rust example plugin (crates/schedr-extension/examples/hello-plugin.rs),
 # configured by path: two plugins in two languages. And a shell script's (M5.2i6,
 # examples/extensions/backup/backup.sh), run by `schedr extension shell`, its metrics and panel
-# declared in config.
+# declared in config. And the counter (examples/extensions/counter, decisions 536 to 538): a
+# service Python tasks call, and a typed plugin.
 HELLO_PLUGIN = $(abspath target/debug/examples/hello-plugin)
 EXT_ENV = SCHEDR_CONFIG__EXTENSIONS__DISCOVER=true PATH="$(abspath examples/extensions/dummy):$$PATH" \
 	SCHEDR_CONFIG__EXTENSIONS__DUMMY__COMMAND='["$(abspath examples/extensions/dummy/schedr-ext-dummy)"]' \
 	SCHEDR_CONFIG__EXTENSIONS__DUMMY__VERSIONS='["1.0"]' \
 	SCHEDR_CONFIG__EXTENSIONS__DUMMY__SERVICE='["$(abspath examples/extensions/dummy/schedr-ext-dummy)", "--service"]' \
+	SCHEDR_CONFIG__EXTENSIONS__COUNTER__COMMAND='["$(abspath examples/extensions/counter/schedr-ext-counter)"]' \
+	SCHEDR_CONFIG__EXTENSIONS__COUNTER__VERSIONS='["1.0"]' \
+	SCHEDR_CONFIG__EXTENSIONS__COUNTER__SERVICE='["$(abspath examples/extensions/counter/schedr-ext-counter)", "--service"]' \
 	SCHEDR_CONFIG__EXTENSIONS__HELLO__COMMAND='["$(HELLO_PLUGIN)"]' \
 	SCHEDR_CONFIG__EXTENSIONS__HELLO__VERSIONS='["1.0"]' \
 	SCHEDR_CONFIG__EXTENSIONS__BACKUP__COMMAND='["$(abspath target/debug/schedr)", "extension", "shell", "--", "$(abspath examples/extensions/backup/backup.sh)"]' \

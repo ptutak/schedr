@@ -1180,6 +1180,28 @@
       ],
       "type": "object"
     },
+    "ServiceUse": {
+      "additionalProperties": false,
+      "description": "A service a task, sensor or trigger calls (decision 536).",
+      "properties": {
+        "name": {
+          "description": "The extension.",
+          "type": "string"
+        },
+        "versions": {
+          "description": "The versions its calls may be made at, oldest first: any the worker's service serves\n(decision 537).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "versions"
+      ],
+      "type": "object"
+    },
     "Task": {
       "description": "A task of a DAG.",
       "oneOf": [
@@ -1524,6 +1546,13 @@
         {
           "description": "An extension's task (decision 510): run by the plugin a worker configured for `name` at\nexactly `version`, in its own process and a task slot (decision note 15). Its payload is\nstored and sent untouched; a worker without the plugin rejects it, no try counted.",
           "properties": {
+            "arguments": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Value"
+              },
+              "description": "Its arguments by name (decision 538): constants, or references to upstream outputs,\nthe run and its params, resolved by the worker before the plugin is given them.",
+              "type": "object"
+            },
             "kind": {
               "const": "extension",
               "type": "string"
@@ -1535,6 +1564,13 @@
             "payload": {
               "default": null,
               "description": "What the plugin is asked to do: any JSON, under the DAG's limits."
+            },
+            "signature": {
+              "description": "A typed plugin's fingerprint of its function (decision 538): the plugin serving it\nchecks it is its own.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "version": {
               "description": "The version it is written for, matched exactly.",
@@ -1747,6 +1783,13 @@
         "run_if": {
           "$ref": "#/$defs/RunIf",
           "description": "When it runs, from its upstream edges (its trigger rule)."
+        },
+        "services": {
+          "description": "The extensions' services its Python code calls (decision 536): found from the service\nproxies its function refers to, and `uses=`. Placed only on a worker whose service\noffers one of each one's versions.",
+          "items": {
+            "$ref": "#/$defs/ServiceUse"
+          },
+          "type": "array"
         },
         "timeout_ms": {
           "description": "The attempt's timeout in milliseconds; `None` for no timeout.",

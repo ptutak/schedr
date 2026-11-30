@@ -41,7 +41,10 @@ sequenceDiagram
    while importing it. Neither holds the file's DAGs: the file is parsed again
    ([Parsed again](#parsed-again)). The runner also returns the Python warnings each import
    raised (a `TypingHint` for an outcome class type checkers can't narrow, for example).
-   Only `schedr dags check` shows them; the agent doesn't upload them.
+   Only `schedr dags check` shows them; the agent doesn't upload them. What the runner prints,
+   and what it logs (structured, as a task's lines: the [services a task
+   calls](21-extensions.md#calling-a-service-from-python-tasks) it found, for one), goes to the
+   worker's `parse-<root>.log`.
 5. **Upload.** The agent sends the DAG JSON and the import errors per file.
    The master validates them and stores a new DAG version for each DAG that changed. A new
    trigger, or one of another kind, is stored **paused**

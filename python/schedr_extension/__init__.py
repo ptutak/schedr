@@ -37,6 +37,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, NotRequired, TypedDict
 
+from schedr_codec.outcome import Data
 from schedr_codec.output import CodecError, check_size
 from schedr_extension._errors import error_summary
 from schedr_extension._log import install as install_structured_logging
@@ -73,9 +74,17 @@ from schedr_extension._typed import (
     install_caller,
     serve_service,
 )
+from schedr_extension._typed_plugin import (
+    Outcomed,
+    Plugin,
+    PluginOptions,
+    create_plugin,
+    serve_plugin,
+)
 
 __all__ = [
     "PROTOCOL",
+    "Data",
     "ExtensionChannel",
     "ExtensionError",
     "ExtensionJson",
@@ -85,6 +94,8 @@ __all__ = [
     "MetricDeclaration",
     "NotificationDeclaration",
     "PanelDeclaration",
+    "Plugin",
+    "PluginOptions",
     "ServiceAttempt",
     "ServiceCaller",
     "ServiceCalls",
@@ -94,10 +105,12 @@ __all__ = [
     "ServiceProxy",
     "at_version",
     "connect_service",
+    "create_plugin",
     "create_service",
     "install_caller",
     "main",
     "serve",
+    "serve_plugin",
     "serve_service",
 ]
 
@@ -231,6 +244,8 @@ class ExtensionRequest:
         name: The extension's name.
         version: The version the task is written for.
         payload: What the task's ``payload=`` says.
+        arguments: Its ``arguments=`` (decision 538), resolved by the worker: stored JSON by
+            name, upstream outputs filled in.
         task_id: The task's ID.
         dag_id: Its DAG's ID.
         run: The run's information, as the worker sends it (``run_id``, ``try_number``, ...).
@@ -250,6 +265,7 @@ class ExtensionRequest:
     cleanup: bool = False
     max_output_size: int = _DEFAULT_MAX_OUTPUT
     raw: Mapping[str, ExtensionJson] = field(default_factory=dict, repr=False)
+    arguments: Mapping[str, ExtensionJson] = field(default_factory=dict)
 
     @classmethod
     def from_message(cls, message: Mapping[str, Wire]) -> ExtensionRequest:
@@ -285,6 +301,7 @@ class ExtensionRequest:
             # The worker always sends it; a request built by hand (a plugin's test) may not.
             max_output_size=optional_whole(settings, "max_output_size") or _DEFAULT_MAX_OUTPUT,
             raw=message,
+            arguments=obj(message.get("arguments") or {}, "`extension_task`: `arguments`"),
         )
 
 
@@ -560,6 +577,7 @@ def main(
     notifications: Sequence[NotificationDeclaration] | Sequence[Mapping[str, object]] = (),
     argv: Sequence[str] | None = None,
     environ: Mapping[str, str] | None = None,
+    signature: str | None = None,
 ) -> int:
     """Runs a plugin: answers ``--describe``, or runs the one request the worker sends.
 
@@ -583,6 +601,8 @@ def main(
             ``[extensions.<name>] notifications`` wins over them.
         argv: The arguments (``sys.argv[1:]`` by default).
         environ: The environment (``os.environ`` by default).
+        signature: A typed plugin's fingerprint (``serve_plugin`` gives it), in its
+            ``--describe``.
 
     Returns:
         The exit code: 0 when the task succeeded, 1 when it failed or the worker's channel did,
@@ -591,7 +611,13 @@ def main(
     argv = sys.argv[1:] if argv is None else argv
     environ = os.environ if environ is None else environ
     if list(argv) == ["--describe"]:
-        description = {"name": name, "versions": list(versions), "protocol": PROTOCOL}
+        description: dict[str, object] = {
+            "name": name,
+            "versions": list(versions),
+            "protocol": PROTOCOL,
+        }
+        if signature is not None:
+            description["signature"] = signature
         print(json.dumps(description), flush=True)
         return _EXIT_OK
     value = environ.get(FD_ENV, "")
@@ -659,8 +685,12 @@ def _result(
             error = ProtocolError(f"extension `{request.name}` has no cleanup")
             return {"type": "task_failed", "error": _error(error), "kind": None}
         call = cleanup
+    outcome = "SUCCESS"
     try:
         output = asyncio.run(_called(call, request, channel))
+        # A typed plugin's (decision 538): encoded already, with the outcome it stands for.
+        if isinstance(output, Outcomed):
+            outcome, output = output.outcome, output.output
     except asyncio.CancelledError:
         # SIGTERM (decision 513): the worker ends the attempt with its own reason.
         stopped = RuntimeError("stopped by the worker (SIGTERM)")
@@ -675,7 +705,7 @@ def _result(
         return {"type": "task_failed", "error": _error(e), "kind": "output_too_large"}
     except (TypeError, ValueError) as e:
         return {"type": "task_failed", "error": _error(e), "kind": "output_not_serializable"}
-    return {"type": "task_succeeded", "output": sent, "outcome": "SUCCESS"}
+    return {"type": "task_succeeded", "output": sent, "outcome": outcome}
 
 
 async def _called(call: Run, request: ExtensionRequest, channel: ExtensionChannel) -> object:

@@ -19,6 +19,7 @@ from schedr_extension import (
 from schedr_extension._typed import (
     _on_call,
 )
+from schedr_extension.schemas import method_schemas
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,10 @@ class Spark:
 
     async def stop(self) -> None:
         pass
+
+
+SPARK = create_service(Spark(), name="spark", versions=["1.0"])
+"""A module-level service, for the schemas' command."""
 
 
 class SparkApi(Protocol):
@@ -201,3 +206,109 @@ def test_a_pinned_service_calls_one_version_and_a_version_it_lacks_is_refused(
     assert calls[0][:3] == ("spark", ("1.0",), "count")
     with pytest.raises(ValueError, match=r"lists 1\.0, 1\.1, not 2\.0"):
         at_version(service, "2.0")
+
+
+class FakeChannel:
+    """A channel to the agent: each ask kept, answered from `answers`."""
+
+    def __init__(self, *answers: dict[str, object]) -> None:
+        self.asked: list[dict[str, object]] = []
+        self.answers = list(answers)
+
+    def ask(self, message: dict[str, object]) -> dict[str, object]:
+        self.asked.append(dict(message))
+        return self.answers.pop(0)
+
+
+def test_a_tasks_caller_asks_the_agent_and_decodes_or_raises_its_answer() -> None:
+    from schedr.runner.task import service_caller  # noqa: PLC0415 (the runner's, not the API's)
+
+    channel = FakeChannel(
+        {"type": "service_answer", "result": {"job_id": "j-9"}},
+        {"type": "service_failed", "message": "the `spark` service is restarting"},
+    )
+    service = create_service(Spark(), name="spark", versions=["1.0", "1.1"])
+
+    async def calls() -> Submitted:
+        install_caller(service_caller(channel))
+        submitted = await service.submit(Job("load", 3))
+        with pytest.raises(ServiceError, match="restarting"):
+            await service.count()
+        return submitted
+
+    assert asyncio.run(calls()) == Submitted("j-9")
+    assert channel.asked[0] == {
+        "type": "service_call",
+        "extension": "spark",
+        "versions": ["1.0", "1.1"],
+        "method": "submit",
+        "args": {"job": {"name": "load", "days": 3}, "priority": 0},
+    }
+
+
+def test_a_services_and_a_plugins_methods_have_schemas(capsys: pytest.CaptureFixture[str]) -> None:
+    import json  # noqa: PLC0415 (only this test)
+
+    from schedr_extension import ExtensionChannel, create_plugin  # noqa: PLC0415
+    from schedr_extension.schemas import main, method_schemas  # noqa: PLC0415
+
+    service = create_service(Spark(), name="spark", versions=["1.0"])
+    schemas = method_schemas(service)
+    assert set(schemas) == {"submit", "count"}
+    assert schemas["submit"]["arguments"]["required"] == ["job"]
+    assert schemas["count"]["returns"]["type"] == "integer"
+
+    async def run(channel: ExtensionChannel, job: Job) -> Submitted:
+        del channel
+        return Submitted(job.name)
+
+    plugin = create_plugin(run, name="spark", versions=["1.0"])
+    assert method_schemas(plugin)["run"]["returns"] == {"$ref": "#/$defs/Submitted"}
+    assert main(["tests.unit.schedr.test_typed_service:SPARK"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert set(printed) == {"submit", "count"}
+    for wrong in ["tests.unit.schedr.test_typed_service:nothing", "nope", "no_such_module:x"]:
+        assert main([wrong]) == 2, wrong
+    assert "can't import `no_such_module`" in capsys.readouterr().err
+
+
+def test_a_shell_is_a_class() -> None:
+    with pytest.raises(TypeError, match="takes a class"):
+        connect_service(lambda: SparkApi, name="spark", versions=["1.0"])
+
+
+class Shadowing:
+    """Methods named as a proxy's attributes once were."""
+
+    async def versions(self) -> list[str]:
+        return ["1.0"]
+
+    async def extension(self, x: int, /) -> int:
+        return x
+
+    async def on_closed(self, attempt: ServiceAttempt) -> None:
+        pass
+
+
+def test_any_method_name_is_the_services_and_positional_only_ones_work() -> None:
+    implementation = Shadowing()
+    service = create_service(implementation, name="shadow", versions=["1.0"])
+    called: list[str] = []
+
+    async def caller(
+        extension: str, versions: tuple[str, ...], method: str, args: dict[str, object]
+    ) -> object:
+        del extension, versions, args
+        called.append(method)
+        return ["1.0"]
+
+    async def call() -> list[str]:
+        install_caller(caller)
+        return await service.versions()
+
+    assert asyncio.run(call()) == ["1.0"]
+    assert called == ["versions"]
+    on_call = _on_call(service, implementation)
+    attempt = ServiceAttempt("a1", "shadow", "1.0")
+    assert asyncio.run(on_call(attempt, "extension", {"x": 4})) == 4
+    assert set(method_schemas(service)) == {"versions", "extension"}

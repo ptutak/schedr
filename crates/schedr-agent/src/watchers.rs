@@ -935,6 +935,8 @@ struct Answers {
     handles: Option<Arc<AttemptHandles>>,
     events: Option<EventSink>,
     api: Option<crate::api::ApiCaller>,
+    /// Its calls to the services its DAG says it uses (decision 536).
+    callers: Option<Arc<crate::service::Callers>>,
     pending: tokio::task::JoinSet<()>,
     /// Whether the log says already that a key held a secret (B189).
     told_masked_key: bool,
@@ -946,15 +948,17 @@ type AnswerParts = (
     Option<Arc<AttemptHandles>>,
     Option<EventSink>,
     Option<crate::api::ApiCaller>,
+    Option<Arc<crate::service::Callers>>,
 );
 
 impl Answers {
-    fn new((secrets, handles, events, api): AnswerParts) -> Self {
+    fn new((secrets, handles, events, api, callers): AnswerParts) -> Self {
         Self {
             secrets,
             handles,
             events,
             api,
+            callers,
             pending: tokio::task::JoinSet::new(),
             told_masked_key: false,
         }
@@ -1023,19 +1027,21 @@ impl Answers {
                 | RunnerMessage::HandleAdd { .. }
                 | RunnerMessage::ConnectionGet { .. }
                 | RunnerMessage::ApiCall { .. }
+                | RunnerMessage::ServiceCall { .. }
         ) {
             return Some(message);
         }
         let secrets = self.secrets.clone();
         let handles = self.handles.clone();
         let api = self.api.clone();
+        let callers = self.callers.clone();
         let host = Arc::clone(host);
         self.pending.spawn(async move {
             let answer = answer_to(
                 message,
                 secrets.as_deref(),
                 handles.as_deref(),
-                api.as_ref(),
+                (api.as_ref(), callers.as_deref()),
             )
             .await;
             let _ = host.outbox.send(AgentMessage::ToWatcher {
@@ -1051,9 +1057,18 @@ async fn answer_to(
     message: RunnerMessage,
     secrets: Option<&AttemptSecrets>,
     handles: Option<&AttemptHandles>,
-    api: Option<&crate::api::ApiCaller>,
+    (api, callers): (
+        Option<&crate::api::ApiCaller>,
+        Option<&crate::service::Callers>,
+    ),
 ) -> AgentMessage {
     match message {
+        RunnerMessage::ServiceCall {
+            extension,
+            versions,
+            method,
+            args,
+        } => crate::launch::service_answer(callers, (&extension, &versions), &method, args).await,
         RunnerMessage::ApiCall {
             method,
             path,
@@ -1490,7 +1505,13 @@ pub async fn run_watcher(
 ) -> Result<Ran, LaunchError> {
     // Its reports aren't taken: a wait step reports through its own channel.
     let mut request = task.request;
-    let parts = (task.secrets, task.handles, task.events, task.api);
+    let parts = (
+        task.secrets,
+        task.handles,
+        task.events,
+        task.api,
+        task.callers,
+    );
     let started = Instant::now();
     let deadline = limits
         .timeout

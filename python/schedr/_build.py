@@ -5,15 +5,19 @@ edges to it. Arguments are turned into DAG JSON values here, recording a data de
 every upstream output they reference.
 """
 
+import contextlib
 import dataclasses
+import logging
 import sys
+import sysconfig
+import types
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from types import FrameType
-from typing import Any, Protocol, get_args, get_origin, is_typeddict
+from typing import Any, Protocol, cast, get_args, get_origin, is_typeddict
 
 from schedr._model import (
     CleanupScript,
@@ -43,6 +47,7 @@ from schedr._model import (
     SecretDecl,
     SecretRef,
     SensorKind,
+    ServiceUse,
     Task,
     TaskCleanup,
     TaskKind,
@@ -85,6 +90,9 @@ from schedr_codec.annotations import (
     unwrap,
 )
 from schedr_codec.models import is_model
+from schedr_extension._typed import ServiceProxy, extension_of, versions_of
+
+_log = logging.getLogger(__name__)
 
 type Upstream = tuple[str, tuple[str, ...]]
 """An upstream task a value references, with the outcomes its edge is taken on (``()``: any)."""
@@ -303,6 +311,127 @@ class TaskOptions:
         )
 
 
+def services_of(function: Callable[..., object]) -> list[ServiceProxy]:
+    """The service proxies ``function`` refers to (decision 536).
+
+    By name in its globals or its closure, through a module it names
+    (``my_extension.service``), in its nested functions, and in what it wraps.
+
+    Args:
+        function: A task's, sensor's or trigger's function.
+
+    Returns:
+        The proxies, each once.
+    """
+    found: dict[int, ServiceProxy] = {}
+    seen: set[int] = set()
+    pending: list[object] = [function]
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        wrapped = getattr(current, "__wrapped__", None)
+        if wrapped is not None:
+            pending.append(wrapped)
+        values, names = _referred(current)
+        for value in values:
+            if isinstance(value, ServiceProxy):
+                found[id(value)] = value
+            elif isinstance(value, types.ModuleType):
+                for name in names:
+                    attribute = getattr(value, name, None)
+                    if isinstance(attribute, ServiceProxy):
+                        found[id(attribute)] = attribute
+            elif callable(value) and not _library_code(value):
+                pending.append(value)
+    return list(found.values())
+
+
+_LIBRARY_PATHS = tuple(
+    {
+        str(Path(path).resolve())
+        for key in ("stdlib", "platstdlib", "purelib", "platlib")
+        if (path := sysconfig.get_paths().get(key))
+    }
+)
+"""Where the standard library and installed packages are: code a DAG's proxies aren't in."""
+
+
+def _library_code(function: object) -> bool:
+    """Whether ``function`` is the standard library's, an installed package's or schedr's.
+
+    Such code isn't followed for services: its references can't be a DAG's proxies, and a large
+    library would be walked on every parse. A DAG root's own code is followed, wherever it is.
+    """
+    module = sys.modules.get(getattr(function, "__module__", None) or "")
+    name = getattr(module, "__name__", "")
+    if name.split(".")[0] in {"schedr", "schedr_extension", "schedr_codec", "builtins"}:
+        return True
+    file = getattr(module, "__file__", None)
+    if not isinstance(file, str):
+        return module is not None and name != "__main__"
+    return str(Path(file).resolve()).startswith(_LIBRARY_PATHS)
+
+
+def log_found(who: str, found: Sequence[ServiceProxy]) -> None:
+    """Says which services ``who``'s code was found to call (what is found is logged)."""
+    if found:
+        names = ", ".join(sorted({extension_of(proxy) for proxy in found}))
+        _log.info("%s calls the service of %s", who, names)
+
+
+def _referred(function: object) -> tuple[list[object], set[str]]:
+    """What ``function`` refers to: its closure's values and the globals it names, and the names.
+
+    Nothing for what isn't a Python function.
+    """
+    code = getattr(function, "__code__", None)
+    if not isinstance(code, types.CodeType):
+        return [], set()
+    globals_ = cast("dict[str, object]", getattr(function, "__globals__", {}))
+    closure = cast("tuple[types.CellType, ...]", getattr(function, "__closure__", None) or ())
+    values: list[object] = []
+    for cell in closure:
+        with contextlib.suppress(ValueError):  # an empty cell
+            values.append(cell.cell_contents)
+    names = set(_code_names(code))
+    values.extend(globals_[name] for name in names if name in globals_)
+    return values, names
+
+
+def _code_names(code: types.CodeType) -> list[str]:
+    """The global and attribute names ``code`` and the code nested in it use."""
+    names = list(code.co_names)
+    for constant in code.co_consts:
+        if isinstance(constant, types.CodeType):
+            names.extend(_code_names(constant))
+    return names
+
+
+def service_uses(proxies: Sequence[ServiceProxy], where: str) -> tuple[ServiceUse, ...]:
+    """Each service in ``proxies`` once, at the versions every proxy of it allows.
+
+    Raises:
+        TypeError: For a service with no version in common.
+    """
+    by_name: dict[str, list[str]] = {}
+    for proxy in proxies:
+        versions = list(versions_of(proxy))
+        if extension_of(proxy) in by_name:
+            common = [v for v in by_name[extension_of(proxy)] if v in versions]
+            if not common:
+                raise TypeError(
+                    f"{where} calls the {extension_of(proxy)} service at "
+                    f"{', '.join(by_name[extension_of(proxy)])} and at {', '.join(versions)}: no "
+                    "version in common"
+                )
+            by_name[extension_of(proxy)] = common
+        else:
+            by_name[extension_of(proxy)] = versions
+    return tuple(ServiceUse(name, tuple(versions)) for name, versions in sorted(by_name.items()))
+
+
 _SIZE_UNITS = {"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30}
 
 
@@ -468,6 +597,8 @@ class DagBuilder:
         # the DAG is complete, for a cleanup or a setup may come after its users.
         self.resources: dict[str, DeclaredResource] = {}
         self.uses: dict[str, tuple[object, ...]] = {}
+        # The service proxies named in a task's `uses=` (decision 537).
+        self.named_services: dict[str, tuple[ServiceProxy, ...]] = {}
         self.outcomes: dict[str, OutcomeSpec] = {}
         self.outcome_types: dict[str, dict[str, TypeDesc]] = {}
         # Arguments that take a reference, checked once the DAG is complete (check_nones).
@@ -681,7 +812,13 @@ class DagBuilder:
                 group.members.append(task_id)
         resolved = options.over(self.defaults)
         if resolved.uses:
-            self.uses[task_id] = resolved.uses
+            # A service proxy in `uses=` is a service it calls (decision 537), the rest resources.
+            resources = tuple(u for u in resolved.uses if not isinstance(u, ServiceProxy))
+            if resources:
+                self.uses[task_id] = resources
+            services = tuple(u for u in resolved.uses if isinstance(u, ServiceProxy))
+            if services:
+                self.named_services[task_id] = services
         settings = resolved.settings()
         if isinstance(kind, SensorKind | WaitForKind | WaitForEventKind | TriggerDagKind):
             # `timeout` is a limit on a task's work; it waits `max_wait`, then ends `TimedOut`.
@@ -757,6 +894,27 @@ class DagBuilder:
         if hasattr(used, "_schedr_resource"):
             raise TypeError(f"{where}: `uses=`: resource `{name}` isn't set up in this DAG")
         raise TypeError(f"{where}: `uses=` takes resources, got {name}")
+
+    def finish_services(self) -> None:
+        """Records the services each Python task calls (decision 536).
+
+        Those its function and its cleanup's refer to, found and logged, and those its ``uses=``
+        names; one seen twice is called at the versions both allow. Every function a task runs:
+        a resource's cleanup is a task by now, a task's own cleanup runs with its task.
+
+        Raises:
+            TypeError: For a service it uses at no version in common.
+        """
+        for task_id, task in list(self.tasks.items()):
+            runs = [self.functions.get(task_id), self.cleanups.get(task_id)]
+            found = [proxy for fn in runs if fn is not None for proxy in services_of(fn)]
+            log_found(f"task `{task_id}` of DAG `{self.dag_id}`", found)
+            used = [*found, *self.named_services.get(task_id, ())]
+            if not used:
+                continue
+            services = service_uses(used, f"task `{task_id}`")
+            settings = replace(task.settings, services=services)
+            self.tasks[task_id] = replace(task, settings=settings)
 
     def finish_resources(self) -> list[Resource]:
         """Adds each resource's cleanup and the requirement edges to its users.

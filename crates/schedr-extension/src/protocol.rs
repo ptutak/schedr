@@ -344,6 +344,10 @@ pub enum ServiceMessage {
         /// The versions of it the service serves; the worker offers only those of its
         /// configured ones.
         versions: Vec<String>,
+        /// The methods it offers to callers other than its plugins (Python tasks, sensors and
+        /// triggers, through the worker: decision 536); none, it serves its plugins alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        methods: Option<Vec<String>>,
     },
     /// Started and serving, after the welcome: attempts may connect from now on.
     Ready,
@@ -398,10 +402,14 @@ pub enum ToService {
     /// this message (`SCM_RIGHTS`, on its first byte). The other end is the attempt's plugin's
     /// `SCHEDR_SERVICE_FD`; its closing is the attempt's end.
     AttemptConnected {
-        /// The attempt.
+        /// The attempt; for a sensor or a trigger, its instance.
         attempt_id: String,
         /// The task it runs.
         task: ServiceTask,
+        /// Who calls on it, when not the attempt's plugin: a Python task, sensor or trigger,
+        /// its calls made by the worker on its behalf (decision 536).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<ServiceCaller>,
     },
     /// The worker drained for maintenance (`schedr workers drain`, DN33): it gets no attempts
     /// meanwhile; a service that acts on its own pauses itself. It keeps running.
@@ -422,6 +430,19 @@ pub enum ToService {
         /// Why.
         message: String,
     },
+}
+
+/// A caller of a service other than its plugin (decision 536).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceCaller {
+    /// A Python task's attempt.
+    Task,
+    /// A sensor's instance.
+    Sensor,
+    /// A trigger's instance.
+    Trigger,
 }
 
 /// The task an attempt connected to a service runs.

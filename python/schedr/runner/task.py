@@ -85,6 +85,7 @@ from schedr_codec.annotations import (
     unwrap,
 )
 from schedr_codec.codec import escaped
+from schedr_extension import ServiceCaller, ServiceError, install_caller
 
 if TYPE_CHECKING:
     import asyncio
@@ -232,6 +233,40 @@ def _label(name: Stored) -> str:
 DEFAULT_IN_FLIGHT = 16
 """A trigger's events on their way to the master at once, unless it says (M5.2h2; the model's
 ``DEFAULT_IN_FLIGHT``)."""
+
+
+def service_caller(channel: Asking) -> ServiceCaller:
+    """How this task's service proxies call through ``channel`` (decision 536).
+
+    One call at a time (the user's choice): ``channel``'s asks wait in turn; asked from a thread,
+    the task's event loop goes on meanwhile.
+
+    Args:
+        channel: The channel to the agent.
+
+    Returns:
+        The caller to install.
+    """
+
+    async def call(
+        extension: str, versions: tuple[str, ...], method: str, args: dict[str, object]
+    ) -> object:
+        asked: dict[str, Wire] = {
+            "type": "service_call",
+            "extension": extension,
+            "versions": list(versions),
+            "method": method,
+            "args": cast("Wire", args),
+        }
+        answer = await asyncio.to_thread(channel.ask, asked)
+        if answer.get("type") == "service_answer":
+            return answer.get("result")
+        if answer.get("type") == "service_failed":
+            raise ServiceError(text(answer, "message"))
+        msg = f"the {extension} service's call got an unexpected answer {answer.get('type')!r}"
+        raise ServiceError(msg)
+
+    return call
 
 
 def secret_reader(channel: Asking) -> SecretReader:
@@ -796,6 +831,10 @@ def _begin(
     is told it can start (a poke moving to new code, which then stays on its own).
     """
     task = _task(request)
+    if channel is not None:
+        # In this task's, sensor's or trigger's own context: a watcher host runs many (decision
+        # 536).
+        install_caller(service_caller(channel))
     inputs = obj(request.get("inputs") or {}, "the request's `inputs`")
     run = obj(request.get("run"), "the request's `run`")
     fetched = _fetched(request)

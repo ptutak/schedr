@@ -279,6 +279,12 @@ pub trait Executor: Clone + Send + Sync + 'static {
         None
     }
 
+    /// Why a Python task calling `extension`'s service at one of `versions` can't start here
+    /// now (decision 536): no service for it, or ready at none of them; none when it can.
+    fn callers_not_ready(&self, _extension: &str, _versions: &[String]) -> Option<(String, u64)> {
+        None
+    }
+
     /// Each extension with a service and how many times it has become ready, for the
     /// heartbeat (DN37).
     fn service_readies(&self) -> Vec<(String, u64)> {
@@ -417,6 +423,10 @@ impl Executor for ProcessExecutor {
 
     fn service_not_ready(&self, extension: &str, version: &str) -> Option<(String, u64)> {
         self.services.not_ready(extension, version)
+    }
+
+    fn callers_not_ready(&self, extension: &str, versions: &[String]) -> Option<(String, u64)> {
+        self.services.callers_not_ready(extension, versions)
     }
 
     fn service_readies(&self) -> Vec<(String, u64)> {
@@ -652,6 +662,35 @@ impl ProcessExecutor {
 
     /// An extension attempt's connection to its service (decision 518); none for any other
     /// attempt, or an extension without one.
+    /// A Python task's, sensor's or trigger's calls to the services its DAG says it uses
+    /// (decision 536); none when it uses none.
+    fn callers(&self, spec: &AttemptSpec) -> Option<Arc<crate::service::Callers>> {
+        use schedr_extension::protocol::ServiceCaller;
+        let uses: BTreeMap<String, Vec<String>> = spec
+            .task
+            .settings
+            .services
+            .iter()
+            .map(|service| (service.name.clone(), service.versions.clone()))
+            .collect();
+        if uses.is_empty() {
+            return None;
+        }
+        // A trigger's function is a task of kind `sensor` too: the trigger first.
+        let caller = if spec.trigger.is_some() {
+            ServiceCaller::Trigger
+        } else if matches!(spec.task.kind, TaskKind::Sensor { .. }) {
+            ServiceCaller::Sensor
+        } else {
+            ServiceCaller::Task
+        };
+        Some(Arc::new(crate::service::Callers::new(
+            self.services.clone(),
+            (caller, &spec.attempt_id),
+            uses,
+        )))
+    }
+
     async fn service_link(
         &self,
         spec: &AttemptSpec,
@@ -671,7 +710,7 @@ impl ProcessExecutor {
             .connect(&spec.attempt_id, task, wait_ready)
             .await
             .map(Some)
-            .map_err(|why| format!("extension `{name}`: {why}"))
+            .map_err(|why| refusal_detail(name, &why))
     }
 
     /// Where an extension task's metrics go (decision 513); none for any other task.
@@ -1156,6 +1195,7 @@ impl ProcessExecutor {
         };
         let resource =
             AttemptResource::of(&spec.task, &spec.inputs, Arc::clone(&secrets.mask)).map(Arc::new);
+        let callers = self.callers(spec);
         let python_task = |request| PythonTask {
             request,
             secrets: Some(Arc::clone(secrets)),
@@ -1164,6 +1204,7 @@ impl ProcessExecutor {
             api: spec.api.clone(),
             reports: Some(Arc::clone(reports)),
             service: None,
+            callers: callers.clone(),
         };
         let mut service_run = None;
         let ran = match plan {
@@ -4092,7 +4133,18 @@ impl<E: Executor> Agent<E> {
         if let TaskKind::Extension { name, version, .. } = &spec.task.kind
             && let Some((why, readies)) = self.executor.service_not_ready(name, version)
         {
-            let detail = format!("extension `{name}`: {why}");
+            let detail = refusal_detail(name, &why);
+            let mut refusal = reject(pb::RejectReason::ExtensionNotReady, detail);
+            if let Some(worker_message::Message::Rejected(rejected)) = refusal.message.as_mut() {
+                rejected.service_readies = readies;
+            }
+            let _ = to_master.send(refusal);
+            return None;
+        }
+        // The same for a service its Python code calls (decision 536): ready at none of the
+        // versions it may call.
+        if let Some((name, (why, readies))) = self.services_not_ready(&spec.task) {
+            let detail = refusal_detail(&name, &why);
             let mut refusal = reject(pb::RejectReason::ExtensionNotReady, detail);
             if let Some(worker_message::Message::Rejected(rejected)) = refusal.message.as_mut() {
                 rejected.service_readies = readies;
@@ -4298,6 +4350,12 @@ impl<E: Executor> Agent<E> {
             }
         };
         if let Some(detail) = self.code_mismatch(&task_assign) {
+            let _ = to_master.send(stopped("not_placed", detail));
+            return;
+        }
+        // A service its function calls not ready here: not placed, as its code missing is
+        // (agy's review of M5.3j: a task's refusal, kept in one place for every caller).
+        if let Some(detail) = self.services_refusal(&spec.task) {
             let _ = to_master.send(stopped("not_placed", detail));
             return;
         }
@@ -5001,6 +5059,22 @@ impl<E: Executor> Agent<E> {
 
     /// As [`Self::cannot_take`], with `held`'s slots taken too (a group's assignments not yet
     /// started, M5.1b).
+    /// Why `task` can't start here for a service it calls (`extension `<name>`: why`, what the
+    /// master reads a refusal's service from); none when each can answer it.
+    fn services_refusal(&self, task: &schedr_model::Task) -> Option<String> {
+        self.services_not_ready(task)
+            .map(|(name, (why, _))| refusal_detail(&name, &why))
+    }
+
+    /// The first service `task` calls that can't answer it here now, and why.
+    fn services_not_ready(&self, task: &schedr_model::Task) -> Option<(String, (String, u64))> {
+        task.settings.services.iter().find_map(|service| {
+            self.executor
+                .callers_not_ready(&service.name, &service.versions)
+                .map(|why| (service.name.clone(), why))
+        })
+    }
+
     fn cannot_take_held(
         &self,
         wait_step: bool,
@@ -6353,4 +6427,10 @@ fn first_api_call_id() -> u64 {
         .map_or(0, |since| {
             u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
         })
+}
+
+/// A "service not ready" refusal's text: the master reads the service from it (`extension
+/// `<name>`: why`).
+fn refusal_detail(name: &str, why: &str) -> String {
+    format!("extension `{name}`: {why}")
 }

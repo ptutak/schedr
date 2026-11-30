@@ -1,0 +1,20 @@
+title = "A typed plugin's task: options by override, the newest version, no secret arguments, its fingerprint checked by the plugin"
+date = 2026-11-30
+by = "claude"
+on = "D538"
+kind = "corrects"
+summary = '''
+What building `create_plugin` settled (Claude, within decision 538): a factory call takes the
+function's arguments only, typed by its `ParamSpec` (a keyword beside `**P.kwargs` can't be typed,
+PEP 612), so its task's ID and options come from `.override(task_id=..., retries=...)`; its task
+is written for the newest of `versions`, an extension task's version being matched exactly
+(decision 527). Its arguments may be constants, upstream outputs, the run and its params, never a
+secret: the worker resolves them before the attempt's secrets are fetched (refused when the DAG is
+read and by the worker); the plugin reads secrets through `secrets=`. The plugin names its outcome
+by its result's class among the outcomes its task declares. The signature's fingerprint goes
+with each task and in `--describe`; the plugin fails a task of another fingerprint, naming both.
+Not built: reporting a worker that offers the version with another fingerprint at its
+registration (decision 538's wording), which needs the fingerprint in each offer; a question for
+the user.
+'''
+history = "JOURNAL.md#DN47"

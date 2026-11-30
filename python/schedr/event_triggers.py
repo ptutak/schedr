@@ -25,7 +25,7 @@ from typing import (
 )
 
 from schedr import _secrets
-from schedr._build import to_value
+from schedr._build import log_found, service_uses, services_of, to_value
 from schedr._model import TypeDesc
 from schedr._model.tasks import SensorKind, SensorMode, SensorWaitFor, Task, TaskSettings
 from schedr._model.trigger import EventTrigger as EventTriggerModel
@@ -35,6 +35,7 @@ from schedr.connections import ConnectionsArg, declared_connections
 from schedr.run_of import RunOf, RunResult, call_limit_ms, run_parameter
 from schedr.triggers import UNSET, Moment, Trigger, _Unset, _window
 from schedr_codec.annotations import type_hints
+from schedr_extension._typed import ServiceProxy
 
 if TYPE_CHECKING:
     from schedr.named_events import EventNamed
@@ -110,6 +111,26 @@ class TriggerOptions(typing.TypedDict, total=False):
     """How many of its events may be on their way to the master, not yet stored: 16 by
     default, 1 to 100. A source that consumes what it reads (a queue it pops) loses up to this
     many if its worker is lost; 1 keeps that to one."""
+    uses: Sequence[object]
+    """The services it calls that its code doesn't show (decision 537): their proxies."""
+
+
+def _service_uses_given(uses: Sequence[object] | None, where: str) -> list[ServiceProxy]:
+    """A trigger's ``uses=``: the services it calls that its code doesn't show (decision 537).
+
+    Raises:
+        TypeError: For what isn't a service's proxy: a trigger has no resources.
+    """
+    given = list(uses or ())
+    proxies = [used for used in given if isinstance(used, ServiceProxy)]
+    if len(proxies) < len(given):
+        other = next(used for used in given if not isinstance(used, ServiceProxy))
+        msg = (
+            f"{where}: `uses=` takes the services it calls (their proxies), got {other!r}: a "
+            "trigger has no resources"
+        )
+        raise TypeError(msg)
+    return proxies
 
 
 def event_data_hint(annotation: object, where: str) -> object:
@@ -277,6 +298,7 @@ class TriggerFunction[**P, R]:
         self.task_id: str = getattr(fn, "__name__", "trigger")
         self._every = every
         self.in_flight = options.get("in_flight")
+        self._uses = _service_uses_given(options.get("uses"), f"@trigger `{self.task_id}`")
         self.batch = batch
         self.wait_for = wait_for
         self.run_retries = run_retries
@@ -471,6 +493,12 @@ class TriggerFunction[**P, R]:
         settings = TaskSettings(timeout_ms=None)
         if queue is not None:
             settings = dataclasses.replace(settings, queue=queue)
+        # The services its function calls (decision 536), as a task's.
+        found = services_of(self.fn)
+        log_found(f"trigger `{self.task_id}`", found)
+        if used := [*found, *self._uses]:
+            services = service_uses(used, f"trigger `{self.task_id}`")
+            settings = dataclasses.replace(settings, services=services)
         return Task(
             self.task_id,
             kind,

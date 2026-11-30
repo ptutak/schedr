@@ -15,4 +15,5 @@ only in 1.3.0, the rest later.
 '''
 history = "JOURNAL.md#D539"  # <a id="D539"></a> starts its JOURNAL.md entry
 step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
-code = []
+code = ["python/schedr_extension/_typed.py::connect_service", "python/schedr_codec/schema.py", "python/schedr_extension/schemas.py::method_schemas"]
+checked = 2026-11-30

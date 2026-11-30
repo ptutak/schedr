@@ -319,6 +319,20 @@ pub enum RunnerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         idempotency_key: Option<String>,
     },
+    /// A running task, sensor or trigger calls a method of an extension's service it uses
+    /// (decision 536): the agent makes the call on its behalf, one at a time, at the last of
+    /// `versions` the service serves, and answers [`AgentMessage::ServiceAnswer`] or
+    /// [`AgentMessage::ServiceFailed`].
+    ServiceCall {
+        /// The extension.
+        extension: String,
+        /// The versions the caller may call, oldest first.
+        versions: Vec<String>,
+        /// The method.
+        method: String,
+        /// Its arguments, by name, encoded as a task's values are.
+        args: serde_json::Value,
+    },
     /// A running task registers a cleanup handle (`cleanup_handle(x)`); the agent answers
     /// [`AgentMessage::HandleAdded`] or [`AgentMessage::HandleRefused`].
     HandleAdd {
@@ -597,6 +611,10 @@ pub struct TaskRequest {
     /// Set for a trigger: `task` is its function, which yields events until it is stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<TriggerStart>,
+    /// An extension task's arguments (decision 538), resolved: stored JSON by name, as a
+    /// Python task's inputs are stored.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub arguments: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// How a trigger starts.
@@ -770,6 +788,17 @@ pub enum AgentMessage {
         /// What the task is told of its request: a secret in it masked. Printed to its log.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+    },
+    /// What the service answered a [`RunnerMessage::ServiceCall`] (decision 536).
+    ServiceAnswer {
+        /// Its result, encoded as a task's values are.
+        result: serde_json::Value,
+    },
+    /// A [`RunnerMessage::ServiceCall`] failed: the service isn't one the caller uses, isn't
+    /// ready, offers no such method, its handler raised, or its connection broke.
+    ServiceFailed {
+        /// What went wrong, naming the service.
+        message: String,
     },
     /// The handle of a [`RunnerMessage::HandleAdd`] is registered.
     HandleAdded,

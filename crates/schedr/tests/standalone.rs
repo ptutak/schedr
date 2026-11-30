@@ -4986,3 +4986,198 @@ fn a_maintenance_drain_and_resume_are_told_to_a_service() {
         "kept running"
     );
 }
+
+/// The counter extension (examples/extensions/counter): its plugin and its service, the
+/// second offering methods to Python tasks (decision 536).
+fn counter_extension() -> String {
+    let program = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/extensions/counter/schedr-ext-counter")
+        .canonicalize()
+        .unwrap();
+    format!(
+        "\n[extensions.counter]\ncommand = [\"{python}\", \"{program}\"]\n\
+         service = [\"{python}\", \"{program}\", \"--service\"]\nversions = [\"1.0\"]\n",
+        python = python(),
+        program = program.display()
+    )
+}
+
+/// M5.3j (decisions 536 to 538): a Python task and a sensor (from the watcher host) call the
+/// extension's service through their worker, typed (the service found from their code, said in
+/// the parse's log), sharing the service's state across runs, the service told when each caller
+/// ends; the extension's typed plugin takes an upstream output as its argument, and its outcome
+/// routes the task after it.
+#[test]
+fn a_python_task_calls_a_service_and_a_typed_plugin_takes_an_upstream_output() {
+    const DAG: &str = r#"
+from datetime import timedelta
+
+from counter_api import Count, counter, tally
+
+from schedr import NOT_YET, Dag, NotYet, sensor, task
+
+with Dag("counted"):
+
+    @task
+    async def visit() -> int:
+        return (await counter.add("visits")).value
+
+    # A sensor calls it too, from the worker's watcher host: once a visit is counted.
+    @sensor.poke(every=timedelta(milliseconds=100), max_wait=timedelta(seconds=30))
+    async def visited() -> int | NotYet:
+        counted = (await counter.read("visits")).value
+        return counted if counted else NOT_YET
+
+    @task
+    def seen() -> list[int]:
+        return [1, 2, 3]
+
+    @task
+    def told(count: Count) -> str:
+        return f"{count.name}: {count.value}"
+
+    visit() >> visited()
+    told(tally(name="seen", seen=seen()).on(Count))
+"#;
+    let api = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/extensions/counter/counter_api.py"),
+    )
+    .unwrap();
+    let standalone = Standalone::start_configured(
+        &[("counted.py", DAG), ("counter_api.py", &api)],
+        None,
+        &[],
+        &counter_extension(),
+        &QUICK_RESTARTS,
+    );
+    wait_log(&standalone, "the extension's service is ready");
+    standalone.wait("the DAG", || standalone.dag_ids().len() == 1);
+    let output = |run: &str, task: &str| {
+        standalone
+            .get(&format!("/api/v1/runs/{run}/tasks/{task}/output"))
+            .unwrap()["value"]
+            .clone()
+    };
+    let first = standalone.trigger("counted");
+    standalone.wait_for_state(&first, "success");
+    assert_eq!(output(&first, "visit"), 1);
+    assert_eq!(output(&first, "visited"), 1, "a sensor's call");
+    assert_eq!(output(&first, "told"), "seen: 3");
+    let second = standalone.trigger("counted");
+    standalone.wait_for_state(&second, "success");
+    assert_eq!(output(&second, "visit"), 2, "one service, its state kept");
+    // Each caller told its own kind, and its end (`on_closed`): the task's, the sensor's.
+    for caller in ["task", "sensor"] {
+        wait_log(&standalone, &format!("caller {caller} of "));
+    }
+    // Found from its code, said in its parse's log (decision 537).
+    let parsed = logs(standalone.dir.path());
+    assert!(
+        parsed.contains("task `visit` of DAG `counted` calls the service of counter"),
+        "{parsed}"
+    );
+}
+
+/// The Rust counter service (crates/schedr-extension/examples/counter-service.rs), built into
+/// this workspace's target, configured as the counter extension's service beside its Python
+/// plugin.
+fn rust_counter_service() -> String {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let status = Command::new(env!("CARGO"))
+        .args([
+            "build",
+            "-q",
+            "-p",
+            "schedr-extension",
+            "--example",
+            "counter-service",
+        ])
+        .current_dir(&workspace)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the example service builds");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| workspace.join("target"), PathBuf::from);
+    let service = target
+        .join("debug/examples/counter-service")
+        .canonicalize()
+        .unwrap();
+    let program = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/extensions/counter/schedr-ext-counter")
+        .canonicalize()
+        .unwrap();
+    format!(
+        "\n[extensions.counter]\ncommand = [\"{}\", \"{}\"]\nservice = [\"{}\"]\n\
+         versions = [\"1.0\"]\n",
+        python(),
+        program.display(),
+        service.display()
+    )
+}
+
+/// M5.3j (decision 539): a service in another language (Rust) is called through the same typed
+/// shell as the Python one, by a Python task and by a trigger, in the stored JSON form; the
+/// trigger's calls are its own caller's.
+#[test]
+fn a_task_and_a_trigger_call_a_rust_service_through_a_python_shell() {
+    const DAG: &str = r#"
+from datetime import timedelta
+
+from counter_api import counter
+
+from schedr import Dag, Event, dag_ctx, task, trigger
+
+
+@trigger.poke(every=timedelta(milliseconds=100))
+async def ticks(after: str | None) -> list[Event[int]]:
+    counted = (await counter.add("ticks")).value
+    return [Event(f"t{counted}", counted)] if counted <= 2 else []
+
+
+@task
+async def visit(key: str) -> int:
+    return (await counter.add("visits", by=10)).value
+
+
+with Dag("ticked", trigger=ticks()):
+    visit(dag_ctx.event.key)
+"#;
+    let api = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/extensions/counter/counter_api.py"),
+    )
+    .unwrap();
+    let standalone = Standalone::start_configured(
+        &[("ticked.py", DAG), ("counter_api.py", &api)],
+        None,
+        &[],
+        &rust_counter_service(),
+        &QUICK_RESTARTS,
+    );
+    wait_log(&standalone, "the extension's service is ready");
+    standalone.wait("the DAG", || standalone.dag_ids().len() == 1);
+    let (code, _, err) = standalone.cli(&["dags", "unpause", "ticked"]);
+    assert_eq!(code, 0, "{err}");
+    standalone.wait("a run for each of the trigger's events", || {
+        standalone.runs("ticked").len() == 2
+    });
+    let mut values: Vec<i64> = Vec::new();
+    for run in standalone.runs("ticked") {
+        let id = run["run_id"].as_str().unwrap().to_owned();
+        standalone.wait_for_state(&id, "success");
+        values.push(
+            standalone
+                .get(&format!("/api/v1/runs/{id}/tasks/visit/output"))
+                .unwrap()["value"]
+                .as_i64()
+                .unwrap(),
+        );
+    }
+    values.sort_unstable();
+    assert_eq!(values, [10, 20], "one service, by=10 each");
+    wait_log(&standalone, "caller Some(Trigger) of ");
+    wait_log(&standalone, "caller Some(Task) of ");
+    // A task's connection closed with its attempt.
+    wait_log(&standalone, " closed");
+}

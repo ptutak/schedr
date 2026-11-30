@@ -38,8 +38,13 @@ with Dag("nightly_spark"):
 ```
 
 - **The payload** is plain JSON, at most 1 MiB, stored with the DAG and sent to the plugin as it
-  is. It takes no references: what the plugin needs from upstream it reads itself, or a Python
-  task passes it on.
+  is. It takes no references.
+- **The arguments** (`arguments={"rows": extract().rows, "days": 7}`) may: constants, upstream
+  outputs, the run and its params, checked against `argument_types=` when given, as a `@task`'s
+  parameters. The worker resolves them before the plugin starts, and the plugin reads them as
+  `request.arguments`, in [the stored JSON form](#the-json-form-and-a-schema-per-method). Not
+  secrets: they are only stand-ins until the attempt starts; the plugin reads its own through
+  `secrets=`. A [typed plugin](#typed-plugins) fills both from its function's signature.
 - **The output** is what the plugin returns, checked against `returns=` by the task that reads it
   (`Json` by default), as a `@task`'s return value is.
 - **The usual options** apply: `retries`, `timeout`, `queue`, `memory`, `secrets`,
@@ -709,7 +714,165 @@ service in another language sends it as a plain `metrics` message of points name
 label each, if it wants it.
 
 The protocol page's [messages](22-plugin-protocol.md#every-message) list every message both
-ways. `python/schedr_extension/_service.py` is a complete service in about 300 lines, to read beside it.
+ways. `python/schedr_extension/_service.py` is a complete service in about 300 lines, to read beside it;
+`crates/schedr-extension/examples/counter-service.rs` is one in Rust in about 150, offering its
+methods to Python tasks ([below](#calling-a-service-from-python-tasks)).
+
+## Calling a service from Python tasks
+
+A Python task, a sensor or a trigger can call an extension's service too, `async`, typed, as it
+calls any function (decisions 536 and 537). Here the worker's **agent is the universal plugin**:
+it is what stands for the plugin. The task asks it over the channel it already has, and the agent
+calls the service on the task's behalf, through a connection of its own, the same link a plugin
+gets. One caller is one attempt of a task, or one instance of a sensor or a trigger; the service
+sees each as its own attempt, `attempt.caller` saying which (`task`, `sensor`, `trigger`;
+`plugin` for a plugin's). `examples/extensions/counter/` is a complete one.
+
+**The service** is a class whose public methods are `async` and annotated; `create_service`
+checks it and gives a proxy typed as the class itself, and `serve_service` runs it:
+
+```python
+from schedr_extension import ServiceAttempt, create_service, serve_service
+
+class Counter:
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}
+
+    async def add(self, name: str, by: int = 1) -> Count:
+        self.counts[name] = self.counts.get(name, 0) + by
+        return Count(name, self.counts[name])
+
+    async def on_closed(self, attempt: ServiceAttempt) -> None:
+        ...  # a caller ended: drop what was kept for it
+
+counter = create_service(Counter(), name="counter", versions=["1.0"])
+
+if __name__ == "__main__":
+    raise SystemExit(serve_service(counter))
+```
+
+- **Hooks:** `on_closed(attempt)` is required: a service keeping anything per caller must let it
+  go. `start(context)`, `stop()`, `on_drained()` and `on_resumed()` are optional; each one
+  defined is checked when the service starts, as for `serve`. They are the worker's to call: on
+  the proxy, they are refused.
+- **What it offers:** `serve_service` lists the class's methods in its `hello`; a service started
+  by `serve(on_call)` lists none and stays its plugin's alone. A call to a method not offered is
+  refused by the agent before anything is sent, naming both.
+- **Types:** the arguments and the result go as a task's do (`Data`, dataclasses, TypedDicts,
+  Pydantic models, dates, durations, tuples), in [the stored JSON
+  form](#the-json-form-and-a-schema-per-method).
+
+**In a DAG**, a task calls the proxy:
+
+```python
+from counter_api import counter  # the extension's interface module
+
+@task
+async def visit() -> int:
+    return (await counter.add("visits")).value
+```
+
+- **Found from its code:** when the DAG is read, the proxies a task's function refers to (by
+  name, through a module, in its nested functions and what it wraps) are the services it uses,
+  said in the parse's log (`task visit of DAG counted calls the service of counter`). A service
+  reached some other way is named with `uses=[counter]` (other entries of `uses=` stay
+  resources). A sensor's and a trigger's are found the same way (`@trigger(uses=[...])` takes
+  services only), and so are the cleanups: a resource's, and a task's own (`cleanup=`).
+- **Placed by them:** the task goes only to a worker offering each service it uses at one of the
+  versions its proxy lists, as an extension task goes to one offering its extension (decision
+  527); none offering it, it waits as `unoffered`, naming the services. A worker whose service
+  isn't ready at any of them gives it back with `EXTENSION_NOT_READY`, no try used, as for an
+  extension task; a trigger is not placed there, as for its code missing.
+- **Versions:** a proxy lists the versions it may call, oldest first. The agent calls at the last
+  of them that worker's service serves, so a rolling upgrade runs on both;
+  `at_version(counter, "1.0")` pins one, made where the DAG sees it: bound outside the task
+  (`counter_1 = at_version(counter, "1.0")`) or in `uses=`, never inline in the task's body
+  (found as the proxy it pins, at all its versions). A task using two proxies of one service
+  calls at the versions both allow, none in common refused when the DAG is read; the worker
+  calls only at those, one connection at one version.
+- **One call at a time per caller**, as every other ask of a task's channel (secrets,
+  connections): the caller waits for each answer, its event loop going on meanwhile; callers at
+  once are served at once. Only the services a task uses are reachable from it.
+- **An error** in the service, or the service gone, raises `ServiceError` in the task, retries
+  applying.
+
+**An interface module.** A DAG file imports what it calls, and the DAG's parse imports the DAG
+file: the service's implementation and its dependencies don't belong there. Keep the types and
+the proxy in a module of their own, and the implementation in the extension's program.
+`connect_service` gives that proxy from a `Protocol` of the methods, with no implementation
+behind it:
+
+```python
+# counter_api.py: what DAGs import
+class CounterApi(Protocol):
+    async def add(self, name: str, by: int = 1) -> Count: ...
+
+counter = connect_service(CounterApi, name="counter", versions=["1.0"])
+```
+
+The same shell calls a service written in another language, with the same types, as long as it
+speaks [the protocol](#building-a-service-in-another-language), lists its methods in its `hello`
+and takes their arguments in the stored JSON form.
+
+## Typed plugins
+
+`create_plugin` turns a plugin's function into a factory of its tasks, typed by its signature
+(decision 538): the channel first, then its arguments, each annotated, and its result.
+
+```python
+async def report(channel: ExtensionChannel, name: str, seen: list[int]) -> Count | Empty:
+    return Count(name, len(seen)) if seen else Empty(name)
+
+tally = create_plugin(report, name="counter", versions=["1.0"])
+
+with Dag("counted"):
+    told(tally(name="seen", seen=seen()).on(Count))
+```
+
+- **In a DAG,** the factory is called as a `@task` is: its arguments the function's, constants or
+  upstream outputs, checked against their types; the result typed as the function's, an
+  outcome union or an `Outcome` enum routing with `.on(...)`, as a `@task`'s. Its task's ID is
+  the function's name;
+  `tally.override(task_id="nightly", retries=2)` gives another, and any option of an
+  `ExtensionTask`. A task is written for the newest of `versions`, matched exactly.
+- **In the plugin's program,** `serve_plugin(tally)` runs it: the worker's request decoded by the
+  same annotations, the function called, its result encoded and its outcome named.
+  `create_plugin(report, cleanup)` gives a cleanup, called with the handles each attempt
+  registered.
+- **A fingerprint** of the signature goes with each task and in the plugin's `--describe`; a
+  plugin given a task written for another signature fails it, naming both: parse the DAG
+  against the same version of the extension's interface.
+
+## The JSON form, and a schema per method
+
+What a task, a service or a plugin takes and gives is stored as JSON of one form, the codec's
+(decision 539):
+
+| Python | Stored as |
+|---|---|
+| `bool`, `int` (64-bit), `float`, `str`, `None` | the JSON value |
+| `list[T]`, `Sequence[T]` | an array |
+| `dict[str, T]`, `Mapping[str, T]`, a TypedDict | an object; one whose only key is a tag below, or `$dict`, is escaped as `{"$dict": {...}}` |
+| a dataclass, `Data` | an object of every field, without a class name |
+| a Pydantic model | as Pydantic writes it (`model_dump(mode="json")`) |
+| `datetime` (aware) | `{"$datetime": "2026-11-30T03:00:00+00:00"}` |
+| `date` | `{"$date": "2026-11-30"}` |
+| `timedelta` | `{"$timedelta": 3600000000}` (whole microseconds) |
+| `tuple[A, B]` | `{"$tuple": [a, b]}` |
+| an `Outcome` member, a `Literal` | its name, its value |
+| a union | any of its members |
+
+A service's or a plugin's author in another language generates types from the JSON Schema of
+each method:
+
+```console
+$ python -m schedr_extension.schemas counter_api:counter
+{"add": {"arguments": {...}, "returns": {...}, "$defs": {...}}, "read": ...}
+```
+
+`arguments` is an object by parameter name (one with a default may be left out); `returns` is
+the result's. `schedr_extension.schemas.method_schemas(...)` gives the same from Python, and
+`schedr_codec.schema.json_schema(T)` any one type's.
 
 
 ## The Kubernetes plugin

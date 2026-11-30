@@ -14,8 +14,8 @@ caller of its own with its `on_closed` when it ends. The agent enforces in one p
 reaches only the services it uses, at its version, while the service is ready; a method the
 service doesn't offer is refused, naming both. The master places such a task, sensor or trigger
 as an extension task is (decision 527), and gives it back with `EXTENSION_NOT_READY` the same way.
-`on_drained`'s promise (no attempts meanwhile) is kept for these callers too, or restated, as
-building finds. Why (the user, 2026-11-29): tasks and sensors should call a service's async
+`on_drained`'s promise (no attempts meanwhile) holds for these callers too: a drained worker takes
+no new attempts, so no new callers, and those connected end as plugins' attempts do. Why (the user, 2026-11-29): tasks and sensors should call a service's async
 functions easily. Not chosen: a private socket per caller as plugins get (socket passing in the
 fork server and in watcher hosts, which run many triggers in one process); every service open to
 every task (a plugin-only method exposed). The user chose the agent's way (Q1 A), 2026-11-29. One call at a time per caller, as every other ask of
@@ -25,4 +25,5 @@ task channel no longer strictly ask and answer).
 '''
 history = "JOURNAL.md#D536"  # <a id="D536"></a> starts its JOURNAL.md entry
 step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
-code = []
+code = ["crates/schedr-agent/src/service.rs::Callers", "crates/schedr-agent/src/service.rs::ServiceClient", "crates/schedr-agent/src/agent.rs::callers", "crates/schedr-agent/src/launch.rs::service_answer", "python/schedr/runner/task.py::service_caller", "crates/schedr-master/src/workers.rs::offers_services"]
+checked = 2026-11-30

@@ -28,6 +28,23 @@ MIN_MEMORY = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
+class ServiceUse:
+    """A service a task, sensor or trigger calls (decision 536).
+
+    Attributes:
+        name: The extension.
+        versions: The versions its calls may be made at, oldest first (decision 537).
+    """
+
+    name: str
+    versions: tuple[str, ...]
+
+    def to_json(self) -> dict[str, Any]:
+        """As DAG JSON."""
+        return {"name": self.name, "versions": list(self.versions)}
+
+
+@dataclass(frozen=True, slots=True)
 class TaskSettings:
     """A task's settings, resolved from its own arguments and the defaults that apply.
 
@@ -46,6 +63,7 @@ class TaskSettings:
         max_active_per_run: The same within one run.
         memory_bytes: Its own memory budget (decision 436); ``None``: the worker's.
         hard_memory_limit: Also capped hard at ``memory_bytes`` (``RLIMIT_DATA``, decision 438).
+        services: The extensions' services its Python code calls (decision 536).
     """
 
     retries: int = 0
@@ -60,6 +78,7 @@ class TaskSettings:
     max_active_per_run: int | None = None
     memory_bytes: int | None = None
     hard_memory_limit: bool = False
+    services: tuple[ServiceUse, ...] = ()
 
     def __post_init__(self) -> None:
         """Checks that the numbers are in range.
@@ -116,6 +135,8 @@ class TaskSettings:
             result["memory_bytes"] = self.memory_bytes
         if self.hard_memory_limit:
             result["hard_memory_limit"] = True
+        if self.services:
+            result["services"] = [service.to_json() for service in self.services]
         return result
 
 
@@ -593,32 +614,46 @@ class ExtensionKind:
         name: The extension's name, as the workers' ``[extensions.<name>]``.
         version: The version it is written for, matched exactly.
         payload: What the plugin is asked to do: any JSON, stored and sent untouched.
+        arguments: Its arguments by name (decision 538): constants or references to upstream
+            outputs, resolved by the worker before the plugin is given them.
+        signature: A typed plugin's fingerprint of its function (``create_plugin``): the
+            plugin serving it checks it is its own.
     """
 
     name: str
     version: str
     payload: object = None
+    arguments: Mapping[str, Value] = field(default_factory=dict)
+    signature: str | None = None
 
     def references(self) -> list[Reference]:
-        """An extension's payload is plain JSON: no references.
+        """The arguments' references; the payload is plain JSON.
 
         Returns:
-            An empty list.
+            Every reference, by argument name order.
         """
-        return []
+        return [r for name in sorted(self.arguments) for r in self.arguments[name].references()]
 
     def to_json(self) -> dict[str, Any]:
         """The kind as DAG JSON.
 
         Returns:
-            ``{"kind": "extension", "name": ..., "version": ..., "payload": ...}``.
+            ``{"kind": "extension", "name": ..., "version": ..., "payload": ...}``, and its
+            ``"arguments"`` when it has any.
         """
-        return {
+        result: dict[str, Any] = {
             "kind": "extension",
             "name": self.name,
             "version": self.version,
             "payload": self.payload,
         }
+        if self.arguments:
+            result["arguments"] = {
+                name: self.arguments[name].to_json() for name in sorted(self.arguments)
+            }
+        if self.signature is not None:
+            result["signature"] = self.signature
+        return result
 
 
 @dataclass(frozen=True, slots=True)

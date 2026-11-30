@@ -12,4 +12,4 @@ history = "archive/PROJECT.md#D105"
 step = "M4.3e"
 also = ["python-api"]
 code = ["python/schedr_codec/codec.py::INTEGERS"]
-checked = 2026-11-09
+checked = 2026-11-30

@@ -68,6 +68,10 @@ impl Executor for Fake {
             .map(|why| (why, 2))
     }
 
+    fn callers_not_ready(&self, extension: &str, _versions: &[String]) -> Option<(String, u64)> {
+        self.service_not_ready(extension, "")
+    }
+
     async fn run(
         &self,
         spec: AttemptSpec,
@@ -6536,4 +6540,46 @@ async fn a_queues_age_is_its_oldest_not_its_front() {
     let queue = std::collections::VecDeque::from([cleanup, task]);
     assert_eq!(super::oldest_wait(&queue), Some(Duration::from_secs(5)));
     assert_eq!(super::oldest_wait(&std::collections::VecDeque::new()), None);
+}
+
+/// agy's review of M5.3j (rule D): a Python task and a trigger calling a service that isn't ready
+/// here are refused as an extension task is: the task given back not ready, naming the service
+/// (what the master reads), the trigger not placed.
+#[tokio::test]
+async fn a_task_or_a_trigger_calling_a_service_not_ready_is_refused() {
+    let mut task = task_json(&json!({"kind": "python", "arguments": {}}));
+    task["settings"]["services"] = json!([{"name": "x", "versions": ["1.0"]}]);
+    let mut trigger = assign_trigger("t1", "found");
+    let Some(master_message::Message::AssignTrigger(assign_t)) = &mut trigger.message else {
+        unreachable!()
+    };
+    let mut trigger_task: serde_json::Value = serde_json::from_slice(&assign_t.task_json).unwrap();
+    trigger_task["settings"]["services"] = json!([{"name": "x", "versions": ["1.0"]}]);
+    assign_t.task_json = serde_json::to_vec(&trigger_task).unwrap();
+    let script = vec![
+        registered_fast(),
+        assign("a1", &task, "sync.py", false),
+        trigger,
+    ];
+    let (seen, _) = against_script_with(
+        2,
+        Start::With(vec![]),
+        script,
+        |m| {
+            !trigger_stops(m).is_empty()
+                && m.iter()
+                    .any(|m| matches!(m.message, Some(worker_message::Message::Rejected(_))))
+        },
+        |agent| agent.executor.service_not_ready = Some("its service is starting".to_owned()),
+    )
+    .await;
+    let rejected = rejection(&seen);
+    assert_eq!(
+        rejected.reason,
+        i32::from(pb::RejectReason::ExtensionNotReady)
+    );
+    assert_eq!(rejected.detail, "extension `x`: its service is starting");
+    let stopped = trigger_stops(&seen);
+    assert_eq!(stopped[0].error_kind, "not_placed");
+    assert_eq!(stopped[0].message, "extension `x`: its service is starting");
 }

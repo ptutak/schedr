@@ -8,6 +8,7 @@ schedr's runner installs there, and decodes the answer by the method's return an
 from a ``Protocol`` of signatures alone, for a service in another language.
 """
 
+import contextvars
 import inspect
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -73,19 +74,20 @@ class ServiceCaller(Protocol):
         ...
 
 
-_installed: list[ServiceCaller] = []
-"""The caller of this process, if one is installed (at most one)."""
+_installed: contextvars.ContextVar[ServiceCaller | None] = contextvars.ContextVar(
+    "schedr_service_caller", default=None
+)
+"""The caller of the running task, sensor or trigger: one per context, so each watcher of a
+watcher host calls through its own channel."""
 
 
 def install_caller(caller: ServiceCaller | None) -> None:
-    """Installs ``caller`` as how this process's proxies call services, or removes it (``None``).
+    """Installs ``caller`` as how proxies in this context call services, or removes it.
 
     Args:
-        caller: The runner's caller.
+        caller: The runner's caller for this task, sensor or trigger; ``None`` removes it.
     """
-    _installed.clear()
-    if caller is not None:
-        _installed.append(caller)
+    _installed.set(caller)
 
 
 @dataclass(frozen=True)
@@ -99,7 +101,7 @@ class _Method:
 class ServiceProxy:
     """A service, as its callers see it: its methods typed, called through the agent."""
 
-    __slots__ = ("_implementation", "_methods", "extension", "versions")
+    __slots__ = ("_extension", "_implementation", "_methods", "_versions")
 
     def __init__(
         self,
@@ -117,14 +119,16 @@ class ServiceProxy:
                 (``connect_service``).
         """
         extension, versions = names
-        self.extension = extension
-        self.versions = tuple(versions)
+        # Private, every one: a public name would shadow a service's method of that name
+        # (agy's review of M5.3j); read through `extension_of` and `versions_of`.
+        self._extension = extension
+        self._versions = tuple(versions)
         self._methods = dict(methods)
         self._implementation = implementation
 
     def __repr__(self) -> str:
         """Its extension and versions."""
-        return f"<service {self.extension} {', '.join(self.versions)}>"
+        return f"<service {self._extension} {', '.join(self._versions)}>"
 
     def __getattr__(self, name: str) -> Callable[..., Awaitable[object]]:
         """Its method ``name``, as a function calling the service.
@@ -134,20 +138,56 @@ class ServiceProxy:
         """
         if name in HOOKS:
             msg = (
-                f"`{name}` is a hook of the {self.extension} service: the worker calls it, "
+                f"`{name}` is a hook of the {self._extension} service: the worker calls it, "
                 "a caller can't"
             )
             raise AttributeError(msg)
         method = self._methods.get(name)
         if method is None:
-            msg = f"the {self.extension} service has no method `{name}`"
+            msg = f"the {self._extension} service has no method `{name}`"
             raise AttributeError(msg)
         return _calling(self, name, method)
 
-    @property
-    def methods(self) -> tuple[str, ...]:
-        """The names of the methods it offers callers."""
-        return tuple(self._methods)
+
+def by_name(
+    signature: inspect.Signature, values: Mapping[str, object]
+) -> tuple[list[object], dict[str, object]]:
+    """How to call a function of ``signature`` with ``values``, which come by name.
+
+    The JSON form gives arguments by name: its positional-only parameters go by position, in
+    order, the rest by name.
+
+    Args:
+        signature: The function's, without what the caller passes first.
+        values: The arguments by parameter name.
+
+    Returns:
+        ``(args, kwargs)``.
+    """
+    args: list[object] = []
+    kwargs = dict(values)
+    for parameter in signature.parameters.values():
+        if parameter.kind is not inspect.Parameter.POSITIONAL_ONLY:
+            break
+        if parameter.name not in kwargs:
+            break  # its default, and the next positional-only one's too
+        args.append(kwargs.pop(parameter.name))
+    return args, kwargs
+
+
+def extension_of(proxy: ServiceProxy) -> str:
+    """The extension whose service ``proxy`` calls."""
+    return proxy._extension
+
+
+def versions_of(proxy: ServiceProxy) -> tuple[str, ...]:
+    """The versions ``proxy`` may call, oldest first."""
+    return proxy._versions
+
+
+def methods_of(proxy: ServiceProxy) -> Mapping[str, _Method]:
+    """``proxy``'s methods' signatures and annotations, by name (for their schemas)."""
+    return proxy._methods
 
 
 def _calling(proxy: ServiceProxy, name: str, method: _Method) -> Callable[..., Awaitable[object]]:
@@ -157,24 +197,25 @@ def _calling(proxy: ServiceProxy, name: str, method: _Method) -> Callable[..., A
         try:
             bound = method.signature.bind(*args, **kwargs)
         except TypeError as e:
-            msg = f"{proxy.extension}.{name}: {e}"
+            msg = f"{extension_of(proxy)}.{name}: {e}"
             raise TypeError(msg) from e
         bound.apply_defaults()
         encoded = {
             parameter: encode(value, method.hints[parameter], at=parameter)
             for parameter, value in bound.arguments.items()
         }
-        if not _installed:
+        caller = _installed.get()
+        if caller is None:
             msg = (
-                f"{proxy.extension}.{name} was called outside a task, a sensor or a trigger: "
+                f"{extension_of(proxy)}.{name} was called outside a task, a sensor or a trigger: "
                 "a service is called from one running on a worker"
             )
             raise ServiceError(msg)
-        answer = await _installed[0](proxy.extension, proxy.versions, name, encoded)
+        answer = await caller(extension_of(proxy), versions_of(proxy), name, encoded)
         return decode(answer, method.hints["return"], at="")
 
     call.__name__ = name
-    call.__qualname__ = f"{proxy.extension}.{name}"
+    call.__qualname__ = f"{extension_of(proxy)}.{name}"
     return call
 
 
@@ -286,7 +327,7 @@ def create_service[S: ServiceHooks](service: S, *, name: str, versions: Sequence
     return cast("S", cast("object", proxy))
 
 
-def connect_service[S](shell: type[S], *, name: str, versions: Sequence[str]) -> S:
+def connect_service[S](shell: Callable[..., S], *, name: str, versions: Sequence[str]) -> S:
     """A service in another language as its callers see it, from ``shell`` (decision 539).
 
     ``shell`` is a ``Protocol`` (or any class) with its methods' signatures and types, no bodies.
@@ -300,9 +341,14 @@ def connect_service[S](shell: type[S], *, name: str, versions: Sequence[str]) ->
         The proxy, typed as ``shell``.
 
     Raises:
-        TypeError: When a method isn't ``async`` or lacks an annotation, naming it.
+        TypeError: For a ``shell`` that isn't a class, or a method that isn't ``async`` or lacks
+            an annotation, naming it.
         ValueError: With no version.
     """
+    # A callable, not `type[S]`: mypy refuses a Protocol class there (`type-abstract`).
+    if not isinstance(shell, type):
+        msg = f"connect_service takes a class (a `Protocol` of its methods), got {shell!r}"
+        raise TypeError(msg)
     what = shell.__qualname__
     proxy = ServiceProxy(_names(name, versions), _methods(shell, what), None)
     # The proxy stands in for the shell's methods (decision 539).
@@ -312,8 +358,11 @@ def connect_service[S](shell: type[S], *, name: str, versions: Sequence[str]) ->
 def at_version[S](service: S, version: str) -> S:
     """``service`` pinned to ``version``: its callers placed only where its service serves it.
 
-    For a task that needs one version, ``at_version(spark, "1.0").submit(...)``; without it, a
-    caller may call any version ``service`` lists (decision 537).
+    For a task that needs one version; without it, a caller may call any version ``service``
+    lists (decision 537). Pin it where its DAG sees the pin: bound once outside the task
+    (``spark_1 = at_version(spark, "1.0")``, then ``await spark_1.submit(...)``), or named in
+    ``uses=[at_version(spark, "1.0")]``. A pin made inside the task's body is found as the
+    proxy it pins, at all its versions: placed on a worker serving another, the call is refused.
 
     Args:
         service: A ``create_service`` or ``connect_service`` proxy.
@@ -329,10 +378,11 @@ def at_version[S](service: S, version: str) -> S:
     if not isinstance(service, ServiceProxy):
         msg = "at_version pins what create_service or connect_service returned"
         raise TypeError(msg)
-    if version not in service.versions:
-        msg = f"the {service.extension} service lists {', '.join(service.versions)}, not {version}"
+    if version not in versions_of(service):
+        listed = ", ".join(versions_of(service))
+        msg = f"the {extension_of(service)} service lists {listed}, not {version}"
         raise ValueError(msg)
-    pinned = ServiceProxy((service.extension, [version]), service._methods, None)
+    pinned = ServiceProxy((extension_of(service), [version]), methods_of(service), None)
     # The same calls, one version (decision 537); typed as what it pins.
     return cast("S", pinned)
 
@@ -347,24 +397,25 @@ def _on_call(
     """
 
     async def on_call(_attempt: ServiceAttempt, method: str, args: object) -> object:
-        found = proxy._methods.get(method)
+        found = methods_of(proxy).get(method)
         if found is None:
-            msg = f"the {proxy.extension} service has no method `{method}`"
+            msg = f"the {extension_of(proxy)} service has no method `{method}`"
             raise ValueError(msg)
         if not isinstance(args, dict):
-            msg = f"{proxy.extension}.{method}: its arguments aren't an object by name"
+            msg = f"{extension_of(proxy)}.{method}: its arguments aren't an object by name"
             raise CodecError("", msg)
         given = cast("dict[str, object]", args)
         unknown = set(given) - set(found.signature.parameters)
         if unknown:
-            msg = f"{proxy.extension}.{method} has no parameter {', '.join(sorted(unknown))}"
+            msg = f"{extension_of(proxy)}.{method} has no parameter {', '.join(sorted(unknown))}"
             raise CodecError("", msg)
         decoded = {
             parameter: decode(value, found.hints[parameter], at=parameter)
             for parameter, value in given.items()
         }
         function = cast("Callable[..., Awaitable[object]]", getattr(implementation, method))
-        result = await function(**decoded)
+        args, kwargs = by_name(found.signature, decoded)
+        result = await function(*args, **kwargs)
         return encode(result, found.hints["return"], at="")
 
     return on_call
@@ -396,12 +447,13 @@ def serve_service(service: object, *, environ: Mapping[str, str] | None = None) 
     on_closed = cast("ServiceHooks", implementation).on_closed
     return serve(
         _on_call(service, implementation),
-        name=service.extension,
-        versions=service.versions,
+        name=extension_of(service),
+        versions=versions_of(service),
         start=cast("Callable[[ServiceContext], Awaitable[None]] | None", hooks["start"]),
         on_closed=on_closed,
         stop=cast("Callable[[], Awaitable[None]] | None", hooks["stop"]),
         on_drained=cast("Callable[[], Awaitable[None]] | None", hooks["on_drained"]),
         on_resumed=cast("Callable[[], Awaitable[None]] | None", hooks["on_resumed"]),
         environ=environ,
+        methods=tuple(methods_of(service)),
     )

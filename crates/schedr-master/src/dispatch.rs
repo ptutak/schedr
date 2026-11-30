@@ -659,11 +659,11 @@ impl Tally {
 struct CodeMissing {
     since: Timestamp,
     by: BTreeMap<String, String>,
-    /// Those of `by` whose refusal was their extension's service not ready (DN29), not code,
-    /// and how many times the service had become ready when it refused (DN37).
-    service: BTreeMap<String, u64>,
-    /// The task's extension, for an extension task.
-    extension: Option<String>,
+    /// Those of `by` whose refusal was a service not ready (DN29), not code: the service it
+    /// named (an extension task's, or one a Python task calls: decision 536; none, unnamed) and
+    /// how many times it had become ready on that worker when it refused (DN37). Each worker's
+    /// own: another's refusal changes nothing of it (agy's review of M5.3j).
+    service: BTreeMap<String, (Option<String>, u64)>,
 }
 
 /// A task's root, queue and parse's schedr version: what [`Dispatcher::needs`] reads.
@@ -674,6 +674,8 @@ struct Wants {
     parse_version: String,
     /// An extension task's extension and version (decision 527).
     extension: Option<(String, String)>,
+    /// The services it calls (decision 536).
+    services: Vec<schedr_model::task::ServiceUse>,
 }
 
 /// A refusal's kind, for [`Dispatcher::not_here`]: the code (or the extension's service) not
@@ -1206,12 +1208,12 @@ impl Dispatcher {
                 if excluded.is_some_and(|r| r.contains_key(worker)) {
                     continue;
                 }
-                let able = match (missing.service.get(worker), &missing.extension) {
-                    (Some(refused), Some(extension)) => self
+                let able = match missing.service.get(worker) {
+                    Some((Some(extension), refused)) => self
                         .workers
                         .service_ready_since(worker, extension, *refused),
-                    (Some(_), None) => false,
-                    (None, _) => self.new_code.contains(worker),
+                    Some((None, _)) => false,
+                    None => self.new_code.contains(worker),
                 };
                 if able {
                     answered.push((instance.clone(), worker.clone()));
@@ -1248,6 +1250,7 @@ impl Dispatcher {
                 .extension
                 .as_ref()
                 .map(|(n, v)| (n.as_str(), v.as_str())),
+            services: &wants.services,
             queue: &wants.queue,
             code: current.map(|(hashes, _)| (wants.root.as_str(), hashes)),
             version: wants
@@ -2850,22 +2853,9 @@ impl Dispatcher {
             return Ok(());
         }
         if attempt.moving && attempt.worker_id == worker_id && attempt.status.is_none() {
-            // A moved cleanup goes on waiting. Given back from a slow queue (decision note 45):
-            // into a free slot only, at once, as a task given back is (decision 509), and, as
-            // for a task, not a refusal by this worker (agy's review: recorded, it kept the
-            // worker off the task's next try). Any other refusal is recorded and sets it aside.
-            if rejected.reason == i32::from(pb::RejectReason::Withdrawn) {
-                self.workers.release(&attempt.id);
-                self.db.unassign_cleanup(&attempt.id).await?;
-                self.withdrawn.insert(attempt.instance_id.clone());
-            } else {
-                self.rejections
-                    .entry(attempt.instance_id.clone())
-                    .or_default()
-                    .insert(worker_id.to_owned(), rejected.detail.clone());
-                self.take_back_cleanup(&attempt, now).await?;
-            }
-            return Ok(());
+            return self
+                .moved_cleanup_refused(&attempt, worker_id, rejected, now)
+                .await;
         }
         if attempt.worker_id != worker_id || attempt.status.is_some() || attempt.started {
             return Ok(());
@@ -2903,17 +2893,27 @@ impl Dispatcher {
         let eligible: Option<Vec<String>> = run.as_ref().zip(task).map(|(run, task)| {
             let needs = Needs {
                 extension: extension_of(task),
+                services: &task.settings.services,
                 ..self.needs(&run.dag, &task.settings.queue, &run.parse_version)
             };
             self.workers.eligible(needs).map(|w| w.id.clone()).collect()
         });
-        // Its extension, to forget a "service not ready" refusal once that service is back.
-        let extension = task.and_then(|task| match &task.kind {
-            schedr_model::TaskKind::Extension { name, .. } => Some(name.clone()),
-            _ => None,
+        // The service a "not ready" refusal names, to forget it once that service is back: the
+        // agent's `extension `<name>`: why`, an extension task's own or one a Python task calls
+        // (decision 536); a name the task doesn't use is none.
+        let extension = task.and_then(|task| {
+            let named = rejected
+                .detail
+                .strip_prefix("extension `")
+                .and_then(|rest| rest.split_once('`'))
+                .map(|(name, _)| name)?;
+            let own = matches!(&task.kind, schedr_model::TaskKind::Extension { name, .. } if name == named);
+            let called = task.settings.services.iter().any(|s| s.name == named);
+            (own || called).then(|| named.to_owned())
         });
         let wants = run.as_ref().zip(task).map(|(run, task)| Wants {
             extension: extension_of(task).map(|(n, v)| (n.to_owned(), v.to_owned())),
+            services: task.settings.services.clone(),
             root: run.dag.location.root.clone(),
             queue: task.settings.queue.clone(),
             parse_version: run.parse_version.clone(),
@@ -3292,6 +3292,7 @@ impl Dispatcher {
         Needs {
             wait_step,
             extension: extension_of(task),
+            services: &task.settings.services,
             may_queue: !wait_step && !self.withdrawn.contains(&ready.instance_id),
             ..self.needs(&ready.dag, &task.settings.queue, &ready.parse_version)
         }
@@ -4193,6 +4194,32 @@ impl Dispatcher {
         Ok(())
     }
 
+    /// A moved cleanup refused by the worker holding it.
+    async fn moved_cleanup_refused(
+        &mut self,
+        attempt: &StoredAttempt,
+        worker_id: &str,
+        rejected: &pb::Rejected,
+        now: Timestamp,
+    ) -> Result<(), DispatchError> {
+        // A moved cleanup goes on waiting. Given back from a slow queue (decision note 45):
+        // into a free slot only, at once, as a task given back is (decision 509), and, as
+        // for a task, not a refusal by this worker (agy's review: recorded, it kept the
+        // worker off the task's next try). Any other refusal is recorded and sets it aside.
+        if rejected.reason == i32::from(pb::RejectReason::Withdrawn) {
+            self.workers.release(&attempt.id);
+            self.db.unassign_cleanup(&attempt.id).await?;
+            self.withdrawn.insert(attempt.instance_id.clone());
+        } else {
+            self.rejections
+                .entry(attempt.instance_id.clone())
+                .or_default()
+                .insert(worker_id.to_owned(), rejected.detail.clone());
+            self.take_back_cleanup(attempt, now).await?;
+        }
+        Ok(())
+    }
+
     /// A moved cleanup's worker refused it or never started it: it waits again, and that
     /// worker's slot is free.
     async fn take_back_cleanup(
@@ -4244,6 +4271,7 @@ impl Dispatcher {
             // worker's queue (Grok, on scenario 17: behind the queues kept full, it waited).
             let needs = Needs {
                 extension: extension_of(task),
+                services: &task.settings.services,
                 // Not once given back from a slow queue: a free slot then (decision note 45).
                 may_queue: !self.withdrawn.contains(&ready.instance_id),
                 ..self.needs(&ready.dag, &task.settings.queue, &ready.parse_version)
@@ -4594,17 +4622,15 @@ impl Dispatcher {
                     since: (self.steady)(now),
                     by: BTreeMap::new(),
                     service: BTreeMap::new(),
-                    extension: None,
                 });
             if rejected.reason == i32::from(pb::RejectReason::ExtensionNotReady) {
                 missing
                     .service
-                    .insert(detail.0.clone(), rejected.service_readies);
+                    .insert(detail.0.clone(), (extension, rejected.service_readies));
                 self.refusals_dirty = true;
             } else {
                 missing.service.remove(&detail.0);
             }
-            missing.extension = extension;
             missing.by.insert(detail.0, detail.1);
         } else {
             // Its refusal for itself holds whatever comes back: no code or service refusal of
@@ -4736,6 +4762,7 @@ impl Dispatcher {
             code: current.map(|(hashes, _)| (root, hashes)),
             version,
             extension: None,
+            services: &[],
             wait_step: false,
             may_queue: false,
         }
@@ -4782,6 +4809,23 @@ impl Dispatcher {
             return (
                 UNOFFERED,
                 format!("no worker of queue `{queue}` offers `{name}@{version}`"),
+            );
+        }
+        // The same for the services its code calls (decision 536).
+        let serving: Vec<_> = serving
+            .into_iter()
+            .filter(|w| w.offers_services(needs.services))
+            .collect();
+        if serving.is_empty() && !needs.services.is_empty() {
+            let services = needs
+                .services
+                .iter()
+                .map(|s| format!("`{}` at {}", s.name, s.versions.join(" or ")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return (
+                UNOFFERED,
+                format!("no worker of queue `{queue}` offers the services it calls: {services}"),
             );
         }
         let recent: Vec<_> = serving
@@ -4843,6 +4887,8 @@ impl Dispatcher {
         };
         let needs = Needs {
             wait_step: true,
+            // A trigger's function calls services too (decision 536).
+            services: &task.settings.services,
             ..self.needs(dag, &task.settings.queue, "")
         };
         let root = &dag.location.root;

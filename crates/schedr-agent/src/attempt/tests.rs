@@ -965,3 +965,40 @@ fn a_task_over_what_this_worker_gives_one_is_rejected_a_capped_one_starts_throug
         ]
     );
 }
+
+/// Decision 538: an extension task's arguments are resolved before its plugin is given them:
+/// an upstream output filled in, a constant as stored; one naming a secret can't be (its
+/// secrets are stand-ins until it starts), and isn't run.
+#[test]
+fn an_extension_tasks_arguments_are_resolved_for_its_plugin() {
+    let (_dir, mut setup) = setup();
+    setup.extensions.insert(
+        "spark".to_owned(),
+        crate::extensions::Plugin {
+            command: vec!["/usr/bin/schedr-ext-spark".to_owned()],
+            versions: std::collections::BTreeSet::from(["1.0".to_owned()]),
+            declarations: schedr_model::extension::Declarations::default(),
+            max_series: 100,
+            service: None,
+        },
+    );
+    let extension = |arguments: serde_json::Value| {
+        task(&json!({
+            "kind": "extension", "name": "spark", "version": "1.0", "payload": null,
+            "arguments": arguments
+        }))
+    };
+    let rows = json!({"ref": {"kind": "output", "task": "extract", "path": ["rows"]}});
+    let given = extension(json!({"rows": rows, "days": {"literal": 3}}));
+    let spec = AttemptSpec::from_assign(&assign(&given), None).unwrap();
+    let Plan::Python { request, .. } = plan(&spec, &setup).unwrap() else {
+        panic!("not a process");
+    };
+    assert_eq!(
+        request.arguments,
+        BTreeMap::from([("days".to_owned(), json!(3)), ("rows".to_owned(), json!(3))])
+    );
+    let secret = json!({"ref": {"kind": "secret", "path": "spark", "key": "token"}});
+    let spec = AttemptSpec::from_assign(&assign(&extension(json!({"t": secret}))), None).unwrap();
+    assert!(plan(&spec, &setup).is_err());
+}

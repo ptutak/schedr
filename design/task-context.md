@@ -188,11 +188,11 @@ None.
 - `python/schedr/context.py::acleanup_handle` (D315)
 - `python/schedr/context.py::asecret` (D315)
 - `python/schedr/context.py::secret_value` (D176)
-- `python/schedr/outcomes.py::Data` (D57)
 - `python/schedr/script.py` (D148)
 - `python/schedr/script.py::_values` (D145)
 - `python/schedr/script.py::call_api` (D356)
 - `python/schedr/script.py::load` (D145)
+- `python/schedr_codec/outcome.py::Data` (D57)
 
 ## Open
 

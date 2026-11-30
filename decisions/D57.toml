@@ -16,5 +16,5 @@ history = "archive/PROJECT.md#D57"
 step = "M4.2a"
 unverified = ["context fields are typed as values"]
 also = ["task-context", "testing-dags"]
-checked = 2026-11-09
-code = ["python/schedr/outcomes.py::Data"]
+checked = 2026-11-30
+code = ["python/schedr_codec/outcome.py::Data"]

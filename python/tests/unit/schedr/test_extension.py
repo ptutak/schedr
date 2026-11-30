@@ -520,6 +520,8 @@ def test_a_request_built_without_settings_takes_the_default_output_limit() -> No
         "schedr_extension",
         "examples/extensions/dummy/schedr-ext-dummy",
         "examples/extensions/kubernetes/schedr-ext-kubernetes",
+        # A typed plugin importing its extension's interface module (decision 541).
+        "examples/extensions/counter/schedr-ext-counter",
     ],
 )
 def test_a_plugin_imports_nothing_of_schedrs_dag_api(module: str) -> None:
@@ -529,7 +531,9 @@ def test_a_plugin_imports_nothing_of_schedrs_dag_api(module: str) -> None:
     import sys  # noqa: PLC0415
 
     root = Path(__file__).resolve().parents[4]
+    # A script's own folder is on its `sys.path`, as when it runs.
     load = (
+        f"sys.path.insert(0, {str((root / module).parent)!r}); "
         f"import importlib.machinery as m; m.SourceFileLoader('plugin', {str(root / module)!r})"
         ".load_module()"
         if "/" in module

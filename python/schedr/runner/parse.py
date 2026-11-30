@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from schedr._model import Dag, DagLocation, registry
 from schedr.connections import take_connections
+from schedr.log import install as install_structured_logging
 from schedr.outcomes import DagHint, TypingHint
 from schedr.runner.protocol import Channel, Message, Wire, text, texts
 from schedr.runner.sources import (
@@ -257,6 +258,9 @@ def run_parse(channel: Channel, request: Message) -> None:
         request: The ``parse`` message (root, root directory, files, ``sys.path`` entries).
     """
     extend_sys_path(texts(request, "sys_path"))
+    # What a parse finds by itself is logged (the services a task calls, decision 537), as a
+    # task's lines are: structured, unless the DAG file configures its own.
+    install_structured_logging()
     root, root_dir = text(request, "root"), Path(text(request, "root_dir"))
 
     def ask(reference: str) -> Message:

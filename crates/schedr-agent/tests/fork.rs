@@ -227,6 +227,7 @@ fn request(dir: &Path, dag: &Dag, task: &str) -> TaskRequest {
         secrets: Vec::new(),
         connection_test: None,
         cleanup: None,
+        arguments: std::collections::BTreeMap::new(),
     }
 }
 
@@ -960,6 +961,7 @@ async fn a_forked_task_registers_handles_and_its_forked_cleanup_gets_them() {
         api: None,
         reports: None,
         service: None,
+        callers: None,
     };
     let mut hold = None;
     let ran = run_python(

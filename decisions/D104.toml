@@ -11,4 +11,4 @@ Output paths and literal dictionaries containing references pass through the esc
 history = "archive/PROJECT.md#D104"
 step = "M4.3e"
 code = ["python/schedr_codec/codec.py::_escape_tags"]
-checked = 2026-11-09
+checked = 2026-11-30

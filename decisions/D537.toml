@@ -27,4 +27,5 @@ leak forgotten); a proxy carrying `.serve()` (its typed calls lost).
 '''
 history = "JOURNAL.md#D537"  # <a id="D537"></a> starts its JOURNAL.md entry
 step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
-code = []
+code = ["python/schedr_extension/_typed.py::create_service", "python/schedr_extension/_typed.py::serve_service", "python/schedr_extension/_typed.py::at_version", "python/schedr/_build.py::services_of"]
+checked = 2026-11-30

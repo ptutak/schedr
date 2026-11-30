@@ -1704,3 +1704,40 @@ fn an_extension_no_connected_worker_offers_is_warned_about_not_refused() {
     let files = validate_files("etl", vec![file("sync.py", vec![dag])], &checks);
     assert_eq!(files[0].warnings, Vec::<String>::new());
 }
+
+/// Decision 538: an extension task's arguments may refer to upstream outputs, never to a
+/// secret (resolved before its secrets are fetched); the problem says what to do instead.
+#[test]
+fn an_extension_tasks_arguments_refer_to_no_secret() {
+    let mut task = extension_task("spark", "spark", "1.0", &json!(null));
+    task["arguments"] = json!({"t": {"ref": {"kind": "secret", "path": "spark", "key": "token"}}});
+    let dag = dag_with(&json!({"tasks": [task], "edges": []}));
+    let problems = dag_problems(&dag, "etl", "sync.py", MASTER);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("can't refer to a secret") && p.contains("secrets=")),
+        "{problems:#?}"
+    );
+}
+
+/// agy's review of M5.3j: the services a task calls are checked as extensions are: a name, once,
+/// at one or more valid versions.
+#[test]
+fn a_tasks_services_are_checked() {
+    let mut task = task("load", &json!({}));
+    task["settings"]["services"] = json!([
+        {"name": "spark", "versions": []},
+        {"name": "Bad name", "versions": ["1.0"]},
+        {"name": "store", "versions": ["1 0"]},
+        {"name": "spark", "versions": ["1.0"]}
+    ]);
+    let dag = dag_with(&json!({"tasks": [task], "edges": []}));
+    let problems = dag_problems(&dag, "etl", "sync.py", MASTER);
+    for what in ["has no version", "`Bad name`", "`store`", "listed twice"] {
+        assert!(
+            problems.iter().any(|p| p.contains(what)),
+            "{what}: {problems:#?}"
+        );
+    }
+}

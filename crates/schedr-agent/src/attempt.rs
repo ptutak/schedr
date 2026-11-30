@@ -796,9 +796,12 @@ fn plan_kind(
                 .to_owned(),
         }),
         TaskKind::Script { .. } => plan_script(spec, setup, root_dir, &vars),
-        TaskKind::Extension { name, version, .. } => {
-            plan_extension(spec, setup, root_dir, (name, version))
-        }
+        TaskKind::Extension {
+            name,
+            version,
+            arguments,
+            ..
+        } => plan_extension(spec, setup, root_dir, (name, version, arguments)),
     }
 }
 
@@ -836,7 +839,27 @@ fn task_request(spec: &AttemptSpec, setup: &WorkerSetup, root_dir: &Path) -> Tas
         connection_test: spec.connection_test.clone(),
         trigger: spec.trigger.as_ref().map(|(start, _)| start.clone()),
         cleanup: spec.cleanup_handles.clone(),
+        arguments: BTreeMap::new(),
     }
+}
+
+/// An extension task's arguments resolved (decision 538): upstream outputs, the run, its
+/// params. Not secrets: they are stand-ins until the attempt starts, and a plugin reads its own
+/// through `secrets=`.
+fn extension_arguments(
+    spec: &AttemptSpec,
+    arguments: &BTreeMap<String, schedr_model::Value>,
+) -> Result<BTreeMap<String, serde_json::Value>, NotRun> {
+    let mut ctx = render_context(spec);
+    ctx.secrets.clear();
+    arguments
+        .iter()
+        .map(|(name, value)| {
+            crate::render::resolve_value(value, &ctx)
+                .map(|resolved| (name.clone(), resolved))
+                .map_err(|e| failed(RENDER_FAILED, &format!("argument `{name}`: {e}")))
+        })
+        .collect()
 }
 
 /// An extension task's plan (decision 510): its plugin as its own process, given the request a
@@ -846,7 +869,7 @@ fn plan_extension(
     spec: &AttemptSpec,
     setup: &WorkerSetup,
     root_dir: &Path,
-    (name, version): (&str, &str),
+    (name, version, arguments): (&str, &str, &BTreeMap<String, schedr_model::Value>),
 ) -> Result<Plan, NotRun> {
     let plugin = setup.extensions.get(name).ok_or_else(|| NotRun::Rejected {
         reason: pb::RejectReason::ExtensionUndefined,
@@ -894,7 +917,10 @@ fn plan_extension(
             output_drain: setup.timeouts.output_drain,
             barrier: None,
         },
-        request: Box::new(task_request(spec, setup, root_dir)),
+        request: Box::new(TaskRequest {
+            arguments: extension_arguments(spec, arguments)?,
+            ..task_request(spec, setup, root_dir)
+        }),
     })
 }
 

@@ -282,6 +282,7 @@ fn an_extension_kind_keeps_its_payload_as_it_is() {
         name,
         version,
         payload,
+        ..
     } = &kind
     else {
         panic!("{kind:?}");

@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""The counter extension's program: its service with ``--service``, its plugin otherwise.
+
+Configure it on a worker as::
+
+    [extensions.counter]
+    command = ["/path/to/schedr-ext-counter"]
+    service = ["/path/to/schedr-ext-counter", "--service"]
+    versions = ["1.0"]
+
+Its interface, ``counter_api.py`` beside it, is what DAGs import (decisions 537, 538).
+"""
+
+import sys
+from collections import Counter
+
+# Beside it: a script's own folder is on `sys.path`.
+from counter_api import Count, tally  # pyright: ignore[reportImplicitRelativeImport]
+
+from schedr_extension import ServiceAttempt, create_service, serve_plugin, serve_service
+
+
+class CounterService:
+    """Named counters shared by every caller on the worker (decision 536)."""
+
+    def __init__(self) -> None:
+        """No counter yet."""
+        self.counts: Counter[str] = Counter()
+
+    async def add(self, name: str, by: int = 1) -> Count:
+        """Adds ``by`` to the counter ``name``."""
+        self.counts[name] += by
+        return Count(name, self.counts[name])
+
+    async def read(self, name: str) -> Count:
+        """The counter ``name``'s value."""
+        return Count(name, self.counts[name])
+
+    async def on_closed(self, attempt: ServiceAttempt) -> None:
+        """A caller ended: its own state would go here (a Python task's, a plugin's)."""
+        print(f"caller {attempt.caller} of {attempt.attempt_id} closed", flush=True)
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--service"]:
+    service = create_service(CounterService(), name="counter", versions=["1.0"])
+    raise SystemExit(serve_service(service))
+
+if __name__ == "__main__":
+    raise SystemExit(serve_plugin(tally))

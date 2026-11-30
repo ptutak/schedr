@@ -477,6 +477,7 @@ impl Worker {
             secrets: Vec::new(),
             connection_test: None,
             cleanup: None,
+            arguments: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1087,6 +1088,7 @@ async fn a_cancel_during_a_slow_secret_read_leaves_the_others_alone() {
         api: None,
         reports: None,
         service: None,
+        callers: None,
     };
     let process = spec(
         &worker.setup,

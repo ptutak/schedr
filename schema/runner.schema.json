@@ -80,6 +80,11 @@
           "additionalProperties": false,
           "description": "A task attempt.",
           "properties": {
+            "arguments": {
+              "additionalProperties": true,
+              "description": "An extension task's arguments (decision 538), resolved: stored JSON by name, as a\nPython task's inputs are stored.",
+              "type": "object"
+            },
             "cleanup": {
               "description": "Set for a cleanup: the task's cleanup function is called with the task's inputs and\nthese handles, in registration order, instead of the task.",
               "items": {
@@ -169,6 +174,11 @@
           "additionalProperties": false,
           "description": "An extension task's attempt, to its plugin (decision 510): its kind is `extension`, its\npayload in `task`. With `cleanup` set, the plugin's cleanup with those handles instead.",
           "properties": {
+            "arguments": {
+              "additionalProperties": true,
+              "description": "An extension task's arguments (decision 538), resolved: stored JSON by name, as a\nPython task's inputs are stored.",
+              "type": "object"
+            },
             "cleanup": {
               "description": "Set for a cleanup: the task's cleanup function is called with the task's inputs and\nthese handles, in registration order, instead of the task.",
               "items": {
@@ -701,6 +711,43 @@
             "type",
             "status",
             "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "What the service answered a [`RunnerMessage::ServiceCall`] (decision 536).",
+          "properties": {
+            "result": {
+              "description": "Its result, encoded as a task's values are."
+            },
+            "type": {
+              "const": "service_answer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A [`RunnerMessage::ServiceCall`] failed: the service isn't one the caller uses, isn't\nready, offers no such method, its handler raised, or its connection broke.",
+          "properties": {
+            "message": {
+              "description": "What went wrong, naming the service.",
+              "type": "string"
+            },
+            "type": {
+              "const": "service_failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message"
           ],
           "type": "object"
         },
@@ -3148,6 +3195,42 @@
         },
         {
           "additionalProperties": false,
+          "description": "A running task, sensor or trigger calls a method of an extension's service it uses\n(decision 536): the agent makes the call on its behalf, one at a time, at the last of\n`versions` the service serves, and answers [`AgentMessage::ServiceAnswer`] or\n[`AgentMessage::ServiceFailed`].",
+          "properties": {
+            "args": {
+              "description": "Its arguments, by name, encoded as a task's values are."
+            },
+            "extension": {
+              "description": "The extension.",
+              "type": "string"
+            },
+            "method": {
+              "description": "The method.",
+              "type": "string"
+            },
+            "type": {
+              "const": "service_call",
+              "type": "string"
+            },
+            "versions": {
+              "description": "The versions the caller may call, oldest first.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "extension",
+            "versions",
+            "method",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A running task registers a cleanup handle (`cleanup_handle(x)`); the agent answers\n[`AgentMessage::HandleAdded`] or [`AgentMessage::HandleRefused`].",
           "properties": {
             "handle": {
@@ -3972,6 +4055,28 @@
       ],
       "type": "object"
     },
+    "ServiceUse": {
+      "additionalProperties": false,
+      "description": "A service a task, sensor or trigger calls (decision 536).",
+      "properties": {
+        "name": {
+          "description": "The extension.",
+          "type": "string"
+        },
+        "versions": {
+          "description": "The versions its calls may be made at, oldest first: any the worker's service serves\n(decision 537).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "versions"
+      ],
+      "type": "object"
+    },
     "StopKind": {
       "description": "Why the worker stops a plugin (sent in `stop` with SIGTERM; a memory kill has no grace and\nno message).",
       "oneOf": [
@@ -4341,6 +4446,13 @@
         {
           "description": "An extension's task (decision 510): run by the plugin a worker configured for `name` at\nexactly `version`, in its own process and a task slot (decision note 15). Its payload is\nstored and sent untouched; a worker without the plugin rejects it, no try counted.",
           "properties": {
+            "arguments": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Value"
+              },
+              "description": "Its arguments by name (decision 538): constants, or references to upstream outputs,\nthe run and its params, resolved by the worker before the plugin is given them.",
+              "type": "object"
+            },
             "kind": {
               "const": "extension",
               "type": "string"
@@ -4352,6 +4464,13 @@
             "payload": {
               "default": null,
               "description": "What the plugin is asked to do: any JSON, under the DAG's limits."
+            },
+            "signature": {
+              "description": "A typed plugin's fingerprint of its function (decision 538): the plugin serving it\nchecks it is its own.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "version": {
               "description": "The version it is written for, matched exactly.",
@@ -4498,6 +4617,11 @@
       "additionalProperties": false,
       "description": "One task attempt for the runner to run.",
       "properties": {
+        "arguments": {
+          "additionalProperties": true,
+          "description": "An extension task's arguments (decision 538), resolved: stored JSON by name, as a\nPython task's inputs are stored.",
+          "type": "object"
+        },
         "cleanup": {
           "description": "Set for a cleanup: the task's cleanup function is called with the task's inputs and\nthese handles, in registration order, instead of the task.",
           "items": {
@@ -4648,6 +4772,13 @@
         "run_if": {
           "$ref": "#/$defs/RunIf",
           "description": "When it runs, from its upstream edges (its trigger rule)."
+        },
+        "services": {
+          "description": "The extensions' services its Python code calls (decision 536): found from the service\nproxies its function refers to, and `uses=`. Placed only on a worker whose service\noffers one of each one's versions.",
+          "items": {
+            "$ref": "#/$defs/ServiceUse"
+          },
+          "type": "array"
         },
         "timeout_ms": {
           "description": "The attempt's timeout in milliseconds; `None` for no timeout.",

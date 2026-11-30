@@ -247,6 +247,7 @@ fn event_problems(dag: &Dag, problems: &mut Vec<String>) {
             "trigger `{id}`: its arguments must be literals, as no run exists yet"
         ));
     }
+    problems.extend(services_problems(task));
     if dag.tasks.iter().any(|other| &other.id == id) {
         problems.push(format!("trigger `{id}` has the name of a task of the DAG"));
     }
@@ -367,6 +368,7 @@ fn secret_problems(dag: &Dag, problems: &mut Vec<String>) {
             }
         }
         problems.extend(batch_in_a_step(task));
+        problems.extend(services_problems(task));
         if let TaskKind::TriggerDag { dag: target, .. } = &task.kind
             && target == &dag.id
         {
@@ -500,7 +502,9 @@ fn kind_problems<'a>(task: &'a Task, problems: &mut Vec<String>) -> Vec<&'a Temp
             name,
             version,
             payload,
-        } => extension_problems(id, name, version, payload, problems),
+            arguments,
+            ..
+        } => extension_problems(id, (name, version), (payload, arguments), problems),
     }
     in_text
 }
@@ -893,16 +897,57 @@ impl WorkerStorages {
     }
 }
 
+/// The services a task, sensor or trigger calls (decision 536): each an extension's name, once,
+/// at one or more versions.
+fn services_problems(task: &Task) -> Vec<String> {
+    let id = &task.id;
+    let mut problems = Vec::new();
+    let mut seen = BTreeSet::new();
+    for service in &task.settings.services {
+        let name = &service.name;
+        if let Err(error) = schedr_model::task::check_extension_name(name) {
+            problems.push(format!(
+                "task `{id}`: the service `{name}` it calls: {error}"
+            ));
+        }
+        if !seen.insert(name) {
+            problems.push(format!("task `{id}`: the service `{name}` is listed twice"));
+        }
+        if service.versions.is_empty() {
+            problems.push(format!(
+                "task `{id}`: the service `{name}` it calls has no version it may be called at"
+            ));
+        }
+        for version in &service.versions {
+            if let Err(error) = schedr_model::task::check_extension_version(version) {
+                problems.push(format!("task `{id}`: the service `{name}`: {error}"));
+            }
+        }
+    }
+    problems
+}
+
 /// An extension task's name, version and payload (decision 510): a name as `[extensions.<name>]`
 /// takes, a version of printable text, a payload under the size a connection may hold (it travels
 /// with each attempt).
 fn extension_problems(
     id: &TaskId,
-    name: &str,
-    version: &str,
-    payload: &serde_json::Value,
+    (name, version): (&str, &str),
+    (payload, arguments): (&serde_json::Value, &BTreeMap<String, Value>),
     problems: &mut Vec<String>,
 ) {
+    // Its arguments are resolved by the worker before its secrets are fetched; a plugin reads
+    // its own through `secrets=` (decision 538).
+    if arguments
+        .values()
+        .flat_map(Value::references)
+        .any(|r| matches!(r, Reference::Secret(_)))
+    {
+        problems.push(format!(
+            "task `{id}`: an extension task's arguments can't refer to a secret; declare it \
+             with `secrets=` and read it in the plugin"
+        ));
+    }
     if let Err(error) = schedr_model::task::check_extension_name(name) {
         problems.push(format!("task `{id}`: extension `{name}`: {error}"));
     }

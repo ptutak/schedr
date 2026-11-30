@@ -179,6 +179,7 @@ fn request() -> TaskRequest {
         secrets: Vec::new(),
         connection_test: None,
         cleanup: None,
+        arguments: std::collections::BTreeMap::new(),
     }
 }
 

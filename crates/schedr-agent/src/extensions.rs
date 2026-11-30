@@ -65,6 +65,10 @@ pub struct Description {
     pub versions: Vec<String>,
     /// The runner protocol version it speaks with the worker.
     pub protocol: u32,
+    /// A typed plugin's fingerprint of its function (decision 538): the plugin checks each
+    /// task's against it.
+    #[serde(default)]
+    pub signature: Option<String>,
 }
 
 impl Description {

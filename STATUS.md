@@ -3,7 +3,7 @@
 
 Start here, then read only what the step needs: `PLAN.md` (the step's row), `DECISIONS.md` and `design/<topic>.md`, `BUGS.md`. Reasons are in `JOURNAL.md` (`archive/PROJECT.md` before D367). The notes below come from `status.toml`: edit that, then `make records`.
 
-## Now (2026-11-27)
+## Now (2026-11-30)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
 - **Next step:** M5.3c, A small `schedr-ctx` program for `schedr task-ctx`, if its start is measured faster (decisions D532). Done when: first, its premise measured: a small binary of `task-ctx`'s code alone against `schedr`'s start on an idle machine (2026-11-23, loaded: `schedr --version` 20-70 ms, `/bin/ls` ~10 ms, mostly kernel time; 86 MB of mapped code; a stripped copy no faster); at most half of its time is the gain asked for (the user, 2026-11-25: "a half is enough"); short of it, the step is dropped with those numbers. Measured (2026-11-26, release builds, 300 runs each alternately, after a warm-up, load 1.8-2.1, both failing without an agent): `schedr task-ctx` median 10.51 ms (p90 12.47), a 0.9 MB program of the same crates and first steps 2.90 ms (p90 3.62), `/bin/true` 1.85 ms: 0.28 of it (0.12 above the floor), so built. Otherwise: a script's `task-ctx` calls run through the small program with the same results (the existing task-ctx tests passing through it); one call's time measured idle before and after; scenario 25's shell plugin run measured again; the guide's pages on `task-ctx` and shell plugins say how it is found
@@ -14,22 +14,22 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 
 ## Recent
 
+- DN47 (2026-11-30): A typed plugin's task: options by override, the newest version, no secret arguments, its fingerprint checked by the plugin (corrects D538)
+- DN46 (2026-11-30): 1.3.0rc2 first, its checks, then a stop before 1.3.0 (corrects D540)
 - D541 (2026-11-30): The task codec in a package of its own, schedr_codec
 - D536 (2026-11-29): Python service calls and typed extensions for 1.3.0 (decisions 536 to 540)
 - DN45 (2026-11-27): A moved cleanup goes ahead of a worker's queued tasks too (adds to D246)
-- DN44 (2026-11-27): A cleanup waiting at its barrier has started: the go confirms it started inside the window; a pass is a try run (adds to D504)
-- D535 (2026-11-27): a hold of an attempt has its own ID
 - M5.3e (2026-11-27): Scenario 24's long rounds investigated
 - M5.3i (2026-11-26): A worker's session owned by the core: the registration path restructured
 - M5.3h (2026-11-26): One kind test on CI by hand, on 1.2.1's images
 
 ## In progress
 
-- 1.3.0: not tagged. Version commit 98860e06 pushed (its CI passed); main on GitHub at cc0998c5 (the flaky agent test's fix). 1.3.0rc1 released (TestPyPI, pre-release, images); Kind on its images and chaos seeds 2, 7, 11 passed. The full Stress run on 701a8882 failed scenario 17 only.
-- Scenario 17 (Grok, session 0e36cabe, worktree schedr-grok-s17): w02 lost on time, its moved cleanups waited 24 s for a slot behind full worker queues; the check counted lost attempts once, as the link healed. The user chose B: both fixed before 1.3.0. Built, local, unpushed: bcec1291 (a moved cleanup takes a queue's room, queued ahead of tasks; DN45), 189af8af (barrier: a cleanup waiting at it has started, a pass read however late is a try run; the window on the boot and wall clocks, task-exec and fork server; DN44), 8fd16b57 (cut scenarios wait for a lost attempt), dba7bb05 (records, guide pages).
-- Next (the user chose A, 2026-11-27): a slow queue gives back a queued moved cleanup too (after the tasks behind it: agent check_queue back to pop_back); the master takes a slow give-back (RejectReason::Withdrawn) of a moved cleanup back without the minute's set-aside (take_back_cleanup, dispatch.rs:2858), marks it withdrawn, and places it only into a free slot (assign_cleanups: may_queue = !withdrawn; remove from withdrawn when assigned); a test each side failing first; DN45 and the workers page updated.
-- Then: one agy review over cc0998c5..HEAD (prompt draft in the job's tmp: agy-s17-prompt.md; worktree schedr-agy-s17 half-built, remove and redo); fix what holds; make check and make docs (stopped unfinished at the pause); push; Stress 17-21 and 1c, chaos seeds on CI; then tag v1.3.0 on the final commit (a new version commit not needed: 98860e06 has 1.3.0) and the user approves pypi. No migration changed: no rc2 (the user).
-- Seen once, not reproduced in 4 runs: a fork server test failed once (name not captured).
+- The user, 2026-11-29/30: build all of M5.3j, then release 1.3.0rc2, run the checks on it (CI, full Stress, Kind, chaos), and STOP (no 1.3.0). Decision note 46.
+- M5.3j built, committed locally (27+ commits since origin/main cc0998c5, unpushed): pieces 1-8, docs, records (DN46, DN47; 171 decisions checked), Data moved to schedr_codec, the Rust counter service, tests.
+- agy's review of M5.3j running (agy-turn on schedr-agy-s17 at 51586b39, prompt in the scratchpad agy-m53j.md); then verify each finding against decisions 520 and 536-541, fix by rules, commit apart; records affected for the fixes.
+- Then: make check, make docs, make test-ui not needed (no UI); squash per point with backup/<point>; the undone gate; push (rc2 is the user's word); version commit 1.3.0-rc2 (Cargo.toml, Chart appVersion 1.3.0rc2, cargo update -w, make schema, make third-party), push, make check beside CI, tag v1.3.0rc2 after both pass; then the full Stress, chaos seeds, the Kind workflow on the rc2 images; report and stop.
+- Open for the user: decision 538's report at a worker's registration of another plugin fingerprint is not built (DN47); 98 older decisions are stale from pushed work before this session; /home/ptutak/tmp/schedr-upgrade-_2_jab5p left from an upgrade check.
 
 ## Waiting for the user
 

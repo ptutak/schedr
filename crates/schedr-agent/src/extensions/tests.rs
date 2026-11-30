@@ -34,6 +34,13 @@ fn a_description_is_one_json_line_this_worker_can_use() {
     .unwrap();
     assert_eq!(good.name, "spark");
     assert_eq!(good.versions, ["1.0", "1.1"]);
+    assert_eq!(good.signature, None);
+    // A typed plugin's (decision 538) carries its function's fingerprint.
+    let typed = Description::parse(
+        "{\"name\": \"spark\", \"versions\": [\"1.0\"], \"protocol\": 1, \"signature\": \"ab12\"}",
+    )
+    .unwrap();
+    assert_eq!(typed.signature.as_deref(), Some("ab12"));
     for (out, why) in [
         ("not json", "isn't one JSON line"),
         (

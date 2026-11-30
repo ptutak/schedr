@@ -178,7 +178,6 @@ None.
 - `python/schedr/context.py::TaskValues` (D84)
 - `python/schedr/context.py::secret_value` (D176)
 - `python/schedr/first_of.py::first_of` (D347)
-- `python/schedr/outcomes.py::Data` (D57)
 - `python/schedr/resources.py::_declare` (D224)
 - `python/schedr/runner/coroutines.py::run_coroutine` (D49)
 - `python/schedr/runner/task.py` (D76)
@@ -192,6 +191,7 @@ None.
 - `python/schedr_codec/codec.py::_encode_time` (D63)
 - `python/schedr_codec/models.py::parse_date` (D60)
 - `python/schedr_codec/models.py::validate` (D111)
+- `python/schedr_codec/outcome.py::Data` (D57)
 
 ## Open
 

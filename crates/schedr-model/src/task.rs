@@ -76,6 +76,22 @@ pub struct TaskSettings {
     /// process's `RLIMIT_DATA`, so an allocation past it fails inside the task.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hard_memory_limit: bool,
+    /// The extensions' services its Python code calls (decision 536): found from the service
+    /// proxies its function refers to, and `uses=`. Placed only on a worker whose service
+    /// offers one of each one's versions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<ServiceUse>,
+}
+
+/// A service a task, sensor or trigger calls (decision 536).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceUse {
+    /// The extension.
+    pub name: String,
+    /// The versions its calls may be made at, oldest first: any the worker's service serves
+    /// (decision 537).
+    pub versions: Vec<String>,
 }
 
 /// A task's trigger rule: what its upstream edges must have done for it to run (see
@@ -157,6 +173,7 @@ impl Default for TaskSettings {
             max_active_per_run: None,
             memory_bytes: None,
             hard_memory_limit: false,
+            services: Vec::new(),
         }
     }
 }
@@ -470,6 +487,14 @@ pub enum TaskKind {
         /// What the plugin is asked to do: any JSON, under the DAG's limits.
         #[serde(default)]
         payload: serde_json::Value,
+        /// Its arguments by name (decision 538): constants, or references to upstream outputs,
+        /// the run and its params, resolved by the worker before the plugin is given them.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        arguments: BTreeMap<String, Value>,
+        /// A typed plugin's fingerprint of its function (decision 538): the plugin serving it
+        /// checks it is its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
     },
 }
 
@@ -666,7 +691,8 @@ impl Task {
     #[must_use]
     pub fn argument_references(&self) -> Vec<&Reference> {
         match &self.kind {
-            TaskKind::Python { arguments, .. } => {
+            // An extension's payload is plain JSON, sent untouched; its arguments may refer.
+            TaskKind::Python { arguments, .. } | TaskKind::Extension { arguments, .. } => {
                 arguments.values().flat_map(Value::references).collect()
             }
             TaskKind::Sensor {
@@ -712,11 +738,7 @@ impl Task {
                 .chain(planned_for)
                 .flat_map(Value::references)
                 .collect(),
-            // An extension's payload is plain JSON, sent untouched: no references.
-            TaskKind::Empty
-            | TaskKind::FirstOf { .. }
-            | TaskKind::WaitFor { .. }
-            | TaskKind::Extension { .. } => Vec::new(),
+            TaskKind::Empty | TaskKind::FirstOf { .. } | TaskKind::WaitFor { .. } => Vec::new(),
         }
     }
 }

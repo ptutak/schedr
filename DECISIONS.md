@@ -33,6 +33,8 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN47 | 2026-11-30 | claude | corrects D538 | A typed plugin's task: options by override, the newest version, no secret arguments, its fingerprint checked by the plugin |
+| DN46 | 2026-11-30 | user | corrects D540 | 1.3.0rc2 first, its checks, then a stop before 1.3.0 |
 | DN45 | 2026-11-27 | user | adds to D246 | A moved cleanup goes ahead of a worker's queued tasks too |
 | DN44 | 2026-11-27 | user | adds to D504 | A cleanup waiting at its barrier has started: the go confirms it started inside the window; a pass is a try run |
 | DN43 | 2026-11-26 | user | corrects D530 | The registration path restructured in 1.3.0: one owner, changes under the core's lock, reads from a published copy (M5.3i) |
@@ -84,7 +86,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
 | D541 | 2026-11-30 | user | planned (M5.3j) | task-processes | The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension |
-| D540 | 2026-11-29 | user | planned (M5.3j) | task-processes | Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration, no rc2 |
+| D540 | 2026-11-29 | user | planned (M5.3j) | task-processes | Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration |
 | D539 | 2026-11-29 | user | planned (M5.3j) | task-processes | connect_service: a typed shell for a service in another language, the arguments' JSON form public with a schema per method |
 | D538 | 2026-11-29 | user | planned (M5.3j) | task-processes | create_plugin: a typed factory of extension tasks, its arguments constants or upstream outputs |
 | D537 | 2026-11-29 | user | planned (M5.3j) | task-processes | create_service: a typed proxy of a service class, its hooks a Protocol, served by serve_service |
@@ -1060,7 +1062,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 ### task-processes
 
 - D541: The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension
-- D540: Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration, no rc2
+- D540: Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration
 - D539: connect_service: a typed shell for a service in another language, the arguments' JSON form public with a schema per method
 - D538: create_plugin: a typed factory of extension tasks, its arguments constants or upstream outputs
 - D537: create_service: a typed proxy of a service class, its hooks a Protocol, served by serve_service

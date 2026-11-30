@@ -12,5 +12,5 @@ DefaultOutcome.SUCCESS can be routed on; other .on selections are parse errors, 
 '''
 history = "archive/PROJECT.md#D311"
 step = "M4.9c"
-checked = 2026-11-09
+checked = 2026-11-30
 code = ["python/schedr/outcomes.py::from_declaration"]

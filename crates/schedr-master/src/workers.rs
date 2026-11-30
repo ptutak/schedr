@@ -90,6 +90,9 @@ pub struct Needs<'a> {
     pub version: Option<SchedrVersion>,
     /// An extension task's extension and version: only a worker offering it (decision 527).
     pub extension: Option<(&'a str, &'a str)>,
+    /// The services its Python code calls (decision 536): only a worker offering each at one
+    /// of its versions.
+    pub services: &'a [schedr_model::task::ServiceUse],
     /// A wait step: it takes a watcher slot.
     pub wait_step: bool,
     /// It may wait in a worker's queue past its slots (decision 509): an ordinary task's
@@ -106,6 +109,7 @@ impl<'a> Needs<'a> {
             code: None,
             version: None,
             extension: None,
+            services: &[],
             wait_step: false,
             may_queue: false,
         }
@@ -136,6 +140,19 @@ impl Worker {
             self.extensions
                 .get(name)
                 .is_some_and(|versions| versions.contains(version))
+        })
+    }
+
+    /// Whether it offers each of `services` at one of its versions (decision 537: any listed).
+    #[must_use]
+    pub fn offers_services(&self, services: &[schedr_model::task::ServiceUse]) -> bool {
+        services.iter().all(|service| {
+            self.extensions.get(&service.name).is_some_and(|offered| {
+                service
+                    .versions
+                    .iter()
+                    .any(|version| offered.contains(version))
+            })
         })
     }
 
@@ -370,7 +387,10 @@ impl Workers {
     /// and a recent enough version.
     pub fn eligible<'a>(&'a self, needs: Needs<'a>) -> impl Iterator<Item = &'a Worker> + 'a {
         self.serving(needs.queue).filter(move |w| {
-            w.runs(needs.version) && w.has_code(needs.code) && w.offers(needs.extension)
+            w.runs(needs.version)
+                && w.has_code(needs.code)
+                && w.offers(needs.extension)
+                && w.offers_services(needs.services)
         })
     }
 
