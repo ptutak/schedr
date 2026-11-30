@@ -281,10 +281,12 @@ A write failing or past its time drops its reports, counted in
 
 What a round decides about a run or a DAG (a task given out or given back, why it waits, an
 attempt's end, a trigger placed or not, a command) is noted as a timeline line (M5.3k,
-`timeline.rs`): pushed onto a list in the dispatcher's memory, where the step's writes are.
-That list is part of the memory a failed transaction puts back, so a rolled-back write takes its
-lines with it. When the core's lock is let go (`Held`'s drop, service.rs) every write under it
-has committed or been undone, and the list is moved, under a mutex of its own, into a ring of
+`timeline.rs`) through `Database::note`, beside the write it tells of. Inside a transaction the
+line waits in that transaction's scope: sent on when it commits (or its commit's answer is lost,
+since it may have stored), dropped when it rolls back. So no rolled-back write leaves a line,
+whatever part of the memory is put back. Outside a transaction it is sent on at once. Sent on, a
+line joins a list of committed lines; when the core's lock is let go (`Held`'s drop,
+service.rs) that list is moved, under a mutex of its own, into a ring of
 `MASTER__TIMELINE_QUEUE` (10 000) lines whose oldest goes when it is full. The round never
 waits on the database for it.
 

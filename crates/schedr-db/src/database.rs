@@ -109,7 +109,23 @@ pub struct Database {
     /// clones; B266): taken before `BEGIN IMMEDIATE` until the end, so they queue here, in
     /// turn, rather than each in SQLite's busy handler, which gives up at the busy timeout.
     writer: Arc<tokio::sync::Mutex<()>>,
+    /// Where timeline lines go once what they tell of is stored (shared by clones; M5.3k):
+    /// see [`Database::note`].
+    timeline_sink: Arc<SinkSlot>,
 }
+
+/// Where a database's timeline lines go, if anywhere.
+#[derive(Default)]
+struct SinkSlot(std::sync::Mutex<Option<TimelineSink>>);
+
+impl std::fmt::Debug for SinkSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SinkSlot")
+    }
+}
+
+/// Takes timeline lines whose writes committed (M5.3k): the master's queue for its writer.
+pub type TimelineSink = Arc<dyn Fn(Vec<crate::timeline::TimelineLine>) + Send + Sync>;
 
 /// `[database] notifications` and `notifications_url`.
 #[derive(Clone)]
@@ -418,6 +434,7 @@ impl From<Pool> for Database {
             #[cfg(any(test, feature = "testing"))]
             faults: Arc::default(),
             writer: Arc::default(),
+            timeline_sink: Arc::default(),
         }
     }
 }
@@ -622,6 +639,7 @@ impl Database {
             faults: self.faults.clone(),
             prepared: self.prepared,
             writer: self.writer.clone(),
+            timeline_sink: self.timeline_sink.clone(),
             fence: Some(Arc::new(Fence {
                 holder: holder.to_owned(),
                 epoch: i32::try_from(epoch).unwrap_or(i32::MAX),
@@ -760,6 +778,48 @@ impl Database {
     /// The same for every clone of this database (see [`Database::atomically`]).
     pub(crate) const fn identity(&self) -> &Arc<()> {
         &self.identity
+    }
+
+    /// Whether the work now running is inside a transaction of [`Database::atomically`] on this
+    /// database: what it reads there isn't committed yet.
+    #[must_use]
+    pub fn in_transaction(&self) -> bool {
+        crate::scope::current(self).is_some()
+    }
+
+    /// Sends this database's timeline lines (its clones' too) to `sink` (M5.3k).
+    pub fn set_timeline_sink(&self, sink: TimelineSink) {
+        *self.lock_sink() = Some(sink);
+    }
+
+    /// Notes a timeline line about what the work now running writes (M5.3k; agy's review: lines
+    /// held in the master's memory outlived writes rolled back where only part of that memory
+    /// was put back). In a transaction of [`Database::atomically`], held by it: sent on when it
+    /// commits (or its commit's answer is lost: it may have), dropped when it rolls back.
+    /// Outside one, sent on at once. Without a sink, dropped.
+    pub fn note(&self, line: crate::timeline::TimelineLine) {
+        match crate::scope::current(self) {
+            Some(scope) => scope.hold_line(line),
+            None => self.send_lines(vec![line]),
+        }
+    }
+
+    /// Sends `lines` to the sink, if there is one.
+    pub(crate) fn send_lines(&self, lines: Vec<crate::timeline::TimelineLine>) {
+        if lines.is_empty() {
+            return;
+        }
+        let sink = self.lock_sink().clone();
+        if let Some(sink) = sink {
+            sink(lines);
+        }
+    }
+
+    fn lock_sink(&self) -> std::sync::MutexGuard<'_, Option<TimelineSink>> {
+        self.timeline_sink
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The lease this database's writes are fenced by, if any.

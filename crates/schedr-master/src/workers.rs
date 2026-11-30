@@ -60,6 +60,9 @@ pub struct Worker {
     pub wait_steps: BTreeSet<String>,
     /// Those of them that are pokes: a drain moves them at once.
     pub pokes: BTreeSet<String>,
+    /// Those of them that are trigger runs: rebuilt from the database by
+    /// [`Workers::set_triggers`], never kept apart from it (agy's sixth review of M5.3j).
+    pub triggers: BTreeSet<String>,
     /// When it was last given a task.
     pub last_assigned: Option<Timestamp>,
     /// Its schedr version, when known.
@@ -254,6 +257,7 @@ impl Workers {
                 attempts: BTreeSet::new(),
                 wait_steps: BTreeSet::new(),
                 pokes: BTreeSet::new(),
+                triggers: BTreeSet::new(),
                 last_assigned: None,
                 version: None,
                 roots: BTreeMap::new(),
@@ -449,6 +453,33 @@ impl Workers {
         }
     }
 
+    /// Takes a watcher slot of `worker` for the trigger run `instance`, until the next
+    /// [`Self::set_triggers`] says whether the database has it.
+    pub fn reserve_trigger(&mut self, worker: &str, instance: &str, now: Timestamp) {
+        self.reserve_wait_step(worker, instance, false, now);
+        if let Some(w) = self.workers.get_mut(worker) {
+            w.triggers.insert(instance.to_owned());
+        }
+    }
+
+    /// Sets the trigger runs holding each worker's watcher slots to `held` (a worker not in it
+    /// holds none): what the database says, so memory follows every write, rolled back or not
+    /// (agy's sixth review of M5.3j, the user's A). Whether any slot was freed.
+    pub fn set_triggers(&mut self, held: &BTreeMap<String, BTreeSet<String>>) -> bool {
+        let mut freed = false;
+        for (id, worker) in &mut self.workers {
+            let new = held.get(id).cloned().unwrap_or_default();
+            for gone in worker.triggers.difference(&new) {
+                freed |= worker.wait_steps.remove(gone);
+            }
+            for came in new.difference(&worker.triggers) {
+                worker.wait_steps.insert(came.clone());
+            }
+            worker.triggers = new;
+        }
+        freed
+    }
+
     /// Sets how many tasks past its slots a worker keeps waiting (decision 509).
     pub fn set_queue_depth(&mut self, id: &str, depth: u32) {
         if let Some(worker) = self.workers.get_mut(id) {
@@ -481,6 +512,7 @@ impl Workers {
             worker.attempts.remove(attempt);
             worker.wait_steps.remove(attempt);
             worker.pokes.remove(attempt);
+            worker.triggers.remove(attempt);
         }
     }
 }

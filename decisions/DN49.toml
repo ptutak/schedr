@@ -8,7 +8,9 @@ A worker's `not_placed` stop of a trigger (no free watcher slot, other code, a s
 there) counts no failure, uses no `run_retries`, tells no one and keeps the run it was handed: it
 waits the first restart wait in the database (`not_before`, as a failure's backoff), then is
 placed again, the workers that refused it tried last (a preference in the dispatcher's memory,
-forgotten once it goes to one that didn't, with the worker or its incarnation). Why is kept as
+kept until the trigger has run on a worker or every worker has refused it, then tried afresh;
+forgotten with the worker or its incarnation; confirmed by the user after agy's fifth review,
+where forgetting them once it went to a non-refuser let two refusers take turns forever). Why is kept as
 `trigger_progress.not_placed` until it is given out again, shown on its DAG's page while it
 waits, amber (the user: "at least a warning in the UI"), the trigger's last error red. A task
 the worker can't read (`task_unreadable`) is the trigger's failure, counted, notified and shown

@@ -1175,6 +1175,16 @@ async fn a_lost_workers_attempts_use_a_retry() {
     let summary: ErrorSummary =
         serde_json::from_str(shown[0].error_summary.as_deref().unwrap()).unwrap();
     assert_eq!(summary.exception, "WorkerLost");
+    // Its line says why in words, not the summary's JSON (agy's review of M5.3k).
+    let lines = dispatcher.take_timeline();
+    let lost = lines
+        .iter()
+        .find(|l| l.message.starts_with("its worker was lost"));
+    let lost = &lost.unwrap().message;
+    assert!(
+        lost.contains(&summary.message) && !lost.contains('{'),
+        "{lost}"
+    );
 }
 
 /// [`dag`], `extract` with a cleanup.
@@ -1740,6 +1750,14 @@ async fn a_moved_cleanup_refused_or_never_started_waits_again_without_a_move() {
     let stored = db.attempt(&attempt).await.unwrap().unwrap();
     assert_eq!((stored.worker_id.as_str(), stored.cleanup_moves), ("", 1));
     assert_eq!(dispatcher.workers().get("w2").unwrap().attempts.len(), 0);
+    // Its line says why it came back (agy's third review of M5.3k).
+    let lines = dispatcher.take_timeline();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.message == "its cleanup came back: w2 gave it back: not yet"),
+        "{lines:?}"
+    );
 
     // Past the set-aside it goes out again; never started, as w2 shows, and it comes back.
     let again = later(600);
@@ -4851,9 +4869,16 @@ async fn max_active_and_max_active_tasks_count_across_runs() {
         assert_eq!(reasons_of(&db, &run_id, "fetch").await[3], reason, "{name}");
         assert_eq!(
             reasons_of(&db, &second, "fetch").await,
-            vec![reason; 4],
+            vec![reason.clone(); 4],
             "{name}"
         );
+        // Each a line of its run's timeline (agy's review of M5.3k: limits' waits had none).
+        let lines = dispatcher.take_timeline();
+        let waiting = lines
+            .iter()
+            .filter(|l| Some(&l.message) == reason.as_ref())
+            .count();
+        assert_eq!(waiting, 5, "{name}: {lines:?}");
     }
 }
 
@@ -6064,6 +6089,14 @@ async fn a_wait_for_an_event_ends_with_the_first_of_its_key_posted_since_its_run
     assert_eq!(
         reason.as_deref(),
         Some("waiting for event `paid` with key `o-1`")
+    );
+    // A line of its run's timeline (agy's second review of M5.3k: event waits had none).
+    let lines = dispatcher.take_timeline();
+    assert!(
+        lines
+            .iter()
+            .any(|l| Some(l.message.as_str()) == reason.as_deref()),
+        "{lines:?}"
     );
     post_paid(&db, "o-2", later(2)).await;
     dispatcher
@@ -8134,11 +8167,12 @@ async fn a_service_refusal_stays_its_workers_whatever_another_worker_refused_for
     assert_eq!(given, ["w1"], "{out:?}");
 }
 
-/// M5.3k: a timeline line rolls back with the memory, so none tells of what a failed write
-/// undid; those kept are taken once, in order.
+/// M5.3k (agy's review): a timeline line goes with the transaction writing what it tells of,
+/// dropped when it rolls back, whatever memory is put back; one noted outside a transaction
+/// goes at once; those kept are taken once, in order.
 #[tokio::test]
-async fn a_timeline_line_rolls_back_with_the_memory() {
-    let (mut dispatcher, _db, run_id) = with_run(dag(0)).await;
+async fn a_timeline_line_goes_with_its_transaction() {
+    let (mut dispatcher, db, run_id) = with_run(dag(0)).await;
     let line = |message: &str| schedr_db::timeline::TimelineLine {
         about: schedr_db::timeline::About::Run {
             run_id: run_id.clone(),
@@ -8149,10 +8183,19 @@ async fn a_timeline_line_rolls_back_with_the_memory() {
         message: message.to_owned(),
     };
     dispatcher.note(line("kept"));
-    let memory = dispatcher.memory();
-    dispatcher.note(line("undone"));
-    dispatcher.restore(memory);
-    dispatcher.note(line("after"));
+    let undone: Result<(), DbError> = db
+        .atomically(async {
+            dispatcher.note(line("undone"));
+            Err(DbError::TransactionFailed)
+        })
+        .await;
+    assert!(undone.is_err());
+    db.atomically(async {
+        dispatcher.note(line("after"));
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
     let taken: Vec<String> = dispatcher
         .take_timeline()
         .into_iter()
@@ -8223,9 +8266,36 @@ async fn a_runs_timeline_says_what_happened_to_its_tasks_and_why() {
     );
 }
 
+/// agy's review of M5.3k: a run ending as its last attempt's result is stored (the common
+/// path, its end held for the batch) says so in its timeline.
+#[tokio::test]
+async fn a_run_ended_by_its_last_attempt_says_so_in_its_timeline() {
+    let (mut dispatcher, _db, run_id) = with_run(dag(0)).await;
+    let out = dispatcher
+        .step(&InRound::for_tests(), ts(NOW))
+        .await
+        .unwrap();
+    let attempt = assignment(&out[0]).attempt_id.clone();
+    dispatcher
+        .started("w1", &started(&attempt), ts(NOW))
+        .await
+        .unwrap();
+    // Failed with no retry: its downstream can't run, so the run ends.
+    let done = finished(&attempt, pb::AttemptStatus::Failed, &json!(null));
+    dispatcher
+        .finished(&InRound::for_tests(), "w1", &done, ts(NOW))
+        .await
+        .unwrap();
+    let lines = dispatcher.take_timeline();
+    let last = lines.last().unwrap();
+    assert_eq!(last.message, "the run ended: failed", "{lines:?}");
+    let about = schedr_db::timeline::About::Run { run_id, task: None };
+    assert_eq!(last.about, about);
+}
+
 /// agy's reviews of M5.3j, the user's A: the workers that refused a DAG's trigger are tried last
-/// when it is placed again, a preference forgotten once it goes to one that didn't refuse it,
-/// with the worker, and with its incarnation.
+/// when it is placed again, a preference forgotten with the worker and with its incarnation
+/// (placing it: the core's tests).
 #[tokio::test]
 async fn a_triggers_refusers_are_tried_last_and_forgotten_once_it_goes_elsewhere() {
     let (mut dispatcher, _db, _) = with_run(extension_dag()).await;
@@ -8254,5 +8324,61 @@ async fn a_triggers_refusers_are_tried_last_and_forgotten_once_it_goes_elsewhere
     assert!(
         dispatcher.trigger_refusals.is_empty(),
         "gone with the worker"
+    );
+}
+
+/// agy's review of M5.3k: a round's assignment whose write fails is rolled back, and says
+/// nothing: no "given to" line for an attempt that wasn't stored.
+#[tokio::test]
+async fn an_assignment_rolled_back_leaves_no_line() {
+    let (mut clean, db, _) = with_run(dag(0)).await;
+    db.count_writes();
+    clean.step(&InRound::for_tests(), ts(NOW)).await.unwrap();
+    // The step's last write: its assignments'.
+    let last = db.writes();
+    let (mut dispatcher, db, _) = with_run(dag(0)).await;
+    db.fail_write(last);
+    assert!(
+        dispatcher
+            .step(&InRound::for_tests(), ts(NOW))
+            .await
+            .is_err()
+    );
+    let lines = dispatcher.take_timeline();
+    assert!(
+        lines.iter().all(|l| !l.message.starts_with("given to")),
+        "{lines:?}"
+    );
+}
+
+/// agy's second review of M5.3k: a waiting reason's line is noted only once the reason is
+/// written: collected, nothing is noted; a write that fails notes nothing; one that succeeds
+/// notes it.
+#[tokio::test]
+async fn a_waiting_reason_not_written_leaves_no_line() {
+    // A step makes its tasks ready; past the limit, the second run's wait.
+    let (mut dispatcher, db, _) =
+        with_run(limited(&json!({}), &json!({"max_active_tasks": 3}))).await;
+    let run_id = another_run(&db).await;
+    dispatcher
+        .step(&InRound::for_tests(), ts(NOW))
+        .await
+        .unwrap();
+    dispatcher.take_timeline();
+    let ready = db.ready_instances(ts(NOW)).await.unwrap();
+    let ready = ready.into_iter().find(|r| r.run_id == run_id).unwrap();
+    let mut waits = Waits::default();
+    waits.add(&ready, "waiting: a test".to_owned(), ts(NOW));
+    assert_eq!(dispatcher.take_timeline(), Vec::new(), "collected only");
+    db.fail_write(1);
+    assert!(dispatcher.store_waits(&waits, ts(NOW)).await.is_err());
+    assert_eq!(dispatcher.take_timeline(), Vec::new(), "not written");
+    dispatcher.store_waits(&waits, ts(NOW)).await.unwrap();
+    let lines = dispatcher.take_timeline();
+    assert_eq!(lines.len(), 1);
+    let stored = reasons_of(&db, &run_id, "fetch").await;
+    assert!(
+        stored.contains(&Some("waiting: a test".to_owned())),
+        "{stored:?}"
     );
 }

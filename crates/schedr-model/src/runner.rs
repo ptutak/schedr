@@ -173,6 +173,13 @@ impl ErrorSummary {
         self.exception == PARSE_TIMEOUT_EXCEPTION || self.exception == RUNNER_DIED_EXCEPTION
     }
 
+    /// What a summary's JSON text says, for people: its message (`text` itself when it isn't
+    /// a summary).
+    #[must_use]
+    pub fn message_of(text: &str) -> String {
+        serde_json::from_str::<Self>(text).map_or_else(|_| text.to_owned(), |s| s.message)
+    }
+
     /// The JSON text of a summary schedr itself wrote (no traceback), e.g. when the agent
     /// lost the runner or the master lost the worker.
     #[must_use]

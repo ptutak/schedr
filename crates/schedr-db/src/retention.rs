@@ -328,7 +328,8 @@ impl Database {
             "DELETE FROM events WHERE dag_id = $1",
             "DELETE FROM trigger_progress WHERE dag_id = $1",
             "DELETE FROM trigger_progress_passed WHERE dag_id = $1",
-            "DELETE FROM timeline WHERE dag_id = $1",
+            // Its own lines (a run's are its run's): on its partial index (agy's review of M5.3k).
+            "DELETE FROM timeline WHERE dag_id = $1 AND run_id IS NULL",
             // B272's runs: a DAG whose ID appears again starts with none (agy's review).
             "DELETE FROM trigger_runs WHERE dag_id = $1",
             "DELETE FROM wait_step_strikes WHERE dag_id = $1",

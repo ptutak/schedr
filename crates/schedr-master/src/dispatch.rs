@@ -23,7 +23,7 @@
 //! The dispatcher only builds messages; the gRPC server sends them (milestone 1.14).
 
 use schedr_model::hold::HoldId;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -616,7 +616,6 @@ pub struct Memory {
     withdrawn: BTreeSet<String>,
     code_missing: BTreeMap<String, CodeMissing>,
     trigger_refusals: BTreeMap<String, BTreeSet<String>>,
-    timeline: VecDeque<schedr_db::timeline::TimelineLine>,
     new_code: BTreeSet<String>,
     refusals_dirty: bool,
     wants: BTreeMap<String, Wants>,
@@ -638,6 +637,46 @@ pub enum Witness {
 }
 
 /// What a step's assignments count as they go.
+/// Waiting reasons found and not written yet, each `(instance ID, reason, its timeline line)`.
+#[derive(Debug, Default)]
+pub(super) struct Waits(Vec<(String, String, schedr_db::timeline::TimelineLine)>);
+
+impl Waits {
+    /// `instance` waits for `reason` now, a change: kept with its timeline line, both stored by
+    /// [`Dispatcher::store_waits`] (M5.3k; agy's reviews: every place that finds a reason, its line
+    /// only once the reason is written).
+    pub(super) fn add(&mut self, instance: &ReadyInstance, reason: String, now: Timestamp) {
+        let line = if reason.starts_with("waiting") {
+            reason.clone()
+        } else {
+            format!("waiting: {reason}")
+        };
+        let task = (
+            instance.run_id.as_str(),
+            &instance.task_id,
+            instance.map_index,
+        );
+        let line = crate::timeline::of_task(task, Level::Warning, line, now);
+        self.0.push((instance.instance_id.clone(), reason, line));
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The `(instance ID, reason)` pairs to write.
+    fn pairs(&self) -> Vec<(String, String)> {
+        self.0
+            .iter()
+            .map(|(instance, reason, _)| (instance.clone(), reason.clone()))
+            .collect()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 #[derive(Debug, Default)]
 struct Tally {
     /// Tasks left waiting, by why.
@@ -646,10 +685,10 @@ struct Tally {
     assigned: usize,
     /// Waiting reasons to write, `(instance ID, reason)`: at most [`REASONS_PER_ROUND`],
     /// written together at the step's end.
-    reasons: Vec<(String, String)>,
+    reasons: Waits,
     /// Extension tasks no worker offered for the unoffered wait, to make `unschedulable` with
     /// their reason (decisions 527 and 529), written with the reasons.
-    unoffered: Vec<(String, String)>,
+    unoffered: Waits,
     /// Each DAG version's tasks by ID (their places in its list), made once a step: a ready
     /// task is looked up, not searched for (B148).
     places: HashMap<String, HashMap<TaskId, usize>>,
@@ -721,9 +760,16 @@ impl Dispatcher {
     /// A dispatcher over `db` with no workers.
     #[must_use]
     pub fn new(db: Database, cancel_grace: Duration) -> Self {
+        // The lines of committed writes (M5.3k): `Database::note` holds each with its
+        // transaction, so a rolled-back write leaves none, whatever memory is put back.
         let timeline = crate::timeline::Pending::default();
-        let mut execution = Execution::new(db.clone());
-        execution.set_timeline(timeline.clone());
+        let committed = timeline.clone();
+        db.set_timeline_sink(std::sync::Arc::new(move |lines| {
+            for line in lines {
+                committed.note(line, TIMELINE_PENDING);
+            }
+        }));
+        let execution = Execution::new(db.clone());
         Self {
             execution,
             scheduler: crate::scheduler::Scheduler::new(db.clone()),
@@ -831,7 +877,6 @@ impl Dispatcher {
             withdrawn: self.withdrawn.clone(),
             code_missing: self.code_missing.clone(),
             trigger_refusals: self.trigger_refusals.clone(),
-            timeline: self.timeline.snapshot(),
             new_code: self.new_code.clone(),
             refusals_dirty: self.refusals_dirty,
             wants: self.wants.clone(),
@@ -859,10 +904,11 @@ impl Dispatcher {
         }
     }
 
-    /// Notes a timeline line (M5.3k): after the write that makes it true, as it rolls back with
-    /// the memory. Held until [`Self::take_timeline`], at most [`TIMELINE_PENDING`].
-    pub fn note(&mut self, line: schedr_db::timeline::TimelineLine) {
-        self.timeline.note(line, TIMELINE_PENDING);
+    /// Notes a timeline line (M5.3k) with the transaction now writing what it tells of: held
+    /// until it commits ([`schedr_db::Database::note`]), then until [`Self::take_timeline`], at
+    /// most [`TIMELINE_PENDING`].
+    pub fn note(&self, line: schedr_db::timeline::TimelineLine) {
+        self.db.note(line);
     }
 
     /// The timeline's lines noted since the last call, oldest first.
@@ -883,7 +929,6 @@ impl Dispatcher {
         self.withdrawn = memory.withdrawn;
         self.code_missing = memory.code_missing;
         self.trigger_refusals = memory.trigger_refusals;
-        self.timeline.restore(memory.timeline);
         self.new_code = memory.new_code;
         self.refusals_dirty = memory.refusals_dirty;
         self.wants = memory.wants;
@@ -1850,7 +1895,7 @@ impl Dispatcher {
             return Ok(ready);
         }
         let mut free = Vec::with_capacity(ready.len());
-        let mut reasons = Vec::new();
+        let mut reasons = Waits::default();
         for instance in ready {
             let cleanup = instance
                 .dag
@@ -1860,14 +1905,14 @@ impl Dispatcher {
                 Some(true) if !cleanup => {}
                 Some(false) if !cleanup => {
                     if instance.queued_reason.as_deref() != Some(DAG_IN_CONFLICT) {
-                        reasons.push((instance.instance_id.clone(), DAG_IN_CONFLICT.to_owned()));
+                        reasons.add(&instance, DAG_IN_CONFLICT.to_owned(), now);
                     }
                 }
                 _ => free.push(instance),
             }
         }
         if !reasons.is_empty() {
-            self.db.set_queued_reasons(&reasons, now).await?;
+            self.store_waits(&reasons, now).await?;
         }
         Ok(free)
     }
@@ -1927,7 +1972,7 @@ impl Dispatcher {
         now: Timestamp,
         waits: &[ReadyInstance],
     ) -> Result<Vec<ReadyInstance>, DispatchError> {
-        let mut reasons = Vec::new();
+        let mut reasons = Waits::default();
         let mut handed = Vec::new();
         for waiting in waits {
             let (run_of, max_wait_ms) = match waiting.dag.task(&waiting.task_id).map(|t| &t.kind) {
@@ -1977,7 +2022,7 @@ impl Dispatcher {
                 None => {
                     let reason = self.wait_reason(run_of).await?;
                     if waiting.queued_reason.as_deref() != Some(reason.as_str()) {
-                        reasons.push((waiting.instance_id.clone(), reason));
+                        reasons.add(waiting, reason, now);
                     }
                     continue;
                 }
@@ -1992,7 +2037,7 @@ impl Dispatcher {
             .await?;
         }
         if !reasons.is_empty() {
-            self.db.set_queued_reasons(&reasons, now).await?;
+            self.store_waits(&reasons, now).await?;
         }
         Ok(handed)
     }
@@ -2008,7 +2053,7 @@ impl Dispatcher {
         wait_for: &SensorWaitFor,
         max_wait_ms: Option<u64>,
         now: Timestamp,
-        reasons: &mut Vec<(String, String)>,
+        reasons: &mut Waits,
     ) -> Result<bool, DispatchError> {
         let Some(wait) = self.db.sensor_wait(&waiting.instance_id, now).await? else {
             return Ok(false);
@@ -2073,7 +2118,7 @@ impl Dispatcher {
         }
         let reason = self.wait_reason(run_of).await?;
         if waiting.queued_reason.as_deref() != Some(reason.as_str()) {
-            reasons.push((waiting.instance_id.clone(), reason));
+            reasons.add(waiting, reason, now);
         }
         Ok(false)
     }
@@ -2196,6 +2241,7 @@ impl Dispatcher {
         ready: &ReadyInstance,
         task: &Task,
         tally: &mut Tally,
+        now: Timestamp,
     ) -> Result<bool, DispatchError> {
         if ready.dag.resource_of_cleanup(&ready.task_id).is_some() {
             // A resource's cleanup isn't held by any limit (decision 225); it needs a slot.
@@ -2220,9 +2266,29 @@ impl Dispatcher {
         if ready.queued_reason.as_deref() != Some(reason.as_str())
             && tally.reasons.len() < self.rounds.waiting_reasons
         {
-            tally.reasons.push((ready.instance_id.clone(), reason));
+            tally.reasons.add(ready, reason, now);
         }
         Ok(true)
+    }
+
+    /// Makes `waits`' tasks unschedulable (no worker offers their extension), then notes their
+    /// lines (agy's third review of M5.3k: the change had none).
+    async fn store_unoffered(&self, waits: &Waits, now: Timestamp) -> Result<(), DispatchError> {
+        self.db.set_unoffered(&waits.pairs(), now).await?;
+        for (_, _, line) in &waits.0 {
+            self.db.note(line.clone());
+        }
+        Ok(())
+    }
+
+    /// Writes `waits`' reasons, then notes their lines: after the write that makes them true,
+    /// in its transaction when there is one.
+    async fn store_waits(&self, waits: &Waits, now: Timestamp) -> Result<(), DispatchError> {
+        self.db.set_queued_reasons(&waits.pairs(), now).await?;
+        for (_, _, line) in &waits.0 {
+            self.db.note(line.clone());
+        }
+        Ok(())
     }
 
     /// Counts `made` assignments, once stored.
@@ -2321,16 +2387,16 @@ impl Dispatcher {
         }
         // Its own transaction: shown only, and the assignments are stored already.
         let db = self.db.clone();
-        let written = Box::pin(db.atomically(db.set_queued_reasons(&tally.reasons, now))).await;
+        let written = Box::pin(db.atomically(self.store_waits(&tally.reasons, now))).await;
         if let Err(error) = written {
             tracing::warn!(%error, "waiting reasons not written");
         }
         // Not shown only: the instances' state. Not written, each is due again at once (agy's
         // review of M5.3d: its wait started over).
-        let unoffered = Box::pin(db.atomically(db.set_unoffered(&tally.unoffered, now))).await;
+        let unoffered = Box::pin(db.atomically(self.store_unoffered(&tally.unoffered, now))).await;
         if let Err(error) = unoffered {
             tracing::warn!(%error, "unoffered extension tasks not made unschedulable");
-            for (instance_id, _) in &tally.unoffered {
+            for (instance_id, _, _) in &tally.unoffered.0 {
                 self.unoffered_since
                     .insert(instance_id.clone(), Timestamp::UNIX_EPOCH);
             }
@@ -2408,8 +2474,8 @@ impl Dispatcher {
             )
             .await?;
         }
-        self.db.set_queued_reasons(&tally.reasons, now).await?;
-        self.db.set_unoffered(&tally.unoffered, now).await?;
+        self.store_waits(&tally.reasons, now).await?;
+        self.store_unoffered(&tally.unoffered, now).await?;
         let waiting: Vec<(&'static str, i64)> = tally.waiting.into_iter().collect();
         self.metrics.set_waiting(&waiting);
         Ok(())
@@ -2447,9 +2513,7 @@ impl Dispatcher {
                 && shown < self.rounds.pending_reasons
             {
                 shown += 1;
-                tally
-                    .reasons
-                    .push((ready.instance_id.clone(), pending.clone()));
+                tally.reasons.add(ready, pending.clone(), now);
             }
         }
         Ok(())
@@ -2521,7 +2585,7 @@ impl Dispatcher {
             return Ok(None);
         }
         // Its concurrency limits first: a task over one waits for it, whatever the workers.
-        if self.held_back(ready, task, tally).await? {
+        if self.held_back(ready, task, tally, now).await? {
             return Ok(None);
         }
         let excluded: BTreeSet<String> = self
@@ -2566,7 +2630,7 @@ impl Dispatcher {
                     && tally.unoffered.len() < self.rounds.waiting_reasons
                 {
                     self.unoffered_since.remove(&ready.instance_id);
-                    tally.unoffered.push((ready.instance_id.clone(), reason));
+                    tally.unoffered.add(ready, reason, now);
                     return Ok(None);
                 }
             } else {
@@ -2576,15 +2640,7 @@ impl Dispatcher {
             if ready.queued_reason.as_deref() != Some(reason.as_str())
                 && tally.reasons.len() < self.rounds.waiting_reasons
             {
-                // Each change of why it waits, as it is stored (M5.3k): what it waits for is
-                // true whether or not the write gets through.
-                self.note(crate::timeline::of_task(
-                    (&ready.run_id, &ready.task_id, ready.map_index),
-                    Level::Warning,
-                    format!("waiting: {reason}"),
-                    now,
-                ));
-                tally.reasons.push((ready.instance_id.clone(), reason));
+                tally.reasons.add(ready, reason, now);
             }
             return Ok(None);
         };
@@ -3806,7 +3862,8 @@ impl Dispatcher {
             }
         }
         for attempt in &taken_back {
-            self.take_back_cleanup(attempt, now).await?;
+            self.take_back_cleanup(attempt, "its worker didn't start it in time", now)
+                .await?;
         }
         for attempt in &expired {
             let end = AttemptEnd::by_master(AttemptStatus::AssignmentExpired);
@@ -3905,7 +3962,9 @@ impl Dispatcher {
         now: Timestamp,
     ) -> Result<(), DispatchError> {
         if attempt.moving {
-            return self.take_back_cleanup(attempt, now).await;
+            return self
+                .take_back_cleanup(attempt, "its worker didn't start it in time", now)
+                .await;
         }
         let status = AttemptStatus::AssignmentExpired;
         let end = AttemptEnd {
@@ -4029,7 +4088,8 @@ impl Dispatcher {
                 self.db
                     .clear_replaced(std::slice::from_ref(&attempt.id))
                     .await?;
-                self.take_back_cleanup(&attempt, now).await?;
+                self.take_back_cleanup(&attempt, "its worker restarted before starting it", now)
+                    .await?;
                 self.replaced_since.remove(&attempt_id);
                 ended += 1;
                 continue;
@@ -4130,7 +4190,8 @@ impl Dispatcher {
             }
             // A moved cleanup never started there waits for another worker.
             if attempt.moving {
-                self.take_back_cleanup(&attempt, now).await?;
+                self.take_back_cleanup(&attempt, "its worker was lost before starting it", now)
+                    .await?;
                 continue;
             }
             // Taken back like an expired assignment, queued again without using a retry (B17).
@@ -4168,13 +4229,12 @@ impl Dispatcher {
             .clear_replaced(std::slice::from_ref(&attempt.id))
             .await?;
         self.replaced_since.remove(&attempt.id);
+        // Its message, not the summary's JSON (agy's review of M5.3k).
+        let why = ErrorSummary::message_of(&summary);
         self.note(crate::timeline::of_task(
             (&attempt.run_id, &attempt.task_id, attempt.map_index),
             Level::Error,
-            format!(
-                "its worker was lost (try {}): {summary}",
-                attempt.try_number
-            ),
+            format!("its worker was lost (try {}): {why}", attempt.try_number),
             now,
         ));
         if results == KeptResults::Refused && attempt.result_kept {
@@ -4314,16 +4374,17 @@ impl Dispatcher {
         // into a free slot only, at once, as a task given back is (decision 509), and, as
         // for a task, not a refusal by this worker (agy's review: recorded, it kept the
         // worker off the task's next try). Any other refusal is recorded and sets it aside.
+        let why = format!("{worker_id} gave it back: {}", rejected.detail);
         if rejected.reason == i32::from(pb::RejectReason::Withdrawn) {
             self.workers.release(&attempt.id);
-            self.db.unassign_cleanup(&attempt.id).await?;
+            self.cleanup_back(attempt, &why, now).await?;
             self.withdrawn.insert(attempt.instance_id.clone());
         } else {
             self.rejections
                 .entry(attempt.instance_id.clone())
                 .or_default()
                 .insert(worker_id.to_owned(), rejected.detail.clone());
-            self.take_back_cleanup(attempt, now).await?;
+            self.take_back_cleanup(attempt, &why, now).await?;
         }
         Ok(())
     }
@@ -4333,14 +4394,30 @@ impl Dispatcher {
     async fn take_back_cleanup(
         &mut self,
         attempt: &StoredAttempt,
+        why: &str,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
         self.workers.release(&attempt.id);
-        self.db.unassign_cleanup(&attempt.id).await?;
+        self.cleanup_back(attempt, why, now).await?;
         let until = now
             .checked_add(self.set_aside_for)
             .unwrap_or(Timestamp::MAX);
         self.set_aside.insert(attempt.instance_id.clone(), until);
+        Ok(())
+    }
+
+    /// A moved cleanup back to waiting, written, then its timeline line saying why (agy's third
+    /// review of M5.3k: given back or lost, its timeline said nothing).
+    async fn cleanup_back(
+        &self,
+        attempt: &StoredAttempt,
+        why: &str,
+        now: Timestamp,
+    ) -> Result<(), DispatchError> {
+        self.db.unassign_cleanup(&attempt.id).await?;
+        let task = (attempt.run_id.as_str(), &attempt.task_id, attempt.map_index);
+        let line = format!("its cleanup came back: {why}");
+        self.note(crate::timeline::of_task(task, Level::Warning, line, now));
         Ok(())
     }
 
@@ -4351,7 +4428,7 @@ impl Dispatcher {
         now: Timestamp,
         outgoing: &mut Vec<Outgoing>,
     ) -> Result<(), DispatchError> {
-        let mut reasons = Vec::new();
+        let mut reasons = Waits::default();
         // All that wait, each moving once its wait in master time is over (B228): after a
         // restart, a whole wait from when this master first sees it.
         let waiting = self.db.waiting_cleanups(Timestamp::MAX).await?;
@@ -4397,7 +4474,7 @@ impl Dispatcher {
                 .map(str::to_owned)
             else {
                 if ready.queued_reason.as_deref() != Some(NO_CLEANUP_WORKER) {
-                    reasons.push((ready.instance_id.clone(), NO_CLEANUP_WORKER.to_owned()));
+                    reasons.add(&ready, NO_CLEANUP_WORKER.to_owned(), now);
                 }
                 continue;
             };
@@ -4424,7 +4501,7 @@ impl Dispatcher {
             });
         }
         if !reasons.is_empty() {
-            self.db.set_queued_reasons(&reasons, now).await?;
+            self.store_waits(&reasons, now).await?;
         }
         Ok(())
     }
@@ -5014,15 +5091,17 @@ impl Dispatcher {
         };
         let root = &dag.location.root;
         self.current_code.get(root)?;
-        let worker_id = self
-            .workers
-            .pick(needs, &refused)
-            .or_else(|| self.workers.pick(needs, &BTreeSet::new()))?
-            .to_owned();
-        // Gone to one that didn't refuse it: what refused it before is history.
-        if !refused.contains(&worker_id) {
+        // Not forgotten when picked (agy's fifth review of M5.3j: two refusers forgetting each
+        // other took turns, a third never tried): kept until it has run on a worker
+        // ([`Self::trigger_ran`]), or every worker that could take it has refused it, when the
+        // round of them starts again.
+        let worker_id = if let Some(worker_id) = self.workers.pick(needs, &refused) {
+            worker_id.to_owned()
+        } else {
+            let worker_id = self.workers.pick(needs, &BTreeSet::new())?.to_owned();
             self.trigger_refusals.remove(dag.id.as_str());
-        }
+            worker_id
+        };
         let code = self.workers.get(&worker_id)?.roots.get(root)?.clone();
         let message = pb::AssignTrigger {
             instance_id: instance.to_owned(),
@@ -5044,8 +5123,7 @@ impl Dispatcher {
                 _ => Vec::new(),
             },
         };
-        self.workers
-            .reserve_wait_step(&worker_id, instance, false, now);
+        self.workers.reserve_trigger(&worker_id, instance, now);
         let outgoing = Outgoing {
             worker_id,
             message: pb::MasterMessage {
@@ -5068,6 +5146,12 @@ impl Dispatcher {
         self.trigger_refusals.get(dag_id)
     }
 
+    /// DAG `dag_id`'s trigger ran on a worker (it stopped there for another reason than a
+    /// refusal): the workers that refused it before are tried as any other again.
+    pub fn trigger_ran(&mut self, dag_id: &str) {
+        self.trigger_refusals.remove(dag_id);
+    }
+
     /// A worker wouldn't run DAG `dag_id`'s trigger: tried last when it is placed again
     /// (agy's reviews of M5.3j, the user's A); its wait is in the database.
     pub fn trigger_not_placed(&mut self, dag_id: &str, worker_id: &str) {
@@ -5079,7 +5163,15 @@ impl Dispatcher {
 
     /// A trigger keeps its watcher slot on the worker that came back with it.
     pub fn trigger_kept(&mut self, worker: &str, instance: &str, now: Timestamp) {
-        self.workers.reserve_wait_step(worker, instance, false, now);
+        self.workers.reserve_trigger(worker, instance, now);
+    }
+
+    /// Sets the triggers' watcher slots to what the database holds ([`Workers::set_triggers`]);
+    /// a slot freed wakes the trigger loop (another trigger may start there).
+    pub fn set_triggers(&mut self, held: &BTreeMap<String, BTreeSet<String>>) {
+        if self.workers.set_triggers(held) {
+            self.trigger_wake.notify_one();
+        }
     }
 
     /// A trigger gave up its watcher slot: the trigger loop looks (another may start there).

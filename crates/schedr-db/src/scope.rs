@@ -24,6 +24,29 @@ tokio::task_local! {
 pub(crate) struct Scope {
     database: Arc<()>,
     pub(crate) connection: Arc<tokio::sync::Mutex<Scoped>>,
+    /// The timeline lines its work noted ([`Database::note`]): sent on with its commit,
+    /// dropped with its rollback.
+    lines: Arc<std::sync::Mutex<Vec<crate::timeline::TimelineLine>>>,
+}
+
+impl Scope {
+    /// Holds `line` until the transaction ends.
+    pub(crate) fn hold_line(&self, line: crate::timeline::TimelineLine) {
+        self.lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(line);
+    }
+
+    /// Its lines, taken.
+    fn take_lines(&self) -> Vec<crate::timeline::TimelineLine> {
+        std::mem::take(
+            &mut *self
+                .lines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
 }
 
 /// The connection holding the transaction. Dropped while still open (the work was cancelled),
@@ -116,8 +139,23 @@ impl Database {
         let scope = Scope {
             database: self.identity().clone(),
             connection: Arc::new(tokio::sync::Mutex::new(scoped)),
+            lines: Arc::default(),
         };
-        let mut result = CURRENT.scope(scope.clone(), work).await;
+        let result = CURRENT.scope(scope.clone(), work).await;
+        // What its work noted goes on only if it may have stored (M5.3k).
+        let (result, stored) = self.end_scope(&scope, result).await;
+        if stored {
+            self.send_lines(scope.take_lines());
+        }
+        result
+    }
+
+    /// Ends `scope`'s transaction as [`Self::atomically`] says, with whether it may have
+    /// stored: committed, or its commit's answer lost.
+    async fn end_scope<T, E>(&self, scope: &Scope, mut result: Result<T, E>) -> (Result<T, E>, bool)
+    where
+        E: From<DbError>,
+    {
         // Stored or not, the round's probe is taken again (decision 485).
         let _wrote = Wrote(self);
         let mut scoped = scope.connection.lock().await;
@@ -129,21 +167,27 @@ impl Database {
         #[cfg(any(test, feature = "testing"))]
         if result.is_ok() && self.faults().commit_lost_unstored() {
             let _ = scoped.end("ROLLBACK").await;
-            return Err(DbError::CommitUnknown.into());
+            return (Err(DbError::CommitUnknown.into()), true);
         }
         if result.is_ok() {
-            self.limited(self.query_timeout(), async {
-                Ok(scoped.end("COMMIT").await?)
-            })
-            .await
-            .map_err(DbError::from_commit)?;
+            let committed = self
+                .limited(self.query_timeout(), async {
+                    Ok(scoped.end("COMMIT").await?)
+                })
+                .await
+                .map_err(DbError::from_commit);
+            if let Err(error) = committed {
+                let unknown = matches!(error, DbError::CommitUnknown);
+                return (Err(error.into()), unknown);
+            }
             // A test's commit stored, its answer lost (see `Database::lose_commit_answer`).
             #[cfg(any(test, feature = "testing"))]
             self.faults().committed();
             #[cfg(any(test, feature = "testing"))]
             if self.faults().commit_answer_lost() {
-                return Err(DbError::CommitUnknown.into());
+                return (Err(DbError::CommitUnknown.into()), true);
             }
+            (result, true)
         } else {
             // Nothing of it is stored either way: a rollback that fails closes the connection.
             let _ = self
@@ -151,8 +195,8 @@ impl Database {
                     Ok(scoped.end("ROLLBACK").await?)
                 })
                 .await;
+            (result, false)
         }
-        result
     }
 
     /// A connection with a transaction begun on it: on Postgres in one message with the

@@ -2175,12 +2175,14 @@ const MAX_TIMELINE_LINES: u32 = 1_000;
 /// A run's timeline, newest first (M5.3k): what the master did about it and its tasks, and why.
 #[utoipa::path(get, path = "/api/v1/runs/{run_id}/timeline", tag = "runs",
     params(("run_id" = String, Path, description = "The run's ID"), TimelineQuery),
-    responses((status = 200, body = TimelineList), (status = 404, body = ErrorBody)))]
+    responses((status = 200, body = TimelineList), (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
 pub async fn run_timeline(
     State(state): State<ApiState>,
     Path(run_id): Path<String>,
-    Query(query): Query<TimelineQuery>,
+    query: Result<Query<TimelineQuery>, QueryRejection>,
 ) -> ApiResult<TimelineList> {
+    let Query(query) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     let run = known_run(&state, &run_id).await?;
     let limit = timeline_limit(&query)?;
     let lines = state.db.run_timeline(&run.id, limit, query.before).await?;
@@ -2194,8 +2196,9 @@ pub async fn run_timeline(
 pub async fn dag_timeline(
     State(state): State<ApiState>,
     Path(dag_id): Path<String>,
-    Query(query): Query<TimelineQuery>,
+    query: Result<Query<TimelineQuery>, QueryRejection>,
 ) -> ApiResult<TimelineList> {
+    let Query(query) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     parse_dag_id(&dag_id)?;
     let limit = timeline_limit(&query)?;
     let lines = state.db.dag_timeline(&dag_id, limit, query.before).await?;

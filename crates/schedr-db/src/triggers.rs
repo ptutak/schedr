@@ -85,6 +85,21 @@ pub struct Poked<'a> {
     pub failures: u32,
 }
 
+/// A trigger run holding its worker's watcher slot ([`Database::trigger_holds`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerHold {
+    /// The run.
+    pub instance_id: String,
+    /// Its DAG.
+    pub dag_id: String,
+    /// The worker holding it.
+    pub worker_id: String,
+    /// When it was given.
+    pub started_at: Timestamp,
+    /// Ended by the master, the worker told to stop it, its word not come yet.
+    pub stopping: bool,
+}
+
 /// A DAG's trigger.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TriggerRecord {
@@ -341,8 +356,9 @@ impl Database {
     ) -> Result<bool, DbError> {
         const RUN_ENDED: &str = "UPDATE trigger_runs SET ended_at = COALESCE(ended_at, $1{ts}), \
             error = COALESCE(error, $2) WHERE instance_id = $3";
+        // Never one holding its worker's slot still (released: the worker let it go).
         const PRUNE: &str = "DELETE FROM trigger_runs WHERE dag_id = $1 AND ended_at IS NOT NULL \
-            AND instance_id NOT IN (SELECT instance_id FROM trigger_runs WHERE dag_id = $1 \
+            AND released_at IS NOT NULL AND instance_id NOT IN (SELECT instance_id FROM trigger_runs WHERE dag_id = $1 \
             ORDER BY started_at DESC, instance_id DESC LIMIT $2)";
         const END: &str = "UPDATE trigger_progress SET instance_id = NULL, worker_id = NULL, \
             dag_version_id = NULL, code_hash = NULL, last_error = COALESCE($1, last_error), \
@@ -381,6 +397,81 @@ impl Database {
             ended
         });
         Ok(ended == 1)
+    }
+
+    /// The trigger runs holding their workers' watcher slots (not released): running, or ended
+    /// by the master and not yet let go by the worker (stopping). What the master's memory of
+    /// the triggers' slots is rebuilt from (agy's sixth review of M5.3j, the user's A).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if the query fails or a stored time doesn't read.
+    pub async fn trigger_holds(&self) -> Result<Vec<TriggerHold>, DbError> {
+        const READ: &str = "SELECT instance_id, dag_id, worker_id, started_at{text}, \
+            ended_at IS NOT NULL FROM trigger_runs WHERE released_at IS NULL";
+        let rows: Vec<(String, String, String, String, bool)> = on_pool!(self, |pool, backend| {
+            crate::query::query_as(sql(backend, READ))
+                .fetch_all(pool)
+                .await?
+        });
+        rows.into_iter()
+            .map(|(instance_id, dag_id, worker_id, started, stopping)| {
+                Ok(TriggerHold {
+                    started_at: parse_time("trigger_runs.started_at", &started)?,
+                    instance_id,
+                    dag_id,
+                    worker_id,
+                    stopping,
+                })
+            })
+            .collect()
+    }
+
+    /// The worker let these trigger runs go (it stopped them, or doesn't run them): ended now if
+    /// they weren't, their slots free.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if the statement fails.
+    pub async fn release_trigger_runs(
+        &self,
+        instances: &[String],
+        now: Timestamp,
+    ) -> Result<(), DbError> {
+        const RELEASE: &str = "UPDATE trigger_runs SET released_at = $1{ts}, \
+            ended_at = COALESCE(ended_at, $1{ts}) WHERE instance_id = $2 AND released_at IS NULL";
+        for instance in instances {
+            in_tx!(self, |tx, backend| {
+                crate::query::query(sql(backend, RELEASE))
+                    .bind(db_time(now))
+                    .bind(instance)
+                    .execute(&mut *tx)
+                    .await?;
+            });
+        }
+        Ok(())
+    }
+
+    /// A worker gone for good (lost, or a new incarnation): every trigger run it held let go.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if the statement fails.
+    pub async fn release_worker_triggers(
+        &self,
+        worker_id: &str,
+        now: Timestamp,
+    ) -> Result<(), DbError> {
+        const RELEASE: &str = "UPDATE trigger_runs SET released_at = $1{ts}, \
+            ended_at = COALESCE(ended_at, $1{ts}) WHERE worker_id = $2 AND released_at IS NULL";
+        in_tx!(self, |tx, backend| {
+            crate::query::query(sql(backend, RELEASE))
+                .bind(db_time(now))
+                .bind(worker_id)
+                .execute(&mut *tx)
+                .await?;
+        });
+        Ok(())
     }
 
     /// A DAG's trigger runs, the newest first, at most `limit` (B272).

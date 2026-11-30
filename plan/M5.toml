@@ -884,3 +884,35 @@ done_when = '''
 1.3.0 on PyPI and its images on ghcr.io, a release candidate first if a migration is in it; the chaos on kind passing on its commit
 '''
 status = "planned"
+
+[[steps]]
+id = "M5.4"
+title = "schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka)"
+scope = '''
+(the user, 2026-11-30, for 1.4.0) decision 543: a MessageEvent (UUID, event, channels) sent by
+tasks and other entities waits in its deployment's outbox; the inbox lists its channels; both in
+the deployment's database, served by the webserver on a port of its own; the inbox's channels
+computed from the event names its DAGs wait for; an `EventNamed` takes verified senders' messages
+by default (`messages=TRUSTED`), `messages=ANYONE` all, `messages=[...]` the senders named,
+`messages=False` or `[]` none: the postman stamps
+`from` with the deployment it pulled a message from, `None` for one from Kafka unless signed by
+a trusted peer's postman: Ed25519 keys, a list of peers by public key). schedr-postman, a binary
+with its own database, configured with its deployments as the UI is, pulls outboxes and acks
+them, fixes each message's deployments at gathering, delivers to their inboxes (named events keyed
+by the UUID, duplicates and channels not listened to dropped but acked), marks each delivered,
+retains 7 days; with Kafka and/or RabbitMQ (either, both or none configured, no relay
+between them), bridges the federation's channels under its prefixes (default `schedr-`), dropping
+what it published itself. The Deployments page draws postmen and their brokers from what each pull introduced (the
+majority's view, with a warning on a mismatch). A message is an envelope around an ordinary event; a postman's id is configured. To design
+first: trusted and untrusted keys at the trigger (a retried task's copy is deduplicated by its
+event's stable key, one run per key), the inbox's spam
+cap per channel,
+the API of the mailbox port, the postman's config and database, Kafka's client (and RabbitMQ's
+fit), how a task sends a message.
+'''
+done_when = '''
+two deployments exchange messages through a postman, duplicates and stale channels dropped, an
+outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through each; the guide's
+page for it; the chart runs a postman.
+'''
+status = "planned"

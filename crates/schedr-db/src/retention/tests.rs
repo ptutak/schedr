@@ -209,6 +209,23 @@ async fn a_removed_dag_keeps_no_run_and_goes_with_its_last() {
             .to_owned(),
     )
     .await;
+    // Its timeline and its run's go with them; another DAG's stays (agy's review of M5.3k).
+    let line = |about| crate::timeline::TimelineLine {
+        about,
+        at: ts("2026-01-02T00:00:00Z"),
+        level: crate::timeline::Level::Info,
+        message: "a line".to_owned(),
+    };
+    let of_run = crate::timeline::About::Run {
+        run_id: "a".to_owned(),
+        task: None,
+    };
+    let lines = [
+        line(of_run),
+        line(crate::timeline::About::Dag("sync".to_owned())),
+        line(crate::timeline::About::Dag("other".to_owned())),
+    ];
+    db.add_timeline(&lines).await.unwrap();
     // A run of its trigger (B272): gone with it too (agy's review of M5.2k).
     db.trigger_assigned(
         "sync",
@@ -249,6 +266,9 @@ async fn a_removed_dag_keeps_no_run_and_goes_with_its_last() {
             "{table}"
         );
     }
+    let left = "SELECT COUNT(*) FROM timeline WHERE dag_id = 'other'";
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM timeline").await, 1);
+    assert_eq!(count(&db, left).await, 1);
 }
 
 #[tokio::test]

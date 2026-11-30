@@ -2782,3 +2782,17 @@ async fn a_runs_and_a_dags_timelines_are_listed_newest_first_and_masked() {
     let (status, _) = get(&app, &format!("/api/v1/runs/{run_id}/timeline?limit=0")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// agy's review of M5.3k: a timeline's bad query is a JSON error, as every route's is.
+#[tokio::test]
+async fn a_timelines_bad_query_is_a_json_error() {
+    let (app, _db, run_id) = api().await;
+    for path in [
+        format!("/api/v1/runs/{run_id}/timeline?limit=abc"),
+        "/api/v1/dags/sync/timeline?before=x".to_owned(),
+    ] {
+        let (status, body) = get(&app, &path).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+        assert!(body["error"].is_string(), "{path}: {body}");
+    }
+}

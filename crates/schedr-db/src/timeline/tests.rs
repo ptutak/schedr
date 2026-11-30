@@ -112,13 +112,69 @@ async fn on_sqlite_the_writer_has_a_connection_of_its_own_its_order_kept() {
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
     let db = Database::connect(&url).await.unwrap();
     db.migrate().await.unwrap();
-    let mut writer = db.timeline_writer().await;
+    let mut writer = db.timeline_writer(std::time::Duration::from_secs(2)).await;
     assert!(writer.own.is_some(), "a file: its own connection");
     let lines: Vec<TimelineLine> = (0..120).map(|n| line(Some(RUN), n % 60)).collect();
-    assert_eq!(writer.add(&lines).await.unwrap(), 120);
+    let done = writer.add(&lines, in_secs(5)).await;
+    assert_eq!(
+        done,
+        Done {
+            count: 120,
+            stopped: None
+        }
+    );
     // Read through the pool: what the writer committed on its own connection.
     let read = db.run_timeline(RUN, 200, None).await.unwrap();
     assert_eq!(read.len(), 120);
     assert_eq!(read[0].line, lines[119]);
     assert_eq!(read[119].line, lines[0]);
+}
+
+/// agy's reviews of M5.3k: the writer waits for this process's turn to write (B266) before a
+/// statement starts, until its deadline: past it, nothing starts, so nothing commits later.
+#[tokio::test]
+async fn a_write_given_up_while_the_round_writes_is_never_committed_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
+    let db = Database::connect(&url).await.unwrap();
+    db.migrate().await.unwrap();
+    let mut writer = db.timeline_writer(std::time::Duration::from_secs(2)).await;
+    let round = db.sqlite_writer().await.unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(50);
+    let done = writer.add(&[line(Some(RUN), 0)], deadline).await;
+    assert_eq!(done.count, 0, "it waits for the round's turn: {done:?}");
+    assert!(done.stopped.is_some());
+    drop(round);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(db.run_timeline(RUN, 10, None).await.unwrap(), Vec::new());
+}
+
+fn in_secs(seconds: u64) -> tokio::time::Instant {
+    tokio::time::Instant::now() + std::time::Duration::from_secs(seconds)
+}
+
+/// agy's second review of M5.3k: pruning says how far it got, DAGs first, then runs; past its
+/// deadline it starts nothing.
+#[tokio::test]
+async fn the_writer_prunes_dags_then_runs_and_says_how_far_it_got() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    let mut writer = db.timeline_writer(std::time::Duration::from_secs(2)).await;
+    let lines: Vec<TimelineLine> = (0..3).map(|n| line(Some(RUN), n)).collect();
+    writer.add(&lines, in_secs(5)).await;
+    let past = tokio::time::Instant::now();
+    let none = writer.prune(&[], &[RUN.to_owned()], 1, past).await;
+    assert_eq!(none.count, 0);
+    assert!(none.stopped.is_some());
+    assert_eq!(db.run_timeline(RUN, 10, None).await.unwrap().len(), 3);
+    let dag = "sync".to_owned();
+    let done = writer.prune(&[dag], &[RUN.to_owned()], 1, in_secs(5)).await;
+    assert_eq!(
+        done,
+        Done {
+            count: 2,
+            stopped: None
+        }
+    );
+    assert_eq!(db.run_timeline(RUN, 10, None).await.unwrap().len(), 1);
 }

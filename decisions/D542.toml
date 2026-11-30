@@ -12,9 +12,10 @@ A run and a DAG each have a timeline: dated lines of what the master did and why
 to a worker, given back and why, why it waits, an attempt's end and its retry, a lost worker, a
 moved cleanup; a trigger placed, not placed and why, failing, its call's run passed; the
 commands people gave), on their pages and in the API, newest first. For visibility, not
-durability (the user: "super-cheap, we don't care about durability"): the round notes lines in
-the dispatcher's memory (rolled back with a failed write) and publishes them when the core's
-lock is let go, into a bounded ring whose oldest line goes when it is full; a writer of its own
+durability (the user: "super-cheap, we don't care about durability"): a line is noted with the
+transaction writing what it tells of, held in its scope and sent on only if it commits (agy's
+review: held in the dispatcher's memory, lines outlived writes where only part of that memory
+was put back; the user's A), and published when the core's lock is let go, into a bounded ring whose oldest line goes when it is full; a writer of its own
 stores them in batches (the drops said by a line), into a table unlogged on Postgres, one JSON
 parameter a statement, on SQLite through a connection of its own that doesn't wait for the disk,
 100 lines a statement (about 5 ms of the one writer's lock; the user: writes mustn't block the

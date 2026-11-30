@@ -87,6 +87,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D543 | 2026-11-30 | user | planned (M5.4) | runs | schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond |
 | D542 | 2026-11-30 | user | planned (M5.3k) | observability | A run's and a DAG's timeline: what the master did and why, cheap and lossy, written off the round |
 | D541 | 2026-11-30 | user | planned (M5.3j) | task-processes | The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension |
 | D540 | 2026-11-29 | user | planned (M5.3j) | task-processes | Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration |
@@ -965,6 +966,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### runs
 
+- D543: schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond
 - D405: The scheduler skips fire times another run covers
 - D404: A backfill works on any trigger with fire times
 - D403: A backfill's progress shows on its runs and on the DAG page

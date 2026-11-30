@@ -1321,10 +1321,19 @@ async fn an_extension_task_nobody_offers_waits_then_is_unschedulable_until_one_d
         core.tick(later(at)).await.unwrap();
     }
     assert_eq!(the_instance(&core).await.0, TaskInstanceState::Queued);
+    core.dispatcher.take_timeline();
     core.tick(later(601)).await.unwrap();
     assert_eq!(
         the_instance(&core).await.0,
         TaskInstanceState::Unschedulable
+    );
+    // Its line says so (agy's third review of M5.3k: the change had none).
+    let lines = core.dispatcher.take_timeline();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.message.contains("offers `spark@2.0`")),
+        "{lines:?}"
     );
     core.register(&offering("w4", &["2.0"]), later(602))
         .await
@@ -6890,4 +6899,252 @@ async fn a_stop_whose_write_fails_is_kept_for_its_next_handling() {
     core.handle("w1", ended(), later(5)).await.unwrap();
     assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 0);
     assert!(!core.stopping_triggers.contains_key(&assign.instance_id));
+}
+
+/// agy's fifth review of M5.3j: refusers stay refusers until the trigger has run somewhere, so a
+/// third worker with less room is tried once two with more have refused (they took turns,
+/// each forgetting the other); once every worker has refused, the round of them starts again.
+#[tokio::test]
+async fn a_trigger_two_workers_refused_goes_to_a_third_then_starts_the_round_again() {
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    core.register(&register("w2", "i2", vec![]), later(2))
+        .await
+        .unwrap();
+    let small = pb::Register {
+        watcher_slots: 100,
+        ..register("w3", "i3", vec![])
+    };
+    core.register(&small, later(2)).await.unwrap();
+    let why = "extension `spark`: its service is starting";
+    core.handle_in_round("w1", not_placed(&assign, why), later(2))
+        .await
+        .unwrap();
+    let (worker, second) = assigned_to(&core.tick(later(8)).await.unwrap()).unwrap();
+    assert_eq!(worker, "w2");
+    core.handle_in_round("w2", not_placed(&second, why), later(9))
+        .await
+        .unwrap();
+    let (worker, third) = assigned_to(&core.tick(later(15)).await.unwrap()).unwrap();
+    assert_eq!(worker, "w3", "both refusers tried last");
+    core.handle_in_round("w3", not_placed(&third, why), later(16))
+        .await
+        .unwrap();
+    let (worker, _) = assigned_to(&core.tick(later(22)).await.unwrap()).unwrap();
+    assert_eq!(worker, "w1", "every worker refused: the one with most room");
+    assert_eq!(
+        core.dispatcher.trigger_refusers("sync"),
+        None,
+        "a new round"
+    );
+}
+
+/// agy's fifth review of M5.3j: a stop handled alone is one transaction, memory put back with
+/// it, so whichever of its writes fails, handled again it ends as it would have: its slot freed,
+/// its run ended, its strike counted once.
+#[tokio::test]
+async fn a_stop_handled_alone_is_one_transaction_whichever_write_fails() {
+    let stop = |assign: &pb::AssignTrigger| {
+        worker_message::Message::TriggerStopped(pb::TriggerStopped {
+            dag_id: assign.dag_id.clone(),
+            instance_id: assign.instance_id.clone(),
+            struck: true,
+            done: true,
+            ..pb::TriggerStopped::default()
+        })
+    };
+    let (mut clean, assign) = Box::pin(with_trigger()).await;
+    clean.db.count_writes();
+    clean.handle("w1", stop(&assign), later(4)).await.unwrap();
+    let writes = clean.db.writes();
+    assert!(writes > 1, "{writes} writes: nothing to cut between");
+    let strikes = |core: &MasterCore| {
+        let db = core.db.clone();
+        async move {
+            let read = db.wait_step_strikes("sync", "found").await.unwrap();
+            read.map(|s| s.strikes)
+        }
+    };
+    let expected = strikes(&clean).await;
+    assert_eq!(expected, Some(1));
+    for nth in 1..=writes {
+        let (mut core, assign) = Box::pin(with_trigger()).await;
+        core.db.fail_write(nth);
+        assert!(
+            core.handle("w1", stop(&assign), later(4)).await.is_err(),
+            "write {nth}"
+        );
+        core.handle("w1", stop(&assign), later(5)).await.unwrap();
+        let slots = core.dispatcher.worker("w1").unwrap().wait_steps.len();
+        assert_eq!(slots, 0, "write {nth} failing: the slot kept");
+        assert_eq!(strikes(&core).await, expected, "write {nth} failing");
+        let run = core.db.trigger_run("sync", &assign.instance_id).await;
+        assert!(
+            run.unwrap().unwrap().ended_at.is_some(),
+            "write {nth} failing"
+        );
+    }
+}
+
+/// With a DAG started by a trigger, unpaused, its trigger not given yet.
+async fn trigger_to_place() -> MasterCore {
+    let core = with_dag_of(&event_file()).await;
+    core.db
+        .set_paused(&DagId::new("sync").unwrap(), false)
+        .await
+        .unwrap();
+    core
+}
+
+/// The trigger runs each worker holds: in memory, and in the database (agy's sixth review of
+/// M5.3j, the user's A: memory is rebuilt from the database, so the two are always equal).
+async fn trigger_slots(
+    core: &MasterCore,
+) -> (
+    BTreeMap<String, BTreeSet<String>>,
+    BTreeMap<String, BTreeSet<String>>,
+) {
+    let mut memory = BTreeMap::new();
+    for worker in ["w1", "w2"] {
+        if let Some(w) = core.dispatcher.worker(worker) {
+            memory.insert(worker.to_owned(), w.triggers.clone());
+        }
+    }
+    let mut stored: BTreeMap<String, BTreeSet<String>> = memory
+        .keys()
+        .map(|w| (w.clone(), BTreeSet::new()))
+        .collect();
+    for hold in core.db.trigger_holds().await.unwrap() {
+        stored
+            .entry(hold.worker_id)
+            .or_default()
+            .insert(hold.instance_id);
+    }
+    (memory, stored)
+}
+
+/// agy's fifth and sixth reviews of M5.3j: whichever write of placing a trigger fails, memory's
+/// trigger slots are what the database holds, and a later pass places it.
+#[tokio::test]
+async fn a_placement_whose_write_fails_leaves_memory_as_the_database_holds_it() {
+    let mut clean = Box::pin(trigger_to_place()).await;
+    clean.db.count_writes();
+    assert!(assign_of(&clean.tick(later(1)).await.unwrap()).is_some());
+    let writes = clean.db.writes();
+    assert!(writes > 1, "{writes} writes");
+    for nth in 1..=writes {
+        let mut core = Box::pin(trigger_to_place()).await;
+        core.db.fail_write(nth);
+        let failed = core.tick(later(1)).await;
+        let (memory, stored) = trigger_slots(&core).await;
+        assert_eq!(memory, stored, "write {nth} failing ({failed:?})");
+        let placed = assign_of(&core.tick(later(2)).await.unwrap()).is_some()
+            || failed.is_ok_and(|out| assign_of(&out).is_some());
+        assert!(placed, "write {nth} failing: placed later");
+    }
+}
+
+/// agy's sixth review of M5.3j: a placement whose commit stored but whose answer was lost sends
+/// nothing; its run holds the slot, and once the worker's heartbeats show it never got it (past
+/// an assignment's time to arrive) it is ended, not counted, and placed again.
+#[tokio::test]
+async fn a_placement_stored_and_its_answer_lost_is_settled_by_the_heartbeat() {
+    let mut core = Box::pin(trigger_to_place()).await;
+    core.db.lose_commit_answer();
+    assert!(core.tick(later(1)).await.is_err());
+    let (memory, stored) = trigger_slots(&core).await;
+    assert_eq!(memory, stored);
+    assert_eq!(stored["w1"].len(), 1, "stored: its slot held");
+    let beat = || worker_message::Message::Heartbeat(pb::Heartbeat::default());
+    // Within an assignment's time to arrive, left as it is.
+    core.handle("w1", beat(), later(2)).await.unwrap();
+    assert_eq!(core.db.trigger_holds().await.unwrap().len(), 1);
+    let late = later(2) + core.unknown_hold();
+    core.handle("w1", beat(), late).await.unwrap();
+    assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
+    assert_eq!(
+        core.dispatcher.worker("w1").unwrap().triggers,
+        BTreeSet::new()
+    );
+    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    assert_eq!(
+        (stored.failures, stored.instance_id),
+        (0, None),
+        "not the trigger's failure"
+    );
+    assert!(
+        assign_of(&core.tick(late).await.unwrap()).is_some(),
+        "placed again"
+    );
+}
+
+/// agy's sixth review of M5.3j: a placement whose commit stored nothing, its answer lost, leaves
+/// no slot held: memory is what the database holds.
+#[tokio::test]
+async fn a_placement_lost_unstored_holds_no_slot() {
+    let mut core = Box::pin(trigger_to_place()).await;
+    core.db.lose_commit_unstored();
+    assert!(core.tick(later(1)).await.is_err());
+    let (memory, stored) = trigger_slots(&core).await;
+    assert_eq!(memory, stored);
+    assert_eq!(stored["w1"], BTreeSet::new());
+    assert!(assign_of(&core.tick(later(2)).await.unwrap()).is_some());
+}
+
+/// agy's sixth review of M5.3j: a trigger told to stop that then says it wasn't placed didn't
+/// run there: the DAG's refusers stay.
+#[tokio::test]
+async fn a_stopping_triggers_refusal_keeps_its_dags_refusers() {
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    core.register(&register("w2", "i2", vec![]), later(2))
+        .await
+        .unwrap();
+    core.handle_in_round("w1", not_placed(&assign, "a service not ready"), later(2))
+        .await
+        .unwrap();
+    let (worker, second) = assigned_to(&core.tick(later(8)).await.unwrap()).unwrap();
+    assert_eq!(worker, "w2");
+    core.db
+        .set_paused(&DagId::new("sync").unwrap(), true)
+        .await
+        .unwrap();
+    core.tick(later(9)).await.unwrap();
+    assert!(core.stopping_triggers.contains_key(&second.instance_id));
+    core.handle_in_round("w2", not_placed(&second, "a service not ready"), later(10))
+        .await
+        .unwrap();
+    let refusers = core.dispatcher.trigger_refusers("sync").cloned();
+    assert_eq!(refusers, Some(["w1".to_owned()].into()));
+    assert!(!core.stopping_triggers.contains_key(&second.instance_id));
+}
+
+/// agy's sixth review of M5.3j, the user's A: whichever write of stopping a trigger fails,
+/// memory's trigger slots and those stopping are what the database holds.
+#[tokio::test]
+async fn a_stop_whose_write_fails_leaves_memory_as_the_database_holds_it() {
+    let paused = async || {
+        let (core, assign) = Box::pin(with_trigger()).await;
+        core.db
+            .set_paused(&DagId::new("sync").unwrap(), true)
+            .await
+            .unwrap();
+        (core, assign)
+    };
+    let (mut clean, _) = paused().await;
+    clean.db.count_writes();
+    clean.tick(later(3)).await.unwrap();
+    let writes = clean.db.writes();
+    for nth in 1..=writes {
+        let (mut core, assign) = paused().await;
+        core.db.fail_write(nth);
+        let failed = core.tick(later(3)).await;
+        let (memory, stored) = trigger_slots(&core).await;
+        assert_eq!(memory, stored, "write {nth} failing ({failed:?})");
+        let holds = core.db.trigger_holds().await.unwrap();
+        let stopping = holds.iter().any(|h| h.stopping);
+        assert_eq!(
+            core.stopping_triggers.contains_key(&assign.instance_id),
+            stopping,
+            "write {nth} failing"
+        );
+    }
 }

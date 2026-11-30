@@ -316,8 +316,16 @@ async fn a_triggers_runs_are_kept_the_newest_with_their_ends() {
     )
     .await
     .unwrap();
+    // Let go by its worker, as the master does once it has stopped (agy's sixth review of
+    // M5.3j: one still holding its slot is never pruned).
+    db.release_trigger_runs(&["a".to_owned()], at(2))
+        .await
+        .unwrap();
     assign("b", 3).await;
     db.trigger_ended(dag.as_str(), "b", TriggerEnd::Done, None, (at(4), 2))
+        .await
+        .unwrap();
+    db.release_trigger_runs(&["b".to_owned()], at(4))
         .await
         .unwrap();
     assign("c", 5).await;
@@ -329,6 +337,9 @@ async fn a_triggers_runs_are_kept_the_newest_with_their_ends() {
         (Some("boom"), Some(at(2)))
     );
     db.trigger_ended(dag.as_str(), "c", TriggerEnd::Done, None, (at(6), 2))
+        .await
+        .unwrap();
+    db.release_trigger_runs(&["c".to_owned()], at(6))
         .await
         .unwrap();
     let runs = db.trigger_runs(dag.as_str(), 10).await.unwrap();
@@ -348,6 +359,13 @@ async fn a_triggers_runs_are_kept_the_newest_with_their_ends() {
     )
     .await
     .unwrap();
+    // Ended, and let go by the worker: pruned at the next end.
+    db.release_trigger_runs(&["d".to_owned()], at(9))
+        .await
+        .unwrap();
+    db.trigger_ended(dag.as_str(), "d", TriggerEnd::Done, None, (at(9), 1))
+        .await
+        .unwrap();
     let runs = db.trigger_runs(dag.as_str(), 10).await.unwrap();
     assert_eq!(names(&runs), ["e"], "the running one kept, the newest");
     assert_eq!(
@@ -406,4 +424,42 @@ async fn a_run_not_placed_says_why_and_counts_no_failure_of_the_triggers() {
         .unwrap();
     let record = db.trigger(dag.as_str()).await.unwrap().unwrap();
     assert_eq!(record.not_placed, None);
+}
+
+/// agy's sixth review of M5.3j, the user's A: a run holds its worker's slot until released,
+/// ended or not; one still holding it is never pruned.
+#[tokio::test]
+async fn a_trigger_run_holds_its_slot_until_released_and_isnt_pruned_meanwhile() {
+    let (db, dag, version) = with_dag().await;
+    let at = |hour: u32| ts(&format!("2026-10-14T{hour:02}:00:00Z"));
+    for (instance, hour) in [("a", 1), ("b", 3)] {
+        db.trigger_assigned(dag.as_str(), instance, "w1", &version, "h1", at(hour))
+            .await
+            .unwrap();
+        db.trigger_ended(
+            dag.as_str(),
+            instance,
+            TriggerEnd::Done,
+            None,
+            (at(hour + 1), 1),
+        )
+        .await
+        .unwrap();
+    }
+    let holds = db.trigger_holds().await.unwrap();
+    let held: Vec<(&str, bool)> = holds
+        .iter()
+        .map(|h| (h.instance_id.as_str(), h.stopping))
+        .collect();
+    assert_eq!(
+        held.len(),
+        2,
+        "ended, not released: stopping, kept: {held:?}"
+    );
+    assert!(held.iter().all(|(_, stopping)| *stopping));
+    db.release_trigger_runs(&["a".to_owned()], at(5))
+        .await
+        .unwrap();
+    db.release_worker_triggers("w1", at(6)).await.unwrap();
+    assert_eq!(db.trigger_holds().await.unwrap(), Vec::new());
 }

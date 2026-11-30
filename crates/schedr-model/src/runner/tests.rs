@@ -391,3 +391,13 @@ fn a_parsed_files_warnings_are_read_and_left_out_when_there_are_none() {
         serde_json::json!({"type": "file_parsed", "path": "sync.py", "dags": [], "error": null})
     );
 }
+
+#[test]
+fn a_summarys_message_is_read_from_its_json_and_other_text_is_kept() {
+    let json = ErrorSummary::json("WorkerLost", "worker `w1` stopped answering");
+    assert_eq!(
+        ErrorSummary::message_of(&json),
+        "worker `w1` stopped answering"
+    );
+    assert_eq!(ErrorSummary::message_of("plain"), "plain");
+}

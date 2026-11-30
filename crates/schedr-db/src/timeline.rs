@@ -128,9 +128,12 @@ fn as_json(lines: &[TimelineLine]) -> String {
                 ),
                 About::Dag(dag) => (Some(dag.as_str()), None, None, None),
             };
+            // A NUL fails Postgres's `jsonb`, and with it the chunk (agy's review of M5.3k): a
+            // worker's reason may hold one.
+            let message = line.message.replace('\0', "\u{fffd}");
             serde_json::json!({
                 "dag_id": dag, "run_id": run, "task_id": task, "map_index": map_index,
-                "at": db_time(line.at), "level": line.level.as_str(), "message": line.message,
+                "at": db_time(line.at), "level": line.level.as_str(), "message": message,
             })
         })
         .collect();
@@ -169,40 +172,149 @@ pub struct TimelineWriter {
     own: Option<sqlx::SqliteConnection>,
 }
 
+/// How far a [`TimelineWriter`] call got before it stopped: what it did (lines stored, or runs
+/// and DAGs pruned, in the order given), and why it stopped early, if it did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Done {
+    /// Lines stored, or runs and DAGs pruned, from the start.
+    pub count: usize,
+    /// Why it stopped before the end: a database error, or the deadline reached.
+    pub stopped: Option<String>,
+}
+
+/// One statement of the writer's.
+enum Statement<'a> {
+    /// A chunk of lines, as JSON.
+    Add(&'a str),
+    /// A run's (`PRUNE_RUN`) or a DAG's (`PRUNE_DAG`) pruning, keeping `kept`.
+    Prune(&'static str, &'a str, usize),
+}
+
 impl TimelineWriter {
-    /// Stores `lines`, in their order, a chunk a statement: a chunk that fails ends it, what
-    /// came before staying. How many were stored.
-    ///
-    /// # Errors
-    ///
-    /// [`DbError`] if the database fails.
-    pub async fn add(&mut self, lines: &[TimelineLine]) -> Result<usize, DbError> {
-        let Some(own) = &mut self.own else {
-            return self.db.add_timeline(lines).await;
-        };
-        let mut stored = 0;
-        for chunk in lines.chunks(TIMELINE_CHUNK_SQLITE) {
-            sqlx::query(ADD_SQLITE)
-                .bind(as_json(chunk))
-                .execute(&mut *own)
-                .await?;
-            stored += chunk.len();
+    /// Stores `lines`, in their order, a chunk a statement, until `deadline` (agy's reviews of
+    /// M5.3k): no statement starts past it, and none is given up once started (one given up
+    /// could still commit on SQLite's thread), so what is stored is what [`Done`] says. A chunk
+    /// that fails stops it; what came before stays.
+    pub async fn add(&mut self, lines: &[TimelineLine], deadline: tokio::time::Instant) -> Done {
+        let mut done = Done::default();
+        for chunk in lines.chunks(self.chunk()) {
+            let json = as_json(chunk);
+            if let Err(why) = self.one(Statement::Add(&json), deadline).await {
+                done.stopped = Some(why);
+                break;
+            }
+            done.count += chunk.len();
         }
-        Ok(stored)
+        done
     }
+
+    /// Keeps the newest `kept` lines of each of `dags`, then of each of `runs` (a DAG's own are
+    /// bounded by nothing else), a statement each, until `deadline` as [`Self::add`] is. How
+    /// many of them, in that order, were pruned.
+    pub async fn prune(
+        &mut self,
+        dags: &[String],
+        runs: &[String],
+        kept: usize,
+        deadline: tokio::time::Instant,
+    ) -> Done {
+        let mut done = Done::default();
+        let keys = dags.iter().map(|dag| (PRUNE_DAG, dag));
+        for (query, key) in keys.chain(runs.iter().map(|run| (PRUNE_RUN, run))) {
+            if let Err(why) = self.one(Statement::Prune(query, key, kept), deadline).await {
+                done.stopped = Some(why);
+                break;
+            }
+            done.count += 1;
+        }
+        done
+    }
+
+    /// The lines a statement stores on this writer's backend.
+    fn chunk(&self) -> usize {
+        match self.db.pool() {
+            crate::database::Pool::Sqlite(_) => TIMELINE_CHUNK_SQLITE,
+            crate::database::Pool::Postgres(_) => TIMELINE_CHUNK_POSTGRES,
+        }
+    }
+
+    /// Runs one statement, started only before `deadline` and then awaited to its end. On
+    /// SQLite it waits for this process's turn to write first (B266), at most until `deadline`.
+    async fn one(
+        &mut self,
+        statement: Statement<'_>,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), String> {
+        if tokio::time::Instant::now() >= deadline {
+            return Err("its time was up".to_owned());
+        }
+        let sqlite = matches!(self.db.pool(), crate::database::Pool::Sqlite(_));
+        let _turn = if sqlite {
+            let turn = tokio::time::timeout_at(deadline, self.db.sqlite_writer()).await;
+            match turn {
+                Ok(Ok(turn)) => Some(turn),
+                Ok(Err(error)) => return Err(error.to_string()),
+                Err(_) => return Err("its time was up, waiting for its turn".to_owned()),
+            }
+        } else {
+            None
+        };
+        let ran = match (&mut self.own, statement) {
+            (Some(own), Statement::Add(json)) => sqlx::query(ADD_SQLITE)
+                .bind(json)
+                .execute(&mut *own)
+                .await
+                .map(drop)
+                .map_err(DbError::from),
+            (Some(own), Statement::Prune(query, key, kept)) => {
+                sqlx::query(sql_text(crate::Backend::Sqlite, query))
+                    .bind(key)
+                    .bind(kept_offset(kept))
+                    .execute(&mut *own)
+                    .await
+                    .map(drop)
+                    .map_err(DbError::from)
+            }
+            (None, Statement::Add(json)) => self.db.add_timeline_json(json).await,
+            (None, Statement::Prune(query, key, kept)) => {
+                self.db.prune_timeline_of(query, key, kept).await.map(drop)
+            }
+        };
+        ran.map_err(|error| error.to_string())
+    }
+}
+
+/// A run's lines but the newest kept: those before the one `$2` places back from the newest
+/// (none when it has fewer).
+const PRUNE_RUN: &str = "DELETE FROM timeline WHERE run_id = $1{uuid} AND id < (SELECT id FROM \
+    timeline WHERE run_id = $1{uuid} ORDER BY id DESC LIMIT 1 OFFSET $2)";
+
+/// A DAG's own lines but the newest kept, as [`PRUNE_RUN`].
+const PRUNE_DAG: &str = "DELETE FROM timeline WHERE dag_id = $1 AND run_id IS NULL AND id < \
+    (SELECT id FROM timeline WHERE dag_id = $1 AND run_id IS NULL ORDER BY id DESC LIMIT 1 \
+    OFFSET $2)";
+
+/// The offset of the last line kept, for keeping `kept`.
+fn kept_offset(kept: usize) -> i64 {
+    i64::try_from(kept.saturating_sub(1)).unwrap_or(i64::MAX)
 }
 
 impl Database {
     /// The timeline's writer (M5.3k): a connection of its own on SQLite (see
     /// [`TimelineWriter`]), the pool on Postgres or when it can't be opened (logged).
-    pub async fn timeline_writer(&self) -> TimelineWriter {
+    ///
+    /// Its busy wait is `write_timeout`, the writer's own limit on a write: a statement cut off
+    /// by it ends then rather than waiting on, and committing, after the writer gave it up
+    /// (agy's review of M5.3k).
+    pub async fn timeline_writer(&self, write_timeout: std::time::Duration) -> TimelineWriter {
         use sqlx::ConnectOptions as _;
         let own = match self.pool() {
             crate::database::Pool::Sqlite(pool) => {
                 // The pool's own options (an in-memory one is shared: the same database).
                 let options = (*pool.connect_options())
                     .clone()
-                    .synchronous(sqlx::sqlite::SqliteSynchronous::Normal);
+                    .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
+                    .busy_timeout(write_timeout);
                 match options.connect().await {
                     Ok(connection) => Some(connection),
                     Err(error) => {
@@ -233,21 +345,26 @@ impl Database {
         };
         let mut stored = 0;
         for chunk in lines.chunks(chunk_size) {
-            let json = as_json(chunk);
-            on_pool!(self, |pool, backend| {
-                let add = match backend {
-                    crate::Backend::Sqlite => ADD_SQLITE,
-                    crate::Backend::Postgres => ADD_POSTGRES,
-                };
-                crate::query::query(sql_text(backend, add))
-                    .bind(&json)
-                    .execute(pool)
-                    .await?
-                    .rows_affected()
-            });
+            self.add_timeline_json(&as_json(chunk)).await?;
             stored += chunk.len();
         }
         Ok(stored)
+    }
+
+    /// One chunk's insert through the pool, its lines as [`as_json`] gives them.
+    async fn add_timeline_json(&self, json: &str) -> Result<(), DbError> {
+        on_pool!(self, |pool, backend| {
+            let add = match backend {
+                crate::Backend::Sqlite => ADD_SQLITE,
+                crate::Backend::Postgres => ADD_POSTGRES,
+            };
+            crate::query::query(sql_text(backend, add))
+                .bind(json)
+                .execute(pool)
+                .await?
+                .rows_affected()
+        });
+        Ok(())
     }
 
     /// A run's lines, newest first: at most `limit`, older than line `before` if given.
@@ -317,26 +434,29 @@ impl Database {
         dags: &[String],
         kept: usize,
     ) -> Result<u64, DbError> {
-        // The line `kept` places back from the newest, and all before it: none when fewer.
-        const RUN: &str = "DELETE FROM timeline WHERE run_id = $1{uuid} AND id < (SELECT id FROM \
-            timeline WHERE run_id = $1{uuid} ORDER BY id DESC LIMIT 1 OFFSET $2)";
-        const DAG: &str = "DELETE FROM timeline WHERE dag_id = $1 AND run_id IS NULL AND id < \
-            (SELECT id FROM timeline WHERE dag_id = $1 AND run_id IS NULL ORDER BY id DESC \
-            LIMIT 1 OFFSET $2)";
-        let offset = i64::try_from(kept.saturating_sub(1)).unwrap_or(i64::MAX);
         let mut gone = 0;
-        for (query, keys) in [(RUN, runs), (DAG, dags)] {
+        for (query, keys) in [(PRUNE_RUN, runs), (PRUNE_DAG, dags)] {
             for key in keys {
-                gone += on_pool!(self, |pool, backend| {
-                    crate::query::query(sql_text(backend, query))
-                        .bind(key)
-                        .bind(offset)
-                        .execute(pool)
-                        .await?
-                        .rows_affected()
-                });
+                gone += self.prune_timeline_of(query, key, kept).await?;
             }
         }
         Ok(gone)
+    }
+
+    /// One run's or DAG's pruning through the pool: how many lines went.
+    async fn prune_timeline_of(
+        &self,
+        query: &'static str,
+        key: &str,
+        kept: usize,
+    ) -> Result<u64, DbError> {
+        Ok(on_pool!(self, |pool, backend| {
+            crate::query::query(sql_text(backend, query))
+                .bind(key)
+                .bind(kept_offset(kept))
+                .execute(pool)
+                .await?
+                .rows_affected()
+        }))
     }
 }

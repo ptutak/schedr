@@ -213,8 +213,6 @@ pub struct Execution {
     notifications: Arc<Notifications>,
     /// How much a round does at most (decision 493).
     rounds: crate::core::RoundLimits,
-    /// The timeline's lines noted, shared with the dispatcher (M5.3k).
-    timeline: crate::timeline::Pending,
 }
 
 impl Execution {
@@ -228,14 +226,25 @@ impl Execution {
             max_instances: DEFAULT_MAX_INSTANCES,
             notifications: Arc::default(),
             rounds: crate::core::RoundLimits::default(),
-            timeline: crate::timeline::Pending::default(),
         }
     }
 
-    /// Notes `line` in the timeline (M5.3k): the dispatcher's pending lines, rolled back with
-    /// its memory.
+    /// Notes `line` in the timeline (M5.3k), with the transaction writing what it tells of
+    /// ([`schedr_db::Database::note`]).
     fn note(&self, line: schedr_db::timeline::TimelineLine) {
-        self.timeline.note(line, crate::dispatch::TIMELINE_PENDING);
+        self.db.note(line);
+    }
+
+    /// A run's end, wherever it is written (agy's review of M5.3k: the ends held for a batch had
+    /// none).
+    fn note_run_ended(&self, run_id: &str, result: RunState, now: Timestamp) {
+        let level = match result {
+            RunState::Success => Level::Info,
+            RunState::Failed => Level::Error,
+            _ => Level::Warning,
+        };
+        let line = format!("the run ended: {result}");
+        self.note(crate::timeline::of_run(run_id, level, line, now));
     }
 
     /// The line of a task's attempt ended: what it did, and what comes of it.
@@ -268,11 +277,6 @@ impl Execution {
         };
         let task = (run_id, &instance.task_id, instance.map_index);
         self.note(crate::timeline::of_task(task, level, message, now));
-    }
-
-    /// Notes its timeline lines in `timeline`: the dispatcher's, so they roll back with it.
-    pub fn set_timeline(&mut self, timeline: crate::timeline::Pending) {
-        self.timeline = timeline;
     }
 
     /// Wakes a finished run's DAG through `wakes` (a queued run may take its place).
@@ -314,17 +318,7 @@ impl Execution {
             self.notify_run(run_id, dag, result, now).await
         }))
         .await?;
-        let level = match result {
-            RunState::Success => Level::Info,
-            RunState::Failed => Level::Error,
-            _ => Level::Warning,
-        };
-        self.note(crate::timeline::of_run(
-            run_id,
-            level,
-            format!("the run ended: {result}"),
-            now,
-        ));
+        self.note_run_ended(run_id, result, now);
         self.metrics.run_finished(dag.id.as_str(), &result);
         self.wakes.wake(&dag.id, WakeReason::RunEnded);
         Ok(())
@@ -657,7 +651,8 @@ impl Execution {
             .map(|(run_id, _, result)| (run_id.as_str(), *result))
             .collect();
         self.db.finish_runs(&rows, now).await?;
-        for (_, dag_id, result) in &ends {
+        for (run_id, dag_id, result) in &ends {
+            self.note_run_ended(run_id, *result, now);
             self.metrics.run_finished(dag_id.as_str(), result);
             self.wakes.wake(dag_id, WakeReason::RunEnded);
         }

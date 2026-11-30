@@ -1025,8 +1025,13 @@ pub struct MasterCore {
     connection_jobs: BTreeMap<String, (String, Timestamp)>,
     /// Triggers told to stop and not heard of since, by instance, with their worker and DAG: each
     /// keeps its watcher slot, as the worker's own count does, and what it ends with still counts
-    /// (a strike for getting its host killed on the way).
+    /// (a strike for getting its host killed on the way). Rebuilt from the database (its runs
+    /// ended and not released) and `unknown_triggers` by `sync_triggers`, never edited apart
+    /// (agy's sixth review of M5.3j, the user's A).
     stopping_triggers: BTreeMap<String, (String, String)>,
+    /// Instances a worker reported that the database doesn't know (a master started since), by
+    /// instance, with the worker: their slots held, in memory only, until they stop.
+    unknown_triggers: BTreeMap<String, String>,
     /// Of those, the ones whose DAG isn't known (reported to a master started since), and since
     /// when (master time): each holds every `@trigger(wait_for=...)` DAG for at most
     /// `cancel_grace` and a lease (B279: a worker that never stops one stalled them all).
@@ -1102,6 +1107,7 @@ impl MasterCore {
             script_roots_seen: (BTreeMap::new(), None),
             connection_jobs: BTreeMap::new(),
             stopping_triggers: BTreeMap::new(),
+            unknown_triggers: BTreeMap::new(),
             unknown_stopping_since: BTreeMap::new(),
             unknown_first_seen: BTreeMap::new(),
             task_api: None,
@@ -1938,7 +1944,7 @@ impl MasterCore {
             message @ (worker_message::Message::TriggerEvent(_)
             | worker_message::Message::TriggerPoked(_)
             | worker_message::Message::TriggerStopped(_)) => {
-                self.trigger_message(worker_id, message, now).await?
+                self.trigger_message_alone(worker_id, message, now).await?
             }
             // For people, like the last heartbeat: a failed write is logged, not the message's
             // failure (the worker sends them again after its next registration).
@@ -3068,11 +3074,13 @@ impl MasterCore {
         // Gone, its stream with it (M5.3i: before, its stream stayed until its next message).
         self.sessions.remove(worker_id, None);
         self.arrivals.forget(worker_id);
-        self.stopping_triggers
-            .retain(|_, (worker, _)| worker != worker_id);
-        let stopping = &self.stopping_triggers;
-        self.unknown_stopping_since
-            .retain(|instance, _| stopping.contains_key(instance));
+        // Its trigger runs let go with it, then memory rebuilt from that.
+        if let Err(error) = self.db.release_worker_triggers(worker_id, now).await {
+            tracing::warn!(worker_id, %error, "a lost worker's trigger runs not released");
+        }
+        self.unknown_triggers
+            .retain(|_, worker| worker != worker_id);
+        self.sync_triggers().await;
         // After what is retried: its failure is logged, the CLI giving up after its timeout.
         if let Err(error) = self
             .connection_jobs_lost(

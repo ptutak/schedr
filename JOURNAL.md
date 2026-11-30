@@ -4063,6 +4063,11 @@ a trigger fall to "never", a code refusal never answered): the user chose to kee
 the database as `not_before`, the refusers only tried last (A over B, faster placement with more
 state).
 
+agy's fifth review found two refusing workers taking turns forever while a third was never
+tried: the refusers were forgotten as soon as the trigger went to a non-refuser. Claude changed
+it to keep them until the trigger has run somewhere or every worker refused, without asking
+first; a side agent pointed that out, and the user confirmed the rule.
+
 ### <a id="D542"></a>2026-11-30: A run's and a DAG's timeline (decision 542)
 
 The user asked for "something like an event log for a DAG or a Run ... all those messages in one
@@ -4076,3 +4081,68 @@ measured (18 ms of lock per 100 lines) and, the user asking only that writes not
 moved to one JSON parameter a statement and a writer connection of its own without the disk
 wait (about 5 ms); Postgres keeps the unlogged table. Asked about isolation levels: not a lever
 for append-only writes (READ COMMITTED already, no reads).
+
+### <a id="D543"></a>2026-11-30: schedr-postman, messages between deployments (decision 543)
+
+The user described a feature for 1.4.0: deployments exchanging events through outboxes and
+inboxes, a postman binary carrying them, and a global post service through Kafka. Claude argued
+where the outbox lives (the database, served by the webserver), what "delivered" means as
+channel lists change (fixed at gathering), and who speaks to Kafka (A: the postman, chosen; B:
+each master; C: a postman without a database), and raised trust, sizes, retention and ordering.
+The user: A; no trust ("anyone who posts to schedr-channel-name can deliver a message ... we have
+to deal with the spam though"); 7 days of retention and deduplication; a message's size is an
+event's (`[events] max_size`, 1 MiB), larger ones dropped by the deployment; no ordering; the
+postman proves itself as the UI does; the outbox and inbox in the deployment's database, served
+by the webserver on a port of its own; the deployments to deliver to fixed at gathering, the
+inbox still dropping duplicates and channels it no longer listens to, so a message keeps its
+channel names. Claude's addition, to confirm in design: a cap on what an inbox takes per channel
+per minute, against spam.
+
+Then, on Claude's points: the inbox's channels are computed from the event names the active DAGs
+wait for, not configured (the user: "great point"); a DAG runs on messages only when its
+`EventNamed` trigger opts in with `messages=True` (A, accepted; not chosen: secret channel names,
+visible wherever the names are). A message's UUID and retries (one sent again by a retried task)
+stay for M5.4's design.
+
+On the postman's side of trust, the user: Kafka's messages need nothing special and can't be opted
+out of, but a DAG's opt-in can be limited by `from`, the deployment whose outbox the postman pulled
+a message from; a message from Kafka has no sender, `from: None` (Claude's `from: kafka` would
+read as a deployment named kafka).
+
+The user, on a sender proved across Kafka ("we need some kind of real authentication ... but I
+don't know how"): Claude explained a signature is what proves a sender (encryption only hides),
+and offered a key pair per postman with a list of trusted peers, over one shared secret (proves
+membership, not the sender) and certificates from a common authority (an authority across
+organizations). The user took it into M5.4 at once ("we always have from: None as default"),
+floating an opt-in for any verified sender (`from=TRUSTED or sth like this`); confirmed as
+`messages=TRUSTED`, between `True` (all) and a list of senders.
+
+Then the opt-in's form, settled by the user: `messages=TRUSTED` is the default, so a DAG takes
+verified senders' messages without opting in; `messages=ANYONE` takes `from: None` too;
+`messages=[...]` names senders; `messages=False` or `messages=[]` opts out. This replaces the
+opt-in accepted earlier (A) and Claude's `True`-means-trusted proposal.
+
+On RabbitMQ (the user: "lightweight but it might not have capabilities"): Claude mapped it (a
+topic exchange, routing keys as channels, a durable queue per postman, publisher confirms and
+consumer acks; no replay, which the postman doesn't need). The user: two drivers, either,
+both or none configured, the postman on both when both are; no relay between the buses (A; not chosen:
+relaying, a router with loops held off only by deduplication).
+
+On showing postmen in the UI (the user: worth it, but not "too much machinery on postman" with
+a port for the UI): Claude proposed the postman introduce itself in each pull, the deployments
+keeping it; the user: yes, the postman shows only its id and its links (which Kafka, which
+RabbitMQ), the UI works out the connections itself, and where 10 deployments report one postman
+differently (two copies during a rollout) the majority decides, with a warning. Claude added:
+a broker is named by its cluster's identity (Kafka's cluster id), not its address.
+
+The user: a postman's id is set in its configuration (copies may share it; little value in
+running copies on purpose, they serve the same deployments); and a message is only an envelope,
+`Message(Event)`: its event is a normal cluster event, everything that applies to events
+applying to it. Claude noted what follows: the id names the Kafka consumer group, the RabbitMQ
+queue and the signing key; a channel is an event name.
+
+On a retried task sending a message again (a new UUID): the user's option, the event's key
+deduplicates and the task keeps it stable. Claude read the code: a trigger already starts one run
+per key (`PostEventRequest`, `Event`), so the inbox needs no key deduplication of its own; it
+raised a stranger pre-empting a trusted sender's key. Recorded "for now" (the user), the trusted
+and untrusted deduplication still to think about.

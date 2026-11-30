@@ -299,6 +299,7 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.3j | Python service calls and typed extensions: create_service, create_plugin, connect_service | planned | D536, D537, D538, D539, D540, D541 |
 | M5.3k | A timeline per run and per DAG: what happened to it, in one place | planned | D542 |
 | R1.3 | Release 1.3.0 | planned |  |
+| M5.4 | schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka) | planned | D543 |
 
 ## M6: Airflow migration tools
 

@@ -8,6 +8,13 @@ ALTER TABLE attempts ADD COLUMN cleanup_holder INTEGER NOT NULL DEFAULT 0;
 -- when it isn't placed, cleared when it is given to a worker again; shown while it waits.
 ALTER TABLE trigger_progress ADD COLUMN not_placed TEXT;
 
+-- When the worker a trigger run was given let its watcher slot go (agy's sixth review of M5.3j,
+-- the user's A): a run holds its slot until then, ended or not. Ended but not released, the
+-- master told it to stop and waits for the worker's word. The master's memory of the triggers'
+-- slots and of those stopping is rebuilt from these rows, never kept apart from them.
+ALTER TABLE trigger_runs ADD COLUMN released_at TIMESTAMPTZ;
+CREATE INDEX trigger_runs_holding ON trigger_runs (worker_id) WHERE released_at IS NULL;
+
 -- What the master did about a run, or about a DAG's trigger, and why (M5.3k): for people, not
 -- durability. Unlogged: no write-ahead log, emptied after a crash, not on a standby. Written in
 -- batches off the round, the newest few hundred kept per run and per DAG; a run's has its

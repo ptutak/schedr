@@ -21,9 +21,8 @@ use tokio::sync::Notify;
 #[cfg(test)]
 mod tests;
 
-/// The lines noted under the core's lock, not published yet: one list the dispatcher and its
-/// execution share, so a line is noted where its state is decided; the dispatcher's memory
-/// snapshots its contents and puts them back with the rest after a failed write.
+/// The lines of committed writes, not published yet (the database's timeline sink sends them
+/// here; published as the core's lock is let go).
 #[derive(Debug, Clone, Default)]
 pub struct Pending(Arc<Mutex<VecDeque<TimelineLine>>>);
 
@@ -36,17 +35,6 @@ impl Pending {
         if lines.len() > bound {
             lines.pop_front();
         }
-    }
-
-    /// What is held, for the dispatcher's memory.
-    #[must_use]
-    pub fn snapshot(&self) -> VecDeque<TimelineLine> {
-        self.lock().clone()
-    }
-
-    /// Puts back what [`Self::snapshot`] gave.
-    pub fn restore(&self, lines: VecDeque<TimelineLine>) {
-        *self.lock() = lines;
     }
 
     /// Every line held, oldest first, none left.
@@ -134,9 +122,13 @@ impl Default for TimelineSettings {
 /// A run's or a DAG's own lines: what a drop is counted against (a task's, its run's).
 type Of = About;
 
-/// The most runs and DAGs whose drops are counted between two writes: past them, a drop is
-/// only logged (the count's own memory bounded).
+/// The most runs and DAGs whose drops are counted between two writes: past them, a drop goes
+/// uncounted (the count's own memory bounded).
 const DROPS_COUNTED: usize = 1_000;
+
+/// The most runs and DAGs named for the next prune: past them, a run or DAG goes unpruned
+/// until it is written to again (retention removes a run's lines with it in any case).
+const TOUCHED_KEPT: usize = 10_000;
 
 #[derive(Debug, Default)]
 struct Held {
@@ -148,8 +140,17 @@ struct Held {
 #[derive(Debug)]
 struct Inner {
     held: Mutex<Held>,
-    wake: Notify,
+    /// Shared with the writer, which holds it and not the ring (agy's second review of
+    /// M5.3k): dropped, the ring goes, and the writer ends at its next look.
+    wake: Arc<Notify>,
     room: usize,
+}
+
+impl Drop for Inner {
+    /// The writer, asleep until its next flush, ends at once (agy's third review of M5.3k).
+    fn drop(&mut self) {
+        self.wake.notify_one();
+    }
 }
 
 /// The ring's handle: [`Timeline::publish`] never waits on the database.
@@ -165,7 +166,7 @@ impl Timeline {
         Self {
             inner: Arc::new(Inner {
                 held: Mutex::new(Held::default()),
-                wake: Notify::new(),
+                wake: Arc::new(Notify::new()),
                 room: room.max(1),
             }),
         }
@@ -175,7 +176,8 @@ impl Timeline {
     #[must_use]
     pub fn start(db: Database, settings: TimelineSettings) -> Self {
         let timeline = Self::new(settings.queue);
-        tokio::spawn(Writer::new(db, settings, timeline.clone()).run());
+        let ring = Arc::downgrade(&timeline.inner);
+        tokio::spawn(Writer::new(db, settings).run(ring));
         timeline
     }
 
@@ -229,6 +231,16 @@ fn count_drop(dropped: &mut BTreeMap<Of, u64>, line: &TimelineLine) {
     }
 }
 
+/// `carried` in its order, then the names of `touched` not among them.
+fn carried_first(carried: Vec<String>, touched: BTreeSet<String>) -> Vec<String> {
+    let seen: BTreeSet<&String> = carried.iter().collect();
+    let new: Vec<String> = touched
+        .into_iter()
+        .filter(|name| !seen.contains(name))
+        .collect();
+    carried.into_iter().chain(new).collect()
+}
+
 /// The line saying how many of a run's or a DAG's were dropped, at `now`.
 fn dropped_line(about: Of, count: u64, now: Timestamp) -> TimelineLine {
     TimelineLine {
@@ -244,40 +256,57 @@ fn dropped_line(about: Of, count: u64, now: Timestamp) -> TimelineLine {
 struct Writer {
     db: Database,
     settings: TimelineSettings,
-    timeline: Timeline,
     /// The runs and DAGs written to since the last prune.
     touched: (BTreeSet<String>, BTreeSet<String>),
+    /// The runs and DAGs a cut-off prune didn't reach, in its order: pruned first next time,
+    /// so those written to again can't keep them waiting (agy's third review of M5.3k).
+    carried: (Vec<String>, Vec<String>),
     pruned_at: Instant,
 }
 
 impl Writer {
-    fn new(db: Database, settings: TimelineSettings, timeline: Timeline) -> Self {
+    fn new(db: Database, settings: TimelineSettings) -> Self {
         Self {
             db,
             settings,
-            timeline,
             touched: (BTreeSet::new(), BTreeSet::new()),
+            carried: (Vec::new(), Vec::new()),
             pruned_at: Instant::now(),
         }
     }
 
-    async fn run(mut self) {
-        let mut writer = self.db.timeline_writer().await;
+    /// Writes the ring's lines until the ring is gone (its master's core dropped: agy's review
+    /// of M5.3k, the writer and its connection outlived it), then ends.
+    async fn run(mut self, ring: std::sync::Weak<Inner>) {
+        let Some(wake) = ring.upgrade().map(|inner| Arc::clone(&inner.wake)) else {
+            return;
+        };
+        let mut writer = self.db.timeline_writer(self.settings.write_timeout).await;
         loop {
             tokio::select! {
                 () = tokio::time::sleep(self.settings.flush_interval) => {}
-                () = self.timeline.inner.wake.notified() => {}
+                () = wake.notified() => {}
             }
-            self.flush(&mut writer, Timestamp::now()).await;
+            // Held only to take its lines, never while waiting or writing.
+            let Some(inner) = ring.upgrade() else {
+                return;
+            };
+            let taken = Timeline { inner }.take();
+            self.flush(&mut writer, taken, Timestamp::now()).await;
             if self.pruned_at.elapsed() >= self.settings.prune_interval {
-                self.prune().await;
+                self.prune(&mut writer).await;
             }
         }
     }
 
-    /// Writes what is held, the drops said first; a failed or slow write drops it, logged.
-    async fn flush(&mut self, writer: &mut schedr_db::timeline::TimelineWriter, now: Timestamp) {
-        let (lines, dropped) = self.timeline.take();
+    /// Writes what was taken, the drops said first, within the write limit; what it couldn't
+    /// write is dropped, logged, and only what it stored is pruned later.
+    async fn flush(
+        &mut self,
+        writer: &mut schedr_db::timeline::TimelineWriter,
+        (lines, dropped): (Vec<TimelineLine>, BTreeMap<Of, u64>),
+        now: Timestamp,
+    ) {
         let mut batch: Vec<TimelineLine> = dropped
             .into_iter()
             .map(|(of, count)| dropped_line(of, count, now))
@@ -286,36 +315,62 @@ impl Writer {
         if batch.is_empty() {
             return;
         }
-        for line in &batch {
-            match &line.about {
-                About::Run { run_id, .. } => self.touched.0.insert(run_id.clone()),
-                About::Dag(dag) => self.touched.1.insert(dag.clone()),
-            };
+        let deadline = tokio::time::Instant::now() + self.settings.write_timeout;
+        let done = writer.add(&batch, deadline).await;
+        let left = batch.len() - done.count;
+        batch.truncate(done.count);
+        let (runs, dags) = batch
+            .into_iter()
+            .partition(|l| matches!(l.about, About::Run { .. }));
+        self.touch(runs, dags);
+        if let Some(why) = done.stopped {
+            tracing::warn!(lines = left, why, "timeline lines dropped (M5.3k)");
         }
-        let written = tokio::time::timeout(self.settings.write_timeout, writer.add(&batch)).await;
-        let why = match written {
-            Ok(Ok(_)) => return,
-            Ok(Err(error)) => error.to_string(),
-            Err(_) => format!("not written within {:?}", self.settings.write_timeout),
-        };
-        tracing::warn!(lines = batch.len(), why, "timeline lines dropped (M5.3k)");
     }
 
-    /// Keeps the newest lines of each run and DAG written to since the last prune.
-    async fn prune(&mut self) {
-        self.pruned_at = Instant::now();
-        let (runs, dags) = std::mem::take(&mut self.touched);
-        let (runs, dags): (Vec<String>, Vec<String>) =
-            (runs.into_iter().collect(), dags.into_iter().collect());
-        if let Err(error) = self
-            .db
-            .prune_timeline(&runs, &dags, self.settings.kept)
-            .await
-        {
-            tracing::warn!(%error, "timeline not pruned: tried again at the next interval");
-            // Kept for the next prune: what wasn't pruned stays named.
-            self.touched.0.extend(runs);
-            self.touched.1.extend(dags);
+    /// Names the runs and DAGs of stored lines for the next prune, at most [`TOUCHED_KEPT`].
+    fn touch(&mut self, runs: Vec<TimelineLine>, dags: Vec<TimelineLine>) {
+        let names = runs.into_iter().chain(dags).map(|line| line.about);
+        for about in names {
+            let (set, name) = match about {
+                About::Run { run_id, .. } => (&mut self.touched.0, run_id),
+                About::Dag(dag) => (&mut self.touched.1, dag),
+            };
+            if set.len() < TOUCHED_KEPT || set.contains(&name) {
+                set.insert(name);
+            }
         }
+    }
+
+    /// Keeps the newest lines of each run and DAG written to since the last prune, within the
+    /// write limit as a write is; what it didn't reach stays named for the next prune (agy's
+    /// second review of M5.3k: a prune cut off started over, never getting through).
+    async fn prune(&mut self, writer: &mut schedr_db::timeline::TimelineWriter) {
+        self.pruned_at = Instant::now();
+        let (touched_runs, touched_dags) = std::mem::take(&mut self.touched);
+        let (carried_runs, carried_dags) = std::mem::take(&mut self.carried);
+        let runs = carried_first(carried_runs, touched_runs);
+        let dags = carried_first(carried_dags, touched_dags);
+        let deadline = tokio::time::Instant::now() + self.settings.write_timeout;
+        let done = writer
+            .prune(&dags, &runs, self.settings.kept, deadline)
+            .await;
+        let Some(why) = done.stopped else {
+            return;
+        };
+        tracing::warn!(why, "timeline partly pruned: the rest at the next interval");
+        // DAGs first, then runs: those not reached first next time, within the bound.
+        let dags_done = done.count.min(dags.len());
+        let runs_done = done.count - dags_done;
+        self.carried.1 = dags
+            .into_iter()
+            .skip(dags_done)
+            .take(TOUCHED_KEPT)
+            .collect();
+        self.carried.0 = runs
+            .into_iter()
+            .skip(runs_done)
+            .take(TOUCHED_KEPT)
+            .collect();
     }
 }

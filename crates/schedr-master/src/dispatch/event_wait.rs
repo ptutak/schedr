@@ -10,7 +10,7 @@ use schedr_model::task::EventNamed;
 use schedr_model::value::{DagCtxField, Reference, Value};
 use serde_json::{Value as Json, json};
 
-use super::{DispatchError, Dispatcher};
+use super::{DispatchError, Dispatcher, Waits};
 use crate::core::round::InRound;
 use crate::execution::WaitEnd;
 use crate::mapping;
@@ -26,7 +26,7 @@ impl Dispatcher {
         event: &EventNamed,
         max_wait_ms: Option<u64>,
         now: Timestamp,
-        reasons: &mut Vec<(String, String)>,
+        reasons: &mut Waits,
     ) -> Result<(), DispatchError> {
         let Some(since) = self.db.ready_since(&waiting.instance_id).await? else {
             return Ok(());
@@ -63,7 +63,7 @@ impl Dispatcher {
                     None => {
                         let reason = waiting_reason(event, key.as_deref());
                         if waiting.queued_reason.as_deref() != Some(reason.as_str()) {
-                            reasons.push((waiting.instance_id.clone(), reason));
+                            reasons.add(waiting, reason, now);
                         }
                         return Ok(());
                     }
@@ -93,7 +93,7 @@ impl Dispatcher {
         event: &EventNamed,
         wait: &SensorWait,
         (deadline, now): (Timestamp, Timestamp),
-        reasons: &mut Vec<(String, String)>,
+        reasons: &mut Waits,
     ) -> Result<bool, DispatchError> {
         // Parked before the look (decision 487), as a `wait_for` node is.
         self.db
@@ -166,7 +166,7 @@ impl Dispatcher {
         }
         let reason = waiting_reason(event, key.as_deref());
         if waiting.queued_reason.as_deref() != Some(reason.as_str()) {
-            reasons.push((waiting.instance_id.clone(), reason));
+            reasons.add(waiting, reason, now);
         }
         Ok(false)
     }
