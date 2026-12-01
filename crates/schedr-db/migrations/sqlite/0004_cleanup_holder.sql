@@ -8,11 +8,32 @@ ALTER TABLE attempts ADD COLUMN cleanup_holder INTEGER NOT NULL DEFAULT 0;
 -- when it isn't placed, cleared when it is given to a worker again; shown while it waits.
 ALTER TABLE trigger_progress ADD COLUMN not_placed TEXT;
 
--- When the worker a trigger run was given let its watcher slot go (agy's sixth review of M5.3j,
--- the user's A): a run holds its slot until then, ended or not. Ended but not released, the
--- master told it to stop and waits for the worker's word. The master's memory of the triggers'
--- slots and of those stopping is rebuilt from these rows, never kept apart from them.
-ALTER TABLE trigger_runs ADD COLUMN released_at TEXT;
+-- A trigger run (rebuilt: SQLite can't drop NOT NULL). `released_at`: when the worker a run was
+-- given let its watcher slot go (agy's sixth review of M5.3j, the user's A): a run holds its slot
+-- until then, ended or not; ended but not released, the master told it to stop and waits for the
+-- worker's word or the release rule (decision note 52). `incarnation_id`: the process it was given
+-- to (agy's tenth review). `dag_id` NULL: an instance a worker reported that the database didn't
+-- know, held until let go (decision note 52). Runs ended before held nothing (agy's seventh
+-- review); a run held before is its worker's last registered process's (an upgrade from rc1).
+CREATE TABLE trigger_runs_new (
+    instance_id     TEXT PRIMARY KEY,
+    dag_id          TEXT,
+    worker_id       TEXT NOT NULL,
+    started_at      TEXT NOT NULL,
+    ended_at        TEXT,
+    error           TEXT,
+    released_at     TEXT,
+    incarnation_id  TEXT
+);
+INSERT INTO trigger_runs_new (instance_id, dag_id, worker_id, started_at, ended_at, error,
+    released_at, incarnation_id)
+SELECT instance_id, dag_id, worker_id, started_at, ended_at, error, ended_at,
+    CASE WHEN ended_at IS NULL THEN (SELECT w.incarnation_id FROM workers w
+        WHERE w.worker_id = trigger_runs.worker_id) END
+FROM trigger_runs;
+DROP TABLE trigger_runs;
+ALTER TABLE trigger_runs_new RENAME TO trigger_runs;
+CREATE INDEX trigger_runs_newest ON trigger_runs (dag_id, started_at DESC, instance_id DESC);
 CREATE INDEX trigger_runs_holding ON trigger_runs (worker_id) WHERE released_at IS NULL;
 
 -- What the master did about a run, or about a DAG's trigger, and why (M5.3k): for people, not

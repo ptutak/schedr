@@ -2990,6 +2990,7 @@ async fn a_worker_that_stops_reading_holds_up_no_delivery() {
     let to = |worker: &str| Outgoing {
         worker_id: worker.to_owned(),
         message: pb::MasterMessage::default(),
+        stream: None,
     };
     let outgoing: Vec<Outgoing> = (0..5000).map(|_| to("slow")).chain([to("other")]).collect();
     // A delivery can't wait on a worker any more: it is no future (M5.3i).
@@ -3087,6 +3088,7 @@ async fn a_worker_that_stops_reading_is_disconnected() {
             .map(|_| Outgoing {
                 worker_id: "w1".to_owned(),
                 message: pb::MasterMessage::default(),
+                stream: None,
             })
             .collect();
         hub.deliver(flood);
@@ -3987,6 +3989,7 @@ async fn an_assignment_to_a_session_just_ended_is_unsent() {
             })),
             clock: None,
         },
+        stream: None,
     }]);
     assert!(
         hub.arrivals.never_started("w1", &hold("a-lost")),
@@ -4021,4 +4024,36 @@ async fn a_stream_ending_while_the_master_closes_queues_nothing() {
 /// `id`'s hold, as a worker names it (decision 535).
 fn hold(id: &str) -> schedr_model::hold::HoldId {
     schedr_model::hold::HoldId::parse(id)
+}
+
+/// agy's fourteenth review of M5.3j: a message decided for one stream is sent on that stream or
+/// nowhere: a newer stream (a reconnect, a new process) never gets it.
+#[tokio::test]
+async fn a_message_decided_for_an_earlier_stream_is_dropped() {
+    let (hub, _db, mut client) = connected().await;
+    let (_live, _stream) = live_w1(&mut client).await;
+    let current = hub.sessions.current("w1").unwrap().id();
+    let assign = |attempt: &str, stream: u64| Outgoing {
+        worker_id: "w1".to_owned(),
+        message: pb::MasterMessage {
+            message: Some(master_message::Message::AssignTask(pb::AssignTask {
+                attempt_id: attempt.to_owned(),
+                ..pb::AssignTask::default()
+            })),
+            clock: None,
+        },
+        stream: Some(stream),
+    };
+    hub.deliver(vec![
+        assign("a-old", current + 1),
+        assign("a-here", current),
+    ]);
+    assert!(
+        hub.arrivals.never_started("w1", &hold("a-old")),
+        "decided for another stream: never sent"
+    );
+    assert!(
+        !hub.arrivals.never_started("w1", &hold("a-here")),
+        "decided for this one: sent"
+    );
 }

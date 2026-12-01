@@ -1,14 +1,13 @@
 # STATUS.md's notes: only what the records can't show. `make records` writes STATUS.md from the
 # plan, decisions, questions, bugs, JOURNAL.md and this file. Rewrite it at each step's or
 # session's end (never append): what's half-done, what waits for the user, the rules in force.
-updated = 2026-11-30
+updated = 2026-12-01
 
 in_progress = [
-    "The user, 2026-11-29/30: build all of M5.3j, then release 1.3.0rc2, run the checks on it (CI, full Stress, Kind, chaos), and STOP (no 1.3.0). Decision note 46.",
-    "M5.3j built, committed locally (27+ commits since origin/main cc0998c5, unpushed): pieces 1-8, docs, records (DN46, DN47; 171 decisions checked), Data moved to schedr_codec, the Rust counter service, tests.",
-    "agy's review of M5.3j running (agy-turn on schedr-agy-s17 at 51586b39, prompt in the scratchpad agy-m53j.md); then verify each finding against decisions 520 and 536-541, fix by rules, commit apart; records affected for the fixes.",
-    "Then: make check, make docs, make test-ui not needed (no UI); squash per point with backup/<point>; the undone gate; push (rc2 is the user's word); version commit 1.3.0-rc2 (Cargo.toml, Chart appVersion 1.3.0rc2, cargo update -w, make schema, make third-party), push, make check beside CI, tag v1.3.0rc2 after both pass; then the full Stress, chaos seeds, the Kind workflow on the rc2 images; report and stop.",
-    "Open for the user: decision 538's report at a worker's registration of another plugin fingerprint is not built (DN47); 98 older decisions are stale from pushed work before this session; /home/ptutak/tmp/schedr-upgrade-_2_jab5p left from an upgrade check.",
+    "M5.3j and M5.3k built and committed locally, unpushed; DN52 (one release rule for trigger runs) built as 566f1c25. agy's thirteenth review running (scratchpad agy-m53j-r13.md, worktree schedr-agy-s17); the user asked for three rounds to judge convergence: findings still recurring means a broader talk about the triggers' design.",
+    "Then: decision 446's simulator extended to triggers; make check, make docs, make test-ui; squash with backup/<point>; undone gate; push rc2 (the user's word given for rc2, not 1.3.0); version commit, tag, Stress, chaos, Kind on CI; report and stop.",
+    "After rc2: Stress on the trigger rebuild's extra database reads (the user, 2026-11-30).",
+    "Cleanup due: agy worktrees /home/ptutak/Git/schedr-agy-s17 and /home/ptutak/Git/schedr-agy-m53k (their pyenv envs); agy USAGE.md rows for M5.3j rounds 6-13 and M5.3k rounds 2-3.",
 ]
 
 waiting = []

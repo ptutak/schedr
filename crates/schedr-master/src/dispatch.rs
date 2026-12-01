@@ -90,6 +90,7 @@ pub fn finished_ack(worker_id: &str, attempt_id: &str) -> Outgoing {
             })),
             clock: None,
         },
+        stream: None,
     }
 }
 
@@ -412,6 +413,10 @@ pub struct Outgoing {
     pub worker_id: String,
     /// The message.
     pub message: pb::MasterMessage,
+    /// The stream it was decided for: sent only on that one, dropped if it is gone (agy's
+    /// fourteenth review of M5.3j: a trigger's assignment decided for one stream landed on a newer
+    /// one, or a new process's, its run settled meanwhile). `None`: the worker's current stream.
+    pub stream: Option<u64>,
 }
 
 /// Why a dispatcher operation failed.
@@ -600,6 +605,10 @@ pub struct Dispatcher {
     /// Tells the master's trigger loop to look (decision 486): a watcher slot or a trigger's
     /// state changed in memory only, with no write to wake it (Grok's review of M5.1f2).
     trigger_wake: std::sync::Arc<tokio::sync::Notify>,
+    /// The next moment (monotonic; none: nothing held) the trigger loop's release rule may let a
+    /// run go (decision note 52): held in memory only, so the round's tick wakes the loop then,
+    /// as it does for a stored moment.
+    trigger_release_at: TriggerReleaseAt,
     /// The least such a call gets of its `max_wait`, the run having ended within it.
     handed_call_min: Duration,
     /// The largest message a worker takes (`[grpc] max_message_size`): a run handed to
@@ -802,6 +811,7 @@ impl Dispatcher {
             set_aside: BTreeMap::new(),
             handing: BTreeMap::new(),
             trigger_wake: std::sync::Arc::default(),
+            trigger_release_at: TriggerReleaseAt::default(),
             handed_call_min: DEFAULT_HANDED_CALL_MIN,
             max_message_size: crate::service::DEFAULT_MAX_MESSAGE_SIZE,
             cleanup_move_wait: SignedDuration::try_from(DEFAULT_CLEANUP_MOVE_WAIT)
@@ -1551,6 +1561,7 @@ impl Dispatcher {
                     )),
                     clock: None,
                 },
+                stream: None,
             })
             .collect()
     }
@@ -2747,7 +2758,11 @@ impl Dispatcher {
             format!("given to {worker_id} (try {try_number})"),
             now,
         ));
-        outgoing.push(Outgoing { worker_id, message });
+        outgoing.push(Outgoing {
+            worker_id,
+            message,
+            stream: None,
+        });
         Ok(())
     }
 
@@ -4246,7 +4261,12 @@ impl Dispatcher {
             && wanted.anywhere
             && attempt.cleanup_moves <= wanted.retries
         {
-            return self.move_cleanup(in_round, attempt, &summary, now).await;
+            // Lost during its cleanup (the task's end reported, or a cleanup moved already):
+            // only cleanup tries can be left there, cancelled by default at their barrier.
+            let task_ended = kept.is_some() || attempt.moving;
+            return self
+                .move_cleanup(in_round, attempt, (&summary, task_ended), now)
+                .await;
         }
         let cleanup = task_cleanup
             .as_ref()
@@ -4328,7 +4348,7 @@ impl Dispatcher {
         &mut self,
         in_round: &InRound,
         attempt: &StoredAttempt,
-        summary: &str,
+        (summary, task_ended): (&str, bool),
         now: Timestamp,
     ) -> Result<(), DispatchError> {
         self.workers.release(&attempt.id);
@@ -4338,13 +4358,20 @@ impl Dispatcher {
             error_summary_json: summary.as_bytes().to_vec(),
             ..pb::Finished::default()
         };
-        // A worker only cut off is stopping the task meanwhile. Kept in master time (B228);
-        // the stored one is for people.
-        let not_before = now
-            .checked_add(self.cleanup_move_wait)
-            .unwrap_or(Timestamp::MAX);
+        // A worker only cut off is stopping the task meanwhile (decision 256): the cleanup
+        // waits for it. Lost during the cleanup, no task is left there, and a try of the
+        // cleanup runs only on the master's `go` within half a lease from before it asked, so
+        // a lease after the worker was last heard none can start any more: it moves at once
+        // (the user, 2026-11-30: cancelled by default). Kept in master time (B228); the
+        // stored one is for people.
+        let wait = if task_ended {
+            SignedDuration::ZERO
+        } else {
+            self.cleanup_move_wait
+        };
+        let not_before = now.checked_add(wait).unwrap_or(Timestamp::MAX);
         let steady = (self.steady)(now)
-            .checked_add(self.cleanup_move_wait)
+            .checked_add(wait)
             .unwrap_or(Timestamp::MAX);
         self.move_not_before.insert(attempt.id.clone(), steady);
         self.db
@@ -4409,12 +4436,16 @@ impl Dispatcher {
     /// A moved cleanup back to waiting, written, then its timeline line saying why (agy's third
     /// review of M5.3k: given back or lost, its timeline said nothing).
     async fn cleanup_back(
-        &self,
+        &mut self,
         attempt: &StoredAttempt,
         why: &str,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
         self.db.unassign_cleanup(&attempt.id).await?;
+        // Its task ended long since (it moved once already): due at once, whenever its worker
+        // gives it back (agy's seventh review of M5.3j: it got the whole move wait again).
+        self.move_not_before
+            .insert(attempt.id.clone(), (self.steady)(now));
         let task = (attempt.run_id.as_str(), &attempt.task_id, attempt.map_index);
         let line = format!("its cleanup came back: {why}");
         self.note(crate::timeline::of_task(task, Level::Warning, line, now));
@@ -4498,6 +4529,7 @@ impl Dispatcher {
                     message: Some(pb::master_message::Message::AssignTask(message)),
                     clock: None,
                 },
+                stream: None,
             });
         }
         if !reasons.is_empty() {
@@ -5130,6 +5162,7 @@ impl Dispatcher {
                 message: Some(pb::master_message::Message::AssignTrigger(message)),
                 clock: None,
             },
+            stream: None,
         };
         Some((outgoing, code))
     }
@@ -5185,6 +5218,17 @@ impl Dispatcher {
     #[must_use]
     pub fn trigger_wake(&self) -> std::sync::Arc<tokio::sync::Notify> {
         self.trigger_wake.clone()
+    }
+
+    /// The trigger loop's next release moment, shared with the round's tick.
+    #[must_use]
+    pub fn trigger_release_at(&self) -> TriggerReleaseAt {
+        self.trigger_release_at.clone()
+    }
+
+    /// Stores the next moment the release rule may let a trigger run go (`None`: none held).
+    pub fn set_trigger_release_at(&self, at: Option<tokio::time::Instant>) {
+        self.trigger_release_at.set(at);
     }
 
     /// What a run started by an event gets of it: nothing for any other run.
@@ -5307,6 +5351,7 @@ fn cancel(worker_id: &str, attempt_id: &str) -> Outgoing {
             )),
             clock: None,
         },
+        stream: None,
     }
 }
 
@@ -5684,4 +5729,36 @@ fn decide(found: Option<&OtherRun>) -> Option<WaitEnd> {
 /// decision 504) or a status this master doesn't know, not.
 fn cleanup_ran(cleanup: Option<&pb::CleanupResult>) -> bool {
     cleanup.is_some_and(|c| cleanup_result_from_proto(c.status).is_ok_and(CleanupResult::ran))
+}
+
+/// The next moment the trigger loop's release rule may let a run go (decision note 52), on the
+/// monotonic clock (master time is never compared with the wall's: `crate::clock`), shared by
+/// the core that sets it and the round's tick that wakes the loop then.
+#[derive(Clone, Debug, Default)]
+pub struct TriggerReleaseAt(std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>);
+
+impl TriggerReleaseAt {
+    /// Sets it (`None`: nothing held, nothing to wake for).
+    pub fn set(&self, at: Option<tokio::time::Instant>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = at;
+    }
+
+    /// The moment, if any.
+    #[must_use]
+    pub fn get(&self) -> Option<tokio::time::Instant> {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether it has come.
+    #[must_use]
+    pub fn has_come(&self) -> bool {
+        self.get()
+            .is_some_and(|at| at <= tokio::time::Instant::now())
+    }
 }

@@ -845,6 +845,7 @@ fn connection_job(
                 message: Some(master_message::Message::ConnectionJob(message)),
                 clock: None,
             },
+            stream: None,
         },
         ConnectionJobResult {
             root: root.to_owned(),

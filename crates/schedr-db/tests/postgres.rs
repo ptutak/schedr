@@ -4046,3 +4046,33 @@ async fn a_timeline_is_unlogged_written_read_and_pruned_on_postgres() {
             .unwrap();
     assert_eq!(unlogged, "u");
 }
+
+/// agy's seventh review of M5.3j asked whether a database (or role, or server) set to another
+/// `DateStyle` breaks reading times as text: it doesn't, sqlx setting ISO on each connection it
+/// opens. Kept so a change there is seen.
+#[tokio::test]
+async fn times_read_whatever_the_databases_date_style() {
+    let url = fresh_url().await;
+    let db = Database::connect(&url).await.unwrap();
+    db.migrate().await.unwrap();
+    let schedr_db::database::Pool::Postgres(pool) = db.pool() else {
+        unreachable!("a Postgres database")
+    };
+    let name: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "ALTER DATABASE \"{name}\" SET DateStyle = 'SQL, DMY'"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    // A new pool: its connections get the database's default, then set their own.
+    let db = Database::connect(&url).await.unwrap();
+    db.trigger_assigned("sync", "i1", "w1", "v1", "h1", ts("2026-11-30T10:00:00Z"))
+        .await
+        .unwrap();
+    let holds = db.trigger_holds().await.unwrap();
+    assert_eq!(holds[0].started_at, ts("2026-11-30T10:00:00Z"));
+}

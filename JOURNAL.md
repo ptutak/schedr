@@ -4146,3 +4146,56 @@ deduplicates and the task keeps it stable. Claude read the code: a trigger alrea
 per key (`PostEventRequest`, `Event`), so the inbox needs no key deduplication of its own; it
 raised a stranger pre-empting a trusted sender's key. Recorded "for now" (the user), the trusted
 and untrusted deduplication still to think about.
+
+### <a id="DN50"></a>2026-11-30: A cleanup lost during itself moves at once (decision note 50; corrects D256)
+
+While thinking about the barrier the user put its guarantee as "started-and-cancelled by
+default": a `cleanup_anywhere` try runs only on the master's `go`, one at a time, an unanswered
+`go` closing with the try's window; then "after half-lease time we can just wait for the lease
+to end and send a cleanup already". Asked to build it before rc2, Claude read the move wait:
+decision 256 made it for the task's own process on a worker only cut off, which no barrier
+holds. The user confirmed tasks and regular cleanups are "run-by-default" and anywhere cleanups
+"cancelled-by-default", and chose: no wait for a worker lost during the cleanup, the wait kept
+for one lost during the task. Claude said plainly it doesn't simplify the code (a branch more);
+the one-`go`-at-a-time guarantee might, later (decision 535's holder), not checked.
+
+### <a id="DN51"></a>2026-11-30: A trigger's state is the database's (decision note 51; adds to D348)
+
+agy's sixth review of M5.3j found the trigger loop's memory drifting from the database again (a
+commit's answer lost in the loop sticking a trigger or leaking a slot; an empty transaction per
+idle trigger). Claude named the shape: a trigger's state in two places, kept in step by each
+caller in its own way, and offered A (the database the truth, memory rebuilt from it), B (fix in
+place) and C (B before rc2, A after). The user chose A. Its first build drew three critical
+findings in round seven (an upgrade's old runs held, a gone worker's runs, a stopping run
+released at once), then rules for releases (only what ends a run lets it go), graces (one, in
+master time) and registration (only the same process settles its runs) over rounds eight and
+nine; round nine's critical predated the step. A side agent noted the rebuild reads the database
+after every trigger message and on heartbeats, unmeasured; the user: stress after rc2. Claude
+recorded this note late, at the step's records check.
+
+Round ten found the process missing from a run: round nine's guess (the master's last known
+incarnation) let a new process that reconnected settle the old one's runs, and the loop stop an
+old run for the new process's code. Claude explained the problem and option A, a run recording
+its incarnation; the user accepted it. Before it, the user made a rule: only a change's own
+findings count in a review series' trend and end (round nine's critical predated the step).
+
+### <a id="DN52"></a>2026-12-01: A trigger run is let go by one rule, in the trigger loop only: its process said it stopped, or nothing vouched for it for the hold (decision note 52; adds to D348)
+
+agy's twelfth review of M5.3j found three criticals, a high and two mediums, all caused by the
+eleventh round's fixes (a process's going, an unknown instance's expiry placed in the trigger
+pass, the release at a worker's loss). By the rule on three rounds, Claude stopped fixing and
+named the shape: whether a trigger run may still be running is answered in five places with
+partial rules and timers. Claude proposed A (one rule, in the loop only), B (rc2 with the
+findings logged) and C (fix in place), explained why the shape wasn't found first (the step
+began from where state lives, not who decides a release; each fix named part of the rule; the
+process wasn't modelled at first, though decision 443 had the rule for attempts; no simulator
+for triggers). The user chose A, and the simulator extended once the design is settled. Paused
+before building, to free the disk.
+
+Resumed the same day: the user asked what is stored where and how the rework goes, then what
+"let go" means, then the whole build; built it ("if it doesn't help we'll need some more talk
+about the design of the triggers"), and asked for three agy rounds to judge convergence. Building
+showed two places where Claude's first rule would have changed decided behaviour: a stopping
+instance a worker keeps reporting must still be let go a hold after its stop (decision 522,
+B279), and a known trigger run's hold is the trigger's own grace, not the task's (decision 522's
+placement after the trigger's grace). The rule kept both.

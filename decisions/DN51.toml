@@ -1,0 +1,27 @@
+title = "A trigger's state is the database's; the master's memory of its slots and of those stopping is rebuilt from it"
+date = 2026-11-30
+by = "user"
+on = "D348"
+kind = "adds"
+history = "JOURNAL.md#DN51"
+summary = '''
+A trigger run holds its worker's watcher slot until released (`trigger_runs.released_at`, in the
+open migration 0004; runs ended before it start released): running while not ended, stopping
+once the master ended it until its worker says it stopped. After every trigger operation,
+whatever its outcome (stored, rolled back, a commit's answer lost), the master rebuilds its
+memory of the triggers' slots and of those stopping from the runs holding slots, never inside a
+transaction and never editing them apart; a decision inside a transaction reads the database
+(`told_to_stop`). Only instances a worker reports that the database doesn't know are memory's
+alone. A run is let go only by what ends it: its worker's stop releases it; a heartbeat lets go
+of a run its worker doesn't report once unreported for the unknown instances' hold in master
+time (a stopping one released, a running one ended as not placed and placed again, no failure);
+a gone worker's stopping runs are released with its loss, one it ran ended by the loop with the
+cancel grace (decision 522, B290). A run records the process (incarnation) it was given to:
+a registration settles only its own process's runs, and an older process's run is left to that
+grace alone, never stopped or replaced for the new process's code or drain (decision 443; the
+user's A after agy's tenth review). A
+heartbeat reads nothing for a worker holding none and reporting none. Why: agy's sixth review of
+M5.3j, its fourth round in a row on the trigger loop's memory drifting from the database; the
+user chose A, the database the truth, over fixing the round in place (B) or B before rc2 and A
+after (C). Rounds seven to nine added the rules on releases, graces and registration.
+'''

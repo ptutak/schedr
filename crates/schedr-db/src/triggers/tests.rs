@@ -460,6 +460,52 @@ async fn a_trigger_run_holds_its_slot_until_released_and_isnt_pruned_meanwhile()
     db.release_trigger_runs(&["a".to_owned()], at(5))
         .await
         .unwrap();
-    db.release_worker_triggers("w1", at(6)).await.unwrap();
+    db.release_trigger_runs(&["b".to_owned()], at(6))
+        .await
+        .unwrap();
     assert_eq!(db.trigger_holds().await.unwrap(), Vec::new());
+}
+
+/// Decision note 52: an instance the database doesn't know is held as a stopping run of no DAG,
+/// read as the empty DAG, until released, kept released a while, then forgotten; a known
+/// instance is left as it is.
+#[tokio::test]
+async fn an_unknown_instance_is_held_as_a_stopping_run_of_no_dag_until_released() {
+    let (db, dag, version) = with_dag().await;
+    let at = |hour: u32| ts(&format!("2026-10-14T{hour:02}:00:00Z"));
+    db.trigger_unknown("x", ("w1", "i1"), at(1)).await.unwrap();
+    db.trigger_unknown("x", ("w1", "i1"), at(2)).await.unwrap();
+    db.trigger_assigned(dag.as_str(), "a", "w1", &version, "h1", at(1))
+        .await
+        .unwrap();
+    db.trigger_unknown("a", ("w2", "i2"), at(3)).await.unwrap();
+    let hold = db.trigger_hold("x").await.unwrap().unwrap();
+    assert_eq!(
+        (
+            hold.dag_id.as_str(),
+            hold.stopping,
+            hold.incarnation.as_deref()
+        ),
+        ("", true, Some("i1"))
+    );
+    let known = db.trigger_hold("a").await.unwrap().unwrap();
+    assert_eq!((known.worker_id.as_str(), known.stopping), ("w1", false));
+    db.release_trigger_runs(&["x".to_owned()], at(4))
+        .await
+        .unwrap();
+    assert_eq!(db.trigger_hold("x").await.unwrap(), None);
+    // Kept released: reported again, it isn't held afresh.
+    db.trigger_unknown("x", ("w1", "i1"), at(5)).await.unwrap();
+    assert_eq!(db.trigger_hold("x").await.unwrap(), None);
+    // Forgotten once released long enough: then it is unknown again.
+    db.forget_unknown_triggers(at(4)).await.unwrap();
+    db.trigger_unknown("x", ("w1", "i1"), at(5)).await.unwrap();
+    assert_eq!(
+        db.trigger_hold("x").await.unwrap(),
+        None,
+        "released at 4: kept"
+    );
+    db.forget_unknown_triggers(at(6)).await.unwrap();
+    db.trigger_unknown("x", ("w1", "i1"), at(7)).await.unwrap();
+    assert!(db.trigger_hold("x").await.unwrap().is_some());
 }

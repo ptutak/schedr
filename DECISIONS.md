@@ -33,6 +33,9 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN52 | 2026-12-01 | user | adds to D348 | A trigger run is let go by one rule, in the trigger loop only: its process said it stopped, or nothing vouched for it for the hold |
+| DN51 | 2026-11-30 | user | adds to D348 | A trigger's state is the database's; the master's memory of its slots and of those stopping is rebuilt from it |
+| DN50 | 2026-11-30 | user | corrects D256 | A cleanup_anywhere cleanup lost during itself moves at once; lost during its task, it waits the move wait |
 | DN49 | 2026-11-30 | user | adds to D536 | A trigger a worker won't run is the worker's, not the trigger's failure: placed again, the reason shown; a task that can't be read is a failure |
 | DN48 | 2026-11-30 | user | corrects D538 | An extension's interface holds no code: services and plugins declared by Protocols, implemented in the program, checked by fingerprint |
 | DN47 | 2026-11-30 | claude | corrects D538 | A typed plugin's task: options by override, the newest version, no secret arguments, its fingerprint checked by the plugin |

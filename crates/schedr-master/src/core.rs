@@ -675,6 +675,13 @@ impl Arrivals {
         *last = (*last).max(at);
     }
 
+    /// When `worker_id`'s current stream's latest message arrived, a registration waiting not
+    /// counted (it is a newer process's, perhaps).
+    #[must_use]
+    pub fn last_arrived(&self, worker_id: &str) -> Option<Timestamp> {
+        self.inner().last.get(worker_id).copied()
+    }
+
     /// When the latest message from `worker_id` arrived, if one has since it was forgotten, or
     /// a `Register` of its that still waits for the lock (B267).
     #[must_use]
@@ -1026,20 +1033,12 @@ pub struct MasterCore {
     /// Triggers told to stop and not heard of since, by instance, with their worker and DAG: each
     /// keeps its watcher slot, as the worker's own count does, and what it ends with still counts
     /// (a strike for getting its host killed on the way). Rebuilt from the database (its runs
-    /// ended and not released) and `unknown_triggers` by `sync_triggers`, never edited apart
-    /// (agy's sixth review of M5.3j, the user's A).
+    /// ended and not released) by `sync_triggers`, never edited apart (agy's sixth review of
+    /// M5.3j, the user's A); a DAG empty for an instance of no DAG known (decision note 52).
     stopping_triggers: BTreeMap<String, (String, String)>,
-    /// Instances a worker reported that the database doesn't know (a master started since), by
-    /// instance, with the worker: their slots held, in memory only, until they stop.
-    unknown_triggers: BTreeMap<String, String>,
-    /// Of those, the ones whose DAG isn't known (reported to a master started since), and since
-    /// when (master time): each holds every `@trigger(wait_for=...)` DAG for at most
-    /// `cancel_grace` and a lease (B279: a worker that never stops one stalled them all).
-    unknown_stopping_since: BTreeMap<String, Timestamp>,
-    /// When each unknown instance was first reported (master time), kept across its worker's
-    /// reconnects so one that never stops it doesn't restart the hold each time (agy's review
-    /// of M5.2k); forgotten once past twice the hold.
-    unknown_first_seen: BTreeMap<String, Timestamp>,
+    /// What workers said of trigger runs, and when (decision note 52): facts the trigger
+    /// loop's release rule reads, never a decision of their own.
+    trigger_facts: triggers::TriggerFacts,
     /// The API tasks call through their agents (M4.11h); none: they are refused.
     task_api: Option<Arc<dyn task_api::TaskApi>>,
     /// `[notifications]`.
@@ -1107,9 +1106,7 @@ impl MasterCore {
             script_roots_seen: (BTreeMap::new(), None),
             connection_jobs: BTreeMap::new(),
             stopping_triggers: BTreeMap::new(),
-            unknown_triggers: BTreeMap::new(),
-            unknown_stopping_since: BTreeMap::new(),
-            unknown_first_seen: BTreeMap::new(),
+            trigger_facts: triggers::TriggerFacts::default(),
             task_api: None,
             notifications: Arc::default(),
             steady: crate::clock::as_given,
@@ -1240,6 +1237,9 @@ impl MasterCore {
         let heard = (self.steady)(now)
             .checked_add(takeover)
             .unwrap_or(Timestamp::MAX);
+        // Every trigger fact this master doesn't have counts from here: what a deposed master
+        // heard may still run until then (decision note 52).
+        self.trigger_facts.set_floor(heard);
         for worker in self.db.workers().await? {
             if worker.state.is_gone() {
                 continue;
@@ -1411,9 +1411,11 @@ impl MasterCore {
         let before = self.before_registration(worker_id);
         let accepted = match self.accept(register, now).await {
             Ok((registered, mut outgoing)) => {
-                let triggers = self
-                    .triggers_on_register(worker_id, &register.running_triggers, now)
-                    .await;
+                // Its report settles only its own process's runs (agy's tenth review of M5.3j:
+                // each run records its incarnation).
+                let process = (worker_id, register.incarnation_id.as_str());
+                let reported = &register.running_triggers[..];
+                let triggers = self.triggers_on_register(process, reported, now).await;
                 triggers.map(|triggers| {
                     outgoing.extend(triggers);
                     (registered, outgoing)
@@ -1558,21 +1560,7 @@ impl MasterCore {
             .await?;
         // Only once its row is written: failing before, a worker this master didn't know stays
         // unknown (agy's review of M5.3i), nothing kept for it that nothing would forget.
-        self.connections.insert(
-            worker_id.to_owned(),
-            Connection {
-                incarnation: register.incarnation_id.clone(),
-                newest: Some(register.connection),
-                schedr_version: register.schedr_version.clone(),
-                heard: (self.steady)(now),
-                persisted: now,
-                live: true,
-                secret_storages: Some(crate::validate::WorkerStorages::of(register)),
-                extensions: offered_extensions(register),
-                watcher_hosts: Vec::new(),
-                usage_at: None,
-            },
-        );
+        self.connect(register, now);
         self.record_node(register).await?;
         self.dispatcher
             .register(
@@ -2229,7 +2217,15 @@ impl MasterCore {
             RoundPart::Scheduler => (self.scheduler.pass(now).await)
                 .map(|_| ())
                 .map_err(CoreError::from),
-            RoundPart::Triggers => Box::pin(self.trigger_pass(now, outgoing)).await,
+            RoundPart::Triggers => {
+                let from = outgoing.len();
+                let passed = Box::pin(self.trigger_pass(now, outgoing)).await;
+                // Sent only on the streams they were decided for (agy's fourteenth review of
+                // M5.3j: delivered after the lock, an assignment landed on a newer stream or a
+                // new process's, its run settled meanwhile).
+                self.bind_to_streams(&mut outgoing[from..]);
+                passed
+            }
             RoundPart::Prepare => {
                 (self.dispatcher.prepare(in_round, now, outgoing).await).map_err(CoreError::from)
             }
@@ -2326,6 +2322,7 @@ impl MasterCore {
                     )),
                     clock: None,
                 },
+                stream: None,
             });
             self.follow_up(worker_id, drained, outgoing, now).await;
         }
@@ -2927,6 +2924,7 @@ impl MasterCore {
                         })),
                         clock: None,
                     },
+                    stream: None,
                 });
                 (pb::AttemptDecision::Continue, cancel)
             }
@@ -2952,6 +2950,7 @@ impl MasterCore {
                 })),
                 clock: None,
             },
+            stream: None,
         })
     }
 
@@ -3019,6 +3018,8 @@ impl MasterCore {
         let (db, memory) = (self.db.clone(), self.dispatcher.memory());
         let stored = Box::pin(db.atomically(async {
             self.db.set_worker_state(worker_id, state, now).await?;
+            // Its trigger runs untouched: let go by the trigger loop's release rule once its
+            // process can't run them (decision note 52).
             self.dispatcher
                 .worker_lost(in_round, worker_id, results, now)
                 .await?;
@@ -3070,17 +3071,11 @@ impl MasterCore {
         outgoing.extend(moved.into_iter().map(assign_parse));
         self.discovery.worker_gone(worker_id, now).await?;
         self.sync_code();
+        self.retire_process(worker_id, None);
         self.connections.remove(worker_id);
         // Gone, its stream with it (M5.3i: before, its stream stayed until its next message).
         self.sessions.remove(worker_id, None);
         self.arrivals.forget(worker_id);
-        // Its trigger runs let go with it, then memory rebuilt from that.
-        if let Err(error) = self.db.release_worker_triggers(worker_id, now).await {
-            tracing::warn!(worker_id, %error, "a lost worker's trigger runs not released");
-        }
-        self.unknown_triggers
-            .retain(|_, worker| worker != worker_id);
-        self.sync_triggers().await;
         // After what is retried: its failure is logged, the CLI giving up after its timeout.
         if let Err(error) = self
             .connection_jobs_lost(
@@ -3092,6 +3087,59 @@ impl MasterCore {
             tracing::warn!(worker_id, %error, "a lost worker's connection jobs not marked lost");
         }
         Ok(())
+    }
+
+    /// The registering worker's connection, as this master knows it from now; a process it
+    /// replaces retired first ([`Self::retire_process`]).
+    fn connect(&mut self, register: &pb::Register, now: Timestamp) {
+        let worker_id = register.worker_id.as_str();
+        self.retire_process(worker_id, Some(&register.incarnation_id));
+        self.connections.insert(
+            worker_id.to_owned(),
+            Connection {
+                incarnation: register.incarnation_id.clone(),
+                newest: Some(register.connection),
+                schedr_version: register.schedr_version.clone(),
+                heard: (self.steady)(now),
+                persisted: now,
+                live: true,
+                secret_storages: Some(crate::validate::WorkerStorages::of(register)),
+                extensions: offered_extensions(register),
+                watcher_hosts: Vec::new(),
+                usage_at: None,
+            },
+        );
+    }
+
+    /// Binds each message to its worker's stream current now (none: one no stream has), so it
+    /// is sent there or nowhere.
+    fn bind_to_streams(&self, outgoing: &mut [Outgoing]) {
+        let sessions = self.sessions.sessions();
+        for message in outgoing.iter_mut().filter(|m| m.stream.is_none()) {
+            // Stream IDs start at 1: 0 is none's.
+            message.stream = Some(sessions.current(&message.worker_id).map_or(0, |s| s.id()));
+        }
+    }
+
+    /// `worker_id`'s current process stops being its current one (forgotten, or replaced by
+    /// `by`, another): when it was last heard from is kept for the trigger release rule (decision
+    /// note 52), the later of its last handled and last arrived message, as the lease check reads.
+    fn retire_process(&mut self, worker_id: &str, by: Option<&str>) {
+        let Some(known) = self.connections.get(worker_id) else {
+            return;
+        };
+        if by == Some(known.incarnation.as_str()) {
+            return;
+        }
+        // Its own stream's messages only: a new process's registration waiting isn't its word
+        // (agy's thirteenth review).
+        let heard = self
+            .arrivals
+            .last_arrived(worker_id)
+            .map_or(known.heard, |at| at.max(known.heard));
+        let longest = self.unknown_hold();
+        self.trigger_facts
+            .retire(&known.incarnation, heard, longest);
     }
 
     /// A worker deregistered: forgotten as `Offline`. A failure is retried by the lease check
@@ -3176,6 +3224,7 @@ impl MasterCore {
                         })),
                         clock: None,
                     },
+                    stream: None,
                 });
             }
         }
@@ -3206,6 +3255,7 @@ fn assign_parse(assignment: ParseAssignment) -> Outgoing {
             })),
             clock: None,
         },
+        stream: None,
     }
 }
 

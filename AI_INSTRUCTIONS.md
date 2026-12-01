@@ -106,6 +106,10 @@ I talk only to you. You design, write all code, docs and records, and decide wha
   same day): when every finding of a round scores 4 or less (severity × probability, as
   `bugs/README.md` rates bugs) and they are fixed, the fixes need no further round. A finding
   scoring more, or a fix that reworks a design, gets its round.
+- **Only the change's own findings count** (the user, 2026-11-30): a finding about something the
+  change didn't cause (code that predated it, the reviewer only passing by) is handled by the Bugs
+  rules (fixed at once if high or critical, else logged), but counts neither in the trend the two
+  rules above judge nor in whether a series may end.
 - Important choices they meet (anything I see or depend on, scope, a new dependency, anything hard
   to undo) come to me; small ones you decide, saying so.
 - UI-only steps may share one review. Steps touching the protocol, migrations or the master don't.

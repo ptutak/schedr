@@ -3,7 +3,7 @@
 
 Start here, then read only what the step needs: `PLAN.md` (the step's row), `DECISIONS.md` and `design/<topic>.md`, `BUGS.md`. Reasons are in `JOURNAL.md` (`archive/PROJECT.md` before D367). The notes below come from `status.toml`: edit that, then `make records`.
 
-## Now (2026-11-30)
+## Now (2026-12-01)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
 - **Next step:** M5.3c, A small `schedr-ctx` program for `schedr task-ctx`, if its start is measured faster (decisions D532). Done when: first, its premise measured: a small binary of `task-ctx`'s code alone against `schedr`'s start on an idle machine (2026-11-23, loaded: `schedr --version` 20-70 ms, `/bin/ls` ~10 ms, mostly kernel time; 86 MB of mapped code; a stripped copy no faster); at most half of its time is the gain asked for (the user, 2026-11-25: "a half is enough"); short of it, the step is dropped with those numbers. Measured (2026-11-26, release builds, 300 runs each alternately, after a warm-up, load 1.8-2.1, both failing without an agent): `schedr task-ctx` median 10.51 ms (p90 12.47), a 0.9 MB program of the same crates and first steps 2.90 ms (p90 3.62), `/bin/true` 1.85 ms: 0.28 of it (0.12 above the floor), so built. Otherwise: a script's `task-ctx` calls run through the small program with the same results (the existing task-ctx tests passing through it); one call's time measured idle before and after; scenario 25's shell plugin run measured again; the guide's pages on `task-ctx` and shell plugins say how it is found
@@ -14,22 +14,21 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 
 ## Recent
 
+- DN52 (2026-12-01): A trigger run is let go by one rule, in the trigger loop only: its process said it stopped, or nothing vouched for it for the hold (adds to D348)
+- DN51 (2026-11-30): A trigger's state is the database's (adds to D348)
+- DN50 (2026-11-30): A cleanup lost during itself moves at once (corrects D256)
 - D543 (2026-11-30): schedr-postman, messages between deployments
 - D542 (2026-11-30): A run's and a DAG's timeline
-- DN49 (2026-11-30): A trigger a worker won't run is the worker's, not the trigger's failure (adds to D536)
-- DN48 (2026-11-30): An extension's interface holds no code: services and plugins declared by Protocols, implemented in the program, checked by fingerprint (corrects D538)
-- DN47 (2026-11-30): A typed plugin's task: options by override, the newest version, no secret arguments, its fingerprint checked by the plugin (corrects D538)
 - M5.3e (2026-11-27): Scenario 24's long rounds investigated
 - M5.3i (2026-11-26): A worker's session owned by the core: the registration path restructured
 - M5.3h (2026-11-26): One kind test on CI by hand, on 1.2.1's images
 
 ## In progress
 
-- The user, 2026-11-29/30: build all of M5.3j, then release 1.3.0rc2, run the checks on it (CI, full Stress, Kind, chaos), and STOP (no 1.3.0). Decision note 46.
-- M5.3j built, committed locally (27+ commits since origin/main cc0998c5, unpushed): pieces 1-8, docs, records (DN46, DN47; 171 decisions checked), Data moved to schedr_codec, the Rust counter service, tests.
-- agy's review of M5.3j running (agy-turn on schedr-agy-s17 at 51586b39, prompt in the scratchpad agy-m53j.md); then verify each finding against decisions 520 and 536-541, fix by rules, commit apart; records affected for the fixes.
-- Then: make check, make docs, make test-ui not needed (no UI); squash per point with backup/<point>; the undone gate; push (rc2 is the user's word); version commit 1.3.0-rc2 (Cargo.toml, Chart appVersion 1.3.0rc2, cargo update -w, make schema, make third-party), push, make check beside CI, tag v1.3.0rc2 after both pass; then the full Stress, chaos seeds, the Kind workflow on the rc2 images; report and stop.
-- Open for the user: decision 538's report at a worker's registration of another plugin fingerprint is not built (DN47); 98 older decisions are stale from pushed work before this session; /home/ptutak/tmp/schedr-upgrade-_2_jab5p left from an upgrade check.
+- M5.3j and M5.3k built and committed locally, unpushed; DN52 (one release rule for trigger runs) built as 566f1c25. agy's thirteenth review running (scratchpad agy-m53j-r13.md, worktree schedr-agy-s17); the user asked for three rounds to judge convergence: findings still recurring means a broader talk about the triggers' design.
+- Then: decision 446's simulator extended to triggers; make check, make docs, make test-ui; squash with backup/<point>; undone gate; push rc2 (the user's word given for rc2, not 1.3.0); version commit, tag, Stress, chaos, Kind on CI; report and stop.
+- After rc2: Stress on the trigger rebuild's extra database reads (the user, 2026-11-30).
+- Cleanup due: agy worktrees /home/ptutak/Git/schedr-agy-s17 and /home/ptutak/Git/schedr-agy-m53k (their pyenv envs); agy USAGE.md rows for M5.3j rounds 6-13 and M5.3k rounds 2-3.
 
 ## Waiting for the user
 

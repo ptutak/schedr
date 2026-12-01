@@ -30,7 +30,10 @@ pub(crate) use queued_event_from;
 /// The rows the master's trigger pass looks after: a switched-on trigger of an event or `RunOf` DAG, or a trigger running on a worker: the read's `FROM ... WHERE` and its probe check's (decision 485).
 macro_rules! trigger_pass_from {
     () => {
-        "FROM dag_triggers WHERE (NOT paused AND kind IN ('run_of', 'event')) OR EXISTS (SELECT 1 FROM trigger_progress p WHERE p.instance_id IS NOT NULL)"
+        // Not hung off `dag_triggers`' rows: with none left (the last triggered DAG made manual
+        // while its trigger ran), a running or held trigger still wakes the pass (agy's ninth
+        // review of M5.3j).
+        "FROM (SELECT 1) AS one WHERE EXISTS (SELECT 1 FROM dag_triggers WHERE NOT paused AND kind IN ('run_of', 'event')) OR EXISTS (SELECT 1 FROM trigger_progress p WHERE p.instance_id IS NOT NULL) OR EXISTS (SELECT 1 FROM trigger_runs r WHERE r.released_at IS NULL)"
     };
 }
 pub(crate) use trigger_pass_from;
@@ -98,6 +101,9 @@ pub struct TriggerHold {
     pub started_at: Timestamp,
     /// Ended by the master, the worker told to stop it, its word not come yet.
     pub stopping: bool,
+    /// The process it was given to; `None` for a run given before that was recorded (an older
+    /// process's to every process asking).
+    pub incarnation: Option<String>,
 }
 
 /// A DAG's trigger.
@@ -299,6 +305,25 @@ impl Database {
         code_hash: &str,
         now: Timestamp,
     ) -> Result<(), DbError> {
+        let to = (worker_id, None);
+        self.trigger_assigned_to(dag_id, instance_id, to, (dag_version_id, code_hash), now)
+            .await
+    }
+
+    /// As [`Self::trigger_assigned`], the run recording the process (`incarnation`) it was
+    /// given to, whose word alone settles it.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Sqlx`] if the statement fails.
+    pub async fn trigger_assigned_to(
+        &self,
+        dag_id: &str,
+        instance_id: &str,
+        (worker_id, incarnation): (&str, Option<&str>),
+        (dag_version_id, code_hash): (&str, &str),
+        now: Timestamp,
+    ) -> Result<(), DbError> {
         const SET: &str = "INSERT INTO trigger_progress \
             (dag_id, instance_id, worker_id, dag_version_id, code_hash, started_at) \
             VALUES ($1, $2, $3, $4, $5, $6{ts}) ON CONFLICT (dag_id) DO UPDATE SET \
@@ -306,8 +331,8 @@ impl Database {
             dag_version_id = excluded.dag_version_id, code_hash = excluded.code_hash, \
             started_at = excluded.started_at, stopped_why = NULL, stopped_on = NULL, \
             not_placed = NULL";
-        const RUN: &str = "INSERT INTO trigger_runs (instance_id, dag_id, worker_id, started_at) \
-            VALUES ($1, $2, $3, $4{ts}) ON CONFLICT (instance_id) DO NOTHING";
+        const RUN: &str = "INSERT INTO trigger_runs (instance_id, dag_id, worker_id, started_at, \
+            incarnation_id) VALUES ($1, $2, $3, $4{ts}, $5) ON CONFLICT (instance_id) DO NOTHING";
         // A new run means the ones before it ended, if nothing said so (a master stopped between
         // two writes): none stays "running", unpruned, for good (agy's review of M5.2k).
         const CLOSE: &str = "UPDATE trigger_runs SET ended_at = $3{ts} \
@@ -327,6 +352,7 @@ impl Database {
                 .bind(dag_id)
                 .bind(worker_id)
                 .bind(db_time(now))
+                .bind(incarnation)
                 .execute(&mut *tx)
                 .await?;
             crate::query::query(sql(backend, CLOSE))
@@ -407,28 +433,94 @@ impl Database {
     ///
     /// [`DbError`] if the query fails or a stored time doesn't read.
     pub async fn trigger_holds(&self) -> Result<Vec<TriggerHold>, DbError> {
-        const READ: &str = "SELECT instance_id, dag_id, worker_id, started_at{text}, \
-            ended_at IS NOT NULL FROM trigger_runs WHERE released_at IS NULL";
-        let rows: Vec<(String, String, String, String, bool)> = on_pool!(self, |pool, backend| {
-            crate::query::query_as(sql(backend, READ))
-                .fetch_all(pool)
-                .await?
-        });
+        const READ: &str = "SELECT instance_id, COALESCE(dag_id, ''), worker_id, \
+            started_at{text}, ended_at IS NOT NULL, incarnation_id FROM trigger_runs WHERE released_at IS NULL";
+        let rows: Vec<(String, String, String, String, bool, Option<String>)> =
+            on_pool!(self, |pool, backend| {
+                crate::query::query_as(sql(backend, READ))
+                    .fetch_all(pool)
+                    .await?
+            });
         rows.into_iter()
-            .map(|(instance_id, dag_id, worker_id, started, stopping)| {
+            .map(
+                |(instance_id, dag_id, worker_id, started, stopping, incarnation)| {
+                    Ok(TriggerHold {
+                        started_at: parse_time("trigger_runs.started_at", &started)?,
+                        instance_id,
+                        dag_id,
+                        worker_id,
+                        stopping,
+                        incarnation,
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// One trigger run holding its worker's slot, if it does: what a decision inside a
+    /// transaction reads, never a map rebuilt after it (agy's seventh review of M5.3j).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if the query fails or a stored time doesn't read.
+    pub async fn trigger_hold(&self, instance_id: &str) -> Result<Option<TriggerHold>, DbError> {
+        const READ: &str = "SELECT instance_id, COALESCE(dag_id, ''), worker_id, \
+            started_at{text}, ended_at IS NOT NULL, incarnation_id FROM trigger_runs WHERE instance_id = $1 AND released_at IS NULL";
+        let row: Option<(String, String, String, String, bool, Option<String>)> =
+            on_pool!(self, |pool, backend| {
+                crate::query::query_as(sql(backend, READ))
+                    .bind(instance_id)
+                    .fetch_optional(pool)
+                    .await?
+            });
+        row.map(
+            |(instance_id, dag_id, worker_id, started, stopping, incarnation)| {
                 Ok(TriggerHold {
                     started_at: parse_time("trigger_runs.started_at", &started)?,
                     instance_id,
                     dag_id,
                     worker_id,
                     stopping,
+                    incarnation,
                 })
-            })
+            },
+        )
+        .transpose()
+    }
+
+    /// The trigger runs holding `worker_id`'s slots ([`Self::trigger_holds`], one worker's).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if the query fails or a stored time doesn't read.
+    pub async fn trigger_holds_of(&self, worker_id: &str) -> Result<Vec<TriggerHold>, DbError> {
+        const READ: &str = "SELECT instance_id, COALESCE(dag_id, ''), worker_id, \
+            started_at{text}, ended_at IS NOT NULL, incarnation_id FROM trigger_runs WHERE worker_id = $1 AND released_at IS NULL";
+        let rows: Vec<(String, String, String, String, bool, Option<String>)> =
+            on_pool!(self, |pool, backend| {
+                crate::query::query_as(sql(backend, READ))
+                    .bind(worker_id)
+                    .fetch_all(pool)
+                    .await?
+            });
+        rows.into_iter()
+            .map(
+                |(instance_id, dag_id, worker_id, started, stopping, incarnation)| {
+                    Ok(TriggerHold {
+                        started_at: parse_time("trigger_runs.started_at", &started)?,
+                        instance_id,
+                        dag_id,
+                        worker_id,
+                        stopping,
+                        incarnation,
+                    })
+                },
+            )
             .collect()
     }
 
-    /// The worker let these trigger runs go (it stopped them, or doesn't run them): ended now if
-    /// they weren't, their slots free.
+    /// These trigger runs let go (their worker stopped them, or the master's release rule:
+    /// decision note 52): ended now if they weren't, their slots free.
     ///
     /// # Errors
     ///
@@ -452,22 +544,47 @@ impl Database {
         Ok(())
     }
 
-    /// A worker gone for good (lost, or a new incarnation): every trigger run it held let go.
+    /// Forgets the runs of no DAG (unknown instances, decision note 52) released before
+    /// `before`: kept released until then, so a worker reporting one again doesn't hold it
+    /// afresh (agy's review of M5.2k); nothing else prunes them.
     ///
     /// # Errors
     ///
-    /// [`DbError`] if the statement fails.
-    pub async fn release_worker_triggers(
+    /// [`DbError::Sqlx`] if the statement fails.
+    pub async fn forget_unknown_triggers(&self, before: Timestamp) -> Result<(), DbError> {
+        const FORGET: &str = "DELETE FROM trigger_runs WHERE dag_id IS NULL \
+            AND released_at < $1{ts}";
+        in_tx!(self, |tx, backend| {
+            crate::query::query(sql(backend, FORGET))
+                .bind(db_time(before))
+                .execute(&mut *tx)
+                .await?;
+        });
+        Ok(())
+    }
+
+    /// An instance a worker reports that the database doesn't know (decision note 52): held as a
+    /// stopping run of no DAG, given to `worker_id`'s process `incarnation`, until that process
+    /// says it stopped or the master's release rule lets it go. Known already, nothing changes.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Sqlx`] if the statement fails.
+    pub async fn trigger_unknown(
         &self,
-        worker_id: &str,
+        instance_id: &str,
+        (worker_id, incarnation): (&str, &str),
         now: Timestamp,
     ) -> Result<(), DbError> {
-        const RELEASE: &str = "UPDATE trigger_runs SET released_at = $1{ts}, \
-            ended_at = COALESCE(ended_at, $1{ts}) WHERE worker_id = $2 AND released_at IS NULL";
+        const ADD: &str = "INSERT INTO trigger_runs (instance_id, dag_id, worker_id, started_at, \
+            ended_at, incarnation_id) VALUES ($1, NULL, $2, $3{ts}, $3{ts}, $4) \
+            ON CONFLICT (instance_id) DO NOTHING";
         in_tx!(self, |tx, backend| {
-            crate::query::query(sql(backend, RELEASE))
-                .bind(db_time(now))
+            crate::query::query(sql(backend, ADD))
+                .bind(instance_id)
                 .bind(worker_id)
+                .bind(db_time(now))
+                .bind(incarnation)
                 .execute(&mut *tx)
                 .await?;
         });

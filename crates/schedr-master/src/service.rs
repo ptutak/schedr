@@ -154,6 +154,9 @@ pub struct Hub {
     /// Told when the trigger loop must look (decision 486): a trigger's stored moment came
     /// (the tick's probe), a named event was announced.
     triggers_due: Arc<tokio::sync::Notify>,
+    /// The next moment the trigger loop's release rule may let a run go (the dispatcher's,
+    /// decision note 52): the tick wakes the loop then.
+    trigger_release_at: crate::dispatch::TriggerReleaseAt,
     /// Set when a trigger pass failed: the next tick wakes the loop again, as a failed round
     /// is tried again at the next (Grok's review of M5.1f2).
     triggers_failed: Arc<std::sync::atomic::AtomicBool>,
@@ -236,6 +239,7 @@ impl Hub {
             finished: Arc::new(tokio::sync::Notify::new()),
             // The dispatcher's: a trigger's state changing in memory wakes the loop too.
             triggers_due: core.dispatcher().trigger_wake(),
+            trigger_release_at: core.dispatcher().trigger_release_at(),
             triggers_failed: Arc::default(),
             problems: Problems::default(),
             worker_identity: None,
@@ -637,10 +641,12 @@ impl Hub {
         // is taken once a round (M5.2b); a read skipped on it after a write wakes another round.
         let (result, stale) = Box::pin(self.db.in_round_noting((self.clock)(), ahead, async {
             // The trigger pass is the trigger loop's (decision 486): woken when a trigger's
-            // stored moment has come, or its last pass failed.
+            // stored moment has come, its release rule's moment (decision note 52), or its last
+            // pass failed.
             if self
                 .triggers_failed
                 .swap(false, std::sync::atomic::Ordering::SeqCst)
+                || self.trigger_release_at.has_come()
                 || !self
                     .db
                     .skipped_at(schedr_db::probe::Check::TriggersDue, (self.clock)())
@@ -984,7 +990,12 @@ impl Hub {
     async fn trigger_pass(&self) {
         let now = (self.clock)();
         match self.db.exists(schedr_db::probe::Check::Triggers, now).await {
-            Ok(false) => return,
+            // Nothing held nor switched on: no release moment left to wake for (agy's thirteenth
+            // review: a stale one woke the loop every tick).
+            Ok(false) => {
+                self.trigger_release_at.set(None);
+                return;
+            }
             Ok(true) => {}
             Err(error) => {
                 tracing::warn!(%error, "the trigger pass failed; trying again at the next tick");
@@ -1103,6 +1114,7 @@ impl Hub {
         for Outgoing {
             worker_id,
             mut message,
+            stream: decided_for,
         } in outgoing
         {
             let assigned = match &message.message {
@@ -1122,6 +1134,11 @@ impl Hub {
                 unsent(assigned.as_ref());
                 continue;
             };
+            if decided_for.is_some_and(|id| id != stream.id()) {
+                tracing::info!(worker_id, "its stream changed since; message dropped");
+                unsent(assigned.as_ref());
+                continue;
+            }
             message.clock = Some(self.stamp(stream.heard()));
             match stream.send(message) {
                 Ok(number) => {

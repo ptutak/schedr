@@ -1,0 +1,19 @@
+title = "A cleanup_anywhere cleanup lost during itself moves at once; lost during its task, it waits the move wait"
+date = 2026-11-30
+by = "user"
+on = "D256"
+kind = "corrects"
+history = "JOURNAL.md#DN50"
+summary = '''
+A `cleanup_anywhere` cleanup is cancelled by default: each try waits at its barrier and runs
+only on the master's `go`, within half a lease from before it asked (decision 504, DN44); a
+regular cleanup, and every task, runs by default. So a worker lost during the cleanup (it had
+reported the task's end, or held a cleanup moved to it) leaves no try that can start once the
+master has lost it, a lease after it was last heard: the cleanup moves at once, without the
+cancel grace and move wait (decision 504's "plus the move wait" too). Lost during the task, the task's own process may still run on a
+worker only cut off, so the cleanup waits as before (decision 256). After a master restart a
+waiting cleanup still gets the whole wait. Why: the user, 2026-11-30, reading the barrier's
+guarantee ("after half-lease time we can just wait for the lease to end and send a cleanup
+already"). Not chosen: dropping the wait for both (the task isn't behind a barrier); sending a
+cleanup to several workers, one `go` at a time (an illustration of the guarantee only).
+'''

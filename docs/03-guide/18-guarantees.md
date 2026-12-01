@@ -102,7 +102,11 @@ running after the stream ends.
 ### A moved cleanup's wait
 
 The wait starts when a round marks the worker lost. It is the cancel grace plus the cleanup
-move wait, 30 s + 10 s.
+move wait, 30 s + 10 s, when the worker was lost during the task: the task's own process may
+still run on a worker only cut off. Lost during the cleanup (the worker had reported the task's
+end, or held a cleanup moved to it), the cleanup moves at once. Each try of a
+`cleanup_anywhere` cleanup runs only on the master's go, within half a lease from before it
+asked, so a lease after the worker was last heard none can start any more.
 
 | When, on master time | Master | Worker |
 |---|---|---|

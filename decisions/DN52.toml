@@ -1,0 +1,35 @@
+title = "A trigger run is let go by one rule, in the trigger loop only: its process said it stopped, or nothing vouched for it for the hold"
+date = 2026-12-01
+by = "user"  # user, claude
+on = "D348"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+One question decides every trigger run's release: could it still be running anywhere? It is
+answered in one place, the trigger loop's release step (`release_due`, at the start and end of
+each pass); everything else records facts. A run is let go when its process said it stopped
+(`TriggerStopped`, or a registration of that same process not listing it), or by time: a
+stopping run (told to stop) once the hold has passed since it was told, whatever its worker
+reports since (decision 522, B279: one never stopping it would hold the `wait_for` DAGs for
+ever); a running run once nothing vouched for it (its assignment, its events, a report of its
+process listing it) for the hold, while its process has been silent for the hold or sent a full
+report (heartbeat, registration) since that leaves it out. The hold is a trigger's cancel grace
+plus the lease (decision 522), or the larger cancel grace plus the lease for an instance of no
+known DAG. Facts missing after a master's start or takeover count from the takeover point
+`restore` uses. A running run let go ends as not placed (placed again, no failure counted); a
+stopping one is released. Registration, heartbeats, a worker lost or deregistering and `restore`
+only record what was said and when (the user's defer-to-the-round shape). An instance a worker
+reports that the database doesn't hold is a row of no DAG (`trigger_runs.dag_id` nullable in the
+open migration 0004, SQLite rebuilding the table), stopping and told to stop, kept released for
+twice the hold so a re-report doesn't hold it afresh. The loop stops (code, version, drain,
+back-pressure, idle) only a run of its worker's current process. The next moment a run may be
+let go is published for the round's tick to wake the loop. Gone: the memory maps of unknown
+instances, the unreported grace, `Keep::Forget` and its graces, the release at a worker's loss
+with its `not_before` hold. After it is settled, decision 446's simulator is extended to
+triggers (one copy at a time, never stuck for ever), the user, 2026-12-01; three agy rounds then
+judge whether findings still recur (the user: else the triggers' design is talked over more
+broadly). Why: agy's reviews of M5.3j, rounds 7 to 12 (round 12: three critical, one high, two
+medium, all the change's own): seven places each answering the question with a partial rule and
+timer, each round finding two that disagreed. Not chosen: rc2 with the findings logged (B);
+fixing round 12 in place (C).
+'''
+history = "JOURNAL.md#DN52"

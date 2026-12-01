@@ -13,7 +13,19 @@ ALTER TABLE trigger_progress ADD COLUMN not_placed TEXT;
 -- master told it to stop and waits for the worker's word. The master's memory of the triggers'
 -- slots and of those stopping is rebuilt from these rows, never kept apart from them.
 ALTER TABLE trigger_runs ADD COLUMN released_at TIMESTAMPTZ;
+-- Runs ended before this column let their slots go when they ended (agy's seventh review: held,
+-- every old run would have counted as stopping after the upgrade).
+UPDATE trigger_runs SET released_at = ended_at WHERE ended_at IS NOT NULL;
 CREATE INDEX trigger_runs_holding ON trigger_runs (worker_id) WHERE released_at IS NULL;
+-- The process (incarnation) a run was given to: only that process's word settles it, an older
+-- one's run left to the release rule (agy's tenth review of M5.3j; decision note 52).
+ALTER TABLE trigger_runs ADD COLUMN incarnation_id TEXT;
+-- No DAG: an instance a worker reported that the database didn't know, held until let go
+-- (decision note 52).
+ALTER TABLE trigger_runs ALTER COLUMN dag_id DROP NOT NULL;
+-- A run held before: its worker's incarnation as last registered (an upgrade from 1.3.0rc1).
+UPDATE trigger_runs SET incarnation_id = (SELECT w.incarnation_id FROM workers w WHERE w.worker_id =
+    trigger_runs.worker_id) WHERE released_at IS NULL;
 
 -- What the master did about a run, or about a DAG's trigger, and why (M5.3k): for people, not
 -- durability. Unlogged: no write-ahead log, emptied after a crash, not on a standby. Written in
