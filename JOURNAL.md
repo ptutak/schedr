@@ -4268,3 +4268,22 @@ Decision note 52 had the simulator extended to triggers once settled (the user).
 generator trigger with rules 5 and 6 and the lease's mutation; a side agent noted that the
 `wait_for` fixes weren't covered, and the user asked for a `wait_for` trigger and sensors too.
 The handed run's mutation found no scenario in 64 aimed cases and was removed.
+
+### <a id="DN57"></a>2026-12-01: A message's key is deduplicated per sender; a deployment names itself as a sender in its own config (decision note 57; adds to D543)
+
+Asked what was left to decide for the postman, Claude listed M5.4's open points; the user took
+the first, decision 543's open one: an untrusted message mustn't wipe out a trusted one by its
+key, so keys go per sender, untrusted ones apart. Claude noted that bare keys are the local
+posts' and proposed three key spaces with the sender a field of its own; the user asked where the
+sender comes from (config for the postman's own deployments, the signature and the receiver's
+name for the key across a bus), then whether a deployment's own messages should simply be
+deduplicated (yes: they can't be forged), then who sets a deployment's name (today only a UI's
+config). Claude proposed the deployment naming itself, configs checking it; the user saw that
+deployments could share a name and act as one sender for messages, and put sharing on the user,
+the key under messages, not the deployment: `[messages] sender` (Claude's word for the user's
+`messages.deployment_name`); unset, no messages sent (Claude's default).
+
+The user then added that the two fields key a message on the broker too, the federation part of
+the sender; Claude proposed the publishing postman signing its own federation name, a receiver
+keeping it only if it matches its name for the verifying key; the user agreed and asked whether
+that makes three fields: yes, federation (the postman's id), sender and key, kept apart.

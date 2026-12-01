@@ -14,11 +14,11 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 
 ## Recent
 
+- DN57 (2026-12-01): A message's key is deduplicated per sender; a deployment names itself as a sender in its own config (adds to D543)
 - DN56 (2026-12-01): The simulator covers triggers and sensors (adds to D446)
 - DN55 (2026-12-01): A held assignment is listed in the worker's clock; the settled number B240 reads stays below it (corrects D507)
 - DN54 (2026-12-01): Messages listened to and stored only where a DAG may accept them, capped by time and count; the Deployments page draws each federation's postman, trust and flows (adds to D543)
 - DN53 (2026-12-01): A trigger run's release reads what its worker handled, as tasks do; the worker's clock tells handled, held and received apart (adds to D348)
-- DN52 (2026-12-01): A trigger run is let go by one rule, in the trigger loop only: its process said it stopped, or nothing vouched for it for the hold (adds to D348)
 - M5.3e (2026-11-27): Scenario 24's long rounds investigated
 - M5.3i (2026-11-26): A worker's session owned by the core: the registration path restructured
 - M5.3h (2026-11-26): One kind test on CI by hand, on 1.2.1's images

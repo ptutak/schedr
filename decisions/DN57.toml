@@ -1,0 +1,34 @@
+title = "A message's key is deduplicated per sender; a deployment names itself as a sender in its own config, a name others may share"
+date = 2026-12-01
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Closes decision 543's open point (how trusted and untrusted keys meet): an `EventNamed`
+trigger's one run per key counts keys per sender, the sender kept as a field of its own beside
+the key (never glued into one string a sender could forge), so no one can post an event that
+pre-empts or wipes out another sender's. Three kinds of key space: the local one (events posted
+through the deployment's API, bare keys as today), each verified sender's, and one shared by
+everything unverified (`from: None`). The DAG sees the plain key and `event.sender`. A deployment
+names itself as a sender in its own config, `[messages] sender` (the postman's config holds only
+addresses and credentials, no names, so nothing conflicts); the postman stamps that name on what
+it pulls from the deployment's outbox; unset, the deployment sends no messages (said once at start)
+and still receives. A message is identified, in every inbox and on every bus, by three fields kept
+apart (deduplicated on all three, never on a string joining them): its federation (the postman's
+id: one postman, or its copies sharing the id, per federation), its sender (the deployment's
+`[messages] sender`), and its key (`acme-eu`, `prod-eu`, `order-17`). The publishing postman
+signs all three; a receiver keeps the federation only if it equals the name it has for the key
+that verified the signature, else the message is unverified (warned about as a misconfigured
+peer), so a federation speaks only under the name its peers gave it and every receiver keys a
+message alike. Inside one federation messages carry its id too, so a message keys the same
+whether it came directly or across a bus. Unverified messages have no federation (one space of
+their own); events posted through the API have neither federation nor sender (the local space). Deployments may share a sender name, on purpose
+or not, the user's to choose: they are then one sender, deduplicated together (two regions
+emitting the same event start one run at each receiver), and a deployment takes a message from a
+sibling of its own name as its own. A UI's names for its deployments (`[[ui.deployments]] name`,
+in its URLs) are apart from it. Not chosen: an untrusted message keeping the bare key (it would
+collide with local posts); the key prefixed into one string; refusing a message of the
+deployment's own name; sharing a name only when marked (the user: the user's burden); the name in
+the postman's config, or as a deployment name (`[deployment] name`).
+'''
+history = "JOURNAL.md#DN57"

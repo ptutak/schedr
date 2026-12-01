@@ -910,8 +910,8 @@ uplinks, its trusted peers by name and fingerprint, its channels with their DAGs
 fan-in and fan-out declared and observed, dead edges); and, its last piece and a small one (the
 user), the federated postman UI, reusing that page's drawing: one UI configured with a deployment of each federation, drawing every postman from the reports
 those deployments keep, trust edges matched by name and fingerprint across federations. To design
-first: trusted and untrusted keys at the trigger (a retried task's copy is deduplicated by its
-event's stable key, one run per key), the inbox's spam
+first (trusted and untrusted keys settled by decision note 57: keys per sender, `[messages]
+sender`), the inbox's spam
 cap per channel,
 the API of the mailbox port, the postman's config and database, Kafka's client (and RabbitMQ's
 fit), how a task sends a message.
