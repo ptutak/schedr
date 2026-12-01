@@ -22,6 +22,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 
+use crate::core::stream_read::TriggerMessage;
 use crate::core::task_api::ApiCallPlan;
 use crate::core::{Arrivals, CoreError, Group, MasterCore, RoundPart};
 use crate::dispatch::{AssignReads, Outgoing};
@@ -647,6 +648,7 @@ impl Hub {
                 .triggers_failed
                 .swap(false, std::sync::atomic::Ordering::SeqCst)
                 || self.trigger_release_at.has_come()
+                || self.arrivals.take_trigger_news()
                 || !self
                     .db
                     .skipped_at(schedr_db::probe::Check::TriggersDue, (self.clock)())
@@ -992,11 +994,13 @@ impl Hub {
         match self.db.exists(schedr_db::probe::Check::Triggers, now).await {
             // Nothing held nor switched on: no release moment left to wake for (agy's thirteenth
             // review: a stale one woke the loop every tick).
-            Ok(false) => {
+            // Facts of runs gone kept still: one pass prunes them (agy's review of decision note
+            // 53).
+            Ok(false) if !self.arrivals.has_trigger_facts() => {
                 self.trigger_release_at.set(None);
                 return;
             }
-            Ok(true) => {}
+            Ok(_) => {}
             Err(error) => {
                 tracing::warn!(%error, "the trigger pass failed; trying again at the next tick");
                 self.triggers_failed
@@ -1123,10 +1127,24 @@ impl Hub {
                 }
                 _ => None,
             };
-            // An assignment that doesn't leave never started there (Grok's review of B240).
+            // A trigger's message, its number kept as a task assignment's (decision note 53).
+            let trigger = match &message.message {
+                Some(master_message::Message::AssignTrigger(assign)) => {
+                    Some((assign.instance_id.clone(), TriggerMessage::Assign))
+                }
+                Some(master_message::Message::CancelTrigger(cancel)) => {
+                    Some((cancel.instance_id.clone(), TriggerMessage::Cancel))
+                }
+                _ => None,
+            };
+            // An assignment that doesn't leave never started there (Grok's review of B240), a
+            // trigger's either (decision note 53).
             let unsent = |attempt: Option<&String>| {
                 if let Some(attempt_id) = attempt {
                     self.arrivals.unsent(&worker_id, &HoldId::parse(attempt_id));
+                }
+                if let Some((instance, TriggerMessage::Assign)) = &trigger {
+                    self.arrivals.trigger_unsent(&worker_id, instance);
                 }
             };
             let Some(stream) = self.sessions.current(&worker_id) else {
@@ -1142,6 +1160,15 @@ impl Hub {
             message.clock = Some(self.stamp(stream.heard()));
             match stream.send(message) {
                 Ok(number) => {
+                    if let Some((instance, kind)) = &trigger {
+                        let at = (self.steady)((self.clock)());
+                        self.arrivals.trigger_sent(
+                            (&worker_id, stream.id()),
+                            instance,
+                            *kind,
+                            (number, at),
+                        );
+                    }
                     if let Some(attempt_id) = assigned {
                         self.arrivals.assigned(
                             &worker_id,
@@ -1153,8 +1180,17 @@ impl Hub {
                 }
                 Err(mpsc::error::TrySendError::Full(())) => {
                     unsent(assigned.as_ref());
+                    // Received ahead of processed: it takes the master's messages and doesn't get
+                    // through one; level: they don't reach it, or it doesn't take them (decision
+                    // note 53).
+                    let (processed, received) = self
+                        .arrivals
+                        .processed_and_received(&worker_id, stream.id())
+                        .unwrap_or_default();
                     tracing::error!(
                         worker_id,
+                        processed,
+                        received,
                         "worker doesn't read its stream ({} messages waiting): \
                          disconnected",
                         self.stream_buffer
@@ -1680,6 +1716,24 @@ impl Hub {
         stream: &Arc<Session>,
         group: Vec<worker_message::Message>,
     ) -> (TurnEnd, std::time::Duration) {
+        // Its stops, each holding its run until handled (decision note 53).
+        let stops: Vec<String> = group
+            .iter()
+            .filter_map(|message| match message {
+                worker_message::Message::TriggerStopped(stopped) => {
+                    Some(stopped.instance_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        // Cleared only once handled: a failed or uncertain handling ends the stream, and the
+        // stop keeps its run held until then (Codex's second review of decision note 53).
+        let handled_all = || {
+            if !stops.is_empty() {
+                self.arrivals
+                    .trigger_stops_handled((worker_id, stream.id()), &stops);
+            }
+        };
         let Some(mut core) = self.served_core(worker_id, stream).await else {
             return (TurnEnd::Dropped, std::time::Duration::ZERO);
         };
@@ -1689,6 +1743,7 @@ impl Hub {
         drop(core);
         let group = match handled {
             Ok(outgoing) => {
+                handled_all();
                 self.sent(outgoing, false);
                 return (TurnEnd::Goes, took);
             }
@@ -1712,6 +1767,7 @@ impl Hub {
                 return (end, took);
             }
         }
+        handled_all();
         (TurnEnd::Goes, took)
     }
 
@@ -2354,9 +2410,9 @@ async fn read_stream(
                     _ => None,
                 };
                 acks.heard(message.clock.as_ref().map_or(0, |c| c.sequence), heartbeat);
-                if let Some(clock) = &message.clock {
-                    arrivals.read(&worker_id, acks.stream_id, clock.heard_sequence);
-                }
+                // What it says of the master's messages and of its triggers, in one update
+                // (decision note 53): settled for B240, processed, received, its report, a stop.
+                arrivals.message_read((&worker_id, acks.stream_id), &message, acks.steady_now());
                 if let Some(
                     worker_message::Message::Started(pb::Started { attempt_id, .. })
                     | worker_message::Message::Finished(pb::Finished { attempt_id, .. }),

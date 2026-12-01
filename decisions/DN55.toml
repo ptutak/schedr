@@ -1,0 +1,15 @@
+title = "A held assignment is listed in the worker's clock; the settled number B240 reads stays below it"
+date = 2026-12-01
+by = "claude"  # user, claude
+on = "D507"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+Since decision note 53 the worker's clock reports everything it handled (`handled_sequence`) and
+lists the task assignments it holds not started yet (`held_sequences`: a start being journaled,
+decision 507, or waiting in its queue, decision 509); the master reads the settled number, below
+the lowest held (`schedr_proto::settled`), for B240 exactly as the worker's held-back number was
+read before. Decisions 507 and 509 said the worker reports the number held back; their summaries
+now say it is listed held and stays unsettled. Behaviour is unchanged. Why: the records check of
+decision note 53's diff (2026-12-01) found the two summaries describing the old field.
+'''
+history = "JOURNAL.md#DN55"

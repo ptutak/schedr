@@ -15,9 +15,10 @@ elsewhere waits for the writer first. A start in flight takes its slot and notes
 cancel meanwhile ends it cancelled before its process started, never launched (a moved cleanup
 excepted, decision 219); a drain interrupts it on the running ones' terms; the session ending
 drops it (its record removed; the master takes it back as never started); the lease check
-(decision 281) applies once it is on disk. The heard number the worker reports stays below every
-assignment whose `Started` isn't queued yet (`Outbox::hold`), so B240's take-back never takes a
-start in flight. Before an assignment whose inputs are fetched, the starts ahead of it are settled
+(decision 281) applies once it is on disk. An assignment whose `Started` isn't queued yet is
+listed held in every stamp (`Outbox::hold`, `WorkerClock.held_sequences` since decision note 55),
+and the settled number B240 reads stays below it, so B240's take-back never takes a start in
+flight. Before an assignment whose inputs are fetched, the starts ahead of it are settled
 first. Measured in scenario 1 (release, traced): assigned -> `Started` sent p50/p90 26.6/56.8 ->
 16.8/28.6 ms, end -> `Finished` sent 25.9/66.5 -> 17.1/28.7 ms; untraced throughput unchanged
 (68.7 tasks a second against 70.2, the master's round gating a slot's cycle). Not
@@ -34,4 +35,4 @@ code = [
     "crates/schedr-agent/src/agent.rs::abandon_starts",
     "crates/schedr-agent/src/master_time.rs::Outbox",
 ]
-checked = 2026-11-30
+checked = 2026-12-01

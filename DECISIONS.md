@@ -33,6 +33,10 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN56 | 2026-12-01 | user | adds to D446 | The simulator covers triggers and sensors: one call at a time, never held for ever, no run passed unhandled |
+| DN55 | 2026-12-01 | claude | corrects D507 | A held assignment is listed in the worker's clock; the settled number B240 reads stays below it |
+| DN54 | 2026-12-01 | user | adds to D543 | Messages: listened to and stored only where a DAG may accept them, capped by time and count; the Deployments page draws each federation's postman, trust and flows; a small federated postman UI |
+| DN53 | 2026-12-01 | user | adds to D348 | A trigger run's release reads what its worker handled, as tasks do; the worker's clock tells handled, held and received apart |
 | DN52 | 2026-12-01 | user | adds to D348 | A trigger run is let go by one rule, in the trigger loop only: its process said it stopped, or nothing vouched for it for the hold |
 | DN51 | 2026-11-30 | user | adds to D348 | A trigger's state is the database's; the master's memory of its slots and of those stopping is rebuilt from it |
 | DN50 | 2026-11-30 | user | corrects D256 | A cleanup_anywhere cleanup lost during itself moves at once; lost during its task, it waits the move wait |

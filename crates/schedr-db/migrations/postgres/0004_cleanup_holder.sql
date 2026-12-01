@@ -20,6 +20,15 @@ CREATE INDEX trigger_runs_holding ON trigger_runs (worker_id) WHERE released_at 
 -- The process (incarnation) a run was given to: only that process's word settles it, an older
 -- one's run left to the release rule (agy's tenth review of M5.3j; decision note 52).
 ALTER TABLE trigger_runs ADD COLUMN incarnation_id TEXT;
+-- When the master's release rule let the run go, until its worker's late word about it is taken
+-- (decision note 53): a stop that was on its way still counts, once.
+ALTER TABLE trigger_runs ADD COLUMN let_go_at TIMESTAMPTZ;
+-- Whether it was running when let go: a late word of a running run counts what it ended with, as
+-- its own stop would have (B308).
+ALTER TABLE trigger_runs ADD COLUMN let_go_running BOOLEAN;
+-- The run (or named event) a `wait_for` call was handed: a late word about the call passes only
+-- that one (agy's review of decision note 53).
+ALTER TABLE trigger_runs ADD COLUMN handed_run TEXT;
 -- No DAG: an instance a worker reported that the database didn't know, held until let go
 -- (decision note 52).
 ALTER TABLE trigger_runs ALTER COLUMN dag_id DROP NOT NULL;

@@ -22,7 +22,7 @@ queue (one without, which says 0 busy or not, not counted) times k, at least a f
 gives back one task from the tail, `Rejected` withdrawn: undone, no retry used. A cancel gives a
 queued task back the same way (the master ends it cancelled, no try); a drain gives the queue
 back; a session's end drops it (taken back at the registration). B240's hold keeps a queued
-assignment unreported, so a worker lost with a queue ends each queued task `lost` (a retry
+assignment unsettled (listed held, decision note 55), so a worker lost with a queue ends each queued task `lost` (a retry
 used; accepted, measured). The fields join protocol 2.2. assigned -> started is read on an idle
 cluster, throughput is the headline under load; the worker's start histogram starts at the
 barrier; `worker_queued`, `worker_queue_wait_seconds`, `worker_queue_given_back` by reason.
@@ -36,4 +36,4 @@ code = [
     "crates/schedr-master/src/slow_equals.rs::SlowEquals",
     "crates/schedr/src/roles.rs::queue_depth",
 ]
-checked = 2026-11-30
+checked = 2026-12-01

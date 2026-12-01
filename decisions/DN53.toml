@@ -1,0 +1,39 @@
+title = "A trigger run's release reads what its worker handled, as tasks do; the worker's clock tells handled, held and received apart"
+date = 2026-12-01
+by = "user"  # user, claude
+on = "D348"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The release rule of decision note 52 stays the one place a trigger run is let go, but reads
+facts of the stream instead of timing where the stream has them. Delivery records the number
+each `AssignTrigger` and `CancelTrigger` went out with on its worker's stream (as a task's
+assignment, B240), and an assignment dropped as never sent. The stream's reader records a
+`TriggerStopped` arriving until it is handled, and each heartbeat's `running_triggers` with what
+the worker had handled. A running run whose assignment a heartbeat says was handled, that the
+heartbeat doesn't list, with no stop of it waiting, never started or ended and said so: let go
+at once. A stopping run whose cancel a message said was handled is let go its trigger's cancel
+grace after the master heard that (the worker kills it by then; listed still, let go anyway,
+B279), the larger grace for an instance of no DAG. A message not handled yet settles nothing.
+Where the stream has no fact (a message not sent yet, the stream gone, the worker silent),
+decision note 52's timing holds. The worker's clock (protocol 2.3, open since 1.2.1) carries
+`handled_sequence`, everything it handled, `held_sequences`, the task assignments among them not
+started yet (a start being journaled, or waiting in its queue for a slot, decision 509), and
+`heard_sequence`, what it received, handled or not; B240 reads the settled number, below the
+lowest held (`schedr_proto::settled`), as before, and a trigger's message, never held, counts as
+soon as it is handled, whatever waits in the queue before it. A full stream's disconnect logs
+what was received and handled. A run is never let go while a stop of it waits to be handled, and
+a stream's word settles only the run of its own process. A `TriggerStopped` arriving after the
+release rule let its run go still counts, once, from that process (`trigger_runs.let_go_at`, in
+the open migration 0004); and a `wait_for` call let go on time doesn't hand its run to a new call
+for one heartbeat interval, so a call done on its way passes the run first (the user's A and A1).
+A running run's late stop counts its failure or return too, while no call has started since
+(`trigger_runs.let_go_running`; B308, fixed before rc2, the user). Why: agy's rounds 12 to 15 of M5.3j found criticals every round
+in one class, whether and when the worker received a trigger's assignment or cancel; the
+protocol carried the answer and only tasks read it. Not chosen: trigger runs as attempts
+(changes D348, days of work); rc2 first with the findings logged; a stream ended when its worker
+talks and handles nothing for a while (built, then dropped: a task waiting in the worker's queue
+or fetching its inputs holds the numbers back for as long as it waits, so a healthy worker looks
+stuck; the full buffer and the lease remain the bounds); trigger messages behind a held
+assignment left to timing (simpler, no gain on busy workers).
+'''
+history = "JOURNAL.md#DN53"

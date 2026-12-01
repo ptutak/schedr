@@ -49,7 +49,9 @@ measures a stall just under the slack.
 The master takes an unstarted assignment back only once it knows the worker never started it.
 Both sides number their messages on a stream and name the latest they had from the other: the
 master's `MasterClock.sequence` and `heard_sequence` (the latest worker message received), the
-worker's `WorkerClock.sequence` and `heard_sequence` (the latest master message handled). The
+worker's `WorkerClock.sequence`, `handled_sequence` (the latest master message handled),
+`held_sequences` (the assignments among those not started yet) and `heard_sequence` (the latest
+received, handled or not; decision note 53); below the lowest held, handled is settled. The
 worker handles master messages one at a time, and what it sends while handling one (`Started`,
 `Rejected`) is numbered and queued before any message naming it. One stream keeps that order.
 So a worker message naming an assignment's number, read with no `Started` or `Rejected` of it
@@ -361,7 +363,8 @@ The rest were tests (waits that pass on silence, timing) and the agent's limit a
   takeovers and incarnations. It checks four rules: no attempt starts after the master expired it;
   no attempt stays open for ever; no retry within a replaced incarnation's hold; a moved cleanup
   never runs beside the worker it left. Not chosen: the full stack under tokio's paused time; fewer
-  rules.
+  rules. *Added to by DN56:* The simulator covers triggers and sensors: one call at a time, never
+  held for ever, no run passed unhandled.
 - **The worker's best clock sample is taken over a window** (D447): The worker's best master-time
   sample is the tightest of the last 10 minutes (`SCHEDR_HIDDEN__WORKER__MASTER_SAMPLE_WINDOW`), so
   the drift allowance comes from a recent sample by construction. Not chosen: a fixed constant.
@@ -495,15 +498,17 @@ The rest were tests (waits that pass on silence, timing) and the agent's limit a
   a cancel meanwhile ends it cancelled before its process started, never launched (a moved cleanup
   excepted, decision 219); a drain interrupts it on the running ones' terms; the session ending
   drops it (its record removed; the master takes it back as never started); the lease check
-  (decision 281) applies once it is on disk. The heard number the worker reports stays below every
-  assignment whose `Started` isn't queued yet (`Outbox::hold`), so B240's take-back never takes a
-  start in flight. Before an assignment whose inputs are fetched, the starts ahead of it are settled
-  first. Measured in scenario 1 (release, traced): assigned -> `Started` sent p50/p90 26.6/56.8 ->
+  (decision 281) applies once it is on disk. An assignment whose `Started` isn't queued yet is
+  listed held in every stamp (`Outbox::hold`, `WorkerClock.held_sequences` since decision note 55),
+  and the settled number B240 reads stays below it, so B240's take-back never takes a start in
+  flight. Before an assignment whose inputs are fetched, the starts ahead of it are settled first.
+  Measured in scenario 1 (release, traced): assigned -> `Started` sent p50/p90 26.6/56.8 ->
   16.8/28.6 ms, end -> `Finished` sent 25.9/66.5 -> 17.1/28.7 ms; untraced throughput unchanged
   (68.7 tasks a second against 70.2, the master's round gating a slot's cycle). Not chosen: one
   append-only journal file with one fdatasync a group (the user), writing `running` once after the
   spawn (a crash between would leave a process no record knows: run twice), one group at a time
-  (starts waited behind other attempts' groups: measured slower).
+  (starts waited behind other attempts' groups: measured slower). *Corrected by DN55:* A held
+  assignment is listed in the worker's clock; the settled number B240 reads stays below it.
 
 ### Isolation
 

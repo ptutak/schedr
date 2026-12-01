@@ -3,6 +3,7 @@
 //! The messages are generated from `proto/schedr/protocol/v1/master.proto` into [`pb`]; this
 //! crate adds the protocol version check and the conversions to and from `schedr-model`.
 
+pub mod clock;
 pub mod convert;
 pub mod version;
 
@@ -20,5 +21,6 @@ pub mod pb {
     tonic::include_proto!("schedr.protocol.v1");
 }
 
+pub use clock::settled;
 pub use convert::{ConversionError, RejectReaction, reject_reaction};
 pub use version::{PROTOCOL_VERSION, VersionMismatch, check_worker_version};

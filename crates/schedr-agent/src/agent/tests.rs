@@ -2255,7 +2255,7 @@ async fn an_assignment_being_journaled_is_never_reported_handled() {
         .count();
     assert!(beats >= 3, "heartbeats while it was journaled: {beats}");
     for message in before {
-        let heard = message.clock.as_ref().map_or(0, |c| c.heard_sequence);
+        let heard = message.clock.as_ref().map_or(0, schedr_proto::settled);
         assert!(
             heard < 2,
             "heard {heard} before its `Started`: {:?}",
@@ -2269,7 +2269,7 @@ async fn an_assignment_being_journaled_is_never_reported_handled() {
     assert!(
         after
             .and_then(|m| m.clock.as_ref())
-            .map_or(0, |c| c.heard_sequence)
+            .map_or(0, schedr_proto::settled)
             >= 2,
         "released once started"
     );
@@ -3644,6 +3644,27 @@ fn behind_a_barrier_running(
 
 const AT_ONCE: std::time::Duration = std::time::Duration::ZERO;
 
+/// The master's word turned to `Rest` once the first try has asked through `asked` (B307: a
+/// fixed 100 ms before it, a loaded runner reached the gate later and both tries asked as a
+/// rest). Its gate handed back at the end.
+fn rest_once_asked(
+    gate: watch::Sender<super::Gate>,
+    asked: &Arc<Mutex<Vec<bool>>>,
+) -> tokio::task::JoinHandle<watch::Sender<super::Gate>> {
+    let asked = Arc::clone(asked);
+    tokio::spawn(async move {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while asked.lock().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the first try asks");
+        gate.send_replace(super::Gate::Rest(0));
+        gate
+    })
+}
+
 #[tokio::test]
 async fn a_cleanup_behind_its_barrier_runs_once_the_master_says_go() {
     let (attempt, _gate, asked) =
@@ -3682,11 +3703,7 @@ async fn a_try_asked_again_runs_on_the_rest_the_master_said_meanwhile() {
     // process, which a loaded make check slowed past 300 ms; the first's comes well after.
     let wait = std::time::Duration::from_millis(1_500);
     let (attempt, gate, asked) = behind_a_barrier(&ANSWERS, wait);
-    let resting = tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        gate.send_replace(super::Gate::Rest(0));
-        gate
-    });
+    let resting = rest_once_asked(gate, &asked);
     let (_sender, stops) = Stops::new();
     let (finished, _, out) = run_with_cleanup(attempt, stops).await;
     drop(resting.await.unwrap());
@@ -3710,11 +3727,7 @@ async fn a_retry_after_a_failed_try_runs_on_the_rest_the_master_said_meanwhile()
     let fails_once = "echo ran >> \"$OUT\"; [ $(wc -l < \"$OUT\") -ge 2 ]";
     let (attempt, gate, asked) =
         behind_a_barrier_running(fails_once, 1, &ANSWERS, std::time::Duration::from_secs(5));
-    let resting = tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        gate.send_replace(super::Gate::Rest(0));
-        gate
-    });
+    let resting = rest_once_asked(gate, &asked);
     let (_sender, stops) = Stops::new();
     let (finished, _, out) = run_with_cleanup(attempt, stops).await;
     drop(resting.await.unwrap());
@@ -5847,6 +5860,50 @@ async fn a_queued_task_cancelled_goes_back_withdrawn() {
     assert_eq!(started_at(&seen, "a2"), None);
 }
 
+/// agy's second review of decision note 53: a queued task given back releases its hold: held and
+/// unsettled until its `Rejected` is queued, neither after it.
+#[tokio::test]
+async fn a_queued_task_given_back_releases_its_hold() {
+    let master = Scripted {
+        script: [vec![registered()], waits(&["a1"]), quick(&["a2"])].concat(),
+        late: Some((Duration::from_millis(200), vec![cancel_of("a2")])),
+        numbered: true,
+        ..Scripted::default()
+    };
+    let rejected = |sent: &[pb::WorkerMessage]| {
+        sent.iter().position(|m| {
+            matches!(&m.message, Some(worker_message::Message::Rejected(r)) if r.attempt_id == "a2")
+        })
+    };
+    let (seen, _) = against_master(
+        1,
+        Start::With(vec![]),
+        master,
+        |sent| {
+            rejected(sent).is_some_and(|at| {
+                sent[at + 1..]
+                    .iter()
+                    .any(|m| matches!(m.message, Some(worker_message::Message::Heartbeat(_))))
+            })
+        },
+        |agent| agent.settings.queue_depth = 1,
+    )
+    .await;
+    // a2's assignment is the master's third message, the cancel its fourth.
+    let at = rejected(&seen).unwrap();
+    for message in &seen[..at] {
+        let settled = message.clock.as_ref().map_or(0, schedr_proto::settled);
+        assert!(settled < 3, "settled {settled} while a2 was queued");
+    }
+    let after = seen[at + 1..]
+        .iter()
+        .find(|m| matches!(m.message, Some(worker_message::Message::Heartbeat(_))))
+        .and_then(|m| m.clock.as_ref())
+        .unwrap();
+    assert!(!after.held_sequences.contains(&3), "{after:?}");
+    assert!(schedr_proto::settled(after) >= 4, "{after:?}");
+}
+
 /// Decision 509: a queue whose head waited longer than the master's slow-equals gives back
 /// one task a check, from its tail.
 #[tokio::test]
@@ -5927,13 +5984,26 @@ async fn a_queued_assignment_is_never_reported_handled_before_it_starts() {
     // a2's assignment is the master's third message.
     let started = started_at(&seen, "a2").unwrap();
     for message in &seen[..started] {
-        let heard = message.clock.as_ref().map_or(0, |c| c.heard_sequence);
+        let heard = message.clock.as_ref().map_or(0, schedr_proto::settled);
         assert!(
             heard < 3,
             "heard {heard} while a2 was queued: {:?}",
             message.message
         );
     }
+    // Decision note 53: the cancel after it (the fourth message) handled while a2 waits, a2
+    // listed held, what was received at least what was handled.
+    assert!(
+        seen[..started]
+            .iter()
+            .filter_map(|m| m.clock.as_ref())
+            .any(|c| {
+                c.handled_sequence >= 4
+                    && c.held_sequences.contains(&3)
+                    && c.heard_sequence >= c.handled_sequence
+            }),
+        "no stamp showed the cancel handled past the queued assignment"
+    );
     let after = seen[started..]
         .iter()
         .rev()
@@ -5941,7 +6011,7 @@ async fn a_queued_assignment_is_never_reported_handled_before_it_starts() {
     assert!(
         after
             .and_then(|m| m.clock.as_ref())
-            .map_or(0, |c| c.heard_sequence)
+            .map_or(0, schedr_proto::settled)
             >= 3,
         "released once started"
     );

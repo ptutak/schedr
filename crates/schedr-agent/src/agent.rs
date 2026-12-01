@@ -3094,6 +3094,9 @@ impl<E: Executor> Agent<E> {
             }
         }
         self.heard = tokio::time::Instant::now();
+        if let Some(clock) = clock {
+            to_master.received(clock.sequence);
+        }
         let skew = clock.and_then(|clock| self.master_time.heard(clock, Local::now()));
         if self
             .lease
@@ -6281,6 +6284,11 @@ impl ToMaster {
     /// The master's message numbered `sequence` was handled.
     fn handled(&self, sequence: u64) {
         crate::master_time::lock(&self.outbox).handled(sequence);
+    }
+
+    /// The master's message numbered `sequence` was received, to be handled (decision note 53).
+    fn received(&self, sequence: u64) {
+        crate::master_time::lock(&self.outbox).received(sequence);
     }
 
     /// The assignment numbered `sequence` is being started (M5.2d): not reported handled

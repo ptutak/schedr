@@ -194,6 +194,17 @@ pub const STOPPED_BACK_PRESSURE: &str = "back_pressure";
 /// Why a trigger isn't to run: its generator returned, until a new version or new code.
 pub const STOPPED_RETURNED: &str = "returned";
 
+/// A trigger run the master's release rule let go, its late word taken ([`Database::take_let_go`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LetGo {
+    /// Its DAG (empty: none known).
+    pub dag_id: String,
+    /// The run a `wait_for` call was handed.
+    pub handed_run: Option<String>,
+    /// Whether it was running when let go (not stopping).
+    pub running: bool,
+}
+
 /// How a run of a trigger ended, for [`Database::trigger_ended`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerEnd<'a> {
@@ -542,6 +553,127 @@ impl Database {
             });
         }
         Ok(())
+    }
+
+    /// `instance` let go by the master's release rule at `now` (decision note 53): a
+    /// `TriggerStopped` of its process arriving later still counts, once
+    /// ([`Self::take_let_go`]).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Sqlx`] if the statement fails.
+    pub async fn trigger_let_go(
+        &self,
+        instance: &str,
+        (now, running): (Timestamp, bool),
+    ) -> Result<(), DbError> {
+        const MARK: &str = "UPDATE trigger_runs SET let_go_at = $1{ts}, let_go_running = $3 \
+            WHERE instance_id = $2";
+        in_tx!(self, |tx, backend| {
+            crate::query::query(sql(backend, MARK))
+                .bind(db_time(now))
+                .bind(instance)
+                .bind(running)
+                .execute(&mut *tx)
+                .await?;
+        });
+        Ok(())
+    }
+
+    /// `dag`'s trigger not started again before `until` (a later moment already set stays):
+    /// the release rule let a call of it go on time, and its stop may be on its way (decision
+    /// note 53).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Sqlx`] if the statement fails.
+    pub async fn hold_trigger_back(&self, dag: &str, until: Timestamp) -> Result<(), DbError> {
+        const HOLD: &str = "UPDATE trigger_progress SET not_before = $2{ts} WHERE dag_id = $1 \
+            AND (not_before IS NULL OR not_before < $2{ts})";
+        in_tx!(self, |tx, backend| {
+            crate::query::query(sql(backend, HOLD))
+                .bind(dag)
+                .bind(db_time(until))
+                .execute(&mut *tx)
+                .await?;
+        });
+        Ok(())
+    }
+
+    /// `instance`, a `wait_for` call, was handed `run` (decision note 53): a late word about it
+    /// passes only that run.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Sqlx`] if the statement fails.
+    pub async fn trigger_run_handed_to(&self, instance: &str, run: &str) -> Result<(), DbError> {
+        const HANDED: &str = "UPDATE trigger_runs SET handed_run = $2 WHERE instance_id = $1";
+        in_tx!(self, |tx, backend| {
+            crate::query::query(sql(backend, HANDED))
+                .bind(instance)
+                .bind(run)
+                .execute(&mut *tx)
+                .await?;
+        });
+        Ok(())
+    }
+
+    /// The DAG of `instance` (empty: none known) and the run it was handed, if the master's
+    /// release rule let it go and the word about it comes from the process it was given
+    /// (`worker_id`'s `incarnation`): taken, so a second word finds nothing (decision note 53).
+    /// `None` otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Sqlx`] if the statement fails.
+    pub async fn take_let_go(
+        &self,
+        instance: &str,
+        (worker_id, incarnation): (&str, &str),
+    ) -> Result<Option<LetGo>, DbError> {
+        const TAKE: &str = "UPDATE trigger_runs SET let_go_at = NULL WHERE instance_id = $1 \
+            AND worker_id = $2 AND incarnation_id = $3 AND let_go_at IS NOT NULL \
+            RETURNING COALESCE(dag_id, ''), handed_run, COALESCE(let_go_running, FALSE)";
+        let dag = in_tx!(self, |tx, backend| {
+            crate::query::query_as::<_, (String, Option<String>, bool)>(sql(backend, TAKE))
+                .bind(instance)
+                .bind(worker_id)
+                .bind(incarnation)
+                .fetch_optional(&mut *tx)
+                .await?
+        });
+        Ok(dag.map(|(dag_id, handed_run, running)| LetGo {
+            dag_id,
+            handed_run,
+            running,
+        }))
+    }
+
+    /// A failure of `dag`'s trigger, `why`, counted while no call of it runs (B308: a run the
+    /// release rule let go, its stop arriving after), its next start not before `not_before`.
+    /// Whether it was counted (a call started since: no, its own outcome decides).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Sqlx`] if the statement fails.
+    pub async fn trigger_failed_late(
+        &self,
+        dag: &str,
+        why: &str,
+        not_before: Timestamp,
+    ) -> Result<bool, DbError> {
+        const FAILED: &str = "UPDATE trigger_progress SET failures = failures + 1, \
+            not_before = $3{ts}, last_error = $2 WHERE dag_id = $1 AND instance_id IS NULL";
+        let counted = in_tx!(self, |tx, backend| {
+            crate::query::query(sql(backend, FAILED))
+                .bind(dag)
+                .bind(why)
+                .bind(db_time(not_before))
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+        });
+        Ok(counted == 1)
     }
 
     /// Forgets the runs of no DAG (unknown instances, decision note 52) released before

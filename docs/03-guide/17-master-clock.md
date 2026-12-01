@@ -112,8 +112,10 @@ deadline at all (decision 460).
 Each side numbers the messages it sends on a stream, and each message names the latest
 message received from the other side. A master message carries its number and the latest
 worker message the master had received (`clock.sequence`, `clock.heard_sequence`); a worker
-message carries its number and the latest master message it had handled (`clock.sequence`,
-`clock.heard_sequence` of its `WorkerClock`).
+message carries its number, the latest master message it had handled, the assignments among
+those it holds not started yet, and the latest it had received, handled or not
+(`clock.sequence`, `clock.handled_sequence`, `clock.held_sequences` and `clock.heard_sequence`
+of its `WorkerClock`).
 
 The worker handles master messages one at a time, in order. Whatever it sends while handling
 one (`Started` for an `AssignTask`, or `Rejected`) is queued before any later message naming
@@ -121,9 +123,11 @@ it as handled. The stream keeps that order. So once the master reads a worker me
 an assignment's number as handled, with no `Started` or `Rejected` read before it, the worker
 did not start that assignment and never will: the master takes it back at once
 (`assignment_expired`, queued again without using a retry). While a start's journal record is
-being written (beside the agent's loop, which sends heartbeats meanwhile), the number the
-worker names as handled stays below that assignment's, until its `Started` is queued: a
-heartbeat in between never makes the master take back a start under way.
+being written (beside the agent's loop, which sends heartbeats meanwhile), or while it waits
+in the worker's queue for a slot, the worker lists that assignment as held: the master counts
+as settled only what is below the lowest held, until its `Started` is queued, so a heartbeat in
+between never makes it take back a start under way. Messages after a held assignment still
+count as handled: a trigger's cancel the worker got past is known at once (decision note 53).
 
 | On the stream | Worker | Master |
 |---|---|---|

@@ -7460,7 +7460,8 @@ async fn an_older_processs_trigger_waits_its_hold_when_the_new_one_deregisters()
 
 /// agy's twelfth review of M5.3j, decision note 52: a `wait_for` trigger's call told to stop,
 /// its worker then lost, holds its DAG until a hold has passed since the stop (the worker's
-/// deadline and its grace), never released with the loss; then the next call starts.
+/// deadline and its grace), never released with the loss; then, a heartbeat later (its stop
+/// may be on its way, decision note 53), the next call starts.
 #[tokio::test]
 async fn a_stopping_call_of_a_lost_worker_holds_its_dag_for_the_hold_from_its_stop() {
     let mut core = Box::pin(with_waiting_trigger(None)).await;
@@ -7490,9 +7491,20 @@ async fn a_stopping_call_of_a_lost_worker_holds_its_dag_for_the_hold_from_its_st
     core.handle_in_round("w2", beat(), later(4 + hold + 1))
         .await
         .unwrap();
-    let out = core.tick(later(4 + hold + 1)).await.unwrap();
-    let again = assign_of(&out);
-    assert!(again.is_some(), "called again past the hold");
+    assert!(
+        assign_of(&core.tick(later(4 + hold + 1)).await.unwrap()).is_none(),
+        "let go on time: a heartbeat for its stop on its way (the user's A1, decision note 53)"
+    );
+    let interval = i64::try_from(core.settings.heartbeat_interval.as_secs()).unwrap();
+    let after = 4 + hold + 1 + interval;
+    core.handle_in_round("w2", beat(), later(after))
+        .await
+        .unwrap();
+    let again = assign_of(&core.tick(later(after)).await.unwrap());
+    assert!(
+        again.is_some(),
+        "called again past the hold and the heartbeat"
+    );
 }
 
 /// agy's twelfth review of M5.3j, decision note 52: an older process's unknown instance is a row,
@@ -7663,4 +7675,411 @@ async fn the_trigger_pass_binds_its_messages_to_the_streams_it_decided_for() {
         .find(|o| matches!(message(o), master_message::Message::AssignTrigger(_)))
         .expect("placed");
     assert_eq!(assign.stream, Some(0), "no stream then: none may get it");
+}
+
+/// Decision note 53: a running trigger run whose worker reported, having handled its assignment,
+/// without listing it is let go at once (it never started, or ended and said so); a report not
+/// covering the assignment, one listing it, or one with a stop of it waiting to be handled
+/// settles nothing.
+#[tokio::test]
+async fn a_run_its_worker_handled_and_doesnt_list_is_let_go_at_once() {
+    use crate::core::stream_read::TriggerMessage;
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    let id = assign.instance_id.clone();
+    let arrivals = core.arrivals();
+    let stream = arrivals.new_stream("w1");
+    let on = ("w1", stream);
+    arrivals.trigger_sent(on, &id, TriggerMessage::Assign, (3, later(0)));
+    let held = async |core: &mut MasterCore, at: i64| {
+        core.release_due(later(at)).await.unwrap();
+        core.db.trigger_holds().await.unwrap().len()
+    };
+    arrivals.trigger_report(on, 2, &[]);
+    assert_eq!(
+        held(&mut core, 2).await,
+        1,
+        "its assignment not handled yet"
+    );
+    arrivals.processed("w1", stream, 3, (core.steady)(later(3)));
+    arrivals.trigger_report(on, 3, std::slice::from_ref(&id));
+    assert_eq!(held(&mut core, 3).await, 1, "listed: it runs");
+    arrivals.trigger_stop_arrived(on, &id);
+    arrivals.trigger_report(on, 4, &[]);
+    assert_eq!(held(&mut core, 4).await, 1, "its stop waits to be handled");
+    arrivals.trigger_stops_handled(on, std::slice::from_ref(&id));
+    assert!(
+        arrivals.take_trigger_news(),
+        "the round wakes the trigger loop"
+    );
+    assert_eq!(
+        held(&mut core, 5).await,
+        0,
+        "let go at once, not a hold later"
+    );
+    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    assert_eq!(stored.instance_id, None, "placed again");
+    assert_eq!(stored.failures, 0, "no failure counted");
+}
+
+/// Decision note 53: an assignment the master never sent is let go at once.
+#[tokio::test]
+async fn a_trigger_assignment_never_sent_is_let_go_at_once() {
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    core.arrivals().trigger_unsent("w1", &assign.instance_id);
+    core.release_due(later(2)).await.unwrap();
+    assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
+}
+
+/// Decision note 53: a stopping run whose worker handled its cancel is let go the trigger's cancel
+/// grace after the master heard so, not a grace and a lease after its stop.
+#[tokio::test]
+async fn a_stopping_run_whose_cancel_was_handled_is_let_go_a_grace_after() {
+    use crate::core::stream_read::TriggerMessage;
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    let sync = DagId::new("sync").unwrap();
+    core.db.set_paused_at(&sync, true, later(3)).await.unwrap();
+    let out = core.tick(later(3)).await.unwrap();
+    assert!(
+        out.iter()
+            .any(|o| matches!(message(o), master_message::Message::CancelTrigger(_))),
+        "{out:?}"
+    );
+    let arrivals = core.arrivals();
+    let stream = arrivals.new_stream("w1");
+    arrivals.trigger_sent(
+        ("w1", stream),
+        &assign.instance_id,
+        TriggerMessage::Cancel,
+        (7, later(0)),
+    );
+    arrivals.processed("w1", stream, 6, (core.steady)(later(4)));
+    core.release_due(later(4)).await.unwrap();
+    assert_eq!(
+        core.db.trigger_holds().await.unwrap().len(),
+        1,
+        "not handled yet"
+    );
+    arrivals.processed("w1", stream, 7, (core.steady)(later(5)));
+    // Still listed: let go anyway a grace after (B279).
+    arrivals.trigger_report(("w1", stream), 7, std::slice::from_ref(&assign.instance_id));
+    let grace = core.settings.trigger_cancel_grace;
+    core.release_due(later(5) + grace - Duration::from_millis(1))
+        .await
+        .unwrap();
+    assert_eq!(
+        core.db.trigger_holds().await.unwrap().len(),
+        1,
+        "within its grace"
+    );
+    core.release_due(later(5) + grace).await.unwrap();
+    assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
+}
+
+/// Decision note 53: what an earlier stream said counts for nothing on the next: the new stream's
+/// report, leaving out a run whose messages went out on the old one, settles nothing.
+#[tokio::test]
+async fn an_earlier_streams_trigger_facts_settle_nothing_on_the_next() {
+    use crate::core::stream_read::TriggerMessage;
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    let arrivals = core.arrivals();
+    let old = arrivals.new_stream("w1");
+    arrivals.trigger_sent(
+        ("w1", old),
+        &assign.instance_id,
+        TriggerMessage::Assign,
+        (3, later(0)),
+    );
+    let new = arrivals.new_stream("w1");
+    arrivals.processed("w1", new, 5, (core.steady)(later(2)));
+    arrivals.trigger_report(("w1", new), 5, &[]);
+    core.release_due(later(2)).await.unwrap();
+    assert_eq!(core.db.trigger_holds().await.unwrap().len(), 1);
+}
+
+/// Codex's review of decision note 53: a stream's facts speak only for its own process. A cancel
+/// of an older process's run delivered to its worker's new process, handled there and left out of
+/// its report, lets nothing go: the older process may still run it.
+#[tokio::test]
+async fn a_new_process_streams_word_doesnt_settle_an_older_process_run() {
+    use crate::core::stream_read::TriggerMessage;
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    let sync = DagId::new("sync").unwrap();
+    core.db.set_paused_at(&sync, true, later(3)).await.unwrap();
+    core.tick(later(3)).await.unwrap();
+    core.disconnected("w1", later(4)).await.unwrap();
+    core.register(&register("w1", "i2", vec![]), later(4))
+        .await
+        .unwrap();
+    let arrivals = core.arrivals();
+    let stream = arrivals.new_stream("w1");
+    arrivals.trigger_sent(
+        ("w1", stream),
+        &assign.instance_id,
+        TriggerMessage::Cancel,
+        (2, later(0)),
+    );
+    arrivals.processed("w1", stream, 2, (core.steady)(later(5)));
+    arrivals.trigger_report(("w1", stream), 2, &[]);
+    let grace = core.settings.trigger_cancel_grace;
+    core.release_due(later(6) + grace).await.unwrap();
+    assert_eq!(
+        core.db.trigger_holds().await.unwrap().len(),
+        1,
+        "the older process's run waits its hold"
+    );
+}
+
+/// Codex's review of decision note 53: a run whose stop arrived and waits to be handled is let go
+/// by no branch of the release rule, its cancel's grace past or its hold: the stop's strike, or
+/// its call done, would be lost.
+#[tokio::test]
+async fn a_run_whose_stop_waits_to_be_handled_is_not_let_go() {
+    use crate::core::stream_read::TriggerMessage;
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    let sync = DagId::new("sync").unwrap();
+    core.db.set_paused_at(&sync, true, later(3)).await.unwrap();
+    core.tick(later(3)).await.unwrap();
+    let arrivals = core.arrivals();
+    let stream = arrivals.new_stream("w1");
+    arrivals.trigger_sent(
+        ("w1", stream),
+        &assign.instance_id,
+        TriggerMessage::Cancel,
+        (2, later(0)),
+    );
+    arrivals.processed("w1", stream, 2, (core.steady)(later(4)));
+    arrivals.trigger_stop_arrived(("w1", stream), &assign.instance_id);
+    let hold = core.settings.trigger_cancel_grace + core.settings.lease_timeout;
+    core.release_due(later(4) + hold + hold).await.unwrap();
+    assert_eq!(
+        core.db.trigger_holds().await.unwrap().len(),
+        1,
+        "its stop waits"
+    );
+    arrivals.trigger_stops_handled(("w1", stream), std::slice::from_ref(&assign.instance_id));
+    core.release_due(later(4) + hold + hold).await.unwrap();
+    assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
+}
+
+/// Codex's second review of decision note 53, the user's A: a stop on its way when the release
+/// rule let its run go still counts, once, from the process the run was given to; a second copy
+/// counts nothing.
+#[tokio::test]
+async fn a_stop_arriving_after_its_run_was_let_go_counts_once() {
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    let sync = DagId::new("sync").unwrap();
+    core.db.set_paused_at(&sync, true, later(3)).await.unwrap();
+    core.tick(later(3)).await.unwrap();
+    let hold = core.settings.trigger_cancel_grace + core.settings.lease_timeout;
+    core.release_due(later(3) + hold).await.unwrap();
+    assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
+    let struck = || {
+        worker_message::Message::TriggerStopped(pb::TriggerStopped {
+            dag_id: assign.dag_id.clone(),
+            instance_id: assign.instance_id.clone(),
+            struck: true,
+            ..pb::TriggerStopped::default()
+        })
+    };
+    let strikes = async |core: &MasterCore| {
+        core.db
+            .wait_step_strikes("sync", "found")
+            .await
+            .unwrap()
+            .map_or(0, |s| s.strikes)
+    };
+    let at = later(3) + hold + Duration::from_secs(1);
+    core.handle_in_round("w1", struck(), at).await.unwrap();
+    assert_eq!(strikes(&core).await, 1, "counted though let go");
+    core.handle_in_round("w1", struck(), at).await.unwrap();
+    assert_eq!(strikes(&core).await, 1, "once");
+}
+
+/// The user's A1 after Codex's second review of decision note 53: a `wait_for` call let go on
+/// time (told to stop, its cancel handled, its grace past) doesn't hand its run to a new call in
+/// the same pass; its stop, on its way with the call done, passes the run first, and the next
+/// call gets the next run, not the same one again.
+#[tokio::test]
+async fn a_wait_for_call_let_go_on_time_waits_for_its_late_done_before_its_run_is_handed_again() {
+    use crate::core::stream_read::TriggerMessage;
+    let mut core = Box::pin(with_waiting_trigger(None)).await;
+    let first = orders_succeeded(&core, ts("2026-10-21T00:00:00Z"), later(3)).await;
+    let second = orders_succeeded(&core, ts("2026-10-22T00:00:00Z"), later(4)).await;
+    let assign = assign_of(&core.tick(later(5)).await.unwrap()).unwrap();
+    assert_eq!(handed_run(&assign), first);
+    // Told to stop (as for new code, the trigger still on), its cancel handled at 7 s.
+    let record = core.db.trigger("sync").await.unwrap().unwrap();
+    core.stop_trigger(&record, triggers::Keep::Stop, later(6), &mut Vec::new())
+        .await
+        .unwrap();
+    core.sync_triggers().await;
+    let arrivals = core.arrivals();
+    let stream = arrivals.new_stream("w1");
+    arrivals.trigger_sent(
+        ("w1", stream),
+        &assign.instance_id,
+        TriggerMessage::Cancel,
+        (2, later(0)),
+    );
+    arrivals.processed("w1", stream, 2, (core.steady)(later(7)));
+    let grace = i64::try_from(core.settings.trigger_cancel_grace.as_secs()).unwrap();
+    let past = 7 + grace;
+    assert!(
+        assign_of(&core.tick(later(past)).await.unwrap()).is_none(),
+        "its run not handed again at once"
+    );
+    assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
+    // Its done arrives late: the run passed, the next call gets the next one.
+    core.handle_in_round("w1", returned(&assign), later(past + 1))
+        .await
+        .unwrap();
+    let beat = i64::try_from(core.settings.heartbeat_interval.as_secs()).unwrap();
+    let next = assign_of(&core.tick(later(past + beat + 1)).await.unwrap())
+        .expect("called again after the wait");
+    assert_eq!(handed_run(&next), second, "not the run it finished");
+}
+
+/// agy's review of decision note 53: a late call done passes only the run that call was handed,
+/// never a later one its DAG's trigger now waits on (it was passed unhandled, lost for good).
+#[tokio::test]
+async fn a_late_call_done_passes_only_the_run_that_call_was_handed() {
+    use crate::core::stream_read::TriggerMessage;
+    let mut core = Box::pin(with_waiting_trigger(None)).await;
+    let first = orders_succeeded(&core, ts("2026-10-21T00:00:00Z"), later(3)).await;
+    let second = orders_succeeded(&core, ts("2026-10-22T00:00:00Z"), later(4)).await;
+    let assign = assign_of(&core.tick(later(5)).await.unwrap()).unwrap();
+    assert_eq!(handed_run(&assign), first);
+    let record = core.db.trigger("sync").await.unwrap().unwrap();
+    core.stop_trigger(&record, triggers::Keep::Stop, later(6), &mut Vec::new())
+        .await
+        .unwrap();
+    core.sync_triggers().await;
+    let arrivals = core.arrivals();
+    let stream = arrivals.new_stream("w1");
+    arrivals.trigger_sent(
+        ("w1", stream),
+        &assign.instance_id,
+        TriggerMessage::Cancel,
+        (2, later(0)),
+    );
+    arrivals.processed("w1", stream, 2, (core.steady)(later(7)));
+    let grace = i64::try_from(core.settings.trigger_cancel_grace.as_secs()).unwrap();
+    core.release_due(later(7 + grace)).await.unwrap();
+    assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
+    // Meanwhile the trigger moved on: it now waits on `second`.
+    let moved = schedr_db::run_of::RunOfSeen {
+        run: second.clone(),
+        at: later(8),
+    };
+    core.db.hand_trigger_run("sync", &moved).await.unwrap();
+    core.handle_in_round("w1", returned(&assign), later(8 + grace))
+        .await
+        .unwrap();
+    let handed = core.db.trigger_run_handed("sync").await.unwrap();
+    assert_eq!(
+        handed.map(|h| h.run),
+        Some(second),
+        "the late done passed a run its call wasn't handed"
+    );
+}
+
+/// agy's review of decision note 53: a late stop counts only from the process its run was given:
+/// one from the worker's next process counts nothing, and leaves the run's mark for its own.
+#[tokio::test]
+async fn a_late_stop_from_another_process_counts_nothing() {
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    let sync = DagId::new("sync").unwrap();
+    core.db.set_paused_at(&sync, true, later(3)).await.unwrap();
+    core.tick(later(3)).await.unwrap();
+    let hold = core.settings.trigger_cancel_grace + core.settings.lease_timeout;
+    core.release_due(later(3) + hold).await.unwrap();
+    core.disconnected("w1", later(3) + hold).await.unwrap();
+    core.register(&register("w1", "i2", vec![]), later(3) + hold)
+        .await
+        .unwrap();
+    let struck = worker_message::Message::TriggerStopped(pb::TriggerStopped {
+        dag_id: assign.dag_id.clone(),
+        instance_id: assign.instance_id.clone(),
+        struck: true,
+        ..pb::TriggerStopped::default()
+    });
+    let at = later(3) + hold + Duration::from_secs(1);
+    core.handle_in_round("w1", struck, at).await.unwrap();
+    let strikes = core
+        .db
+        .wait_step_strikes("sync", "found")
+        .await
+        .unwrap()
+        .map_or(0, |s| s.strikes);
+    assert_eq!(strikes, 0, "another process's word");
+    assert!(
+        core.db
+            .take_let_go(&assign.instance_id, ("w1", "i1"))
+            .await
+            .unwrap()
+            .is_some(),
+        "its own process's word still counts"
+    );
+}
+
+/// agy's review of decision note 53: the release step prunes the stream's facts of runs no longer
+/// held, even with none held at all, so a finished trigger's never wakes the loop again.
+#[tokio::test]
+async fn the_release_step_prunes_facts_of_runs_no_longer_held() {
+    use crate::core::stream_read::TriggerMessage;
+    let mut core = core().await;
+    let arrivals = core.arrivals();
+    let stream = arrivals.new_stream("w1");
+    arrivals.trigger_sent(
+        ("w1", stream),
+        "gone",
+        TriggerMessage::Assign,
+        (3, later(0)),
+    );
+    assert!(arrivals.has_trigger_facts());
+    core.release_due(later(1)).await.unwrap();
+    assert!(!arrivals.has_trigger_facts());
+    arrivals.trigger_report(("w1", stream), 9, &[]);
+    assert!(
+        !arrivals.take_trigger_news(),
+        "an idle heartbeat wakes nothing"
+    );
+}
+
+/// B308: a running run let go on time (its process silent for a hold) whose stop arrives after
+/// counts what it ended with, as its own stop would have, while no new call has started: a
+/// failure is counted (its backoff with it), a generator's return stops the trigger.
+#[tokio::test]
+async fn a_running_runs_late_stop_counts_its_failure_or_return() {
+    for kind in ["boom", "trigger_returned"] {
+        let (mut core, assign) = Box::pin(with_trigger()).await;
+        // Its worker gone silent: no new call can be placed (it's the only worker).
+        core.disconnected("w1", later(2)).await.unwrap();
+        let hold = core.settings.trigger_cancel_grace + core.settings.lease_timeout;
+        core.release_due(later(2) + hold + hold).await.unwrap();
+        assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
+        core.register(&register("w1", "i1", vec![]), later(200))
+            .await
+            .unwrap();
+        let stopped = worker_message::Message::TriggerStopped(pb::TriggerStopped {
+            dag_id: assign.dag_id.clone(),
+            instance_id: assign.instance_id.clone(),
+            error_kind: kind.to_owned(),
+            ..pb::TriggerStopped::default()
+        });
+        core.handle_in_round("w1", stopped, later(201))
+            .await
+            .unwrap();
+        let record = core.db.trigger("sync").await.unwrap().unwrap();
+        if kind == "trigger_returned" {
+            assert_eq!(
+                record.stopped_why.as_deref(),
+                Some(schedr_db::triggers::STOPPED_RETURNED),
+                "its return stops the trigger"
+            );
+        } else {
+            assert_eq!(record.failures, 1, "its failure counted");
+            assert!(record.not_before.is_some(), "with its backoff");
+        }
+    }
 }

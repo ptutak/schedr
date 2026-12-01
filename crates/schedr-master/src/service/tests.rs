@@ -129,14 +129,16 @@ fn wrap(message: worker_message::Message) -> pb::WorkerMessage {
     }
 }
 
-/// `message` numbered `sequence` on its stream, naming the master's messages up to `heard`
-/// as handled (B240).
-fn numbered(message: worker_message::Message, sequence: u64, heard: u64) -> pb::WorkerMessage {
+/// `message` numbered `sequence` on its stream, naming the master's messages up to `handled`
+/// as handled, and received (B240).
+fn numbered(message: worker_message::Message, sequence: u64, handled: u64) -> pb::WorkerMessage {
     pb::WorkerMessage {
         message: Some(message),
         clock: Some(pb::WorkerClock {
             sequence,
-            heard_sequence: heard,
+            handled_sequence: handled,
+            heard_sequence: handled,
+            held_sequences: Vec::new(),
         }),
     }
 }
@@ -4056,4 +4058,193 @@ async fn a_message_decided_for_an_earlier_stream_is_dropped() {
         !hub.arrivals.never_started("w1", &hold("a-here")),
         "decided for this one: sent"
     );
+}
+
+/// Decision note 53: delivery keeps the number a trigger's message went out with, as a task
+/// assignment's, and an assignment it drops as never sent.
+#[tokio::test]
+async fn delivery_keeps_a_trigger_messages_number_and_its_drops() {
+    use crate::core::stream_read::TriggerWord;
+    let (hub, _db, mut client) = connected().await;
+    let trigger_message = |message| Outgoing {
+        worker_id: "w1".to_owned(),
+        message: pb::MasterMessage {
+            message: Some(message),
+            clock: None,
+        },
+        stream: None,
+    };
+    hub.deliver(vec![trigger_message(
+        master_message::Message::AssignTrigger(pb::AssignTrigger {
+            instance_id: "away".to_owned(),
+            ..pb::AssignTrigger::default()
+        }),
+    )]);
+    assert_eq!(
+        hub.arrivals.trigger_word("w1", "away", true),
+        TriggerWord::NotThere
+    );
+    let (to_master, outbound) = mpsc::channel(16);
+    to_master.send(register(PROTOCOL_VERSION)).await.unwrap();
+    let mut stream = client
+        .control(ReceiverStream::new(outbound))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(matches!(
+        next(&mut stream).await,
+        master_message::Message::Registered(_)
+    ));
+    hub.deliver(vec![trigger_message(
+        master_message::Message::CancelTrigger(pb::CancelTrigger {
+            instance_id: "t1".to_owned(),
+        }),
+    )]);
+    let number = loop {
+        let message = stream.message().await.unwrap().unwrap();
+        if matches!(
+            message.message,
+            Some(master_message::Message::CancelTrigger(_))
+        ) {
+            break message.clock.unwrap().sequence;
+        }
+    };
+    assert_eq!(
+        hub.arrivals.trigger_word("w1", "t1", true),
+        TriggerWord::Unsettled
+    );
+    to_master
+        .send(numbered(
+            worker_message::Message::Heartbeat(pb::Heartbeat {
+                running_triggers: vec!["t1".to_owned()],
+                ..pb::Heartbeat::default()
+            }),
+            1,
+            number,
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(
+            hub.arrivals.trigger_word("w1", "t1", true),
+            TriggerWord::CancelHandled(_)
+        ) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("its cancel heard handled");
+}
+
+/// Decision note 53: a task assignment the worker holds unstarted (waiting in its queue) keeps it
+/// unsettled, so B240 never takes it for never started, while a trigger's cancel the worker
+/// processed after it counts as handled at once.
+#[tokio::test]
+async fn a_cancel_processed_behind_a_held_assignment_counts_and_the_held_one_stays_unsettled() {
+    use crate::core::stream_read::TriggerWord;
+    let (hub, _db, mut client) = connected().await;
+    let (to_master, outbound) = mpsc::channel(16);
+    to_master.send(register(PROTOCOL_VERSION)).await.unwrap();
+    let mut stream = client
+        .control(ReceiverStream::new(outbound))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(matches!(
+        next(&mut stream).await,
+        master_message::Message::Registered(_)
+    ));
+    hub.deliver(vec![Outgoing {
+        worker_id: "w1".to_owned(),
+        message: pb::MasterMessage {
+            message: Some(master_message::Message::CancelTrigger(pb::CancelTrigger {
+                instance_id: "t1".to_owned(),
+            })),
+            clock: None,
+        },
+        stream: None,
+    }]);
+    let number = loop {
+        let message = stream.message().await.unwrap().unwrap();
+        if matches!(
+            message.message,
+            Some(master_message::Message::CancelTrigger(_))
+        ) {
+            break message.clock.unwrap().sequence;
+        }
+    };
+    // As if an assignment had gone out just before the cancel, and waits in the worker's queue.
+    let session = hub.arrivals.latest_stream("w1").unwrap();
+    let queued = HoldId::parse("a1_1");
+    hub.arrivals.assigned("w1", session, &queued, number - 1);
+    to_master
+        .send(pb::WorkerMessage {
+            message: Some(worker_message::Message::Heartbeat(pb::Heartbeat {
+                running_triggers: vec!["t1".to_owned()],
+                ..pb::Heartbeat::default()
+            })),
+            clock: Some(pb::WorkerClock {
+                sequence: 1,
+                handled_sequence: number,
+                heard_sequence: number,
+                held_sequences: vec![number - 1],
+            }),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(
+            hub.arrivals.trigger_word("w1", "t1", true),
+            TriggerWord::CancelHandled(_)
+        ) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the cancel processed behind the held assignment counts");
+    assert!(
+        !hub.arrivals.never_started("w1", &queued),
+        "held, it may still start"
+    );
+}
+
+/// agy's second review of decision note 53: a `TriggerStopped` read on a stream holds its run
+/// (the stream's word is that a stop waits) until its turn has handled it.
+#[tokio::test]
+async fn a_stop_read_on_a_stream_waits_until_its_turn_handles_it() {
+    use crate::core::stream_read::TriggerWord;
+    let (hub, _db, mut client) = connected().await;
+    let (to_master, outbound) = mpsc::channel(16);
+    to_master.send(register(PROTOCOL_VERSION)).await.unwrap();
+    let mut stream = client
+        .control(ReceiverStream::new(outbound))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(matches!(
+        next(&mut stream).await,
+        master_message::Message::Registered(_)
+    ));
+    let core = hub.core();
+    let busy = core.lock().await;
+    let stopped = worker_message::Message::TriggerStopped(pb::TriggerStopped {
+        instance_id: "t1".to_owned(),
+        ..pb::TriggerStopped::default()
+    });
+    to_master.send(numbered(stopped, 1, 1)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hub.arrivals.trigger_word("w1", "t1", true) != TriggerWord::StopWaits {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("read, waiting to be handled");
+    drop(busy);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hub.arrivals.trigger_word("w1", "t1", true) == TriggerWord::StopWaits {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("handled, no longer waiting");
 }

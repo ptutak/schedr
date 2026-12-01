@@ -4199,3 +4199,72 @@ showed two places where Claude's first rule would have changed decided behaviour
 instance a worker keeps reporting must still be let go a hold after its stop (decision 522,
 B279), and a known trigger run's hold is the trigger's own grace, not the task's (decision 522's
 placement after the trigger's grace). The rule kept both.
+
+### <a id="DN53"></a>2026-12-01: A trigger run's release reads what its worker handled, as tasks do; the worker's clock tells handled, held and received apart (decision note 53; adds to D348)
+
+agy's three rounds after decision note 52 (13, 14, and 15 cut short by its quota) still found
+criticals each round, in one class: whether, and when, a worker received a trigger's assignment
+or cancel. By the rule on three rounds Claude brought the design question: A, trigger messages
+acknowledged through `heard_sequence` as task assignments are (B240); B, trigger runs as
+attempts (changes D348); C, rc2 first. The user asked whether every message isn't numbered
+already (it is; only task assignments' numbers were kept), then for the worker's side (read: a
+message is counted handled only after what handling it sends is queued; an `AssignTrigger` is
+either refused with a `TriggerStopped` or listed from then; a `CancelTrigger` tells the trigger
+to stop and doesn't wait), then about the connection counter (decision 525 orders streams, it
+doesn't carry numbers across; a re-registration's list settles the run instead), then what to
+build, then a message not handled yet (wait; bounded by ending a stuck stream), then whether the
+stream is shared by tasks and triggers (it is: a stall is the stream's, so the bound is a stream
+rule, A1, not a trigger one, A2, nor none, A3). The user chose A with A1.
+
+While building, the user noted that `heard_sequence` meant handled, not heard, and asked for the
+field renamed and a received one added (protocol 2.3, still open: an rc is not a release, which
+Claude had forgotten again), and for the stuck stream's bound as a hidden setting. Then Claude
+found, before the review, that the agent holds its handled number below an assignment for as
+long as that waits in its queue or fetches its inputs, so the stuck-stream rule would end healthy
+streams. Brought back as a question: 1, the worker lists its held assignments and reports all it
+handled (triggers exact on busy workers, B240 reading the same settled number); 2 and 3, drop the
+rule and leave trigger messages behind a held one to timing. The user chose 1; the stuck-stream
+rule and its setting were removed.
+
+Codex's first round found a stream's word settling an older process's run and a run let go while
+its stop waited to be handled; its second, the stop's clock recorded before the stop, a failed
+handling clearing the stop's protection, and a stop arriving after its run was let go losing its
+strike or handing a call done its run again (older than this note in its timed form). For the
+last the user chose A, a late stop counted once; a side agent then noted that the next call
+usually starts with the same run in the pass that lets the old one go, and the user chose A1:
+that call waits one heartbeat interval. Not chosen: a margin on the grace alone (B); accepting
+the repeat (C); a late done cancelling the repeating call (A2).
+
+### <a id="DN54"></a>2026-12-01: Messages listened to and stored only where a DAG may accept them, capped by time and count; the Deployments page draws each federation's postman, trust and flows (decision note 54; adds to D543)
+
+The user noted that the postmen's trusted-keys lists make flows between deployments, then asked
+how Claude sees decision 543, who trusts whom (one-way, on the receiving side, through postmen;
+peer trust per federation and coarse; inside a federation everyone by default), and whether one UI
+would show many federations (a federation is what one UI is configured with; an org-wide view
+would mean postmen announcing themselves on the bus, which publishes the topology: the user saw
+it as not needed, Claude advised later and opt-in). The user then laid out the page: the postman
+as the link, the uplink to brokers, a bracket of whom it trusts (names and fingerprints, not
+keys), what it accepts, fan-in and fan-out icons, the latter perhaps found from the DAGs' code.
+Claude noted that trust doesn't decide direction (a postman trusting no one still publishes and
+subscribes) and proposed declared and observed fan-out. The user then found that DAGs all opting
+out still received and stored traffic: Claude proposed listening only where a DAG may accept,
+storing only what one would accept, and an inbox limit as a backstop; the user chose all three,
+the limit by time and by count, whichever comes first.
+
+Later the same day the user asked where an organization-wide graph would be drawn, then whether it
+was needed at all (an eventually consistent map gossiped over the bus), and preferred a UI view of
+all the postmen: one UI over a deployment of each federation, reading the postman reports those
+deployments keep. The user put it in 1.4.0 as a small step of the postman's.
+
+### <a id="DN55"></a>2026-12-01: A held assignment is listed in the worker's clock; the settled number B240 reads stays below it (decision note 55; corrects D507)
+
+The records check of decision note 53's diff found decisions 507 and 509 describing the worker's
+held-back number, which decision note 53 replaced with the held list and the settled number
+computed by the master. Claude corrected their summaries; behaviour is unchanged.
+
+### <a id="DN56"></a>2026-12-01: The simulator covers triggers and sensors (decision note 56; adds to D446)
+
+Decision note 52 had the simulator extended to triggers once settled (the user). Claude added the
+generator trigger with rules 5 and 6 and the lease's mutation; a side agent noted that the
+`wait_for` fixes weren't covered, and the user asked for a `wait_for` trigger and sensors too.
+The handed run's mutation found no scenario in 64 aimed cases and was removed.

@@ -172,6 +172,8 @@ pub struct Outbox {
     next: u64,
     /// The highest `MasterClock.sequence` handled.
     handled: u64,
+    /// The highest `MasterClock.sequence` received, handled or not (decision note 53).
+    received: u64,
     /// The most messages kept waiting to be heard of (`SENT_KEPT` by default).
     kept: usize,
     /// Assignments whose start is still being journaled (M5.2d), by number, how many each:
@@ -186,6 +188,7 @@ impl Default for Outbox {
             sent: VecDeque::new(),
             next: 0,
             handled: 0,
+            received: 0,
             kept: SENT_KEPT,
             held: std::collections::BTreeMap::new(),
         }
@@ -204,18 +207,21 @@ impl Outbox {
         sequence
     }
 
-    /// The stamp of a message leaving after `at`: its number, and what was handled of the
-    /// master's messages before it.
+    /// The stamp of a message leaving after `at`: its number, and what was handled and
+    /// received of the master's messages before it.
     pub fn stamp(&mut self, at: Local) -> pb::WorkerClock {
         pb::WorkerClock {
             sequence: self.sent(at),
-            heard_sequence: self.heard(),
+            handled_sequence: self.handled,
+            heard_sequence: self.received.max(self.handled),
+            held_sequences: self.held.keys().copied().collect(),
         }
     }
 
-    /// What is reported handled: [`Self::handled`]'s highest, below the lowest held.
+    /// What its stamps say is settled ([`schedr_proto::settled`]): [`Self::handled`]'s highest,
+    /// below the lowest held.
     #[must_use]
-    pub fn heard(&self) -> u64 {
+    pub fn settled(&self) -> u64 {
         match self.held.keys().next() {
             Some(&lowest) => self.handled.min(lowest.saturating_sub(1)),
             None => self.handled,
@@ -242,6 +248,12 @@ impl Outbox {
     /// is queued already.
     pub fn handled(&mut self, sequence: u64) {
         self.handled = self.handled.max(sequence);
+    }
+
+    /// The master's message numbered `sequence` was received (taken off the stream), to be
+    /// handled.
+    pub fn received(&mut self, sequence: u64) {
+        self.received = self.received.max(sequence);
     }
 }
 
@@ -838,12 +850,51 @@ mod window_tests {
     }
 
     #[test]
+    fn the_outbox_echoes_what_was_received_apart_from_what_was_handled() {
+        // Decision note 53: a message taken off the stream counts as heard at once, handled once
+        // handled; an assignment held unstarted is handled, listed held, and not settled.
+        let mut outbox = Outbox::default();
+        outbox.received(3);
+        outbox.handled(2);
+        outbox.hold(3);
+        let stamp = outbox.stamp(at(1_000));
+        assert_eq!(
+            (
+                stamp.handled_sequence,
+                stamp.heard_sequence,
+                stamp.held_sequences.clone()
+            ),
+            (2, 3, vec![3])
+        );
+        assert_eq!(schedr_proto::settled(&stamp), 2);
+        outbox.handled(3);
+        let stamp = outbox.stamp(at(1_005));
+        assert_eq!(
+            (stamp.handled_sequence, schedr_proto::settled(&stamp)),
+            (3, 2),
+            "processed, held: not settled"
+        );
+        outbox.received(1);
+        outbox.release(3);
+        let stamp = outbox.stamp(at(1_010));
+        assert_eq!(
+            (
+                stamp.handled_sequence,
+                stamp.heard_sequence,
+                schedr_proto::settled(&stamp)
+            ),
+            (3, 3, 3),
+            "never lower; settled once released"
+        );
+    }
+
+    #[test]
     fn the_outbox_numbers_each_message_and_echoes_what_was_handled() {
         // B240: the Register is 0; each message after it the next number, naming the master's
         // latest message handled before it was queued.
         let mut outbox = Outbox::default();
         let register = outbox.stamp(at(1_000));
-        assert_eq!((register.sequence, register.heard_sequence), (0, 0));
+        assert_eq!((register.sequence, register.handled_sequence), (0, 0));
         outbox.handled(1);
         let started = outbox.stamp(at(1_010));
         outbox.handled(4);
@@ -851,8 +902,8 @@ mod window_tests {
         let beat = outbox.stamp(at(1_020));
         assert_eq!(
             [
-                (started.sequence, started.heard_sequence),
-                (beat.sequence, beat.heard_sequence)
+                (started.sequence, started.handled_sequence),
+                (beat.sequence, beat.handled_sequence)
             ],
             [(1, 1), (2, 4)],
             "the highest handled, never lower"
@@ -899,17 +950,17 @@ mod held_tests {
         outbox.hold(5);
         outbox.handled(5);
         outbox.handled(7);
-        assert_eq!(outbox.heard(), 4);
+        assert_eq!(outbox.settled(), 4);
         outbox.hold(9);
         outbox.handled(9);
-        assert_eq!(outbox.heard(), 4, "the lowest held counts");
+        assert_eq!(outbox.settled(), 4, "the lowest held counts");
         outbox.release(5);
-        assert_eq!(outbox.heard(), 8);
+        assert_eq!(outbox.settled(), 8);
         outbox.release(9);
-        assert_eq!(outbox.heard(), 9);
+        assert_eq!(outbox.settled(), 9);
         outbox.release(9);
         assert_eq!(
-            outbox.heard(),
+            outbox.settled(),
             9,
             "a release of nothing held changes nothing"
         );

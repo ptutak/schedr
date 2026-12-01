@@ -45,7 +45,12 @@ moment and not on its next check, and a trigger given to it past that moment isn
 master may have counted the worker lost. A trigger has a grace of its own between SIGTERM and
 SIGKILL, `[triggers] cancel_grace` (5 s by default; tasks and wait steps keep `[master]
 cancel_grace`), and the master places a lost worker's triggers elsewhere only after it, so one
-trigger never runs in two places.
+trigger never runs in two places. A trigger told to stop holds its place until its worker says
+it stopped, or its grace after the worker's messages show it handled the stop; one its worker
+handled the assignment of and no longer lists is placed again at once. A worker's word about a
+trigger arriving after the master let it go still counts, once; and a `wait_for` call let go on
+time gives its run to the next call only a heartbeat later, so a call that finished meanwhile
+isn't repeated.
 The agent ends any stream silent for a lease, whatever it runs, and acts on no message
 arriving past that limit. This also applies while fetching inputs: a late chunk is ignored,
 the task is not started and no rejection is sent. On its first stream, before it knows the

@@ -1,0 +1,35 @@
+title = "Messages: listened to and stored only where a DAG may accept them, capped by time and count; the Deployments page draws each federation's postman, trust and flows; a small federated postman UI"
+date = 2026-12-01
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Acceptance is the one rule for listening, storing and starting a run, kept in the inbox's view of
+its DAGs. A channel counts toward the inbox's (and so the postman's) subscription only if some
+active DAG on it takes messages at all: `messages=False` adds nothing, so a deployment whose DAGs
+all opt out receives no traffic. The inbox stores a message only if some DAG on its channel would
+accept it (`from: None` only with an `ANYONE` DAG there; `from: X` only with a `TRUSTED` DAG or one
+listing X); anything else is acked and dropped, counted by reason. It may tell the postman which
+sender classes each channel takes, so the postman skips what would be dropped, but the inbox
+decides. As a backstop for wanted floods (an `ANYONE` DAG on a busy bus), what a channel's inbox
+holds is capped by time (its 7 days) and by count (a configured number of messages per channel),
+whichever comes first; past the count the oldest go first, dropped, counted and warned about.
+The UI's Deployments page, per federation (one UI, one postman): the postman drawn as the link
+between its deployments and its uplink to each broker; beside it a bracket of the peers it trusts,
+by name and a short fingerprint of their public key (never the key); the channels it accepts, each
+with its DAGs' `messages=`; a fan-in icon when its channel set isn't empty, fan-out when something
+in the federation sends (declared: a DAG whose code sends on a channel, found at parse as M5.3j
+finds services; observed: messages published in the last hour), both, or neither; and dead edges
+warned about (a channel listened to that nothing declares or sends on, a trusted peer never heard
+from, the count of unsigned or unknown-key messages). Trust and direction are apart: trust only
+labels what arrives, a postman trusting no one still publishes and subscribes. A small federated
+postman UI is the last piece of M5.4 (the user, the same day), reusing the page's drawing: one UI
+configured with a deployment of each federation (read access is enough) draws every postman from
+the report each of those deployments keeps of the postman that pulls it, matching trust edges
+across federations by name and fingerprint (a peer trusted with a key that isn't its own, or
+trusted on one side only, warned about); a federation granting no access isn't on it. Not chosen:
+an organization-wide map gossiped by postmen announcing themselves on the bus (it publishes a
+federation's topology to whoever reads the bus, and is only eventually right); one UI over every
+deployment as one federation (it merges the federations); keys shown in full.
+'''
+history = "JOURNAL.md#DN54"

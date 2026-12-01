@@ -62,10 +62,20 @@ message WorkerClock {
   // messages name the latest it had received (`MasterClock.heard_sequence`).
   uint64 sequence = 1;
   // The highest `MasterClock.sequence` of this stream the worker had handled when it sent this
-  // (0: none yet). What it sends while handling a message (a `Started` for an `AssignTask`)
-  // goes out before anything naming that message, so an assignment named here without a
-  // `Started` before it never started.
-  uint64 heard_sequence = 2;
+  // (0: none yet), an assignment it holds unstarted (`held_sequences`) counted as handled. What
+  // it sends while handling a message (a `Started` for an `AssignTask`, a `TriggerStopped` for an
+  // `AssignTrigger` it refuses) goes out before anything naming that message. Its settled number,
+  // below the lowest held, is what B240 reads: an assignment named there without a `Started`
+  // before it never started (`schedr_proto::settled`).
+  uint64 handled_sequence = 2;
+  // The highest `MasterClock.sequence` of this stream the worker had received when it sent this
+  // (0: none yet), handled or not: at least `handled_sequence`. Received ahead of handled, the
+  // worker took a message it hasn't got through (decision note 53; protocol 2.3).
+  uint64 heard_sequence = 3;
+  // The `AssignTask`s handled and not started yet (their start being journaled, or waiting in its
+  // queue for a slot, decision 509), by number: neither started nor refused, they may still start
+  // (decision note 53; protocol 2.3).
+  repeated uint64 held_sequences = 4;
 }
 
 // A `cleanup_anywhere` cleanup's process is waiting at its barrier (B255, decision 504): may it
@@ -565,7 +575,7 @@ message MasterClock {
   // lease (a test's master).
   int64 lease_epoch = 5;
   // This message's number on the stream: `Registered` is 1, then 2, 3, ... (B240). The
-  // worker's messages name the latest it had handled (`WorkerClock.heard_sequence`).
+  // worker's messages name the latest it had handled (`WorkerClock.handled_sequence`).
   uint64 sequence = 6;
 }
 

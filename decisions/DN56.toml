@@ -1,0 +1,19 @@
+title = "The simulator covers triggers and sensors: one call at a time, never held for ever, no run passed unhandled"
+date = 2026-12-01
+by = "user"  # user, claude
+on = "D446"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Decision 446's simulator runs, beside its tasks, an event trigger (a generator) and a
+`wait_for` trigger on `sync`'s runs on the workers' watcher slots, and a sensor in `sync` (on the
+watcher slots, never queued, kept running by a worker cut off). Three more rules: one call of a
+trigger at a time; once the faults are over a call of the generator runs on a live worker; a run
+passed by a `wait_for` trigger only once a call handed it said it was done, and every run that
+succeeded done with by the end (a run done twice counted, not failed). Its master side records
+trigger messages and reads streams as the service does (decision note 53). Switching the lease
+off a trigger's hold (`Weakened::TriggerLease`) breaks one call at a time in scenarios aimed at
+it. Asked for by the user when decision note 52 was settled, the `wait_for` trigger and the
+sensor after a side agent's note. Not chosen: a mutation of the handed-run check (no breaking
+scenario in 64 aimed cases: the window is about a tick; a unit test covers it).
+'''
+history = "JOURNAL.md#DN56"

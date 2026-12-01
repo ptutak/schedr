@@ -20,6 +20,7 @@ use schedr_model::{DagId, RunEvent, SensorMode, TaskId, TaskKind, Trigger};
 use schedr_proto::pb::{self, master_message, worker_message};
 use serde_json::json;
 
+use super::stream_read::TriggerWord;
 use super::{CoreError, MasterCore};
 use crate::dispatch::Outgoing;
 use crate::metrics::TriggerCounts;
@@ -32,7 +33,7 @@ const MAX_ERROR_CHARS: usize = 4096;
 
 /// What the pass decides for a DAG's running trigger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Keep {
+pub(super) enum Keep {
     /// It goes on.
     Yes,
     /// Stopped, the worker told.
@@ -183,8 +184,28 @@ impl MasterCore {
             return self.unknown_hold();
         }
         let grace = self.settings.trigger_cancel_grace;
-        jiff::SignedDuration::try_from(grace.saturating_add(self.settings.lease_timeout))
+        // The simulator's mutation only (decision 446): never in a master.
+        let lease = if self.dispatcher.no_trigger_lease() {
+            Duration::ZERO
+        } else {
+            self.settings.lease_timeout
+        };
+        jiff::SignedDuration::try_from(grace.saturating_add(lease))
             .unwrap_or(jiff::SignedDuration::MAX)
+    }
+
+    /// How long a run of `dag_id` may go on once its worker handled its cancel (decision note
+    /// 53): the trigger's cancel grace, by when the worker has killed it; for an instance of no
+    /// DAG known, the larger of a task's and a trigger's (whoever gave it may have sent either).
+    fn grace_of(&self, dag_id: &str) -> jiff::SignedDuration {
+        let grace = if dag_id.is_empty() {
+            self.settings
+                .cancel_grace
+                .max(self.settings.trigger_cancel_grace)
+        } else {
+            self.settings.trigger_cancel_grace
+        };
+        jiff::SignedDuration::try_from(grace).unwrap_or(jiff::SignedDuration::MAX)
     }
 
     /// Ends a run of a DAG's trigger in the database ([`schedr_db::Database::trigger_ended`]),
@@ -213,6 +234,10 @@ impl MasterCore {
         // Nothing for the pass: no trigger it looks after is switched on or running (decision
         // 485).
         if self.db.skipped(schedr_db::probe::Check::Triggers).await? {
+            // The facts of runs gone pruned (agy's review of decision note 53).
+            if self.arrivals.has_trigger_facts() {
+                self.release_due(now).await?;
+            }
             self.dispatcher.set_trigger_release_at(None);
             return Ok(());
         }
@@ -599,7 +624,7 @@ impl MasterCore {
     /// Ends a running trigger of its worker's current process, and tells that worker: the run
     /// stopping (ended, not released) until the worker says it stopped or the release rule lets
     /// it go (decision note 52).
-    async fn stop_trigger(
+    pub(super) async fn stop_trigger(
         &mut self,
         record: &TriggerRecord,
         keep: Keep,
@@ -743,6 +768,10 @@ impl MasterCore {
                     now,
                 )
                 .await?;
+            // What it was handed, for a late word about it (agy's review of decision note 53).
+            if let Some(run) = &handed {
+                self.db.trigger_run_handed_to(&instance, &run.run).await?;
+            }
             Ok::<_, CoreError>(())
         }))
         .await;
@@ -1230,11 +1259,13 @@ impl MasterCore {
     ) -> Result<Vec<Outgoing>, CoreError> {
         // It was told to stop: only what it ended with is left to count.
         if let Some(dag) = self.told_to_stop(worker_id, &stopped.instance_id).await? {
-            self.stopped_as_told(&stopped, &dag, now).await?;
+            self.stopped_as_told(&stopped, &dag, Told::Held, now)
+                .await?;
             return Ok(Vec::new());
         }
         let record = self.db.trigger(&stopped.dag_id).await?;
         let Some(record) = record.filter(|r| holds(r, worker_id, &stopped.instance_id)) else {
+            self.late_stop(worker_id, &stopped, now).await?;
             return Ok(Vec::new());
         };
         if stopped.error_kind == TRIGGER_NOT_PLACED {
@@ -1248,24 +1279,7 @@ impl MasterCore {
         let dag = self.active_dag(&stopped.dag_id).await?;
         let waiting = dag.as_ref().and_then(|dag| waits_for(&dag.dag));
         if stopped.error_kind.is_empty() {
-            // Done with the run it was given (decision 353), the call ended in the same
-            // statement: the next call gets the next. Asked to stop, it keeps its run. One that
-            // returned an event was passed when it was stored; if it wasn't, it is handed again.
-            if let (Some((wait, _)), true) = (waiting, stopped.done && !stopped.returned_event) {
-                self.call_done(&stopped.dag_id, wait, Some(&stopped.instance_id))
-                    .await?;
-            }
-            // Passed or not, this run of it ended (agy's review: a passed call's run stayed
-            // "running", never pruned); a passed one's progress is left as the pass left it.
-            self.trigger_run_ended(
-                &stopped.dag_id,
-                &stopped.instance_id,
-                TriggerEnd::Done,
-                None,
-                now,
-            )
-            .await?;
-            self.release(&stopped.instance_id, now).await?;
+            self.ended_cleanly(&stopped, waiting, now).await?;
             return Ok(Vec::new());
         }
         if stopped.error_kind == TRIGGER_RETURNED {
@@ -1487,6 +1501,128 @@ impl MasterCore {
         Ok(Vec::new())
     }
 
+    /// A trigger's current run ended without an error, as [`Self::trigger_stopped`] handles it.
+    async fn ended_cleanly(
+        &mut self,
+        stopped: &pb::TriggerStopped,
+        waiting: Option<(&SensorWaitFor, Option<u32>)>,
+        now: Timestamp,
+    ) -> Result<(), CoreError> {
+        // Done with the run it was given (decision 353), the call ended in the same statement:
+        // the next call gets the next. Asked to stop, it keeps its run. One that returned an
+        // event was passed when it was stored; if it wasn't, it is handed again.
+        if let (Some((wait, _)), true) = (waiting, stopped.done && !stopped.returned_event) {
+            self.call_done(&stopped.dag_id, wait, Some(&stopped.instance_id))
+                .await?;
+        }
+        // Passed or not, this run of it ended (agy's review: a passed call's run stayed
+        // "running", never pruned); a passed one's progress is left as the pass left it.
+        let end = TriggerEnd::Done;
+        self.trigger_run_ended(&stopped.dag_id, &stopped.instance_id, end, None, now)
+            .await?;
+        self.release(&stopped.instance_id, now).await
+    }
+
+    /// A `TriggerStopped` of a run the release rule let go while it was on its way: what it
+    /// ended with counts all the same, once, as a stop it was told, when it comes from the
+    /// process the run was given to (Codex's second review of decision note 53, the user's A: a
+    /// strike was lost, a call done handed its run again).
+    async fn late_stop(
+        &mut self,
+        worker_id: &str,
+        stopped: &pb::TriggerStopped,
+        now: Timestamp,
+    ) -> Result<(), CoreError> {
+        let Some(process) = self
+            .connections
+            .get(worker_id)
+            .map(|c| c.incarnation.clone())
+        else {
+            return Ok(());
+        };
+        let Some(let_go) = self
+            .db
+            .take_let_go(&stopped.instance_id, (worker_id, &process))
+            .await?
+        else {
+            return Ok(());
+        };
+        let told = Told::LetGo(let_go.handed_run.as_deref());
+        let failed = !stopped.error_kind.is_empty() && stopped.error_kind != TRIGGER_NOT_PLACED;
+        // A running run's failure or return counts as its own stop's would have (B308); a clean
+        // end, a refusal, or a stopping run's word as a stop it was told.
+        if let_go.running && failed && !let_go.dag_id.is_empty() {
+            self.late_failure(stopped, &let_go.dag_id, told, now)
+                .await?;
+            return self.release(&stopped.instance_id, now).await;
+        }
+        self.stopped_as_told(stopped, &let_go.dag_id, told, now)
+            .await
+    }
+
+    /// A running run's failure or return arriving after the release rule let it go (B308):
+    /// counted as its own stop's would have been ([`Self::trigger_stopped`]) while no call of its
+    /// DAG has started since; one started, its own outcome decides. A return stops the trigger; a
+    /// failure counts, with its backoff, or passes the run it was handed once `run_retries` are
+    /// used up.
+    async fn late_failure(
+        &mut self,
+        stopped: &pb::TriggerStopped,
+        dag_id: &str,
+        told: Told<'_>,
+        now: Timestamp,
+    ) -> Result<(), CoreError> {
+        self.dispatcher.trigger_ran(dag_id);
+        self.count_strike(dag_id, None, stopped, now).await?;
+        let Some(record) = self.db.trigger(dag_id).await? else {
+            return Ok(());
+        };
+        if record.instance_id.is_some() {
+            return Ok(());
+        }
+        let dag = self.active_dag(dag_id).await?;
+        if stopped.error_kind == TRIGGER_RETURNED
+            && let Some(active) = &dag
+        {
+            let on = format!("{} {}", active.version_id, stopped.code_hash);
+            self.db
+                .set_trigger_stopped(dag_id, Some((STOPPED_RETURNED, &on)))
+                .await?;
+            self.notify_trigger_failing(
+                dag_id,
+                "its generator returned: it starts no more runs until the DAG changes",
+                now,
+            )
+            .await?;
+        }
+        let why = if stopped.message.is_empty() {
+            stopped.error_kind.clone()
+        } else {
+            format!("{}: {}", stopped.error_kind, stopped.message)
+        };
+        if let Some(active) = &dag
+            && let Some((_, Some(retries))) = waits_for(&active.dag)
+            && record.failures >= retries
+            && self.still_handed(dag_id, told).await?
+        {
+            let tries = record.failures.saturating_add(1);
+            let why = format!("failed {tries} times, the last: {why}");
+            let _ = pass_handed_run(&self.db, &active.dag, &why, None).await?;
+            return Ok(());
+        }
+        let wait = backoff(
+            record.failures.saturating_add(1),
+            self.settings.timings.trigger_restart_backoff,
+            self.settings.timings.trigger_restart_backoff_max,
+        );
+        let wait = SignedDuration::try_from(wait).unwrap_or(SignedDuration::MAX);
+        let until = now.checked_add(wait).unwrap_or(Timestamp::MAX);
+        self.db
+            .trigger_failed_late(dag_id, &fit_error(&why), until)
+            .await?;
+        Ok(())
+    }
+
     /// Ends a trigger with an error: it starts again after a wait longer with each in a row.
     /// A trigger told to stop has: its slot freed, its strike counted, and its call done with
     /// unless it returned an event (dropped while it stopped: handed again).
@@ -1494,6 +1630,7 @@ impl MasterCore {
         &mut self,
         stopped: &pb::TriggerStopped,
         dag: &str,
+        told: Told<'_>,
         now: Timestamp,
     ) -> Result<(), CoreError> {
         // The writes first: a failed one leaves the stop to be handled again, its call not
@@ -1516,6 +1653,7 @@ impl MasterCore {
                 && !stopped.returned_event
                 && let Some(active) = self.active_dag(&dag).await?
                 && let Some((wait, _)) = waits_for(&active.dag)
+                && self.still_handed(&dag, told).await?
             {
                 self.call_done(&dag, wait, None).await?;
             }
@@ -1961,14 +2099,66 @@ impl MasterCore {
         }
     }
 
+    /// Whether `hold`'s worker's current stream is the process the run was given to: only its
+    /// word settles the run (Codex's review of decision note 53).
+    fn its_process(&self, hold: &TriggerHold) -> bool {
+        hold.incarnation.as_deref().is_some_and(|process| {
+            self.connections
+                .get(&hold.worker_id)
+                .is_some_and(|known| known.incarnation == process)
+        })
+    }
+
+    /// Whether the run a stopped call was handed is the one its DAG's trigger still waits on:
+    /// an outcome applies only to the run its call was given (agy's review of decision note 53:
+    /// a late call done passed a later run, never handled).
+    async fn still_handed(&self, dag: &str, told: Told<'_>) -> Result<bool, CoreError> {
+        Ok(match told {
+            Told::Held => true,
+            Told::LetGo(None) => false,
+            Told::LetGo(Some(run)) => self
+                .db
+                .trigger_run_handed(dag)
+                .await?
+                .is_some_and(|handed| handed.run == run),
+        })
+    }
+
     /// Lets one held run go (decision note 52): running, ended as not placed; then released;
     /// one transaction.
-    async fn let_go(&mut self, hold: &TriggerHold, now: Timestamp) -> Result<(), CoreError> {
-        let why = fit_error(&format!(
-            "not run on {}: not heard of for {:#}",
-            hold.worker_id,
-            self.hold_of(&hold.dag_id)
-        ));
+    async fn let_go(
+        &mut self,
+        hold: &TriggerHold,
+        word: TriggerWord,
+        now: Timestamp,
+    ) -> Result<(), CoreError> {
+        let not_there = word == TriggerWord::NotThere;
+        // Let go on time, a `wait_for` call's run waits a heartbeat before it is handed again:
+        // the call's stop on its way, a call done, passes it first (the user's A1 after Codex's
+        // second review of decision note 53). Not when its worker's report left it out: its stop
+        // was handled before that report.
+        let wait = if not_there || hold.dag_id.is_empty() {
+            None
+        } else {
+            let waits = self
+                .active_dag(&hold.dag_id)
+                .await?
+                .is_some_and(|dag| waits_for(&dag.dag).is_some());
+            waits.then(|| {
+                let beat = SignedDuration::try_from(self.settings.heartbeat_interval)
+                    .unwrap_or(SignedDuration::MAX);
+                now.checked_add(beat).unwrap_or(Timestamp::MAX)
+            })
+        };
+        let why = fit_error(&if not_there {
+            format!("not run on {}: its worker doesn't run it", hold.worker_id)
+        } else {
+            format!(
+                "not run on {}: not heard of for {:#}",
+                hold.worker_id,
+                self.hold_of(&hold.dag_id)
+            )
+        });
         let db = self.db.clone();
         Box::pin(db.atomically(async {
             if !hold.stopping {
@@ -1981,6 +2171,13 @@ impl MasterCore {
                     format!("{why}: placed again"),
                     now,
                 ));
+            }
+            // A word of its process still on its way counts, once (decision note 53, the user's A).
+            self.db
+                .trigger_let_go(&hold.instance_id, (now, !hold.stopping))
+                .await?;
+            if let Some(until) = wait {
+                self.db.hold_trigger_back(&hold.dag_id, until).await?;
             }
             self.release(&hold.instance_id, now).await
         }))
@@ -1995,11 +2192,30 @@ impl MasterCore {
         Ok(())
     }
 
-    /// The release rule for one held run (decision note 52): `None` when it can't run anywhere
-    /// any more, else the next moment it may.
-    fn release_moment(&mut self, hold: &TriggerHold, master_now: Timestamp) -> Option<Timestamp> {
+    /// The release rule for one held run (decision note 52), `word` what its stream says (decision
+    /// note 53, read once by the caller): `None` when it can't run anywhere any more, else the
+    /// next moment it may.
+    fn release_moment(
+        &mut self,
+        hold: &TriggerHold,
+        word: TriggerWord,
+        master_now: Timestamp,
+    ) -> Option<Timestamp> {
         let floor = self.trigger_facts.floor;
         let hold_for = self.hold_of(&hold.dag_id);
+        // What its worker's stream settles first (decision note 53): it doesn't run there (its
+        // assignment never sent, or a report that had handled one of its messages leaves it out,
+        // no stop of it waiting); or, stopping, its cancel handled: killed a grace after, listed
+        // still or not (B279). A message not handled yet settles nothing: the timing below.
+        match word {
+            TriggerWord::NotThere => return None,
+            TriggerWord::CancelHandled(handled) if hold.stopping => {
+                let grace = self.grace_of(&hold.dag_id);
+                return (master_now.duration_since(handled) < grace)
+                    .then(|| handled.checked_add(grace).unwrap_or(Timestamp::MAX));
+            }
+            TriggerWord::CancelHandled(_) | TriggerWord::Unsettled | TriggerWord::StopWaits => {}
+        }
         // Told to stop: an honest worker has killed it a hold after (its stop delivered within a
         // lease, or it cut itself off; then its grace), whatever it reports since (decision 522,
         // B279: one never stopping it would hold the `wait_for` DAGs for ever).
@@ -2052,14 +2268,34 @@ impl MasterCore {
         let mut next: Option<Timestamp> = None;
         let mut due = Vec::new();
         for hold in &holds {
-            match self.release_moment(hold, master_now) {
-                None => due.push(hold),
+            // One read of what its stream says, a stop of it waiting to be handled first: its
+            // handling wakes the loop (Codex's reviews of decision note 53).
+            let word = self.arrivals.trigger_word(
+                &hold.worker_id,
+                &hold.instance_id,
+                self.its_process(hold),
+            );
+            if word == TriggerWord::StopWaits {
+                continue;
+            }
+            match self.release_moment(hold, word, master_now) {
+                None => due.push((hold, word)),
                 Some(at) => next = Some(next.map_or(at, |n| n.min(at))),
             }
         }
         let let_go = async {
-            for hold in &due {
-                self.let_go(hold, now).await?;
+            for (hold, word) in &due {
+                // A stop that arrived while an earlier one was let go is honoured (agy's review
+                // of decision note 53); the word decided on is the one acted on.
+                let its_process = self.its_process(hold);
+                if self
+                    .arrivals
+                    .trigger_word(&hold.worker_id, &hold.instance_id, its_process)
+                    == TriggerWord::StopWaits
+                {
+                    continue;
+                }
+                self.let_go(hold, *word, now).await?;
             }
             Ok::<_, CoreError>(())
         }
@@ -2074,6 +2310,8 @@ impl MasterCore {
         };
         let still_refs: Vec<&TriggerHold> = still.iter().collect();
         self.trigger_facts.keep_only(&still_refs);
+        self.arrivals
+            .keep_triggers(&still_refs.iter().map(|h| h.instance_id.as_str()).collect());
         // On the monotonic clock, never the wall's (master time is never compared with it:
         // `crate::clock`; agy's thirteenth review).
         let due_at = next.map(|at| {
@@ -2327,6 +2565,16 @@ fn cancel_trigger(worker_id: &str, instance: &str) -> Outgoing {
         },
         stream: None,
     }
+}
+
+/// Whose stop [`MasterCore::stopped_as_told`] handles.
+#[derive(Debug, Clone, Copy)]
+enum Told<'a> {
+    /// A run still held, stopping: no call of its DAG has started since, its run handed still.
+    Held,
+    /// A run the release rule let go, with the run it was handed (none: nothing to pass): a call
+    /// may have started since with another (agy's review of decision note 53).
+    LetGo(Option<&'a str>),
 }
 
 /// What a trigger operation may change in memory, copied before its transaction

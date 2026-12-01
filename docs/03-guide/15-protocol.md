@@ -524,9 +524,11 @@ identical effects.
 ### Worker to master on `Control`
 
 Every worker message carries the worker's clock (`WorkerClock`): its number on this stream
-(`sequence`, with `Register` at 0) and the latest master message it had handled
-(`heard_sequence`). A message sent while handling a master message is numbered before any
-that names it.
+(`sequence`, with `Register` at 0), the latest master message it had handled
+(`handled_sequence`), the task assignments among those it holds not started yet (their start
+being journaled, or waiting in its queue: `held_sequences`), and the latest it had received,
+handled or not (`heard_sequence`). A message sent while handling a master message is numbered
+before any that names it. An assignment counts as settled only below the lowest held one.
 
 | Message | Sender and when | Receiver action | Repeat safe? | Timing |
 |---|---|---|---|---|

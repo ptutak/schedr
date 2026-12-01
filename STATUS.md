@@ -14,21 +14,21 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 
 ## Recent
 
+- DN56 (2026-12-01): The simulator covers triggers and sensors (adds to D446)
+- DN55 (2026-12-01): A held assignment is listed in the worker's clock; the settled number B240 reads stays below it (corrects D507)
+- DN54 (2026-12-01): Messages listened to and stored only where a DAG may accept them, capped by time and count; the Deployments page draws each federation's postman, trust and flows (adds to D543)
+- DN53 (2026-12-01): A trigger run's release reads what its worker handled, as tasks do; the worker's clock tells handled, held and received apart (adds to D348)
 - DN52 (2026-12-01): A trigger run is let go by one rule, in the trigger loop only: its process said it stopped, or nothing vouched for it for the hold (adds to D348)
-- DN51 (2026-11-30): A trigger's state is the database's (adds to D348)
-- DN50 (2026-11-30): A cleanup lost during itself moves at once (corrects D256)
-- D543 (2026-11-30): schedr-postman, messages between deployments
-- D542 (2026-11-30): A run's and a DAG's timeline
 - M5.3e (2026-11-27): Scenario 24's long rounds investigated
 - M5.3i (2026-11-26): A worker's session owned by the core: the registration path restructured
 - M5.3h (2026-11-26): One kind test on CI by hand, on 1.2.1's images
 
 ## In progress
 
-- M5.3j and M5.3k built and committed locally, unpushed; DN52 (one release rule for trigger runs) built as 566f1c25. agy's thirteenth review running (scratchpad agy-m53j-r13.md, worktree schedr-agy-s17); the user asked for three rounds to judge convergence: findings still recurring means a broader talk about the triggers' design.
-- Then: decision 446's simulator extended to triggers; make check, make docs, make test-ui; squash with backup/<point>; undone gate; push rc2 (the user's word given for rc2, not 1.3.0); version commit, tag, Stress, chaos, Kind on CI; report and stop.
+- M5.3j and M5.3k built and committed locally, unpushed; DN52 (one release rule) built, agy rounds 13-14 fixed, round 15 cut by agy's quota (~51 h from 2026-12-01). The user then chose DN53: trigger messages acknowledged by the worker's clock (handled, held, heard), built as 3f317ae1 and eb2faca2 (the stuck-stream rule built then dropped, the user's option 1). Codex reviewing it (agy out; worktree /home/ptutak/Git/schedr-codex-dn53, env schedr-codex-dn53, prompt scratchpad codex-dn53-review.md).
+- Then: decision 446's simulator extended to triggers (the user, 2026-12-01); make check, make docs, make test-ui; squash with backup/<point>; undone gate; push rc2 (the user's word given for rc2, not 1.3.0); version commit, tag, Stress, chaos, Kind on CI; report and stop.
 - After rc2: Stress on the trigger rebuild's extra database reads (the user, 2026-11-30).
-- Cleanup due: agy worktrees /home/ptutak/Git/schedr-agy-s17 and /home/ptutak/Git/schedr-agy-m53k (their pyenv envs); agy USAGE.md rows for M5.3j rounds 6-13 and M5.3k rounds 2-3.
+- Cleanup due: agy worktrees /home/ptutak/Git/schedr-agy-s17 and /home/ptutak/Git/schedr-agy-m53k (their pyenv envs); agy USAGE.md rows for M5.3j rounds 6-15 and M5.3k rounds 2-3.
 
 ## Waiting for the user
 

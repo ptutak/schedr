@@ -521,6 +521,15 @@ fn without_the_move_wait_a_rule_breaks() {
     assert!(found.is_some());
 }
 
+/// Decision note 52: a trigger's run held without the lease is placed again while its worker,
+/// cut off, still runs it (rule 5).
+#[test]
+fn without_the_lease_in_a_triggers_hold_a_rule_breaks() {
+    let found = broken_without(Weakened::TriggerLease, 32);
+    eprintln!("trigger lease: {found:?}");
+    assert!(found.is_some_and(|(_, why)| why.contains("trigger")));
+}
+
 #[test]
 fn a_moved_cleanup_given_back_to_the_worker_whose_result_is_on_its_way_runs_once() {
     // Both cut off, w1's result held up: its cleanup waits to move; back, w1 reports the result

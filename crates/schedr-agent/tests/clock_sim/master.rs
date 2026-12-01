@@ -20,6 +20,26 @@
 //!    (its attempts, a moved cleanup) run at the same time, on any worker or incarnation; the
 //!    ordinary task's only beside an attempt the master ended `lost`.
 //!
+//! A second DAG, `watch`, has an event trigger (a generator that runs until told to stop): the
+//! workers run its calls on their watcher slots, report them in their heartbeats and
+//! registrations, stop them when told (within the trigger's grace) or when the master may have
+//! counted them lost, and say when one ended, again on their next stream if no stream was up
+//! (decision notes 52 and 53). Two more rules:
+//!
+//! 5. **One call of a trigger at a time:** no two calls of `watch` run at once, on any worker or
+//!    incarnation.
+//! 6. **A trigger never held for ever:** once the faults are over, a call of it runs on a live
+//!    worker.
+//! 7. **No run passed unhandled:** a third DAG, `follow`, has `@trigger(wait_for=RunOf("sync"))`;
+//!    each call ends on its own after a while, done with the run it was handed. A run of `sync`
+//!    is passed only once a call handed it said it was done (agy's review of decision note 53:
+//!    a late done passed a later run), and by the end every run of `sync` that succeeded has
+//!    been. A run called to completion twice (a done delayed past the heartbeat's wait) is
+//!    counted, not failed.
+//!
+//! `sync` has a sensor too, `probe`: an attempt on the watcher slots, never queued, not counted
+//! against the task slots, kept running by a worker cut off (no cleanup), as the ordinary task.
+//!
 //! A scenario's workers have four slots, or (`queue`) one slot and a waiting queue of one
 //! (decision 509): an assignment past the slot waits, nothing of it written, and starts as the
 //! slot frees, as any start (rule 1 checked then); its number held, so the master can't take
@@ -47,6 +67,7 @@ use proptest::prelude::*;
 use schedr_agent::master_time::{MasterTime, lock};
 use schedr_db::Database;
 use schedr_db::reads::RunFilter;
+use schedr_master::core::stream_read::TriggerMessage;
 use schedr_master::core::{Group, MasterCore, Settings};
 use schedr_master::dispatch::{Outgoing, Weakened};
 use schedr_model::RunState;
@@ -105,6 +126,12 @@ const QUEUE_DEPTH: usize = 1;
 /// The DAG's task without a cleanup: a worker cut off keeps running it (decision 252).
 const ORDINARY: &str = "load";
 const WORKERS: [&str; 2] = ["w1", "w2"];
+/// The DAG with an event trigger, and its calls' key among the intervals.
+const WATCH: &str = "watch";
+/// The DAG whose trigger waits for `sync`'s runs (`wait_for`).
+const FOLLOW: &str = "follow";
+/// `sync`'s sensor: a wait step (decision 509's queue never takes it).
+const SENSOR: &str = "probe";
 
 /// Which way a cut holds messages up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +292,16 @@ pub fn aimed_at(safeguard: Weakened) -> BoxedStrategy<Scenario> {
             1..3,
         )
         .boxed(),
+        // A worker cut off, its trigger's call running on until its cutoff while the master
+        // places it again.
+        Weakened::TriggerLease => prop::collection::vec(
+            (2_000..40_000u64, 0..2usize, 6_000..30_000u64).prop_map(|(at, worker, len)| {
+                let way = Way::Both;
+                (at, Fault::Cut { worker, len, way })
+            }),
+            1..3,
+        )
+        .boxed(),
         // A worker cut off long enough to be lost, its cleanup moved.
         Weakened::MoveWait => prop::collection::vec(
             (2_000..40_000u64, 0..2usize, 12_000..30_000u64).prop_map(|(at, worker, len)| {
@@ -303,6 +340,7 @@ pub fn any_scenario() -> impl Strategy<Value = Scenario> {
         1 => aimed_at(Weakened::Echo),
         1 => aimed_at(Weakened::Hold),
         1 => aimed_at(Weakened::MoveWait),
+        1 => aimed_at(Weakened::TriggerLease),
     ]
 }
 
@@ -342,6 +380,8 @@ enum Event {
     Alive(usize),
     Heartbeat(usize, u64),
     ProcEnd(usize, String),
+    /// A trigger's call on `inst` ends: on its own (done with its run), or stopped.
+    TriggerEnd(usize, String, bool),
     AtMaster {
         inst: usize,
         sid: u64,
@@ -381,6 +421,8 @@ struct Proc {
     ends_at: u64,
     /// Stopped: by the cutoff (its cleanup then waits for the master), or killed.
     stopping: bool,
+    /// A sensor's attempt, on the watcher slots.
+    wait_step: bool,
     killed: bool,
     /// Its task ended while cut off: its cleanup waits for the master's answer.
     held: bool,
@@ -415,6 +457,10 @@ struct Instance {
     unacked: BTreeMap<String, pb::Finished>,
     /// Assignments waiting for a slot, with their messages' numbers, held (decision 509).
     waiting: VecDeque<(pb::AssignTask, u64)>,
+    /// The trigger calls it runs.
+    triggers: BTreeMap<String, Call>,
+    /// Calls ended while no stream was up: said on the next (the agent's `triggers_ended`).
+    triggers_ended: Vec<pb::TriggerStopped>,
 }
 
 impl Instance {
@@ -442,6 +488,8 @@ impl Instance {
             procs: BTreeMap::new(),
             unacked: BTreeMap::new(),
             waiting: VecDeque::new(),
+            triggers: BTreeMap::new(),
+            triggers_ended: Vec::new(),
         }
     }
 
@@ -476,11 +524,26 @@ impl Instance {
         self.session.or(self.connecting)
     }
 
+    /// Its task slots in use: a sensor's attempt is on the watcher slots.
+    fn tasks(&self) -> usize {
+        self.procs.values().filter(|p| !p.wait_step).count()
+    }
+
     /// Whether it runs a process with a cleanup gate (a task whose cleanup may move, or such a
     /// cleanup), as the agent's `gates`: only then does the cutoff stop it.
     fn gated(&self) -> bool {
         self.procs.values().any(|p| !p.ordinary)
     }
+}
+
+/// A trigger's call a worker runs.
+#[derive(Debug)]
+struct Call {
+    interval: usize,
+    stopping: bool,
+    dag: String,
+    /// The run a `wait_for` call was handed.
+    run: Option<String>,
 }
 
 /// When one process of a task instance ran.
@@ -529,6 +592,10 @@ struct Sim {
     /// Each worker's slots, and its queue's depth.
     slots: usize,
     depth: usize,
+    /// The runs of `sync` a `follow` call said it was done with, how many times (rule 7).
+    done_with: BTreeMap<String, u32>,
+    /// The run `follow` was last seen handed, to see it passed.
+    handed: Option<String>,
 }
 
 fn ts(ms: u64) -> Timestamp {
@@ -544,6 +611,7 @@ fn settings(t: Timings) -> Settings {
         lease_timeout: Duration::from_millis(t.lease),
         takeover_wait: Duration::from_millis(t.takeover_wait),
         cancel_grace: Duration::from_millis(t.cancel_grace),
+        trigger_cancel_grace: Duration::from_millis(t.cancel_grace),
         cleanup_move_wait: Duration::from_millis(t.move_wait),
         set_aside: Duration::from_secs(2),
         ..Settings::default()
@@ -572,6 +640,62 @@ fn dag_file() -> ParsedFile {
                     "queue": "default", "max_output_size": 1_048_576
                 },
                 "output_type": {"type": "none"}
+            }, {
+                "id": SENSOR, "kind": "sensor", "mode": "loop", "arguments": {},
+                "settings": {
+                    "retries": 3, "retry_delay_ms": 0, "timeout_ms": null,
+                    "queue": "default", "max_output_size": 1_048_576
+                },
+                "output_type": {"type": "none"}
+            }],
+            "edges": []
+        }, {
+            "produced_by": "1.0", "id": FOLLOW, "location": {"root": "etl", "path": "sync.py"},
+            "trigger": {
+                "kind": "event",
+                "task": {
+                    "id": "on_sync", "kind": "sensor", "mode": "loop", "arguments": {},
+                    "wait_for": {"run_of": {"dag": "sync"}, "param": "run"},
+                    "settings": {
+                        "retries": 0, "retry_delay_ms": 0, "timeout_ms": null,
+                        "queue": "default", "max_output_size": 1_048_576
+                    },
+                    "output_type": {"type": "none"}
+                }
+            },
+            "initial_since": null,
+            "max_active_runs": 1,
+            "tasks": [{
+                "id": "after", "kind": "python",
+                "settings": {
+                    "retries": 0, "retry_delay_ms": 0, "timeout_ms": null,
+                    "queue": "default", "max_output_size": 1_048_576
+                },
+                "output_type": {"type": "none"}
+            }],
+            "edges": []
+        }, {
+            "produced_by": "1.0", "id": WATCH, "location": {"root": "etl", "path": "sync.py"},
+            "trigger": {
+                "kind": "event",
+                "task": {
+                    "id": "found", "kind": "sensor", "mode": "loop", "arguments": {},
+                    "settings": {
+                        "retries": 0, "retry_delay_ms": 0, "timeout_ms": null,
+                        "queue": "default", "max_output_size": 1_048_576
+                    },
+                    "output_type": {"type": "none"}
+                }
+            },
+            "initial_since": null,
+            "max_active_runs": 1,
+            "tasks": [{
+                "id": "react", "kind": "python",
+                "settings": {
+                    "retries": 0, "retry_delay_ms": 0, "timeout_ms": null,
+                    "queue": "default", "max_output_size": 1_048_576
+                },
+                "output_type": {"type": "none"}
             }],
             "edges": []
         }],
@@ -591,15 +715,15 @@ fn root() -> pb::RootHash {
 fn register(
     worker: usize,
     incarnation: u32,
-    journal: Vec<pb::JournalEntry>,
+    (journal, running_triggers): (Vec<pb::JournalEntry>, Vec<String>),
     (slots, depth): (usize, usize),
 ) -> pb::Register {
     // Each a connection numbered higher than the last (decision 525).
     static CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     pb::Register {
         connection: CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        running_triggers: Vec::new(),
-        watcher_slots: 0,
+        running_triggers,
+        watcher_slots: 4,
         queue_depth: u32::try_from(depth).unwrap(),
         worker_id: WORKERS[worker].to_owned(),
         incarnation_id: format!("i{incarnation}"),
@@ -640,7 +764,7 @@ async fn master(timings: Timings, weakened: Option<Weakened>) -> (Database, Mast
         core.weaken(safeguard);
     }
     let (_, out) = core
-        .register(&register(0, 0, vec![], (SLOTS, 0)), ts(0))
+        .register(&register(0, 0, (vec![], vec![]), (SLOTS, 0)), ts(0))
         .await
         .unwrap();
     let Some(master_message::Message::AssignParse(job)) = &out[0].message.message else {
@@ -654,6 +778,13 @@ async fn master(timings: Timings, weakened: Option<Weakened>) -> (Database, Mast
         files: vec![parsed_file_to_proto(&dag_file())],
     };
     core.upload(upload, ts(0)).await.unwrap();
+    // Its trigger switched on (stored off, decision 459).
+    for dag in [WATCH, FOLLOW] {
+        // Live from the simulation's start, on its clock.
+        db.set_paused_at(&schedr_model::DagId::new(dag).unwrap(), false, ts(0))
+            .await
+            .unwrap();
+    }
     core.disconnected("w1", ts(0)).await.unwrap();
     (db, core)
 }
@@ -755,7 +886,23 @@ impl Sim {
     fn deliver(&mut self, out: Vec<Outgoing>) {
         for o in out {
             let worker = WORKERS.iter().position(|w| *w == o.worker_id).unwrap();
+            let trigger = match &o.message.message {
+                Some(master_message::Message::AssignTrigger(assign)) => {
+                    Some((assign.instance_id.clone(), TriggerMessage::Assign))
+                }
+                Some(master_message::Message::CancelTrigger(cancel)) => {
+                    Some((cancel.instance_id.clone(), TriggerMessage::Cancel))
+                }
+                _ => None,
+            };
             let Some(&(sid, inst)) = self.current.get(&worker) else {
+                // As the service: an assignment that doesn't leave never started (decision
+                // note 53).
+                if let (Some((instance, TriggerMessage::Assign)), Some(core)) =
+                    (&trigger, &self.core)
+                {
+                    core.arrivals().trigger_unsent(WORKERS[worker], instance);
+                }
                 continue;
             };
             if let Some(message) = o.message.message {
@@ -764,6 +911,16 @@ impl Sim {
                     _ => None,
                 };
                 let number = self.down(inst, sid, message, self.epoch);
+                if let (Some((instance, kind)), Some(core), Some(&stream)) =
+                    (&trigger, &self.core, self.stream_ids.get(&sid))
+                {
+                    core.arrivals().trigger_sent(
+                        (WORKERS[worker], stream),
+                        instance,
+                        *kind,
+                        (number, ts(self.now)),
+                    );
+                }
                 if let (Some(attempt_id), Some(core), Some(&stream)) =
                     (assigned, &self.core, self.stream_ids.get(&sid))
                 {
@@ -1031,14 +1188,22 @@ impl Sim {
             // Past the faults, ended once nothing is left open (else rule 2 at the end).
             if t >= settling {
                 settling += SETTLE_CHECK;
-                if self.open().await.is_empty() {
+                if self.open().await.is_empty()
+                    && self.trigger_runs()
+                    && self.not_followed().await.is_empty()
+                {
                     break;
                 }
             }
             self.now = t;
             let event = self.events.remove(&seq).unwrap();
+            // What may pass a run: a worker's message, a round.
+            let may_pass = matches!(event, Event::AtMaster { .. } | Event::Tick);
             self.handle(event).await;
             self.start_waiting().await;
+            if may_pass {
+                self.check_passed().await;
+            }
         }
     }
 
@@ -1061,7 +1226,7 @@ impl Sim {
                     || i.cut_off
                     || past
                     || silent
-                    || i.procs.len() >= self.slots
+                    || i.tasks() >= self.slots
                 {
                     break;
                 }
@@ -1102,6 +1267,7 @@ impl Sim {
             Event::Alive(inst) => self.alive(inst),
             Event::Heartbeat(inst, sid) => self.heartbeat(inst, sid),
             Event::ProcEnd(inst, attempt) => self.proc_end(inst, &attempt),
+            Event::TriggerEnd(inst, instance, done) => self.trigger_end(inst, &instance, done),
             Event::AtMaster {
                 inst,
                 sid,
@@ -1218,7 +1384,12 @@ impl Sim {
                 } else {
                     let i = &mut self.instances[inst];
                     i.alive = false;
-                    let intervals: Vec<usize> = i.procs.values().map(|p| p.interval).collect();
+                    let intervals: Vec<usize> = i
+                        .procs
+                        .values()
+                        .map(|p| p.interval)
+                        .chain(i.triggers.values().map(|c| c.interval))
+                        .collect();
                     let sid = i.stream();
                     for interval in intervals {
                         self.end_interval(interval);
@@ -1277,6 +1448,11 @@ impl Sim {
         let gated = i.gated();
         if !i.cut_off && gated && (silent || past) {
             self.cut_off(inst);
+        }
+        // Its triggers stop then too, whatever else it runs (the agent's `triggers_cut_off_at`):
+        // the master may have counted it lost and placed them elsewhere.
+        if silent || past {
+            self.stop_triggers(inst);
         }
         if unanswered || (past && gated && self.instances[inst].session.is_some()) {
             self.worker_closes(inst);
@@ -1345,8 +1521,13 @@ impl Sim {
             handles: 0,
         }));
         let shape = (self.slots, self.depth);
-        let message =
-            worker_message::Message::Register(register(i.worker, i.incarnation, journal, shape));
+        let triggers = i.triggers.keys().cloned().collect();
+        let message = worker_message::Message::Register(register(
+            i.worker,
+            i.incarnation,
+            (journal, triggers),
+            shape,
+        ));
         self.up_on(inst, sid, message);
     }
 
@@ -1358,8 +1539,13 @@ impl Sim {
         let local = self.local(inst);
         let i = &self.instances[inst];
         let beat = pb::Heartbeat {
-            free_slots: u32::try_from(self.slots.saturating_sub(i.procs.len())).unwrap(),
+            free_slots: u32::try_from(self.slots.saturating_sub(i.tasks())).unwrap(),
             running_attempt_ids: i.procs.keys().cloned().collect(),
+            running_triggers: i.triggers.keys().cloned().collect(),
+            free_watcher_slots: u32::try_from(4usize.saturating_sub(
+                i.procs.values().filter(|p| p.wait_step).count() + i.triggers.len(),
+            ))
+            .unwrap(),
             ..pb::Heartbeat::default()
         };
         self.up_on(inst, sid, worker_message::Message::Heartbeat(beat));
@@ -1374,8 +1560,13 @@ impl Sim {
         if proc.ends_at != self.now || proc.held || !self.instances[inst].alive {
             return;
         }
-        let (interval, killed, moved, ordinary) =
-            (proc.interval, proc.killed, proc.moved, proc.ordinary);
+        let (interval, killed, moved, ordinary, wait_step) = (
+            proc.interval,
+            proc.killed,
+            proc.moved,
+            proc.ordinary,
+            proc.wait_step,
+        );
         self.end_interval(interval);
         let i = &mut self.instances[inst];
         if killed {
@@ -1393,7 +1584,8 @@ impl Sim {
         } else {
             pb::AttemptStatus::Success
         };
-        let result = finished(attempt, status, !ordinary);
+        let mut result = finished(attempt, status, !ordinary);
+        result.wait_step = wait_step;
         i.unacked.insert(attempt.to_owned(), result.clone());
         self.up(inst, worker_message::Message::Finished(result));
     }
@@ -1435,9 +1627,19 @@ impl Sim {
         // As the service's reader: every message's number heard, its echo read (B240).
         let heard = self.heard.entry(sid).or_default();
         *heard = (*heard).max(clock.sequence);
-        if let Some(&stream) = self.stream_ids.get(&sid) {
-            arrivals.read(id, stream, clock.heard_sequence);
+        // What it says, in one update, as the service's reader (decision note 53).
+        let stream = self.stream_ids.get(&sid).copied();
+        if let Some(stream) = stream {
+            let read = pb::WorkerMessage {
+                message: Some(message.clone()),
+                clock: Some(clock),
+            };
+            arrivals.message_read((id, stream), &read, ts(self.now));
         }
+        let stop = match &message {
+            worker_message::Message::TriggerStopped(stopped) => Some(stopped.instance_id.clone()),
+            _ => None,
+        };
         match &message {
             worker_message::Message::Heartbeat(_) => {
                 let ack = master_message::Message::HeartbeatAck(pb::HeartbeatAck::default());
@@ -1475,7 +1677,14 @@ impl Sim {
         }
         let core = self.core.as_mut().unwrap();
         match core.handle(id, message, ts(self.now)).await {
-            Ok(out) => self.deliver(out),
+            Ok(out) => {
+                // Its stop handled: it holds its run no more (decision note 53).
+                if let (Some(instance), Some(stream)) = (stop, stream) {
+                    core.arrivals()
+                        .trigger_stops_handled((id, stream), &[instance]);
+                }
+                self.deliver(out);
+            }
             Err(error) if error.is_data_fault() => self.fail(&format!("refused: {error}")),
             // The stream ends: the worker registers again.
             Err(_) => {
@@ -1586,6 +1795,14 @@ impl Sim {
                 for decision in registered.decisions {
                     self.decide(inst, &decision);
                 }
+                // What ended while no stream was up, said now.
+                for stopped in std::mem::take(&mut self.instances[inst].triggers_ended) {
+                    self.up(inst, worker_message::Message::TriggerStopped(stopped));
+                }
+            }
+            master_message::Message::AssignTrigger(assign) => self.take_trigger(inst, &assign),
+            master_message::Message::CancelTrigger(cancel) => {
+                self.stop_trigger(inst, &cancel.instance_id);
             }
             master_message::Message::AssignTask(assign) => {
                 self.assign(inst, assign, Some(number)).await;
@@ -1617,6 +1834,156 @@ impl Sim {
         }
         // Handled: what it sent is queued, before anything naming it (B240).
         lock(&self.instances[inst].time.outbox()).handled(number);
+    }
+
+    /// A trigger's call given: started, unless the master may have counted this worker lost,
+    /// told then as a clean end (as the agent's `take_trigger`); one running here already is
+    /// left as it is. Rule 5 checked as it starts.
+    fn take_trigger(&mut self, inst: usize, assign: &pb::AssignTrigger) {
+        let local = self.local(inst);
+        let i = &self.instances[inst];
+        if i.triggers.contains_key(&assign.instance_id) {
+            return;
+        }
+        let late = i.cutoff_at.is_some_and(|at| self.now >= at)
+            || i.lease
+                .is_some_and(|lease| local.boot >= i.heard_boot + lease);
+        if i.cut_off || late {
+            let ended = pb::TriggerStopped {
+                dag_id: assign.dag_id.clone(),
+                instance_id: assign.instance_id.clone(),
+                ..pb::TriggerStopped::default()
+            };
+            self.up(inst, worker_message::Message::TriggerStopped(ended));
+            return;
+        }
+        let key = (assign.dag_id.clone(), "trigger".to_owned(), -1);
+        self.check_alone(&key, &assign.instance_id);
+        self.intervals.push(Interval {
+            key,
+            attempt: assign.instance_id.clone(),
+            inst,
+            start: self.now,
+            end: None,
+        });
+        let run = serde_json::from_slice::<serde_json::Value>(&assign.task_json)
+            .ok()
+            .and_then(|task| {
+                task["arguments"]["run"]["literal"]["run_id"]
+                    .as_str()
+                    .map(str::to_owned)
+            });
+        // A `wait_for` call ends on its own, done with its run, unless stopped first.
+        if run.is_some() {
+            let at = self.now + 500 + self.rng.below(4_500);
+            let instance = assign.instance_id.clone();
+            self.at(at, Event::TriggerEnd(inst, instance, true));
+        }
+        let call = Call {
+            interval: self.intervals.len() - 1,
+            stopping: false,
+            dag: assign.dag_id.clone(),
+            run,
+        };
+        self.instances[inst]
+            .triggers
+            .insert(assign.instance_id.clone(), call);
+    }
+
+    /// A trigger's call told to stop: it ends within the trigger's grace, unless it ends on its
+    /// own first.
+    fn stop_trigger(&mut self, inst: usize, instance: &str) {
+        let ends_at = self.now + self.stop_time();
+        let Some(call) = self.instances[inst].triggers.get_mut(instance) else {
+            return;
+        };
+        if call.stopping {
+            return;
+        }
+        call.stopping = true;
+        self.at(ends_at, Event::TriggerEnd(inst, instance.to_owned(), false));
+    }
+
+    /// Every trigger call of `inst` stopped: the master may have counted it lost.
+    fn stop_triggers(&mut self, inst: usize) {
+        let calls: Vec<String> = self.instances[inst].triggers.keys().cloned().collect();
+        for instance in calls {
+            self.stop_trigger(inst, &instance);
+        }
+    }
+
+    /// A trigger's call ended (`done`: on its own, with its run): said now on its stream, or
+    /// on the next.
+    fn trigger_end(&mut self, inst: usize, instance: &str, done: bool) {
+        if !self.instances[inst].alive {
+            return;
+        }
+        let Some(call) = self.instances[inst].triggers.remove(instance) else {
+            return;
+        };
+        self.end_interval(call.interval);
+        if done && let Some(run) = &call.run {
+            *self.done_with.entry(run.clone()).or_default() += 1;
+        }
+        let stopped = pb::TriggerStopped {
+            dag_id: call.dag,
+            instance_id: instance.to_owned(),
+            done,
+            ..pb::TriggerStopped::default()
+        };
+        if self.instances[inst].session.is_some() {
+            self.up(inst, worker_message::Message::TriggerStopped(stopped));
+        } else {
+            self.instances[inst].triggers_ended.push(stopped);
+        }
+    }
+
+    /// Whether a call of `watch` runs on a live worker, not stopping (rule 6).
+    fn trigger_runs(&self) -> bool {
+        self.instances.iter().any(|i| {
+            i.alive
+                && i.cuts.iter().all(|c| c.1 != u64::MAX)
+                && i.triggers.values().any(|c| c.dag == WATCH && !c.stopping)
+        })
+    }
+
+    /// The runs of `sync` that succeeded and no `follow` call has said it was done with.
+    async fn not_followed(&self) -> Vec<String> {
+        let filter = RunFilter {
+            dag_id: Some(schedr_model::DagId::new("sync").unwrap()),
+            state: Some(RunState::Success),
+            limit: 1_000,
+            ..RunFilter::default()
+        };
+        self.db
+            .runs(&filter)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .filter(|run| !self.done_with.contains_key(run))
+            .collect()
+    }
+
+    /// Rule 7: the run `follow` was handed, passed since it was last looked at, was said done
+    /// by a call handed it.
+    async fn check_passed(&mut self) {
+        let handed = self
+            .db
+            .trigger_run_handed(FOLLOW)
+            .await
+            .ok()
+            .flatten()
+            .map(|h| h.run);
+        if let Some(was) = self.handed.take()
+            && handed.as_ref() != Some(&was)
+            && !self.done_with.contains_key(&was)
+        {
+            self.fail(&format!(
+                "{FOLLOW}'s trigger passed run {was} with no call done with it"
+            ));
+        }
+        self.handed = handed;
     }
 
     fn kill(&mut self, inst: usize, attempt: &str) {
@@ -1664,6 +2031,23 @@ impl Sim {
         }
     }
 
+    /// Whether `inst` refuses `assign` as it would start: no slot of its kind free (a sensor's
+    /// are the watcher slots), or the master may have counted it lost, checked at the moment it
+    /// would start (as the agent checks before a start), not only on the alive tick.
+    fn cannot_start(&self, inst: usize, assign: &pb::AssignTask) -> bool {
+        let local = self.local(inst);
+        let i = &self.instances[inst];
+        let late = i.cutoff_at.is_some_and(|at| self.now >= at)
+            || i.lease
+                .is_some_and(|lease| local.boot >= i.heard_boot + lease);
+        let full = if assign.task_id == SENSOR {
+            i.procs.values().filter(|p| p.wait_step).count() + i.triggers.len() >= 4
+        } else {
+            i.tasks() >= self.slots
+        };
+        full || i.cut_off || late
+    }
+
     /// An assignment taken in (`number`: its message's), or the queue's head at its barrier
     /// (`None`).
     async fn assign(&mut self, inst: usize, assign: pb::AssignTask, number: Option<u64>) {
@@ -1682,7 +2066,8 @@ impl Sim {
         // of the tasks waiting, behind the cleanups waiting already (decision note 45), as the
         // agent does.
         if let Some(number) = number
-            && i.procs.len() >= self.slots
+            && i.tasks() >= self.slots
+            && assign.task_id != SENSOR
             && !i.cut_off
             && i.waiting.len() < self.depth
         {
@@ -1692,22 +2077,10 @@ impl Sim {
             i.waiting.insert(at, (assign, number));
             return;
         }
-        // Not once the master may have counted it lost, at the moment it would start (as the
-        // agent checks before a start), not only on the alive tick.
-        let local = self.local(inst);
-        let i = &self.instances[inst];
-        let late = i.cutoff_at.is_some_and(|at| self.now >= at)
-            || i.lease
-                .is_some_and(|lease| local.boot >= i.heard_boot + lease);
-        let reason = if i.procs.len() >= self.slots || i.cut_off || late {
-            Some(pb::RejectReason::NoFreeSlot)
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
+        if self.cannot_start(inst, &assign) {
             let rejected = pb::Rejected {
                 attempt_id: id,
-                reason: reason.into(),
+                reason: pb::RejectReason::NoFreeSlot.into(),
                 detail: String::new(),
                 service_readies: 0,
             };
@@ -1731,7 +2104,9 @@ impl Sim {
             .map(|r| r.run_id.clone())
             .unwrap_or_default();
         let key = (run_id, assign.task_id.clone(), assign.map_index);
-        let ordinary = assign.task_id == ORDINARY;
+        // A sensor has no cleanup: kept running by a worker cut off, as the ordinary task.
+        let wait_step = assign.task_id == SENSOR;
+        let ordinary = assign.task_id == ORDINARY || wait_step;
         if ordinary {
             self.check_alone_ordinary(&key, &id).await;
         } else {
@@ -1756,6 +2131,7 @@ impl Sim {
             moved,
             ends_at: self.now + length,
             stopping: false,
+            wait_step,
             killed: false,
             held: false,
             interval: self.intervals.len() - 1,
@@ -1802,6 +2178,20 @@ impl Sim {
         if !open.is_empty() {
             self.fail(&format!("open at the end: {open:?}"));
         }
+        // Rule 6.
+        if !self.trigger_runs() {
+            let record = self.db.trigger(WATCH).await.ok().flatten();
+            self.fail(&format!(
+                "no call of the trigger runs at the end: {record:?}"
+            ));
+        }
+        // Rule 7's end.
+        let missed = self.not_followed().await;
+        if !missed.is_empty() {
+            self.fail(&format!(
+                "runs of sync no {FOLLOW} call was done with: {missed:?}"
+            ));
+        }
     }
 }
 
@@ -1842,6 +2232,8 @@ pub fn simulate(scenario: &Scenario, weakened: Option<Weakened>) -> Result<(), S
                 failure: None,
                 slots: if scenario.queue { QUEUED_SLOTS } else { SLOTS },
                 depth: if scenario.queue { QUEUE_DEPTH } else { 0 },
+                done_with: BTreeMap::new(),
+                handed: None,
             };
             sim.run(scenario).await;
             if sim.failure.is_none() {

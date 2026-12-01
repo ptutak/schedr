@@ -27,7 +27,8 @@ refuses worker streams until it leads. The leader renews its lease every 10 s by
 On `Control` the worker sends `Register`, heartbeats and results; the master sends
 assignments, acks and cancels. Every message the master sends carries a `MasterClock`:
 `timeline`, `master_ms`, `sequence`, `heard_sequence`, `wall_ms` and `lease_epoch`. Every
-message the worker sends carries a `WorkerClock`: its `sequence` and `heard_sequence`.
+message the worker sends carries a `WorkerClock`: its `sequence`, `handled_sequence`,
+`heard_sequence` and `held_sequences`.
 
 Each deadline counts on one of these:
 

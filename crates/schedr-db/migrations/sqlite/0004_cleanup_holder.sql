@@ -23,7 +23,10 @@ CREATE TABLE trigger_runs_new (
     ended_at        TEXT,
     error           TEXT,
     released_at     TEXT,
-    incarnation_id  TEXT
+    incarnation_id  TEXT,
+    let_go_at       TEXT,
+    let_go_running  INTEGER,
+    handed_run      TEXT
 );
 INSERT INTO trigger_runs_new (instance_id, dag_id, worker_id, started_at, ended_at, error,
     released_at, incarnation_id)

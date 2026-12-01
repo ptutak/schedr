@@ -4,10 +4,10 @@
 updated = 2026-12-01
 
 in_progress = [
-    "M5.3j and M5.3k built and committed locally, unpushed; DN52 (one release rule for trigger runs) built as 566f1c25. agy's thirteenth review running (scratchpad agy-m53j-r13.md, worktree schedr-agy-s17); the user asked for three rounds to judge convergence: findings still recurring means a broader talk about the triggers' design.",
-    "Then: decision 446's simulator extended to triggers; make check, make docs, make test-ui; squash with backup/<point>; undone gate; push rc2 (the user's word given for rc2, not 1.3.0); version commit, tag, Stress, chaos, Kind on CI; report and stop.",
+    "M5.3j and M5.3k built and committed locally, unpushed; DN52 (one release rule) built, agy rounds 13-14 fixed, round 15 cut by agy's quota (~51 h from 2026-12-01). The user then chose DN53: trigger messages acknowledged by the worker's clock (handled, held, heard), built as 3f317ae1 and eb2faca2 (the stuck-stream rule built then dropped, the user's option 1). Codex reviewing it (agy out; worktree /home/ptutak/Git/schedr-codex-dn53, env schedr-codex-dn53, prompt scratchpad codex-dn53-review.md).",
+    "Then: decision 446's simulator extended to triggers (the user, 2026-12-01); make check, make docs, make test-ui; squash with backup/<point>; undone gate; push rc2 (the user's word given for rc2, not 1.3.0); version commit, tag, Stress, chaos, Kind on CI; report and stop.",
     "After rc2: Stress on the trigger rebuild's extra database reads (the user, 2026-11-30).",
-    "Cleanup due: agy worktrees /home/ptutak/Git/schedr-agy-s17 and /home/ptutak/Git/schedr-agy-m53k (their pyenv envs); agy USAGE.md rows for M5.3j rounds 6-13 and M5.3k rounds 2-3.",
+    "Cleanup due: agy worktrees /home/ptutak/Git/schedr-agy-s17 and /home/ptutak/Git/schedr-agy-m53k (their pyenv envs); agy USAGE.md rows for M5.3j rounds 6-15 and M5.3k rounds 2-3.",
 ]
 
 waiting = []

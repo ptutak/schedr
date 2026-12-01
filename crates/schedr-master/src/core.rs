@@ -36,6 +36,7 @@ use crate::scheduler::{Scheduler, SchedulerError};
 
 pub mod announce;
 pub mod round;
+pub mod stream_read;
 pub mod task_api;
 pub(crate) mod triggers;
 pub(crate) use triggers::TriggersFailed;
@@ -598,6 +599,12 @@ struct Arrived {
     /// Apart from [`Self::started`]: a refused or left one takes its own away, never a stream's
     /// report of the same start (agy's third review of M5.3g).
     registering_starts: BTreeMap<(String, String), usize>,
+    /// Trigger assignments the master never sent (no stream, or one full or closed), with the
+    /// worker they were for: never started there (decision note 53).
+    triggers_unsent: BTreeMap<String, String>,
+    /// Set when a stream's word may let a trigger run go (a cancel handled, a report leaving a
+    /// run out): the round wakes the trigger loop ([`Arrivals::take_trigger_news`]).
+    trigger_news: bool,
 }
 
 /// A worker's connection as it was before a registration ([`MasterCore::before_registration`]),
@@ -655,10 +662,24 @@ struct StreamRead {
     id: u64,
     /// The highest `MasterClock.sequence` a message from the worker said it had handled.
     read: u64,
+    /// The highest `MasterClock.sequence` a message from the worker said it had processed,
+    /// assignments it holds unstarted included (`WorkerClock.handled_sequence`, decision note 53):
+    /// what a trigger's message needs, never held.
+    processed: u64,
+    /// The highest it said it had received, processed or not (`WorkerClock.heard_sequence`).
+    received: u64,
     /// The number each assignment sent on it went out with, until it is heard starting or
     /// refusing it, or the stream is replaced. (One the master expires stays: few, gone with
     /// the stream.)
     assigned: BTreeMap<String, u64>,
+    /// Per trigger run, the numbers its messages went out with on it (decision note 53).
+    triggers: BTreeMap<String, stream_read::TriggerSent>,
+    /// Its latest heartbeat's report: what the worker had handled when it sent it, and the
+    /// triggers it listed.
+    report: Option<(u64, BTreeSet<String>)>,
+    /// `TriggerStopped`s read on it and not handled yet, per instance: a report leaving a run
+    /// out settles nothing while its stop waits.
+    stops: BTreeMap<String, usize>,
 }
 
 impl Arrivals {
@@ -851,7 +872,7 @@ impl Arrivals {
     }
 
     /// A message of `worker_id`'s stream `stream` said it had handled the master's messages up
-    /// to `number`.
+    /// to `number`, those it holds unstarted aside (`WorkerClock`'s settled number, B240).
     pub fn read(&self, worker_id: &str, stream: u64, number: u64) {
         if let Some(read) = self.inner().streams.get_mut(worker_id)
             && read.id == stream

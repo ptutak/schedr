@@ -53,8 +53,10 @@ All of it runs inside `db.in_round_noting` (the probe's scope). `round_parts` do
 
 - `skipped_at(Check::TriggersDue, now)`: the round's first check, so **the probe statement
   runs here**.
-- If a trigger's next look is due, or the last trigger pass failed, the trigger loop is
-  notified (`triggers_due`). The trigger pass itself is not part of the round (below).
+- If a trigger's next look is due, its release rule's moment has come, a worker's stream said
+  something that may let a trigger run go (a cancel handled, a report leaving a run out), or the
+  last trigger pass failed, the trigger loop is notified (`triggers_due`). The trigger pass itself
+  is not part of the round (below).
 
 ### 1. Results (`round_results`, service.rs), every round
 

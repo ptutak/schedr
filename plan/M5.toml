@@ -903,7 +903,13 @@ by the UUID, duplicates and channels not listened to dropped but acked), marks e
 retains 7 days; with Kafka and/or RabbitMQ (either, both or none configured, no relay
 between them), bridges the federation's channels under its prefixes (default `schedr-`), dropping
 what it published itself. The Deployments page draws postmen and their brokers from what each pull introduced (the
-majority's view, with a warning on a mismatch). A message is an envelope around an ordinary event; a postman's id is configured. To design
+majority's view, with a warning on a mismatch). A message is an envelope around an ordinary event; a postman's id is configured.
+Decision note 54: channels listened to and messages stored only where a DAG may accept them, the
+inbox capped by time and count; the Deployments page per federation (the postman as the link, its
+uplinks, its trusted peers by name and fingerprint, its channels with their DAGs' `messages=`,
+fan-in and fan-out declared and observed, dead edges); and, its last piece and a small one (the
+user), the federated postman UI, reusing that page's drawing: one UI configured with a deployment of each federation, drawing every postman from the reports
+those deployments keep, trust edges matched by name and fingerprint across federations. To design
 first: trusted and untrusted keys at the trigger (a retried task's copy is deduplicated by its
 event's stable key, one run per key), the inbox's spam
 cap per channel,
@@ -913,6 +919,7 @@ fit), how a task sends a message.
 done_when = '''
 two deployments exchange messages through a postman, duplicates and stale channels dropped, an
 outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through each; the guide's
-page for it; the chart runs a postman.
+page for it; the chart runs a postman; a UI over a deployment of each of two federations draws both
+postmen and the trust between them.
 '''
 status = "planned"

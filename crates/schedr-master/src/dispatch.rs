@@ -475,6 +475,9 @@ pub enum Weakened {
     Hold,
     /// A lost worker's cleanup moves at once (decisions 256 and 445).
     MoveWait,
+    /// A trigger's run held for its grace only, without the lease by which its worker, cut off,
+    /// has stopped it (decisions 522, note 52).
+    TriggerLease,
 }
 
 /// Tasks given to workers and their reports handled.
@@ -568,6 +571,8 @@ pub struct Dispatcher {
     take_backs: Vec<(String, String)>,
     /// No hold for a replaced incarnation's attempts ([`Weakened::Hold`]).
     no_hold: bool,
+    /// Other safeguards switched off for the simulator (decision 446), never in a master.
+    weakened: Vec<Weakened>,
     /// How far behind its cursor an event sensor reads back, for an event committed late
     /// (B185; the triggers' `event_lookback`).
     event_lookback: SignedDuration,
@@ -824,6 +829,7 @@ impl Dispatcher {
             replaced_since: BTreeMap::new(),
             take_backs: Vec::new(),
             no_hold: false,
+            weakened: Vec::new(),
             event_lookback: SignedDuration::from_mins(1),
             set_aside_for: SignedDuration::try_from(DEFAULT_SET_ASIDE)
                 .unwrap_or(SignedDuration::MAX),
@@ -992,7 +998,14 @@ impl Dispatcher {
             Weakened::Echo => self.trust_unknown = true,
             Weakened::Hold => self.no_hold = true,
             Weakened::MoveWait => self.cleanup_move_wait = SignedDuration::ZERO,
+            Weakened::TriggerLease => self.weakened.push(safeguard),
         }
+    }
+
+    /// Whether a trigger run's hold leaves the lease out ([`Weakened::TriggerLease`]).
+    #[must_use]
+    pub fn no_trigger_lease(&self) -> bool {
+        self.weakened.contains(&Weakened::TriggerLease)
     }
 
     /// The dispatcher waiting `wait` before a lost worker's cleanup moves.
