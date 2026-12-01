@@ -914,7 +914,7 @@ first (trusted and untrusted keys settled by decision note 57: keys per sender, 
 sender`), the inbox's cap, the mailbox port, the
 stateless postman and the bus clients settled by decision note 58; sending under the event's
 name, topics from names and `EventNamed(prefix=...)` by decision note 59; event names'
-characters by decision note 60.
+characters by decision note 60; the federated postman UI's page by decision note 61.
 '''
 done_when = '''
 two deployments exchange messages through a postman, duplicates and stale channels dropped, an

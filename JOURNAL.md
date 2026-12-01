@@ -4349,3 +4349,16 @@ The user then settled key rotation (M5.4's point 7): a peer's keys a list in the
 And point 8: no rate limit beyond the inbox's per-sender cap; asked where one would live, Claude
 placed it in the receiving postman (the first layer knowing the sender for certain), if ever
 needed (the user).
+
+### <a id="DN61"></a>2026-12-01: The federated postman UI's page (decision note 61; adds to D543)
+
+The user saw the federated postman UI as one page, the picture, to be made pretty. Claude read
+decision note 54 and proposed five things beside the picture on the same page (a detail panel,
+a warnings strip, each report's age, links to the deployments' UIs, a name-prefix filter) and the
+same `schedr ui` with a federations list; the user agreed and added zoom.
+
+The user then asked whether the postman reports its deployments; Claude found that a pull
+introduces only the postman's id and brokers and proposed the postman reporting its whole view;
+the user corrected the design: the federated UI is a federated postman UI from the start, listing
+postmen, not deployments, each postman knowing every fact itself. Decision note 61 now corrects
+decision note 54 and decision 543: each postman serves its view on a read-only port.

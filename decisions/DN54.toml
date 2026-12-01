@@ -23,8 +23,9 @@ finds services; observed: messages published in the last hour), both, or neither
 warned about (a channel listened to that nothing declares or sends on, a trusted peer never heard
 from, the count of unsigned or unknown-key messages). Trust and direction are apart: trust only
 labels what arrives, a postman trusting no one still publishes and subscribes. A small federated
-postman UI is the last piece of M5.4 (the user, the same day), reusing the page's drawing: one UI
-configured with a deployment of each federation (read access is enough) draws every postman from
+postman UI is the last piece of M5.4 (the user, the same day), reusing the page's drawing (since
+decision note 61: configured with postmen, each serving its own view; first recorded as one UI
+configured with a deployment of each federation, read access enough) draws every postman from
 the report each of those deployments keeps of the postman that pulls it, matching trust edges
 across federations by name and fingerprint (a peer trusted with a key that isn't its own, or
 trusted on one side only, warned about); a federation granting no access isn't on it. Not chosen:

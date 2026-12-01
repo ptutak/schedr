@@ -1,0 +1,33 @@
+title = "The federated postman UI lists postmen, each serving its whole view on a read-only port; one page, the picture with zoom, a detail panel, warnings, freshness, links, a name-prefix filter"
+date = 2026-12-01
+by = "user"  # user, claude
+on = "D543"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+Decision note 54's federated postman UI is one page, the picture (the user: made pretty there),
+with what the picture alone can't carry, all on that page (Claude's list, the user agreeing):
+pan and zoom (the user), fitting the whole mesh at first and zooming to a federation on a click; a
+detail panel for what is clicked (a postman, a deployment, a broker, an edge or a name: fingerprints,
+names with their DAGs' `messages=`, last heard, counts); a strip listing the warnings the drawing
+marks (trust on one side only, a key that isn't the peer's own, a name listened to that nothing
+sends, unsigned or unknown-key traffic), a click highlighting its edge; each report's age shown
+(an old one faded, "seen 3 h ago"), the page drawing from reports the deployments keep; a link
+from each deployment to its own UI; a filter by name prefix (as `EventNamed(prefix=...)`). It is
+the same `schedr ui` with a list of postmen in its config (one per federation or more), never
+deployments (the user: a federated postman UI from the start), showing this page in place of the
+usual ones; it needs no access to any deployment. Each postman knows every fact itself and serves
+its whole view, read-only, on a port of its own (proving itself and checking its callers as the
+mailbox port does: mTLS or a token): from its config its id, brokers, trusted peers (name and
+fingerprint, never a key) and deployments; from its work each deployment's sender name, the names
+it listens to with their DAGs' `messages=`, the names sent recently, its last pull, and the
+unsigned or unknown-key count; never an address. Stateless still: the view is its config and what
+it does now, recent counts starting again after a restart. A deployment's link to its own UI comes
+from the federated UI's config where it has one. The deployments keep their postman's introduction
+for their own Deployments page (decision note 54) as before. Corrects decision note 54 (a UI
+configured with a deployment of each federation, drawing from the reports they keep) and decision
+543 (no port of the postman's own). Decision note 54's channels read as event names (decision note
+59). Not chosen: a deployment of each federation listed, the postman's report kept in each (one
+deployment would know only its own postman); the UI reading every deployment of each federation;
+a role of its own; several pages.
+'''
+history = "JOURNAL.md#DN61"

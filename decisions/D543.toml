@@ -47,8 +47,8 @@ signing key; one postman per federation is enough. Two deduplications: the inbox
 envelope whose UUID it has seen (the postman's copies); the `EventNamed` trigger starts one run
 per key, as for any event (a sender's retries), so a task sending a message gives its event a
 stable key. A trigger counts a key as seen only for events it accepts (an untrusted message
-must not pre-empt a trusted one's key); how trusted and untrusted keys meet: decision note 57. Shown on the UI's Deployments page with no port of the
-postman's own: each pull introduces the postman (its id, and each broker it links to, named by
+must not pre-empt a trusted one's key); how trusted and untrusted keys meet: decision note 57. Shown on the UI's Deployments page (the postman's own read-only view port serves the federated
+postman UI: decision note 61): each pull introduces the postman (its id, and each broker it links to, named by
 the cluster's identity, not an address), the deployment keeps the latest; the UI draws from the
 deployments it already reads which postman serves which deployments and which brokers link
 postmen, and when one postman's reports differ (a rollout) shows the majority's, with a warning. The user, 2026-11-30, for 1.4.0 (A of: the postman bridges everything; each
