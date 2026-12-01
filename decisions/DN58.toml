@@ -1,0 +1,41 @@
+title = "The postman stateless, its progress in the deployments; the mailbox port like the UI's; the inbox capped per channel and sender; Kafka through rdkafka, RabbitMQ through lapin"
+date = 2026-12-01
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Four of M5.4's open points, Claude's recommendations the user accepted. The inbox's cap (decision
+note 54) counts per event name and sender, everything unverified one sender: 10,000 by default
+(`[messages] inbox_per_sender`), beside the age cap (`[messages] inbox_max_age`, 7 days), the
+oldest dropped first, counted in a metric and logged at most once a minute; a flood from one sender
+(or from unverified ones) pushes out only its own, so no rate limit of its own for now (the user): the cap bounds storage, what a flood threatens;
+a limit, if one is ever needed, goes in the receiving postman, the lowest layer that knows the
+sender for certain (by its signature), sparing every deployment behind it, and a guard against
+one's own runaway task in the sending outbox; Kafka's and RabbitMQ's own quotas are the bus
+operator's. The
+mailbox port is built as the UI's port is: mTLS with a role name (`[tls] postman_name`, as
+`ui_name` and `worker_name`), a token file in mesh mode or standalone; HTTP with JSON:
+`GET /outbox?after=<cursor>&limit=`, `POST /outbox/ack`, `POST /inbox` (a batch, idempotent by
+envelope ID); batches of 500 (hidden). The postman keeps no database (the user: less error prone
+if it's stateless): the same binary, `schedr postman`, its config the deployments (addresses,
+credentials), the bus, its key pair and trusted peers; what it has sent lives in each sending
+deployment, a cursor per destination (another deployment's inbox, or the bus) in that
+deployment's database, moved by `POST /outbox/ack {destination, up_to}` only once the destination
+took the batch; a destination down holds back only its own cursor; a row goes once every
+destination's cursor passed it, or at the age cap. A crash between delivery and ack delivers the
+batch again, the inbox dropping it by envelope ID: at least once, never lost. Copies of one
+postman split the source deployments between them by a lease on each, stored in that deployment,
+for the work alone (the user): nothing depends on it for correctness. Two copies pulling one
+outbox (a takeover, a lease ran out) deliver the same batches, the inbox dropping the repeats by
+envelope ID, a duplicate published to the bus too; an ack only moves a cursor forward (the larger
+of the stored and the acked), so a slower copy's ack changes nothing. The bus offsets are the bus's (Kafka consumer groups,
+RabbitMQ acks). A trusted peer lists one or more public keys
+in the config (the user): a key is rotated by adding the new one at the peers, switching the
+signer, then removing the old; nothing in the protocol. Kafka through `rdkafka` (librdkafka, C: the pure-Rust clients lack consumer
+groups), RabbitMQ through `lapin`, each behind a cargo feature, on in release builds. Not chosen: the lease for
+correctness (a takeover path to get right; the envelope ID already absorbs repeats); no lease
+(every copy sending everything); a postman database (copies would share it; a restart's state to keep); one cursor per outbox (one
+destination down would hold every other back); a cap per name alone (one sender could crowd
+the rest out); a pure-Rust Kafka client.
+'''
+history = "JOURNAL.md#DN58"

@@ -4287,3 +4287,65 @@ The user then added that the two fields key a message on the broker too, the fed
 the sender; Claude proposed the publishing postman signing its own federation name, a receiver
 keeping it only if it matches its name for the verifying key; the user agreed and asked whether
 that makes three fields: yes, federation (the postman's id), sender and key, kept apart.
+
+Then `messages=`'s forms: the user added `"acme-eu/*"`-style and `"*/prod-eu"`; Claude proposed
+refusing `"*/*"` (it is `TRUSTED`) and `OWN`; the user first took a bare `"prod-eu"` for a copy of
+`OWN`, then kept it once Claude showed it is a narrower one (one sender of the own federation).
+Whether a message's key is deduplicated on all three fields or on the key alone (the user's
+layered view: each layer strips its header, the trigger keeping the key) was thought through
+together, not decided.
+
+### <a id="N2"></a>2026-12-01: A message's identity as a network stack (note 2)
+
+The user asked to record their analogy for decision 543's messages: like TCP/IP, each layer reads
+its own header and strips it for the next (bus: federation; federation: sender; deployment: key).
+Recorded as a note, thought through together; decision note 57's deduplication on all three
+fields is unchanged until the user decides.
+
+The user then had decision note 57 follow the note: the federation and sender headers each layer
+reads and strips, an event deduplicated by its name and key alone, the senders a DAG accepts one
+being; deduplicating on all three fields moved to "Not chosen".
+
+Claude found that storing named events unique on name and key would lose a copy a narrower DAG
+needs; the user agreed: every copy stored under its full identity, but only what some DAG
+accepts (decision note 54), the key counted alone only in each trigger. M5.4's first open point
+closed.
+
+### <a id="DN58"></a>2026-12-01: The postman stateless; the mailbox port, the inbox's cap, the bus clients (decision note 58; adds to D543)
+
+Claude laid out M5.4's open points 2 to 8 with recommendations. The user accepted the inbox cap
+per channel and sender, the mailbox port built as the UI's, and the bus clients (rdkafka,
+lapin); asked how a stateless postman acknowledges a deployment's messages, and accepted Claude's
+answer (a cursor per destination in the sending deployment's database, a crash's repeat dropped
+by envelope ID): less error prone stateless. How a task sends (point 6) is to be discussed; key
+rotation (a list of keys per peer) and a rate limit (none beyond the cap) await the user.
+
+The user then dropped the copies' lease: the inbox's deduplication is enough; Claude added that
+an ack only moves a cursor forward.
+
+The user then kept the lease, for splitting the work between copies only, never for correctness.
+
+### <a id="DN59"></a>2026-12-01: No channels; a message under its event's name, its topic from the name (decision note 59; corrects D543)
+
+On M5.4's point 6 the user noted that channels were forgotten. Claude read decision 543 (a
+channel an event name, yet a list of them per message) and compared one channel that is the name
+(A), channels beside a name (B) and a list of channels each an event (C); the user found `orders.*`
+strange and took `prefix=`, asked what B would give that A loses (only a rename behind a stable
+subscription), and rejected Claude's topic mapping in the postman's config: topics must follow
+from the names, the same on every postman. Claude proposed the name's first segment (A1); the user
+recalled that channels were thought of for Kafka's topics and that the sender now does what they
+were for, and crossed them out. Decision 543's summary updated, also for decision note 58's
+stateless postman (no postman database).
+
+### <a id="DN60"></a>2026-12-01: An event name's characters (decision note 60; adds to D354)
+
+With names becoming Kafka topics and RabbitMQ routing keys (decision note 59), the user proposed
+restricting event names to letters, digits, `-`, `.` and `_`; Claude read the current rule (the
+DAG ID's set, `: / #` too, 250 bytes), proposed one rule for every name (A) at 200 bytes, and the
+user added no `.` at either end and chose A; the user made `..` an error too.
+
+The user then settled key rotation (M5.4's point 7): a peer's keys a list in the config, nothing more.
+
+And point 8: no rate limit beyond the inbox's per-sender cap; asked where one would live, Claude
+placed it in the receiving postman (the first layer knowing the sender for certain), if ever
+needed (the user).

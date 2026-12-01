@@ -5,4 +5,5 @@ The user's own notes, written when the user asks for one: one line each; the fil
 
 | # | Date | Title |
 |---|---|---|
+| N2 | 2026-12-01 | A message's identity as a network stack: each layer reads its own header and strips it for the next |
 | N1 | 2026-11-19 | Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) |

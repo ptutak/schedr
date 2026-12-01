@@ -33,7 +33,10 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
-| DN57 | 2026-12-01 | user | adds to D543 | A message's key is deduplicated per sender; a deployment names itself as a sender in its own config, a name others may share |
+| DN60 | 2026-12-01 | user | adds to D354 | An event name: ASCII letters, digits, `-`, `.` and `_`, at most 200 bytes, no `.` at either end, no empty segment |
+| DN59 | 2026-12-01 | user | corrects D543 | No channels: a message is sent under its event's name; its Kafka topic the bus prefix and the name's first segment; EventNamed(prefix=...) |
+| DN58 | 2026-12-01 | user | adds to D543 | The postman stateless, its progress in the deployments; the mailbox port like the UI's; the inbox capped per channel and sender; Kafka through rdkafka, RabbitMQ through lapin |
+| DN57 | 2026-12-01 | user | adds to D543 | A message carries its federation and sender as headers each layer reads and strips, an event deduplicated by its key alone; a deployment names itself as a sender in its own config |
 | DN56 | 2026-12-01 | user | adds to D446 | The simulator covers triggers and sensors: one call at a time, never held for ever, no run passed unhandled |
 | DN55 | 2026-12-01 | claude | corrects D507 | A held assignment is listed in the worker's clock; the settled number B240 reads stays below it |
 | DN54 | 2026-12-01 | user | adds to D543 | Messages: listened to and stored only where a DAG may accept them, capped by time and count; the Deployments page draws each federation's postman, trust and flows; a small federated postman UI |

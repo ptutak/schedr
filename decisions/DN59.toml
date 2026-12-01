@@ -1,0 +1,27 @@
+title = "No channels: a message is sent under its event's name; its Kafka topic the bus prefix and the name's first segment; EventNamed(prefix=...)"
+date = 2026-12-01
+by = "user"  # user, claude
+on = "D543"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+M5.4's open point 6, and decision 543 corrected: channels are crossed out (the user: thought of
+for Kafka's topics; what they were for is now the event's name, what a message is about, and
+its sender, whose messages a DAG takes, decision note 57). A message carries one event and is
+sent under its name: `schedr.send(name, data, key=...)` in Python (a CLI form for script tasks);
+sending to several names is several sends. The inbox listens to the names its DAGs wait for, as
+decided. On Kafka a message's topic is a fixed function of its name, never configured (the user:
+a mapping in each postman's config would have to agree on every postman of the bus, a mismatch
+losing messages silently): the bus prefix (decision 543, default `schedr-`, the one setting a bus's
+postmen share, which also says who shares it) and the name's first dot segment (`orders.paid` on
+`schedr-orders`; a name without a dot its own); a postman subscribes to the topics of the names its
+deployments' DAGs accept and drops the other names it reads. On RabbitMQ the routing key is the
+prefixed name on one exchange. `EventNamed(prefix="orders.")` matches every name starting so (its
+listening the topics that prefix lies in; never a glob, the user: `orders.*` reads strange).
+Elsewhere in decisions 543, 54 and 58, a channel reads as an event name. A sender can't choose its
+audience (every postman on a bus can read a topic anyway); two sides wanting a private one agree on
+a name. Not chosen: channels beside the event name (B: a second axis for identity, caps,
+`messages=` and the UI; its one gain, a rename behind a stable subscription); several channels,
+one event each (C: a helper over several sends); a topic per name (A2: many topics, Kafka's weak
+point); topics mapped in the postman's config.
+'''
+history = "JOURNAL.md#DN59"

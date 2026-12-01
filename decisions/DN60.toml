@@ -1,0 +1,18 @@
+title = "An event name: ASCII letters, digits, `-`, `.` and `_`, at most 200 bytes, no `.` at either end, no empty segment"
+date = 2026-12-01
+by = "user"  # user, claude
+on = "D354"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Every event name, posted, waited for (`EventNamed`) or sent as a message (decision note 59),
+takes ASCII letters, digits, `-`, `.` and `_` only (until now the DAG ID's set, `: / #` too),
+at most 200 bytes (was 250), never starts or ends with `.` (the user), and has no empty segment
+(`..`, the user); `-` and `_` may repeat and stand anywhere (`----` is a name, the user: only `.` separates segments); a name breaking it is refused naming the character or the rule and the
+allowed set, as the check does now. Why: a name's first segment is a Kafka topic (decision note
+59: Kafka allows letters, digits, `.`, `_`, `-` and 249 characters) and the prefixed name a
+RabbitMQ routing key (255 bytes; `#` and `*` wildcards in bindings), so the prefix has 55 bytes;
+one rule for all names, so any local event can be sent or listened to as it is. Built with M5.4;
+no users to break, events already stored keep their names. Not chosen: the rule only for names
+sent as messages (two rules for one kind of name: a DAG listening to `a:b` would get no messages).
+'''
+history = "JOURNAL.md#DN60"

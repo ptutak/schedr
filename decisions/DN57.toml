@@ -1,33 +1,58 @@
-title = "A message's key is deduplicated per sender; a deployment names itself as a sender in its own config, a name others may share"
+title = "A message carries its federation and sender as headers each layer reads and strips, an event deduplicated by its key alone; a deployment names itself as a sender in its own config"
 date = 2026-12-01
 by = "user"  # user, claude
 on = "D543"
 kind = "adds"  # corrects (update the decision's summary too), adds
 summary = '''
-Closes decision 543's open point (how trusted and untrusted keys meet): an `EventNamed`
-trigger's one run per key counts keys per sender, the sender kept as a field of its own beside
-the key (never glued into one string a sender could forge), so no one can post an event that
-pre-empts or wipes out another sender's. Three kinds of key space: the local one (events posted
-through the deployment's API, bare keys as today), each verified sender's, and one shared by
-everything unverified (`from: None`). The DAG sees the plain key and `event.sender`. A deployment
-names itself as a sender in its own config, `[messages] sender` (the postman's config holds only
-addresses and credentials, no names, so nothing conflicts); the postman stamps that name on what
-it pulls from the deployment's outbox; unset, the deployment sends no messages (said once at start)
-and still receives. A message is identified, in every inbox and on every bus, by three fields kept
-apart (deduplicated on all three, never on a string joining them): its federation (the postman's
-id: one postman, or its copies sharing the id, per federation), its sender (the deployment's
-`[messages] sender`), and its key (`acme-eu`, `prod-eu`, `order-17`). The publishing postman
-signs all three; a receiver keeps the federation only if it equals the name it has for the key
-that verified the signature, else the message is unverified (warned about as a misconfigured
-peer), so a federation speaks only under the name its peers gave it and every receiver keys a
-message alike. Inside one federation messages carry its id too, so a message keys the same
-whether it came directly or across a bus. Unverified messages have no federation (one space of
-their own); events posted through the API have neither federation nor sender (the local space). Deployments may share a sender name, on purpose
-or not, the user's to choose: they are then one sender, deduplicated together (two regions
-emitting the same event start one run at each receiver), and a deployment takes a message from a
-sibling of its own name as its own. A UI's names for its deployments (`[[ui.deployments]] name`,
-in its URLs) are apart from it. Not chosen: an untrusted message keeping the bare key (it would
-collide with local posts); the key prefixed into one string; refusing a message of the
+Closes decision 543's open point (how trusted and untrusted keys meet), as a network stack (the
+user's analogy, note 2): a message carries three fields kept apart, never glued into one string:
+its federation (the postman's id: one postman, or its copies sharing the id, per federation), its
+sender (the deployment's `[messages] sender`) and its key (`acme-eu`, `prod-eu`, `order-17`).
+Each layer reads its own header, drops its own repeats and hands the rest up: the bus layer the
+federation (the publishing postman signs all three; a receiver keeps the federation only if it
+equals the name it has for the key that verified the signature, else the message is unverified,
+warned about as a misconfigured peer; the bus's redeliveries dropped by the receiving postman),
+the federation layer the sender (routing to the deployments that listen; a postman's resends
+dropped), the deployment the key: an `EventNamed` trigger's one run per name and key, as today
+(decision 354), whoever sent it. So the senders a DAG accepts act as one being: the same name and
+key from two of them starts one run, the first copy accepted winning; a sender's copies a DAG
+doesn't accept never use up its key (decision 543), so trust is what scopes deduplication, and a
+peer trusted is a peer whose events count as one's own. A key must mean the same wherever it comes
+from (an order ID, a UUID, never a counter per deployment); a sender wanting a space of its own
+puts its name into its keys. The federation and sender stay with the event as read-only metadata
+(`event.federation`, `event.sender`), as a socket still gives its peer's address: for
+`messages=`, pages and logs, never its identity. The deployment stores every copy some DAG of it
+accepts (decision note 54: what no DAG accepts isn't stored), under its full identity (named
+events unique on name, federation, sender and key; local posts have neither, as today), so a copy
+from one sender never keeps another's from being stored: a DAG taking only `acme-eu/*` gets
+acme-eu's `order-17` even when globex's came first. The key alone counts only in each trigger,
+over the copies it accepts. The lower layers drop only exact repeats of one sender's message (the
+bus's on federation, sender and key; the inbox's on the envelope, decision 543), never two
+senders', so they only save work: the trigger's check alone keeps one run per key. A DAG newly
+accepting a sender sees its messages from then on, earlier ones never stored (the user:
+acceptable; as a wait counts events since its run's creation).
+Unverified messages have no federation; events posted through the API neither federation nor
+sender. A deployment names itself as a sender in its own config, `[messages] sender` (the
+postman's config holds only addresses and credentials, no names, so nothing conflicts); the
+postman stamps that name on what it pulls from the deployment's outbox; unset, the deployment
+sends no messages (said once at start) and still receives. Inside one federation messages carry
+its id too. Deployments may share a sender name, on purpose or not, the user's to choose.
+`federation/sender` is only how people write the pair (in `messages=`, on pages and in logs), so
+a postman's id and a sender name take letters, digits, `-` and `_` only, refused otherwise at
+load naming the key. A DAG's `messages=` takes `TRUSTED` (the default: any verified sender),
+`ANYONE` (unverified too), `False` or `[]` (none), `OWN` (every sender of its own federation),
+`"prod-eu"` (that sender of its own federation: a narrower `OWN`, the DAG naming no federation),
+`"acme-eu/prod-eu"` (that sender of that federation), `"acme-eu/*"` (every sender of that
+federation) and `"*/prod-eu"` (a sender of that name in any federation, verified only), mixed in
+a list; `"*/*"` is refused pointing to `TRUSTED`, and any other `*` or character is an import
+error naming the entry. A UI's names for its deployments (`[[ui.deployments]] name`, in its URLs)
+are apart from it. Whether the postman keeps a store of what it has seen is a measure of work
+saved, for M5.4. Not chosen: events stored unique on name and key (a copy
+from one sender would keep another's out, lost to a DAG accepting only the second); deduplicating on all
+three fields (first recorded so: no producer collides with another, but the one value an event is
+known by, its key, everywhere it is used, had to be rebuilt from three, a rework of decision
+354's identity); per-sender key spaces with untrusted messages apart; an untrusted message keeping
+a bare key space of its own; the key prefixed into one string; refusing a message of the
 deployment's own name; sharing a name only when marked (the user: the user's burden); the name in
 the postman's config, or as a deployment name (`[deployment] name`).
 '''

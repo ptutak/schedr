@@ -911,10 +911,10 @@ fan-in and fan-out declared and observed, dead edges); and, its last piece and a
 user), the federated postman UI, reusing that page's drawing: one UI configured with a deployment of each federation, drawing every postman from the reports
 those deployments keep, trust edges matched by name and fingerprint across federations. To design
 first (trusted and untrusted keys settled by decision note 57: keys per sender, `[messages]
-sender`), the inbox's spam
-cap per channel,
-the API of the mailbox port, the postman's config and database, Kafka's client (and RabbitMQ's
-fit), how a task sends a message.
+sender`), the inbox's cap, the mailbox port, the
+stateless postman and the bus clients settled by decision note 58; sending under the event's
+name, topics from names and `EventNamed(prefix=...)` by decision note 59; event names'
+characters by decision note 60.
 '''
 done_when = '''
 two deployments exchange messages through a postman, duplicates and stale channels dropped, an

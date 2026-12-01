@@ -1,0 +1,45 @@
+title = "A message's identity as a network stack: each layer reads its own header and strips it for the next"
+date = 2026-12-01
+summary = '''
+The user's analogy for decision 543's messages (TCP/IP): the bus layer reads the federation
+(verifies the signature, routes between federations, drops the bus's own redeliveries), the
+federation layer reads the sender (routes to the deployments that listen, drops a postman's
+resends), the deployment reads the key (one run per name and key). The application ends with
+the key; the stripped headers stay readable as metadata (`event.federation`, `event.sender`), as
+a socket still gives its peer's address, for `messages=` and display, not for identity. Decision
+note 57 took it (the user, 2026-12-01): an event deduplicated by its key alone.
+'''
+history = "JOURNAL.md#N2"
+details = '''
+Asked how the three fields of decision note 57 (federation, sender, key) become the one value an
+event is identified by today (decision 354's one run per name and key, `Event.key`, the API, the
+pages, `wait_for`'s cursors and passed items, trigger bookmarks), the user offered the network
+stack (2026-12-01): each part of the key is stripped on the next layer.
+
+| Layer | Header it reads | Its job | What it hands up |
+|---|---|---|---|
+| Bus (Kafka, RabbitMQ) | federation | verify the signature, route between federations, drop the bus's own redeliveries | sender + key |
+| Federation (postman to inbox) | sender | route to the deployments that listen, drop a postman's own resends | key |
+| Deployment (trigger) | key | one run per name and key | the event |
+
+Each layer drops its own repeats, as TCP drops a retransmitted segment by its sequence number:
+the bus's at-least-once redelivery at the receiving postman, an outbox's resends at the
+federation layer, the same fact from two producers by the key at the top, and only for DAGs that
+accept both (decision 543: a trigger counts a key only for events it accepts). The application's
+deduplication is then on the key alone: the federations a DAG accepts act as one being.
+
+Where the analogy bends: the top layer still checks a lower header. `messages=` filters on
+federation and sender, so the stripped headers stay with the event as read-only metadata, as an
+application still asks its socket who the peer was (`getpeername`), never part of its identity.
+
+Weighed before the decision:
+- Key alone at the top: one `EventKey` everywhere, named events' uniqueness unchanged (name +
+  key); a key must mean the same wherever it comes from (an order ID, a UUID, not a counter per
+  deployment); which copy wins between senders is a race, so the inbox could warn when a
+  duplicate's data differs. Isolation is opt-in: a sender puts its name into its own keys.
+- All three as identity (decision note 57 as recorded): no producer collides with another, but
+  the one value has to be rebuilt from three wherever the key is used (a rework of decision 354's
+  identity), or a run shows a key another run shows too.
+- An open check: whether the postman needs a deduplication store of its own, or the bus's repeats
+  can pass through to the key check at the top.
+'''
