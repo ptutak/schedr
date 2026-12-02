@@ -22,5 +22,5 @@ pub mod testing;
 
 pub use connect::{CONNECT_TIMEOUT, channel, channel_within, error_text};
 pub use incoming::{Conn, Incoming, Peer, Protocol, incoming};
-pub use material::{TlsError, TlsFiles};
+pub use material::{RoleNames, TlsError, TlsFiles};
 pub use reload::{Reload, Tls};

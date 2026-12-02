@@ -15,6 +15,7 @@ pub mod extension_samples;
 mod faults;
 pub mod instances;
 pub mod lease;
+pub mod messages;
 pub mod named_events;
 pub mod nodes;
 pub mod notifications;

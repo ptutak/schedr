@@ -14,6 +14,14 @@ schema and protocol changed in place (decision 156).
   bus as it is. Events already stored keep their names; a DAG naming an event the rule refuses
   fails to load, naming the character or the rule.
 
+- **Messages to other deployments, the sending side** (M5.4b, decision 543, decision notes 66 to
+  69): `schedr.send(name, data, key=...)` in a task, `schedr messages send` and `schedr-ctx
+  messages send` queue an event in this deployment's outbox for `schedr postman`, under
+  `[messages] sender`; the outbox holds at most `[messages] outbox_max` (`429` past it) for
+  `[messages] outbox_max_age`. The webserver serves the outbox and the inbox to the postman
+  alone on `[webserver] mailbox_port` (8084): over mTLS naming `[tls] postman_name`, through
+  the mesh (`mailbox_port_in_mesh`) or with `mailbox_token_file`. A migration (0005).
+
 ## 1.3.0
 
 Workers, their connections and moved cleanups made sound under faults found by a chaos run on

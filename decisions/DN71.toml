@@ -1,0 +1,14 @@
+title = "A hidden limit that is a size in bytes is bounded as one, up to 1 GiB; every hidden limit takes its own default"
+date = 2026-12-02
+by = "claude"  # user, claude
+on = "D493"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Decision 493 bounds every hidden limit at 16,777,216, the most tokio's channels and semaphores
+take: right for counts, wrong for a size. M5.4b's `SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BODY` (64
+MiB by default, the most one delivery to the inbox carries) was refused at its own default (agy's
+review of M5.4b). A limit that is a size in bytes is bounded at 1 GiB, as `[grpc]
+max_message_size` is; the others keep 16,777,216 (`most_of_limit` in the loader); a test gives
+every hidden limit its own default back.
+'''
+history = "JOURNAL.md#DN71"

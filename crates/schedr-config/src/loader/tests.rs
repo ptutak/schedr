@@ -841,8 +841,9 @@ fn the_guide_names_every_fixed_timing_as_the_loader_knows_it() {
     // kept (B272); 133 with `WORKER__MASTER_CONNECT_TIMEOUT` (B296); 135
     // with `WORKER__REGISTER_TIMEOUT` (B297) and `CLIENT__STREAM_IDLE` (B298); 136 with
     // `WORKER__UNANSWERED_TIMEOUT` (decision 526); 137 with `MASTER__UNOFFERED_WAIT` (decision 529);
-    // 138 with `MASTER__SLOW_TICK_LOG` (M5.3e).
-    assert_eq!(names.len(), 138, "{names:?}");
+    // 138 with `MASTER__SLOW_TICK_LOG` (M5.3e); 142 with the mailbox's retry first and most,
+    // its batch and its body (decision notes 58 and 67).
+    assert_eq!(names.len(), 142, "{names:?}");
     for name in names {
         // The lease at least four heartbeats (B226).
         // The lease at least four heartbeats (B226); the Metrics buckets final and the minute
@@ -1378,7 +1379,7 @@ fn decision_493s_hidden_timings_each_set_their_own() {
 
 /// Decision 493's limits, each set by its variable.
 #[test]
-#[expect(clippy::too_many_lines, reason = "a row for each of the 40 limits")]
+#[expect(clippy::too_many_lines, reason = "a row for each of the 43 limits")]
 fn decision_493s_hidden_limits_each_set_their_own() {
     let given = [
         ("SCHEDR_HIDDEN__WEBSERVER__METRICS_CACHE_KEYS", "7"),
@@ -1419,6 +1420,8 @@ fn decision_493s_hidden_limits_each_set_their_own() {
         ("SCHEDR_HIDDEN__WORKER__EXTENSION_EVENTS_PENDING", "39"),
         ("SCHEDR_HIDDEN__MASTER__EXTENSION_EVENTS_KEPT", "40"),
         ("SCHEDR_HIDDEN__MASTER__TRIGGER_RUNS_KEPT", "41"),
+        ("SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BATCH", "42"),
+        ("SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BODY", "43"),
     ];
     let config = load(None, &env(&given), &[]).unwrap();
     let set = [
@@ -1561,6 +1564,14 @@ fn decision_493s_hidden_limits_each_set_their_own() {
         (
             "SCHEDR_HIDDEN__MASTER__TRIGGER_RUNS_KEPT",
             config.limits.trigger_runs_kept,
+        ),
+        (
+            "SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BATCH",
+            config.limits.mailbox_batch,
+        ),
+        (
+            "SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BODY",
+            config.limits.mailbox_body,
         ),
     ];
     for ((name, text), (named, value)) in given.iter().zip(set) {
@@ -1856,5 +1867,89 @@ fn a_bad_extension_table_is_refused_naming_it() {
             .unwrap_err()
             .to_string();
         assert!(error.contains(why), "{toml}: {error}");
+    }
+}
+
+/// Decision note 57: a sender name is written as `federation/sender`, so it takes letters,
+/// digits, `-` and `_` only; decision note 67: an outbox that holds nothing refuses every send.
+#[rstest]
+#[case(
+    "[messages]\nsender = \"prod/eu\"\n",
+    "[messages] sender `prod/eu` contains `/`"
+)]
+#[case(
+    "[messages]\nsender = \"prod eu\"\n",
+    "[messages] sender `prod eu` contains ` `"
+)]
+#[case("[messages]\nsender = \"\"\n", "[messages] sender is empty")]
+#[case("[messages]\noutbox_max = 0\n", "[messages] outbox_max is 0")]
+fn a_messages_section_that_cant_work_is_refused(#[case] contents: &str, #[case] start: &str) {
+    let ConfigError::Invalid(message) = load(Some(file(contents)), &env(&[]), &[]).unwrap_err()
+    else {
+        panic!("not refused as invalid")
+    };
+    assert!(message.starts_with(start), "{message}");
+}
+
+#[test]
+fn the_messages_section_and_the_mailbox_port_have_their_defaults() {
+    let config = load(None, &env(&[]), &[]).unwrap();
+    assert_eq!(config.messages.sender, None);
+    assert_eq!(config.messages.outbox_max, 100_000);
+    assert_eq!(config.messages.outbox_max_age, Duration::from_hours(168));
+    assert_eq!(config.webserver.mailbox_port, 8084);
+    assert!(!config.webserver.mailbox_port_in_mesh);
+    assert_eq!(config.webserver.mailbox_token_file, None);
+    assert_eq!(config.tls.postman_name, "schedr-postman");
+    assert_eq!(config.timings.mailbox_retry_first, Duration::from_secs(10));
+    assert_eq!(config.timings.mailbox_retry_most, Duration::from_mins(5));
+    assert_eq!(config.limits.mailbox_batch, 500);
+    assert_eq!(config.limits.mailbox_body, 64 * 1024 * 1024);
+    let set = load(
+        Some(file("[messages]\nsender = \"prod-eu_2\"\noutbox_max = 5\n")),
+        &env(&[("SCHEDR_CONFIG__WEBSERVER__MAILBOX_PORT", "9000")]),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(set.messages.sender.as_deref(), Some("prod-eu_2"));
+    assert_eq!(set.messages.outbox_max, 5);
+    assert_eq!(set.webserver.mailbox_port, 9000);
+}
+
+/// agy's review of M5.4b: every hidden limit takes its own default back (the mailbox's 64 MiB
+/// body was over the bound of counts).
+#[test]
+fn every_hidden_limit_takes_its_own_default() {
+    for name in HIDDEN_LIMITS {
+        let default = *limit_named(&mut HiddenLimits::default(), name)
+            .unwrap_or_else(|| panic!("{name} names no limit"));
+        let variable = format!("SCHEDR_HIDDEN__{name}");
+        let text = default.to_string();
+        let loaded = load(None, &env(&[(&variable, &text)]), &[]);
+        assert!(loaded.is_ok(), "{variable}={text}: {loaded:?}");
+    }
+    let body = load(
+        None,
+        &env(&[("SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BODY", "134217728")]),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(body.limits.mailbox_body, 128 * 1024 * 1024);
+    // Past each kind's most: a size past 1 GiB, a count past MOST_HIDDEN_LIMIT.
+    for (variable, text) in [
+        (
+            "SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BODY",
+            "1073741825".to_owned(),
+        ),
+        (
+            "SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BATCH",
+            (MOST_HIDDEN_LIMIT + 1).to_string(),
+        ),
+    ] {
+        let refused = load(None, &env(&[(variable, &text)]), &[]);
+        assert!(
+            matches!(refused, Err(ConfigError::BadHiddenTiming { .. })),
+            "{variable}={text}: {refused:?}"
+        );
     }
 }

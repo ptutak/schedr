@@ -12,11 +12,12 @@ use schedr_proto::pb::{self, master_message};
 use super::{CoreError, MasterCore, Outgoing};
 
 /// The routes a task may call, by method and path (a query is allowed after it): the events
-/// (the user's, 2026-11-08), whose code is the API's own, and its own notifications (decision
-/// 421), which the master answers itself.
+/// (the user's, 2026-11-08) and messages to other deployments (decision note 69), whose code is
+/// the API's own, and its own notifications (decision 421), which the master answers itself.
 pub const TASK_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/events"),
     ("GET", "/api/v1/events"),
+    ("POST", "/api/v1/messages"),
     ("POST", NOTIFICATIONS),
 ];
 
@@ -450,6 +451,12 @@ mod tests {
     #[test]
     fn only_the_listed_routes_are_open_to_tasks() {
         assert!(allowed("POST", "/api/v1/events"));
+        // Decision note 69: a task sends messages; the mailbox is the postman's alone.
+        assert!(allowed("POST", "/api/v1/messages"));
+        assert!(!allowed("GET", "/api/v1/messages"));
+        for path in ["/outbox", "/outbox/ack", "/inbox"] {
+            assert!(!allowed("GET", path) && !allowed("POST", path), "{path}");
+        }
         assert!(allowed("get", "/api/v1/events?name=paid&limit=5"));
         assert!(!allowed("DELETE", "/api/v1/events"));
         assert!(!allowed("POST", "/api/v1/dags/sync/pause"));

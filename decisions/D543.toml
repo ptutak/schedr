@@ -14,9 +14,9 @@ event names its active DAGs wait for (`EventNamed`), computed, not configured, a
 change. Both live in the deployment's database, served by the webserver on a
 port of its own. schedr-postman, a separate binary configured with its deployments as the UI is
 and proving itself as the UI does, pulls each outbox and delivers each message to the inboxes listening to its name, keeping no
-database: the postman acks each batch's messages by their IDs per destination once that
-destination took them, a row gone once every destination acked it (decision note 66, correcting
-note 58's cursors). Delivery is at least once, copies
+database: the postman acks each message of a batch once every destination it computed for that
+round took it, what wasn't delivered fetched again next round (decision note 66, correcting note
+58's cursors). Delivery is at least once, copies
 expected: the inbox deduplicates by UUID (a named event keyed by it) and drops, still acking, a
 message for a name it no longer listens to or over its `[events] max_size`. In the inbox a MessageEvent becomes a regular event of the deployment. No
 ordering promised. No trust between deployments: anyone sending a name delivers to its listeners, so

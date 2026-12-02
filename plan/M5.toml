@@ -932,26 +932,29 @@ id = "M5.4b"
 part_of = "M5.4"
 title = "The sending side: `[messages] sender`, `schedr.send`, the outbox and the mailbox port"
 scope = '''
-Decisions 543, notes 57 to 59 and 66: `[messages] sender` (unset: nothing sent, said once at start);
+Decisions 543, notes 57 to 59 and 66 to 69: `[messages] sender` (unset: nothing sent, said once at start);
 `schedr.send(name, data, key=)` in Python and a `schedr-ctx` form for scripts; the outbox in the
-deployment's database (migration 0005), acked by message ID per destination (decision note 66), a
-row gone once every destination acked it or at the age cap; the mailbox port as the UI's (mTLS `[tls] postman_name`, a token file in
-mesh mode or standalone): `GET /outbox?destination=&limit=` (what it hasn't acked), `POST /outbox/ack
-{destination, ids}` (idempotent), `POST /inbox` (a batch, idempotent by envelope ID), batches of 500 (hidden).
+deployment's database (migration 0005), acked per message once delivered everywhere (decision note
+66), a row gone once acked or at the age cap; `[messages] outbox_max` refusing a send with 429 (decision
+note 67); a next try per row, so a destination down slows only its own; the mailbox port as the UI's (mTLS `[tls] postman_name`, a token file in
+mesh mode or standalone): `GET /outbox?limit=` (what isn't acked), `POST /outbox/ack {ids}`
+(idempotent), `POST /inbox` (a batch, idempotent by envelope ID), batches of 500 (hidden).
 '''
 done_when = '''
 a task's sends land in the outbox; the port's three calls tested on SQLite and Postgres, a row
 committed late still given out, an ack repeated changing nothing; migration 0005 passes the upgrade check.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-02
 
 [[steps]]
 id = "M5.4c"
 part_of = "M5.4"
 title = "The receiving side: `EventNamed(messages=, prefix=)`, acceptance, storage and caps"
 scope = '''
-Decision notes 54, 57 to 59 and 65: `messages=` (`TRUSTED` default, `ANYONE`, `OWN`, `False`/`[]`, sender and
-`federation/sender` forms with `*`), `EventNamed(prefix=...)`; the names an inbox listens to
+Decision notes 54, 57 to 59, 65 and 72: `messages=` (`Messages.TRUSTED`, `ANYONE`, `OWN`,
+sender strings) (`TRUSTED` default, `ANYONE`, `OWN`, `False`/`[]`, sender and
+`federation/sender` forms with `*`), `EventNamed(prefix=...)` (ending with `.`); the names an inbox listens to
 computed from its active DAGs and logged as they change; a message stored only where some DAG
 accepts it, under its full identity (name, federation, sender, key), each trigger's one run per
 key over the copies it accepts; `event.federation` and `event.sender`; caps per name and sender
@@ -971,11 +974,12 @@ id = "M5.4d"
 part_of = "M5.4"
 title = "`schedr postman` between deployments: stateless, signed, a lease per source"
 scope = '''
-Decision notes 57, 58 and 63: the postman's config (its id, the deployments' addresses and
+Decision notes 57, 58, 63 and 70: the postman's config (its id, the deployments' addresses and
 credentials, its Ed25519 key pair, trusted peers with one or more public keys); pulls each
 outbox, stamps federation and sender, signs, delivers to the inboxes that listen, acks; copies
 split sources by a lease stored in the deployment, for the work alone; the seen-ID cache
-(`SCHEDR_HIDDEN__POSTMAN__SEEN_IDS`, `SEEN_FOR`); each pull introduces the postman to the
+(`SCHEDR_HIDDEN__POSTMAN__SEEN_IDS`, `SEEN_FOR`); a deployment refusing three deliveries in a row
+left out with a backoff (decision note 70); each pull introduces the postman to the
 deployment. A release candidate after it.
 '''
 done_when = '''

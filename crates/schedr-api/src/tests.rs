@@ -103,6 +103,7 @@ async fn the_openapi_description_is_served_and_lists_every_endpoint() {
             "/api/v1/extensions/{name}",
             "/api/v1/extensions/{name}/metrics",
             "/api/v1/import-errors",
+            "/api/v1/messages",
             "/api/v1/metrics/memory",
             "/api/v1/metrics/samples",
             "/api/v1/metrics/tasks",

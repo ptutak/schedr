@@ -99,6 +99,9 @@ pub enum TlsError {
     /// `[tls] ui_name` isn't a DNS name or an IP address.
     #[error("[tls] ui_name `{0}` isn't a DNS name or an IP address")]
     UiName(String),
+    /// `[tls] postman_name` isn't a DNS name or an IP address.
+    #[error("[tls] postman_name `{0}` isn't a DNS name or an IP address")]
+    PostmanName(String),
 }
 
 impl TlsFiles {
@@ -141,6 +144,33 @@ pub struct Configs {
     /// `schedr ui`'s connections to webservers' UI ports (ALPN `http/1.1`; the webserver's
     /// name is the URL's host).
     pub api_client: Arc<ClientConfig>,
+    /// The webserver's mailbox port (ALPN `http/1.1`; the client's certificate must name
+    /// `[tls] postman_name`, decision note 58).
+    pub postman_server: Arc<ServerConfig>,
+}
+
+/// The names other roles' certificates must carry: `[tls] worker_name`, `ui_name` and
+/// `postman_name`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleNames {
+    /// Workers' (the master's gRPC port, the webserver's connections to workers).
+    pub worker: String,
+    /// `schedr ui`'s, on a webserver's UI port.
+    pub ui: String,
+    /// `schedr postman`'s, on a webserver's mailbox port.
+    pub postman: String,
+}
+
+impl RoleNames {
+    /// The three names.
+    #[must_use]
+    pub fn new(worker: &str, ui: &str, postman: &str) -> Self {
+        Self {
+            worker: worker.to_owned(),
+            ui: ui.to_owned(),
+            postman: postman.to_owned(),
+        }
+    }
 }
 
 /// The aws-lc-rs provider every configuration uses.
@@ -149,22 +179,24 @@ pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
-/// Builds the configurations from `contents` (read from `files`, named in errors); workers'
-/// certificates must name `worker_name`.
+/// Builds the configurations from `contents` (read from `files`, named in errors); other
+/// roles' certificates must carry `role_names`.
 ///
 /// # Errors
 ///
 /// [`TlsError`] when a file holds no certificate or key, the key doesn't match the
-/// certificate, or `worker_name` isn't a name.
+/// certificate, or one of `role_names` isn't a name.
 pub fn build(
     contents: &Contents,
     files: &TlsFiles,
-    (worker_name, ui_name): (&str, &str),
+    role_names: &RoleNames,
 ) -> Result<Configs, TlsError> {
-    let worker_name = ServerName::try_from(worker_name.to_owned())
-        .map_err(|_| TlsError::WorkerName(worker_name.to_owned()))?;
-    let ui_name = ServerName::try_from(ui_name.to_owned())
-        .map_err(|_| TlsError::UiName(ui_name.to_owned()))?;
+    let worker_name = ServerName::try_from(role_names.worker.clone())
+        .map_err(|_| TlsError::WorkerName(role_names.worker.clone()))?;
+    let ui_name = ServerName::try_from(role_names.ui.clone())
+        .map_err(|_| TlsError::UiName(role_names.ui.clone()))?;
+    let postman_name = ServerName::try_from(role_names.postman.clone())
+        .map_err(|_| TlsError::PostmanName(role_names.postman.clone()))?;
     let roots = Arc::new(roots(&contents.ca, &files.ca)?);
     let chain = certificates(&contents.cert, "cert", &files.cert)?;
     let key = PrivateKeyDer::from_pem_slice(&contents.key).map_err(|e| TlsError::Invalid {
@@ -222,6 +254,10 @@ pub fn build(
         inner: client_verifier.clone(),
         name: ui_name,
     });
+    let postman_only = Arc::new(NamedClient {
+        inner: client_verifier.clone(),
+        name: postman_name,
+    });
     let workers_only = Arc::new(NamedClient {
         inner: client_verifier.clone(),
         name: worker_name,
@@ -233,6 +269,7 @@ pub fn build(
         worker_client: client(ALPN_HTTP1, named)?,
         ui_server: server(ALPN_HTTP1, ui_only)?,
         api_client: client(ALPN_HTTP1, server_verifier)?,
+        postman_server: server(ALPN_HTTP1, postman_only)?,
     })
 }
 

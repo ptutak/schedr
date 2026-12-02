@@ -254,6 +254,7 @@ pub fn load(
         return Err(ConfigError::NoBackfillRuns);
     }
     check_not_zero(&config)?;
+    check_messages(&config.messages)?;
     check_secret_storage(&config.secret_storage)?;
     check_extensions(&config.extensions)?;
     for name in config.secret_storage.storages.keys() {
@@ -339,6 +340,22 @@ fn check_secrets_in_file(figment: &Figment, config: &Config) -> Result<(), Confi
 
 /// The timings a zero would break everything with: every task timed out at once, a panicking
 /// interval, or every log deleted. Where zero means something (no wait, no retry) it stays allowed.
+/// `[messages]`: its sender name as decision note 57 has it, and an outbox that holds something.
+fn check_messages(section: &crate::config::MessagesSection) -> Result<(), ConfigError> {
+    if let Some(sender) = &section.sender {
+        crate::config::check_message_name("[messages] sender", sender)
+            .map_err(ConfigError::Invalid)?;
+    }
+    if section.outbox_max == 0 {
+        return Err(ConfigError::Invalid(
+            "[messages] outbox_max is 0: the outbox would refuse every send; leave \
+             [messages] sender unset to send nothing"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn check_not_zero(config: &Config) -> Result<(), ConfigError> {
     if config.notifications.max_per_attempt == 0 {
         return Err(ConfigError::NoNotificationsPerAttempt);
@@ -365,6 +382,7 @@ fn check_not_zero(config: &Config) -> Result<(), ConfigError> {
             config.worker.fork_server_preload_timeout,
         ),
         ("[worker] cleanup_timeout", config.cleanup_timeout()),
+        ("[messages] outbox_max_age", config.messages.outbox_max_age),
         (
             "[sensors] default_max_wait",
             config.sensors.default_max_wait,
@@ -397,7 +415,7 @@ fn check_not_zero(config: &Config) -> Result<(), ConfigError> {
 }
 
 /// The `SCHEDR_HIDDEN__*` variables of [`HiddenLimits`], read by [`hidden_limits`].
-const HIDDEN_LIMITS: [&str; 45] = [
+const HIDDEN_LIMITS: [&str; 47] = [
     "MASTER__WORKER_REPORT_RECORDS",
     "MASTER__WORKER_REPORT_TEXT",
     "MASTER__NOTIFICATION_BODY",
@@ -443,6 +461,8 @@ const HIDDEN_LIMITS: [&str; 45] = [
     "MASTER__TRIGGER_RUNS_KEPT",
     "MASTER__TIMELINE_QUEUE",
     "MASTER__TIMELINE_KEPT",
+    "WEBSERVER__MAILBOX_BATCH",
+    "WEBSERVER__MAILBOX_BODY",
 ];
 
 /// The hidden waiting queue's factor (decision 509): a fraction from 0 to 4, not a whole number.
@@ -487,72 +507,92 @@ fn hidden_limits(env: &BTreeMap<String, String>) -> Result<HiddenLimits, ConfigE
             limits.overridden.push(name.clone());
             continue;
         }
-        let limit = match name.strip_prefix(HIDDEN_PREFIX) {
-            Some("MASTER__WORKER_REPORT_RECORDS") => &mut limits.worker_report_records,
-            Some("MASTER__WORKER_REPORT_TEXT") => &mut limits.worker_report_text,
-            Some("MASTER__NOTIFICATION_BODY") => &mut limits.notification_body,
-            Some("MASTER__RETENTION_BATCH") => &mut limits.retention_batch,
-            Some("MASTER__MESSAGES_PER_TURN") => &mut limits.messages_per_turn,
-            Some("WEBSERVER__METRICS_CACHE_KEYS") => &mut limits.metrics_cache_keys,
-            Some("WEBSERVER__METRICS_CACHE_BUCKETS") => &mut limits.metrics_cache_buckets,
-            Some("WEBSERVER__MEMORY_PEAKS_RUNS") => &mut limits.memory_peaks_runs,
-            Some("MASTER__ASSIGNMENTS_PER_ROUND") => &mut limits.assignments_per_round,
-            Some("MASTER__EXPIRIES_PER_ROUND") => &mut limits.expiries_per_round,
-            Some("MASTER__WAITING_REASONS_PER_ROUND") => &mut limits.waiting_reasons_per_round,
-            Some("MASTER__PENDING_REASONS_PER_ROUND") => &mut limits.pending_reasons_per_round,
-            Some("MASTER__COMMANDS_PER_ROUND") => &mut limits.commands_per_round,
-            Some("MASTER__SCHEDULED_RUNS_PER_ROUND") => &mut limits.scheduled_runs_per_round,
-            Some("MASTER__STARTED_INSTANCES_PER_ROUND") => &mut limits.started_instances_per_round,
-            Some("MASTER__RETRIES_PER_ROUND") => &mut limits.retries_per_round,
-            Some("MASTER__RUNS_PER_PLANNING_PASS") => &mut limits.runs_per_planning_pass,
-            Some("MASTER__RUN_OF_RUNS_PER_PASS") => &mut limits.run_of_runs_per_pass,
-            Some("MASTER__FAILED_GROUP_MESSAGES_PER_TURN") => {
-                &mut limits.failed_group_messages_per_turn
-            }
-            Some("MASTER__WORKER_STREAM_BUFFER") => &mut limits.worker_stream_buffer,
-            Some("MASTER__NOTIFICATIONS_PER_PASS") => &mut limits.notifications_per_pass,
-            Some("MASTER__SLOW_EQUALS_FACTOR") => &mut limits.slow_equals_factor,
-            Some("WORKER__RESULTS_PER_JOURNAL_GROUP") => &mut limits.results_per_journal_group,
-            Some("WORKER__STARTS_PER_JOURNAL_GROUP") => &mut limits.starts_per_journal_group,
-            Some("WORKER__RESULT_RESENDS") => &mut limits.result_resends,
-            Some("WORKER__RESULT_RESEND_GAP_MAX") => &mut limits.result_resend_gap_max,
-            Some("WORKER__UNACKED_MESSAGES_KEPT") => &mut limits.unacked_messages_kept,
-            Some("WORKER__UNSENT_CONNECTION_ANSWERS") => &mut limits.unsent_connection_answers,
-            Some("WORKER__TASK_CONNECTIONS_OPEN") => &mut limits.task_connections_open,
-            Some("WORKER__WATCHER_LOG_BACKLOG") => &mut limits.watcher_log_backlog,
-            Some("WORKER__EXTENSION_REPORTS_PER_SECOND") => {
-                &mut limits.extension_reports_per_second
-            }
-            Some("WORKER__EXTENSION_REPORTS_AT_ONCE") => &mut limits.extension_reports_at_once,
-            Some("WORKER__EXTENSION_EVENTS_PENDING") => &mut limits.extension_events_pending,
-            Some("MASTER__EXTENSION_EVENTS_KEPT") => &mut limits.extension_events_kept,
-            Some("MASTER__TRIGGER_RUNS_KEPT") => &mut limits.trigger_runs_kept,
-            Some("MASTER__EXTENSION_QUEUE") => &mut limits.extension_queue,
-            Some("MASTER__EXTENSION_EVENTS_PER_FLUSH") => &mut limits.extension_events_per_flush,
-            Some("MASTER__TIMELINE_QUEUE") => &mut limits.timeline_queue,
-            Some("MASTER__TIMELINE_KEPT") => &mut limits.timeline_kept,
-            Some("WEBSERVER__EVENTS_BACKLOG") => &mut limits.webserver_events_backlog,
-            Some("UI__EVENTS_BACKLOG") => &mut limits.ui_events_backlog,
-            Some("WEBSERVER__AUTH_REMEMBERED_MAX") => &mut limits.auth_remembered_max,
-            Some("DATABASE__CHANGES_POLL_ROWS") => &mut limits.changes_poll_rows,
-            Some("DATABASE__DAG_VERSIONS_CACHED") => &mut limits.dag_versions_cached,
-            Some("TLS__HANDSHAKES_AT_ONCE") => &mut limits.tls_handshakes_at_once,
-            _ => continue,
+        let Some(key) = name.strip_prefix(HIDDEN_PREFIX) else {
+            continue;
         };
+        let Some(limit) = limit_named(&mut limits, key) else {
+            continue;
+        };
+        let most = most_of_limit(key);
         *limit = text
             .trim()
             .parse::<usize>()
             .ok()
-            .filter(|n| (1..=MOST_HIDDEN_LIMIT).contains(n))
+            .filter(|n| (1..=most).contains(n))
             .ok_or_else(|| ConfigError::BadHiddenTiming {
                 name: name.clone(),
-                reason: format!(
-                    "must be a whole number from 1 to {MOST_HIDDEN_LIMIT}, got `{text}`"
-                ),
+                reason: format!("must be a whole number from 1 to {most}, got `{text}`"),
             })?;
         limits.overridden.push(name.clone());
     }
     Ok(limits)
+}
+
+/// The limit of [`HiddenLimits`] a hidden variable's `<SECTION>__<NAME>` names.
+fn limit_named<'a>(limits: &'a mut HiddenLimits, key: &str) -> Option<&'a mut usize> {
+    let limit = match Some(key) {
+        Some("MASTER__WORKER_REPORT_RECORDS") => &mut limits.worker_report_records,
+        Some("MASTER__WORKER_REPORT_TEXT") => &mut limits.worker_report_text,
+        Some("MASTER__NOTIFICATION_BODY") => &mut limits.notification_body,
+        Some("MASTER__RETENTION_BATCH") => &mut limits.retention_batch,
+        Some("MASTER__MESSAGES_PER_TURN") => &mut limits.messages_per_turn,
+        Some("WEBSERVER__METRICS_CACHE_KEYS") => &mut limits.metrics_cache_keys,
+        Some("WEBSERVER__METRICS_CACHE_BUCKETS") => &mut limits.metrics_cache_buckets,
+        Some("WEBSERVER__MEMORY_PEAKS_RUNS") => &mut limits.memory_peaks_runs,
+        Some("MASTER__ASSIGNMENTS_PER_ROUND") => &mut limits.assignments_per_round,
+        Some("MASTER__EXPIRIES_PER_ROUND") => &mut limits.expiries_per_round,
+        Some("MASTER__WAITING_REASONS_PER_ROUND") => &mut limits.waiting_reasons_per_round,
+        Some("MASTER__PENDING_REASONS_PER_ROUND") => &mut limits.pending_reasons_per_round,
+        Some("MASTER__COMMANDS_PER_ROUND") => &mut limits.commands_per_round,
+        Some("MASTER__SCHEDULED_RUNS_PER_ROUND") => &mut limits.scheduled_runs_per_round,
+        Some("MASTER__STARTED_INSTANCES_PER_ROUND") => &mut limits.started_instances_per_round,
+        Some("MASTER__RETRIES_PER_ROUND") => &mut limits.retries_per_round,
+        Some("MASTER__RUNS_PER_PLANNING_PASS") => &mut limits.runs_per_planning_pass,
+        Some("MASTER__RUN_OF_RUNS_PER_PASS") => &mut limits.run_of_runs_per_pass,
+        Some("MASTER__FAILED_GROUP_MESSAGES_PER_TURN") => {
+            &mut limits.failed_group_messages_per_turn
+        }
+        Some("MASTER__WORKER_STREAM_BUFFER") => &mut limits.worker_stream_buffer,
+        Some("MASTER__NOTIFICATIONS_PER_PASS") => &mut limits.notifications_per_pass,
+        Some("MASTER__SLOW_EQUALS_FACTOR") => &mut limits.slow_equals_factor,
+        Some("WORKER__RESULTS_PER_JOURNAL_GROUP") => &mut limits.results_per_journal_group,
+        Some("WORKER__STARTS_PER_JOURNAL_GROUP") => &mut limits.starts_per_journal_group,
+        Some("WORKER__RESULT_RESENDS") => &mut limits.result_resends,
+        Some("WORKER__RESULT_RESEND_GAP_MAX") => &mut limits.result_resend_gap_max,
+        Some("WORKER__UNACKED_MESSAGES_KEPT") => &mut limits.unacked_messages_kept,
+        Some("WORKER__UNSENT_CONNECTION_ANSWERS") => &mut limits.unsent_connection_answers,
+        Some("WORKER__TASK_CONNECTIONS_OPEN") => &mut limits.task_connections_open,
+        Some("WORKER__WATCHER_LOG_BACKLOG") => &mut limits.watcher_log_backlog,
+        Some("WORKER__EXTENSION_REPORTS_PER_SECOND") => &mut limits.extension_reports_per_second,
+        Some("WORKER__EXTENSION_REPORTS_AT_ONCE") => &mut limits.extension_reports_at_once,
+        Some("WORKER__EXTENSION_EVENTS_PENDING") => &mut limits.extension_events_pending,
+        Some("MASTER__EXTENSION_EVENTS_KEPT") => &mut limits.extension_events_kept,
+        Some("MASTER__TRIGGER_RUNS_KEPT") => &mut limits.trigger_runs_kept,
+        Some("MASTER__EXTENSION_QUEUE") => &mut limits.extension_queue,
+        Some("MASTER__EXTENSION_EVENTS_PER_FLUSH") => &mut limits.extension_events_per_flush,
+        Some("MASTER__TIMELINE_QUEUE") => &mut limits.timeline_queue,
+        Some("MASTER__TIMELINE_KEPT") => &mut limits.timeline_kept,
+        Some("WEBSERVER__MAILBOX_BATCH") => &mut limits.mailbox_batch,
+        Some("WEBSERVER__MAILBOX_BODY") => &mut limits.mailbox_body,
+        Some("WEBSERVER__EVENTS_BACKLOG") => &mut limits.webserver_events_backlog,
+        Some("UI__EVENTS_BACKLOG") => &mut limits.ui_events_backlog,
+        Some("WEBSERVER__AUTH_REMEMBERED_MAX") => &mut limits.auth_remembered_max,
+        Some("DATABASE__CHANGES_POLL_ROWS") => &mut limits.changes_poll_rows,
+        Some("DATABASE__DAG_VERSIONS_CACHED") => &mut limits.dag_versions_cached,
+        Some("TLS__HANDSHAKES_AT_ONCE") => &mut limits.tls_handshakes_at_once,
+        _ => return None,
+    };
+    Some(limit)
+}
+
+/// The highest a hidden limit takes: a size in bytes up to the largest message
+/// (agy's review of M5.4b: the mailbox's 64 MiB default was refused), any other
+/// [`MOST_HIDDEN_LIMIT`].
+fn most_of_limit(key: &str) -> usize {
+    match key {
+        "WEBSERVER__MAILBOX_BODY" => usize::try_from(MAX_MESSAGE_SIZE).unwrap_or(usize::MAX),
+        _ => MOST_HIDDEN_LIMIT,
+    }
 }
 
 /// The timing a hidden variable's `<SECTION>__<NAME>` names.
@@ -576,6 +616,8 @@ fn timing_named<'a>(timings: &'a mut Timings, key: &str) -> Option<&'a mut std::
         "MASTER__EXTENSION_WRITE_TIMEOUT" => &mut timings.extension_write_timeout,
         "MASTER__REGISTRY_FLUSH_INTERVAL" => &mut timings.registry_flush_interval,
         "MASTER__TIMELINE_FLUSH_INTERVAL" => &mut timings.timeline_flush_interval,
+        "WEBSERVER__MAILBOX_RETRY_FIRST" => &mut timings.mailbox_retry_first,
+        "WEBSERVER__MAILBOX_RETRY_MOST" => &mut timings.mailbox_retry_most,
         "MASTER__TIMELINE_WRITE_TIMEOUT" => &mut timings.timeline_write_timeout,
         "MASTER__TIMELINE_PRUNE_INTERVAL" => &mut timings.timeline_prune_interval,
         "MASTER__LISTEN_RETRY" => &mut timings.listen_retry,

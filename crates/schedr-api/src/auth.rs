@@ -32,6 +32,10 @@ pub const USER_HEADER: &str = "x-schedr-user";
 /// The header `schedr ui` presents its token in, where there is no mTLS.
 pub const UI_TOKEN_HEADER: &str = "x-schedr-ui-token";
 
+/// The header `schedr postman` presents its token in on a mailbox port without mTLS
+/// (`[webserver] mailbox_token_file`, decision note 58).
+pub const POSTMAN_TOKEN_HEADER: &str = "x-schedr-postman-token";
+
 /// The name recorded when no one is named.
 pub const ANONYMOUS: &str = "anonymous";
 
@@ -45,6 +49,12 @@ pub const MAX_NAME: usize = 256;
 /// a request extension, which no client can set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProvenUi;
+
+/// A request from `schedr postman`, proven by how it arrived on the mailbox port (its mTLS, the
+/// mesh's policy, or its token): a request extension, which no client can set. The mailbox's
+/// routes take nothing else (decision note 58).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProvenPostman;
 
 /// Who a request is from (a request extension, set by [`Auth::user`]'s middleware).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +204,34 @@ pub const MIN_UI_TOKEN: usize = 16;
 ///
 /// Why it can't be read, or a token shorter than [`MIN_UI_TOKEN`].
 pub fn read_ui_token(path: &Path, recheck: std::time::Duration) -> Result<UiToken, String> {
+    read_token(path, "the UI's token", recheck)
+}
+
+/// The postman's token in the file at `path` (`[webserver] mailbox_token_file`), followed, as
+/// the UI's is.
+///
+/// # Errors
+///
+/// Why it can't be read, or a token shorter than [`MIN_UI_TOKEN`].
+pub fn read_postman_token(path: &Path, recheck: std::time::Duration) -> Result<UiToken, String> {
+    read_token(path, "the postman's token", recheck)
+}
+
+/// Whether `headers` present `token` in [`POSTMAN_TOKEN_HEADER`] (compared in constant time;
+/// an empty token proves nothing).
+#[must_use]
+pub fn postman_token_matches(token: &UiToken, headers: &HeaderMap) -> bool {
+    let (token, _) = token.current();
+    !token.is_empty()
+        && single(headers, POSTMAN_TOKEN_HEADER)
+            .is_some_and(|given| constant_time_eq(given.as_bytes(), token.as_bytes()))
+}
+
+fn read_token(
+    path: &Path,
+    what: &'static str,
+    recheck: std::time::Duration,
+) -> Result<UiToken, String> {
     let parse = |text: &str| {
         let token = text.trim();
         if token.len() < MIN_UI_TOKEN {
@@ -203,7 +241,7 @@ pub fn read_ui_token(path: &Path, recheck: std::time::Duration) -> Result<UiToke
         }
         Ok(token.to_owned())
     };
-    Followed::read(path, "the UI's token", parse, recheck).map(Arc::new)
+    Followed::read(path, what, parse, recheck).map(Arc::new)
 }
 
 /// Users of `basic` mode: names and their bcrypt hashes.

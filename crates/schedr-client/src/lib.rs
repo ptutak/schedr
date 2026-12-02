@@ -912,6 +912,24 @@ impl<T: Transport> Client<T> {
         .await
     }
 
+    /// `POST /api/v1/messages`: sends a message to other deployments (decision 543), under the
+    /// current command key as [`Self::post_event`] is.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] if the request fails or the answer doesn't read.
+    pub async fn send_message(
+        &self,
+        message: &PostEventRequest,
+    ) -> Result<schedr_api::views::SentMessageView, ClientError> {
+        self.call(
+            Method::Post,
+            "/api/v1/messages".to_owned(),
+            Some(to_body(message)?),
+        )
+        .await
+    }
+
     /// `GET /api/v1/events`: the newest events posted, of `name` if given, at most `limit`.
     ///
     /// # Errors

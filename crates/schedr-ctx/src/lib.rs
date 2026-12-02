@@ -92,7 +92,7 @@ use schedr_model::runner::CleanupHandle;
 
 use crate::cli::{
     CleanupCommand, ConnectionArgs, DagCtxCommand, ExtensionCtxCommand, GetCommand,
-    ResourceCommand, SecretCommand, TaskCtxCommand, TaskEventsCommand,
+    ResourceCommand, SecretCommand, TaskCtxCommand, TaskEventsCommand, TaskMessagesCommand,
 };
 
 #[cfg(test)]
@@ -186,6 +186,9 @@ pub fn run_task_ctx(
         }
         TaskCtxCommand::Events { command } => {
             run_task_ctx_events(command, env, version, (out, err))
+        }
+        TaskCtxCommand::Messages { command } => {
+            run_task_ctx_messages(command, env, version, (out, err))
         }
         command @ (TaskCtxCommand::Status { .. }
         | TaskCtxCommand::Link { .. }
@@ -571,29 +574,17 @@ pub fn run_task_ctx_events(
             data,
             at,
             idempotency_key,
-        } => {
-            let data = given_event_data(data.as_deref())
-                .map_err(|why| why.replace("--event-data", "--data"))?;
-            let mut body = serde_json::json!({
-                "name": name,
-                "key": key,
-                "data": data.unwrap_or_default(),
-            });
-            if let Some(text) = at {
-                let parsed =
-                    schedr_model::times::parse_for(text).map_err(|why| format!("--at: {why}"))?;
-                if let Some(warning) = parsed.warning {
-                    let _ = writeln!(err, "{warning}");
-                }
-                body["at"] = Value::String(parsed.at.to_string());
-            }
-            CtxRequest::ApiCall {
-                method: "POST".to_owned(),
-                path: "/api/v1/events".to_owned(),
-                body: Some(body),
-                idempotency_key: idempotency_key.clone(),
-            }
-        }
+        } => CtxRequest::ApiCall {
+            method: "POST".to_owned(),
+            path: "/api/v1/events".to_owned(),
+            body: Some(event_body(
+                (name, key),
+                data.as_deref(),
+                at.as_deref(),
+                err,
+            )?),
+            idempotency_key: idempotency_key.clone(),
+        },
         TaskEventsCommand::List { name, limit } => {
             let mut path = format!("/api/v1/events?limit={limit}");
             if let Some(name) = name {
@@ -621,6 +612,66 @@ pub fn run_task_ctx_events(
         _ => format!("{answer}\n"),
     };
     out.write_all(text.as_bytes())
+        .map_err(|e| format!("can't write output: {e}"))
+}
+
+/// An event's body as the API takes it, posted or sent as a message: its name and key, its
+/// data (JSON or `@file.json`) and its time (UTC without an offset), a warning about it written
+/// to `err`.
+fn event_body(
+    (name, key): (&str, &str),
+    data: Option<&str>,
+    at: Option<&str>,
+    err: &mut impl Write,
+) -> Result<Value, String> {
+    let data = given_event_data(data).map_err(|why| why.replace("--event-data", "--data"))?;
+    let mut body = serde_json::json!({
+        "name": name,
+        "key": key,
+        "data": data.unwrap_or_default(),
+    });
+    if let Some(text) = at {
+        let parsed = schedr_model::times::parse_for(text).map_err(|why| format!("--at: {why}"))?;
+        if let Some(warning) = parsed.warning {
+            let _ = writeln!(err, "{warning}");
+        }
+        body["at"] = Value::String(parsed.at.to_string());
+    }
+    Ok(body)
+}
+
+/// `schedr task-ctx messages send`: the message sent through the task's agent (decision note
+/// 69), the API's answer printed, as one line of JSON.
+///
+/// # Errors
+///
+/// Data that isn't JSON, a time that doesn't read, or the API's refusal.
+pub fn run_task_ctx_messages(
+    command: &TaskMessagesCommand,
+    env: &BTreeMap<String, String>,
+    version: &str,
+    (out, err): (&mut impl Write, &mut impl Write),
+) -> Result<(), String> {
+    let TaskMessagesCommand::Send {
+        name,
+        key,
+        data,
+        at,
+        idempotency_key,
+    } = command;
+    let request = CtxRequest::ApiCall {
+        method: "POST".to_owned(),
+        path: "/api/v1/messages".to_owned(),
+        body: Some(event_body(
+            (name, key),
+            data.as_deref(),
+            at.as_deref(),
+            err,
+        )?),
+        idempotency_key: idempotency_key.clone(),
+    };
+    let answer = api_call(env, version, &request, err)?;
+    out.write_all(format!("{answer}\n").as_bytes())
         .map_err(|e| format!("can't write output: {e}"))
 }
 

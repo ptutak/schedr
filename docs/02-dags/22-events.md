@@ -76,7 +76,8 @@ a `.status`: 403 means the route is not open to tasks. A 503 means no answer arr
 the master within a minute, or the agent stopped before an answer: the call may still have
 been made, so send it again with the key it was made with, `error.body["idempotency_key"]`
 (yours, or one the agent gave a call without). Tasks can use `GET` and `POST` on
-`/api/v1/events`, and `POST /api/v1/notifications` for
+`/api/v1/events`, `POST /api/v1/messages` (see [sending](#sending-to-other-deployments)), and
+`POST /api/v1/notifications` for
 [notifications](24-notifications.md#sending-from-a-task).
 
 A command task can use the same API:
@@ -94,6 +95,42 @@ dags test` (and `run_dag`) a task posts to the test's own local schedr, whose da
 with it; event triggers stay paused there, so an event starts no other DAG. `Chained` DAGs are
 unpaused for operator calls. For a
 unit test of one task use [`task_context()`](07-testing.md#one-task-and-its-context).
+
+## Sending to other deployments
+
+A deployment can send an event to other deployments as a **message**: `schedr postman`
+takes it from this deployment's outbox and delivers it to every deployment whose DAGs wait for
+its name, this one included. The receiving side and the postman are still being built for
+1.4.0; sending works now, and a message waits in the outbox until a postman takes it.
+
+```python
+import schedr
+from schedr import Dag, task
+
+@task
+def paid(order: str) -> None:
+    schedr.send("orders.paid", {"amount": 42}, key=order, idempotency_key=f"paid-{order}")
+
+with Dag("payment"):
+    paid("order-123")
+```
+
+```sh
+schedr messages send orders.paid --key order-123 --data '{"amount":42}'
+schedr task-ctx messages send orders.paid --key order-123 --idempotency-key paid-order-123
+```
+
+A message is an event: its name, key and data follow the same rules, and the same
+`Idempotency-Key` makes a retried send one message. Give it a stable key, such as an order's
+ID: a DAG listening for its name starts one run per key, wherever the message arrives.
+`schedr.asend` sends from a coroutine. In `task_context()` what a block sends is kept in
+`values.sent_messages`.
+
+A deployment sends only under a name of its own, `[messages] sender` (ASCII letters, digits,
+`-` and `_`); without one, a send is refused (`422`) naming the setting. The outbox holds
+at most `[messages] outbox_max` messages (100,000): past it a send is refused (`429`) with
+how many wait, and nothing queued is dropped. A message no postman takes within
+`[messages] outbox_max_age` (7 days) is deleted.
 
 ## Starting a run
 

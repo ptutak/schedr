@@ -2576,6 +2576,45 @@
         ],
         "type": "object"
       },
+      "SentMessageView": {
+        "description": "A message sent to other deployments, as the outbox holds it (decision 543).",
+        "properties": {
+          "at": {
+            "description": "When its event happened.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "description": "Its event's data."
+          },
+          "id": {
+            "description": "Its envelope ID.",
+            "type": "string"
+          },
+          "key": {
+            "description": "Its event's key.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Its event's name.",
+            "type": "string"
+          },
+          "sent_at": {
+            "description": "When it was sent.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "key",
+          "data",
+          "at",
+          "sent_at"
+        ],
+        "type": "object"
+      },
       "TaskFlowList": {
         "description": "The attempts of a range in buckets (decision 494): how many ended, by how, and how long\nthose started took from their assignment.",
         "properties": {
@@ -5424,6 +5463,98 @@
         "summary": "The files of each DAG root's current code that failed to import (decision 66). A DAG\ndefined in such a file keeps its last good version (still listed) but is held: no run is\ncreated and manual triggers are refused until the file is fixed (decision 72). A timeout or\na runner that died holds nothing: the file is parsed again (72.2). Fixing the file and\nsyncing the root makes the entry go.",
         "tags": [
           "dags"
+        ]
+      }
+    },
+    "/api/v1/messages": {
+      "post": {
+        "operationId": "send_message",
+        "parameters": [
+          {
+            "description": "A key of the client's for this request: sent again with it, it is the message queued the first time",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentMessageView"
+                }
+              }
+            },
+            "description": "Sent again with its key: the message queued then"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentMessageView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "This deployment sends no messages ([messages] sender unset), or the key was used for another message"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The outbox holds its most ([messages] outbox_max)"
+          }
+        },
+        "summary": "Send a message to other deployments (decision 543): an event under its name, waiting in\nthis deployment's outbox until a postman delivers it to the deployments whose DAGs accept it.\nSent again with the same `Idempotency-Key`, it is the message queued the first time.",
+        "tags": [
+          "events"
         ]
       }
     },

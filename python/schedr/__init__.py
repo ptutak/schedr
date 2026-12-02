@@ -8,6 +8,7 @@ from importlib.metadata import version
 
 from schedr._secrets import SecretPrefix, secrets
 from schedr._templates import text
+from schedr.api import asend, send
 from schedr.chained import Chained, TriggerDagOperator
 from schedr.connections import (
     AsyncConnection,
@@ -100,6 +101,7 @@ __all__ = [
     "Waited",
     "WebhookChannel",
     "acleanup_handle",
+    "asend",
     "at_least",
     "branch",
     "chain",
@@ -111,6 +113,7 @@ __all__ = [
     "on",
     "resource",
     "secrets",
+    "send",
     "sensor",
     "task",
     "task_ctx",

@@ -1,0 +1,14 @@
+title = "Tasks and API users send messages alike: POST /api/v1/messages, schedr messages send, schedr-ctx messages send"
+date = 2026-12-02
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Decision 543's "tasks and other entities" send through one route, `POST /api/v1/messages` (a name,
+a key, data, `at`, as an event is posted), open to API users with the rights posting an event
+takes and to tasks through their agent (`schedr.send(name, data, key=)`, `schedr-ctx messages
+send`); `schedr messages send` for people and scripts, for tests and backfills. With
+`[messages] sender` unset the deployment sends nothing (decision note 57): a send is refused
+naming the key. Not chosen: tasks only (nothing sent by hand).
+'''
+history = "JOURNAL.md#DN69"

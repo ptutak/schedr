@@ -146,6 +146,10 @@ pub struct Standalone {
     /// The token a UI elsewhere presents to pass users' names on (`[webserver] ui_token_file`:
     /// a federation of standalones, decision 36).
     pub ui_token_file: Option<PathBuf>,
+    /// The mailbox port for `schedr postman` (decision note 58) and the token it presents
+    /// (`[webserver] mailbox_port`, `mailbox_token_file`): served only with a token, standalone's
+    /// certificate being in memory.
+    pub mailbox: Option<(SocketAddr, PathBuf)>,
     /// How long the webserver waits, and how often live pages refresh when the database's
     /// changes can't be followed.
     pub api_timings: crate::roles::ApiTimings,
@@ -231,6 +235,11 @@ pub fn plan(config: &Config, env: &BTreeMap<String, String>) -> Result<Standalon
         ),
         auth: config.webserver.auth.clone(),
         ui_token_file: config.webserver.ui_token_file.clone(),
+        mailbox: config
+            .webserver
+            .mailbox_token_file
+            .clone()
+            .map(|token| (localhost(config.webserver.mailbox_port), token)),
         api_timings: crate::roles::ApiTimings::of(config),
         change_notifications: config.database.change_notifications,
         auth_timings: crate::roles::auth_timings(&config.timings, &config.limits),
@@ -295,19 +304,10 @@ impl Standalone {
         (&self.config, (self.node_heartbeat, self.node_row_kept))
     }
 
-    /// What the master's loop runs with: its tick, the events' limit and the notifications.
-    fn master_loop(
-        &self,
-    ) -> (
-        Duration,
-        (usize, schedr_api::state::ApiLimits),
-        MasterOutbox,
-    ) {
-        (
-            self.tick,
-            (self.api_timings.max_event_size, self.api_timings.limits),
-            self.outbox.clone(),
-        )
+    /// What the master's loop runs with: its tick, its tasks' API's settings (the webserver's)
+    /// and the notifications.
+    fn master_loop(&self) -> (Duration, crate::roles::ApiTimings, MasterOutbox) {
+        (self.tick, self.api_timings.clone(), self.outbox.clone())
     }
 }
 
@@ -350,6 +350,7 @@ pub async fn run(
     );
     let ([grpc, http, logs, ops], addresses) = bind(&setup).await?;
     let auth = standalone_auth(&setup, addresses.http)?;
+    let mailbox = standalone_mailbox(&setup).await?;
     listening(addresses);
     let (tick, max_event_size, outbox) = setup.master_loop();
 
@@ -428,8 +429,8 @@ pub async fn run(
     let node = webserver_node(setup.config.clone());
     let api = Box::pin(serve_api(
         db,
-        (auth, setup.api_timings, node),
-        (http, None),
+        (auth, setup.api_timings.clone(), node),
+        (http, None, mailbox),
         Some(tls.clone()),
         setup.ui.clone(),
         api_observed,
@@ -492,6 +493,26 @@ fn links_tls(
         .with_handshake_timeout(timeout)
         .with_handshakes_at_once(at_once);
     Ok((tls, ephemeral))
+}
+
+/// Standalone's mailbox port, when `[webserver] mailbox_token_file` is set: plain HTTP on
+/// 127.0.0.1, a request presenting the token the postman's (decision note 58).
+async fn standalone_mailbox(setup: &Standalone) -> Result<Option<crate::roles::Mailbox>, AppError> {
+    let Some((address, path)) = &setup.mailbox else {
+        return Ok(None);
+    };
+    let token = schedr_api::auth::read_postman_token(path, setup.auth_timings.recheck)
+        .map_err(|e| AppError::BadArgument(format!("[webserver] mailbox_token_file: {e}")))?;
+    let listener = listen(*address).await?;
+    tracing::info!(
+        "schedr standalone: the mailbox for `schedr postman` on http://{} (its token, \
+         `[webserver] mailbox_token_file`)",
+        listener.local_addr().unwrap_or(*address)
+    );
+    Ok(Some(crate::roles::Mailbox {
+        listener,
+        proof: crate::roles::MailboxProof::Token(token),
+    }))
 }
 
 /// Who a standalone's requests are from, by `setup`, on `http`.
@@ -708,6 +729,10 @@ pub async fn command(
         (
             "[webserver] ui_token_file",
             config.webserver.ui_token_file.as_deref(),
+        ),
+        (
+            "[webserver] mailbox_token_file",
+            config.webserver.mailbox_token_file.as_deref(),
         ),
     ]);
     for warning in secrets {

@@ -144,6 +144,15 @@ pub enum Command {
         #[command(subcommand)]
         command: EventsCommand,
     },
+    /// Messages to other deployments, through `schedr postman` (decision 543).
+    Messages {
+        /// How to reach the server.
+        #[command(flatten)]
+        client: ClientArgs,
+        /// The messages command.
+        #[command(subcommand)]
+        command: MessagesCommand,
+    },
     /// A run's resources.
     Resources {
         /// How to reach the server.
@@ -616,6 +625,28 @@ pub enum EventsCommand {
     },
 }
 
+/// `schedr messages ...` (decision 543).
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum MessagesCommand {
+    /// Send a message: an event under its name, delivered by a postman to the deployments
+    /// whose DAGs accept it (this one's too), once; needs `[messages] sender`.
+    Send {
+        /// Its name: ASCII letters, digits, `_`, `-` and `.` (between non-empty segments), at
+        /// most 200 bytes
+        #[arg(allow_hyphen_values = true)]
+        name: String,
+        /// Its key: a trigger starts one run per key, wherever it arrives.
+        #[arg(long, allow_hyphen_values = true)]
+        key: String,
+        /// Its data: JSON, or `@file.json`.
+        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+        data: Option<String>,
+        /// When it happened (UTC without an offset); now otherwise.
+        #[arg(long, value_name = "TIME")]
+        at: Option<String>,
+    },
+}
+
 /// `schedr sensors ...` (decision 338).
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum SensorsCommand {
@@ -718,6 +749,7 @@ impl Command {
             | Self::Sensors { client, .. }
             | Self::Triggers { client, .. }
             | Self::Events { client, .. }
+            | Self::Messages { client, .. }
             | Self::Resources { client, .. }
             | Self::Workers { client, .. } => Some(client),
             _ => None,
@@ -743,6 +775,7 @@ impl Command {
             | Self::Sensors { .. }
             | Self::Triggers { .. }
             | Self::Events { .. }
+            | Self::Messages { .. }
             | Self::Resources { .. }
             | Self::Connections { .. }
             | Self::DagCtx { .. }
@@ -770,6 +803,7 @@ impl Command {
             Self::Sensors { .. } => "sensors",
             Self::Triggers { .. } => "triggers",
             Self::Events { .. } => "events",
+            Self::Messages { .. } => "messages",
             Self::Resources { .. } => "resources",
             Self::Connections { .. } => "connections",
             Self::TaskCtx { .. } => "task-ctx",

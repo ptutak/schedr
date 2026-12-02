@@ -300,7 +300,8 @@ pub fn master_settings(config: &Config) -> Settings {
             &config.retention,
             config.timings.retention_interval,
             config.limits.retention_batch,
-        ),
+        )
+        .with_outbox(config.messages.outbox_max_age),
         samples: schedr_master::samples::SampleSettings {
             interval: config.timings.sample_interval,
             minutes_kept: config.timings.samples_kept,
@@ -746,7 +747,12 @@ pub fn role_tls(config: &Config) -> Result<Option<Tls>, AppError> {
         cert: file(&config.tls.cert, "cert")?,
         key: file(&config.tls.key, "key")?,
     };
-    Tls::load(files, &config.tls.worker_name, &config.tls.ui_name)
+    let names = schedr_tls::RoleNames::new(
+        &config.tls.worker_name,
+        &config.tls.ui_name,
+        &config.tls.postman_name,
+    );
+    Tls::load(files, &names)
         .map(|tls| {
             tls.with_handshake_timeout(config.timings.handshake_timeout)
                 .with_handshakes_at_once(config.limits.tls_handshakes_at_once)
@@ -757,15 +763,16 @@ pub fn role_tls(config: &Config) -> Result<Option<Tls>, AppError> {
 
 /// Tasks' requests to the API (M4.11h): answered in one message to their worker, with room
 /// for its envelope; fenced as the master's writes, so a call checked before another master
-/// took over writes nothing after (Codex's review).
+/// took over writes nothing after (Codex's review). Its API takes what the webserver's does:
+/// both from `api`.
 fn task_api(
     leadership: &Leadership,
-    limits: (usize, schedr_api::state::ApiLimits),
+    api: &ApiTimings,
     settings: &Settings,
 ) -> crate::task_api::RouterTaskApi {
     crate::task_api::RouterTaskApi::new(
         leadership.fenced_db(),
-        limits,
+        api,
         settings.max_message_size.saturating_sub(4096),
     )
 }
@@ -889,12 +896,7 @@ fn spawn_sender(
 pub async fn serve_master(
     db: Database,
     settings: Settings,
-    (tick, problems, (max_event_size, api_limits), outbox): (
-        Duration,
-        Problems,
-        (usize, schedr_api::state::ApiLimits),
-        MasterOutbox,
-    ),
+    (tick, problems, api, outbox): (Duration, Problems, ApiTimings, MasterOutbox),
     listener: TcpListener,
     (tls, identity): (Option<Tls>, Option<schedr_master::service::WorkerIdentity>),
     leadership: impl Future<Output = Result<Leadership, AppError>>,
@@ -933,7 +935,7 @@ pub async fn serve_master(
             (None, true)
         }
     };
-    let task_api = task_api(&leadership, (max_event_size, api_limits), &settings);
+    let task_api = task_api(&leadership, &api, &settings);
     // Its writes through the lease: refused once another master took it over.
     let sending = (leadership.fenced_db(), observed.metrics.clone());
     let mut hub = Hub::new(
@@ -1210,8 +1212,8 @@ pub fn docs_dir(config: &Config) -> Option<PathBuf> {
     (!dir.as_os_str().is_empty() && dir.is_dir()).then(|| dir.clone())
 }
 
-/// How long the webserver waits and refreshes.
-#[derive(Debug, Clone, Copy)]
+/// How long the webserver waits and refreshes, and what it serves of `[messages]`.
+#[derive(Debug, Clone)]
 pub struct ApiTimings {
     /// How the database's changes are followed.
     pub events: schedr_api::events::EventTimings,
@@ -1237,6 +1239,8 @@ pub struct ApiTimings {
     pub cache: schedr_api::series::cache::CacheLimits,
     /// How long its own UI waits for a command's decision (`CLIENT__COMMAND_WAIT`).
     pub command_wait: Duration,
+    /// This deployment's messages: its sender name and its outbox's (decision 543).
+    pub messages: schedr_api::state::Messages,
 }
 
 impl ApiTimings {
@@ -1291,6 +1295,16 @@ impl ApiTimings {
                 buckets: config.limits.metrics_cache_buckets,
             },
             command_wait: config.timings.client_command_wait,
+            messages: schedr_api::state::Messages {
+                sender: config.messages.sender.clone(),
+                outbox_max: config.messages.outbox_max,
+                batch: config.limits.mailbox_batch,
+                retry: schedr_db::messages::Retry {
+                    first: signed(config.timings.mailbox_retry_first),
+                    most: signed(config.timings.mailbox_retry_most),
+                },
+                body: config.limits.mailbox_body,
+            },
         }
     }
 }
@@ -1305,7 +1319,7 @@ impl ApiTimings {
 pub async fn serve_api(
     db: Database,
     (auth, timings, node): (Auth, ApiTimings, NodeView),
-    (listener, ui_port): (TcpListener, Option<TcpListener>),
+    (listener, ui_port, mailbox): (TcpListener, Option<TcpListener>, Option<Mailbox>),
     tls: Option<Tls>,
     ui: Option<LocalUi>,
     observed: Observed<'_, ApiMetrics>,
@@ -1330,8 +1344,10 @@ pub async fn serve_api(
         .with_heartbeat_interval(timings.heartbeat)
         .with_max_event_size(timings.max_event_size)
         .with_limits(timings.limits, timings.cache)
+        .with_messages(timings.messages.clone())
         .with_metrics(observed.metrics);
     observed.ready.ready();
+    let mailbox_routes = schedr_api::messages::mailbox_router(state.clone());
     let api = router(state);
     let app = match ui {
         Some(local) => {
@@ -1367,24 +1383,120 @@ pub async fn serve_api(
     // The UI port: the same API, its requests marked proven (decision 36): in `app` mode only
     // `schedr ui`'s certificate gets through the handshake; in `mesh` mode
     // (`ui_port_in_mesh`) the mesh's policy lets only `schedr ui` reach it (40A).
-    let Some(ui_listener) = ui_port else {
-        return public.await.map_err(http);
+    let ui_server = match ui_port {
+        Some(ui_listener) => {
+            let proven = api.layer(axum::middleware::map_request(
+                |mut request: axum::extract::Request| async move {
+                    request.extensions_mut().insert(schedr_api::auth::ProvenUi);
+                    request
+                },
+            ));
+            let connections =
+                incoming(ui_listener, tls.clone(), Protocol::Ui, timings.accept_retry)
+                    .map_err(http)?;
+            Some(served(
+                axum::serve(connections, proven).with_graceful_shutdown(until(stop.clone())),
+                stop.clone(),
+                timings.requests_grace,
+            ))
+        }
+        None => None,
     };
-    let proven = api.layer(axum::middleware::map_request(
+    // The mailbox port (decision note 58): the outbox and inbox for `schedr postman` alone.
+    let mailbox_server = mailbox.map(|mailbox| {
+        serve_mailbox(
+            mailbox,
+            mailbox_routes,
+            (timings.accept_retry, timings.requests_grace),
+            stop,
+        )
+    });
+    let ui_server = async {
+        match ui_server {
+            Some(server) => server.await,
+            None => Ok(()),
+        }
+    };
+    let mailbox_server = async {
+        match mailbox_server {
+            Some(server) => server.await,
+            None => Ok(()),
+        }
+    };
+    tokio::try_join!(public, ui_server, mailbox_server).map_err(http)?;
+    Ok(())
+}
+
+/// Serves `routes` on `mailbox`'s port until `stop`, each request proven the postman's as its
+/// proof says: by the handshake (mTLS), by the mesh, or by its token.
+async fn serve_mailbox(
+    Mailbox { listener, proof }: Mailbox,
+    routes: axum::Router,
+    (accept_retry, grace): (Duration, Duration),
+    stop: watch::Receiver<u32>,
+) -> std::io::Result<()> {
+    let (tls, routes) = match proof {
+        MailboxProof::Certificate(tls) => (Some(tls), proven_postman(routes)),
+        MailboxProof::Mesh => (None, proven_postman(routes)),
+        MailboxProof::Token(token) => (
+            None,
+            routes.layer(axum::middleware::map_request(
+                move |mut request: axum::extract::Request| {
+                    let proven = schedr_api::auth::postman_token_matches(&token, request.headers());
+                    async move {
+                        if proven {
+                            request
+                                .extensions_mut()
+                                .insert(schedr_api::auth::ProvenPostman);
+                        }
+                        request
+                    }
+                },
+            )),
+        ),
+    };
+    let connections = incoming(listener, tls, Protocol::Postman, accept_retry)?;
+    served(
+        axum::serve(connections, routes).with_graceful_shutdown(until(stop.clone())),
+        stop,
+        grace,
+    )
+    .await
+}
+
+/// How a webserver's mailbox port proves its caller is `schedr postman` (decision note 58).
+#[derive(Debug, Clone)]
+pub enum MailboxProof {
+    /// mTLS (`[tls] mode = "app"`) with this material: only a certificate naming
+    /// `[tls] postman_name` gets through the handshake.
+    Certificate(Tls),
+    /// The mesh's policy (`[webserver] mailbox_port_in_mesh`): plain HTTP, every request
+    /// trusted to be the postman's.
+    Mesh,
+    /// Its token (`[webserver] mailbox_token_file`): plain HTTP, a request presenting it is the
+    /// postman's.
+    Token(schedr_api::auth::UiToken),
+}
+
+/// A webserver's mailbox port: its listener, and how it proves the postman.
+#[derive(Debug)]
+pub struct Mailbox {
+    /// The port's listener.
+    pub listener: TcpListener,
+    /// How a request on it is proven the postman's.
+    pub proof: MailboxProof,
+}
+
+/// `routes` with every request marked proven the postman's (by the port it came through).
+fn proven_postman(routes: axum::Router) -> axum::Router {
+    routes.layer(axum::middleware::map_request(
         |mut request: axum::extract::Request| async move {
-            request.extensions_mut().insert(schedr_api::auth::ProvenUi);
+            request
+                .extensions_mut()
+                .insert(schedr_api::auth::ProvenPostman);
             request
         },
-    ));
-    let connections =
-        incoming(ui_listener, tls, Protocol::Ui, timings.accept_retry).map_err(http)?;
-    let ui_server = served(
-        axum::serve(connections, proven).with_graceful_shutdown(until(stop.clone())),
-        stop,
-        timings.requests_grace,
-    );
-    tokio::try_join!(public, ui_server).map_err(http)?;
-    Ok(())
+    ))
 }
 
 /// How a part of a role is observed: its metrics (registered by the caller), the health it
@@ -2187,10 +2299,7 @@ pub async fn master(config: &Config, migrate: bool) -> Result<(), AppError> {
         (
             config.timings.tick_interval,
             problems,
-            (
-                usize::try_from(config.events.max_size).unwrap_or(usize::MAX),
-                ApiTimings::of(config).limits,
-            ),
+            ApiTimings::of(config),
             outbox,
         ),
         listener,
@@ -2296,6 +2405,7 @@ pub async fn webserver(config: &Config) -> Result<(), AppError> {
     let tls = role_tls(config)?;
     check_timeouts(config)?;
     check_ui_port(config)?;
+    check_mailbox_port(config)?;
     let health = Health::new(config.timings.loop_stall_timeout);
     let ready = health.starting("webserver");
     let metrics = ApiMetrics::default();
@@ -2375,10 +2485,11 @@ pub async fn webserver(config: &Config) -> Result<(), AppError> {
         }
         (None, false) => None,
     };
+    let mailbox = mailbox_port(config, tls.as_ref()).await?;
     serve_api(
         db,
         (auth, ApiTimings::of(config), webserver_node(masked(config))),
-        (listener, ui_port),
+        (listener, ui_port, mailbox),
         tls,
         None,
         Observed {
@@ -2389,6 +2500,83 @@ pub async fn webserver(config: &Config) -> Result<(), AppError> {
         stop,
     )
     .await
+}
+
+/// The webserver's mailbox port (decision note 58), as `config` has it proven: by the postman's
+/// certificate in `app` mode (with `tls`), by the mesh with `mailbox_port_in_mesh`, else by its token
+/// (`mailbox_token_file`); none of them: not served, said once.
+///
+/// # Errors
+///
+/// As [`listen`], or the token file can't be read.
+pub async fn mailbox_port(config: &Config, tls: Option<&Tls>) -> Result<Option<Mailbox>, AppError> {
+    let address = SocketAddr::new(config.webserver.bind, config.webserver.mailbox_port);
+    let proof = if let Some(tls) = tls {
+        MailboxProof::Certificate(tls.clone())
+    } else if config.webserver.mailbox_port_in_mesh {
+        MailboxProof::Mesh
+    } else if let Some(path) = &config.webserver.mailbox_token_file {
+        let token = schedr_api::auth::read_postman_token(path, config.timings.auth_recheck)
+            .map_err(|e| AppError::BadArgument(format!("[webserver] mailbox_token_file: {e}")))?;
+        MailboxProof::Token(token)
+    } else {
+        tracing::info!(
+            "schedr webserver: no mailbox port for `schedr postman` (in [tls] mode = \"mesh\" set \
+             [webserver] mailbox_port_in_mesh or mailbox_token_file to serve it)"
+        );
+        return Ok(None);
+    };
+    let listener = listen(address).await?;
+    let bound = listener.local_addr().unwrap_or(address);
+    match &proof {
+        MailboxProof::Certificate(_) => tracing::info!(
+            "schedr webserver: the mailbox for `schedr postman` on https://{bound} (mTLS, its \
+             certificate naming `{}`)",
+            config.tls.postman_name
+        ),
+        MailboxProof::Mesh => tracing::warn!(
+            "schedr webserver: the mailbox for `schedr postman` on http://{bound} trusting the mesh \
+             (`[webserver] mailbox_port_in_mesh`): only a mesh policy keeps others from sending \
+             and taking this deployment's messages there"
+        ),
+        MailboxProof::Token(_) => tracing::info!(
+            "schedr webserver: the mailbox for `schedr postman` on http://{bound} (its token, \
+             `[webserver] mailbox_token_file`)"
+        ),
+    }
+    Ok(Some(Mailbox { listener, proof }))
+}
+
+/// Checks that `[webserver] mailbox_port_in_mesh` is set only in `[tls] mode = "mesh"`.
+///
+/// # Errors
+///
+/// [`AppError::BadArgument`] in `app` mode, where the mailbox port proves `schedr postman` by its
+/// certificate, or with `mailbox_token_file` too.
+pub fn check_mailbox_port(config: &Config) -> Result<(), AppError> {
+    // One proof for the port (agy's review of M5.4b): with both, the token would be ignored.
+    if config.webserver.mailbox_port_in_mesh && config.webserver.mailbox_token_file.is_some() {
+        return Err(AppError::BadArgument(
+            "[webserver] mailbox_port_in_mesh and mailbox_token_file are two ways to prove the \
+             postman on one port: set one (the mesh's policy, or the token)"
+                .to_owned(),
+        ));
+    }
+    if config.webserver.mailbox_token_file.is_some() && config.tls.mode == TlsMode::App {
+        return Err(AppError::BadArgument(
+            "[webserver] mailbox_token_file is for [tls] mode = \"mesh\" (or standalone): in \
+             \"app\" mode the mailbox port proves `schedr postman` by its certificate"
+                .to_owned(),
+        ));
+    }
+    if config.webserver.mailbox_port_in_mesh && config.tls.mode == TlsMode::App {
+        return Err(AppError::BadArgument(
+            "[webserver] mailbox_port_in_mesh is for [tls] mode = \"mesh\": in \"app\" mode the \
+             mailbox port proves `schedr postman` by its certificate"
+                .to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Checks that `[webserver] ui_port_in_mesh` is set only in `[tls] mode = "mesh"`.

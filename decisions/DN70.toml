@@ -1,0 +1,28 @@
+title = "The postman leaves out a deployment refusing three deliveries in a row, retrying it with a backoff; what is gathered meanwhile never reaches it"
+date = 2026-12-02
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Decision notes 66 and 67 left one deployment down for days holding every message it listens to
+in the outbox until the age cap, and so, through the count cap, refusing every send, also those
+it doesn't listen to (a side note to the user). So the postman leaves a deployment out of the
+destinations it computes at each gather once it refused three deliveries in a row (the user),
+and tries it again with a backoff, 10 s doubling to 10 minutes; once it takes a delivery it is
+back, its count of refusals and its backoff starting again from nothing (the user): three more in a
+row before it is out again. Messages are acked without it meanwhile, leaving the outbox: what is gathered while it is
+out never reaches it (the user accepted the loss; consistent with decision note 66, destinations
+coming and going with the moment a message is fetched). A refusal is a connection failure, a
+timeout or a `5xx`; a `4xx` (the delivery itself wrong) is logged, not counted. Kept in the
+postman's memory only (it stays stateless): a restart forgets it, the deployment left out again
+after three more refusals. How many refusals in a row is a key of
+the postman's, `[postman] refusals_before_out` (3 by default; `0` leaves a deployment out at its
+first refusal; `-1` never leaves it out, its messages kept until it takes them or the age cap: the
+user), anything below `-1` refused at load naming the key. The backoff stays hidden:
+`SCHEDR_HIDDEN__POSTMAN__OUT_BACKOFF_FIRST` (10 s), `SCHEDR_HIDDEN__POSTMAN__OUT_BACKOFF_MOST` (10
+minutes). Logged when it goes out and comes back, counted in a metric, and drawn as a dead edge
+on the Deployments page (M5.4f). Not chosen: keeping its messages until the age cap (the cap
+reached, every send refused); a deployment silent long enough stopping to count toward the cap
+only.
+'''
+history = "JOURNAL.md#DN70"

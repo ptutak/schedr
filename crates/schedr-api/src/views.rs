@@ -981,6 +981,23 @@ pub struct NamedEventView {
     pub posted_by: String,
 }
 
+/// A message sent to other deployments, as the outbox holds it (decision 543).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SentMessageView {
+    /// Its envelope ID.
+    pub id: String,
+    /// Its event's name.
+    pub name: String,
+    /// Its event's key.
+    pub key: String,
+    /// Its event's data.
+    pub data: serde_json::Value,
+    /// When its event happened.
+    pub at: Timestamp,
+    /// When it was sent.
+    pub sent_at: Timestamp,
+}
+
 /// Posted events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct NamedEventList {

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use rustls::{ClientConfig, ServerConfig};
 
-use crate::material::{Configs, Contents, TlsError, TlsFiles, build};
+use crate::material::{Configs, Contents, RoleNames, TlsError, TlsFiles, build};
 
 #[cfg(test)]
 mod tests;
@@ -29,8 +29,7 @@ struct Inner {
     files: TlsFiles,
     /// Material given in memory (decision 520): never read from files, replaced by `replace`.
     in_memory: bool,
-    worker_name: String,
-    ui_name: String,
+    names: RoleNames,
     state: RwLock<State>,
 }
 
@@ -55,21 +54,20 @@ pub enum Reload {
 }
 
 impl Tls {
-    /// Reads `files`; workers' certificates must name `worker_name`, `schedr ui`'s
-    /// `ui_name` (on a webserver's UI port).
+    /// Reads `files`; other roles' certificates must carry `names` (workers', `schedr ui`'s on
+    /// a webserver's UI port, `schedr postman`'s on its mailbox port).
     ///
     /// # Errors
     ///
     /// [`TlsError`] if the files can't be read or used.
-    pub fn load(files: TlsFiles, worker_name: &str, ui_name: &str) -> Result<Self, TlsError> {
+    pub fn load(files: TlsFiles, names: &RoleNames) -> Result<Self, TlsError> {
         let contents = files.read()?;
-        let configs = build(&contents, &files, (worker_name, ui_name))?;
+        let configs = build(&contents, &files, names)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 files,
                 in_memory: false,
-                worker_name: worker_name.to_owned(),
-                ui_name: ui_name.to_owned(),
+                names: names.clone(),
                 state: RwLock::new(State {
                     contents,
                     configs,
@@ -88,23 +86,18 @@ impl Tls {
     /// # Errors
     ///
     /// [`TlsError`] if `contents` can't be used.
-    pub fn in_memory(
-        contents: Contents,
-        worker_name: &str,
-        ui_name: &str,
-    ) -> Result<Self, TlsError> {
+    pub fn in_memory(contents: Contents, names: &RoleNames) -> Result<Self, TlsError> {
         let files = TlsFiles {
             ca: "(in memory) ca".into(),
             cert: "(in memory) cert".into(),
             key: "(in memory) key".into(),
         };
-        let configs = build(&contents, &files, (worker_name, ui_name))?;
+        let configs = build(&contents, &files, names)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 files,
                 in_memory: true,
-                worker_name: worker_name.to_owned(),
-                ui_name: ui_name.to_owned(),
+                names: names.clone(),
                 state: RwLock::new(State {
                     contents,
                     configs,
@@ -123,8 +116,7 @@ impl Tls {
     ///
     /// [`TlsError`] if they can't be used: the previous material stays in use.
     pub fn replace(&self, contents: Contents) -> Result<(), TlsError> {
-        let names = (self.inner.worker_name.as_str(), self.inner.ui_name.as_str());
-        let configs = build(&contents, &self.inner.files, names)?;
+        let configs = build(&contents, &self.inner.files, &self.inner.names)?;
         let mut state = self
             .inner
             .state
@@ -206,6 +198,12 @@ impl Tls {
         self.configs().ui_server
     }
 
+    /// The webserver's mailbox port's server configuration: `schedr postman` alone.
+    #[must_use]
+    pub fn postman_server(&self) -> Arc<ServerConfig> {
+        self.configs().postman_server
+    }
+
     /// `schedr ui`'s client configuration towards webservers' UI ports.
     #[must_use]
     pub fn api_client(&self) -> Arc<ClientConfig> {
@@ -237,8 +235,7 @@ impl Tls {
             if contents == state.contents {
                 return Ok(None);
             }
-            let names = (self.inner.worker_name.as_str(), self.inner.ui_name.as_str());
-            let configs = build(&contents, &self.inner.files, names)?;
+            let configs = build(&contents, &self.inner.files, &self.inner.names)?;
             Ok(Some((contents, configs)))
         });
         match built {

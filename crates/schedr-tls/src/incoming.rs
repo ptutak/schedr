@@ -48,6 +48,9 @@ pub enum Protocol {
     /// HTTP/1.1 for `schedr ui` alone (a webserver's UI port: the client's certificate must
     /// name `[tls] ui_name`).
     Ui,
+    /// HTTP/1.1 for `schedr postman` alone (a webserver's mailbox port: the client's
+    /// certificate must name `[tls] postman_name`, decision note 58).
+    Postman,
 }
 
 /// An accepted connection.
@@ -258,6 +261,7 @@ async fn accept_loop(
             Protocol::Grpc => tls.grpc_server(),
             Protocol::Http => tls.http_server(),
             Protocol::Ui => tls.ui_server(),
+            Protocol::Postman => tls.postman_server(),
         };
         let accepted = accepted.clone();
         let handshake_timeout = tls.handshake_timeout();

@@ -1,20 +1,27 @@
-title = "The postman acks the messages of a batch by their IDs, per destination: no cursors in the outbox"
+title = "The postman acks each message of a batch once every destination of its round took it; destinations only in its memory, no cursors"
 date = 2026-12-02
 by = "user"  # user, claude
 on = "D543"
 kind = "corrects"  # corrects (update the decision's summary too), adds
 summary = '''
-Corrects decision note 58's cursor per destination (the user: the postman acks a batch of
+Corrects decision note 58's cursor per destination (the user: the postman acks a batch's
 messages, not the highest number). A cursor moved to the highest number acked would skip a
-message whose number was taken before but committed after (Postgres: two sends in parallel,
-off the core's lock, the first committing last), losing it silently, as decision 354 met with
-its trigger cursors. So `GET /outbox?destination=<d>&limit=` returns the rows that destination
-hasn't acked, oldest first (batches of 500, hidden), and `POST /outbox/ack {destination, ids}`
-acks exactly those envelope IDs for it, set-based, idempotent; a row goes once every destination
-known to the outbox acked it, or at the age cap. A destination down still holds back only its own
-unacked rows. The acks' writes are the webserver's, which serves the mailbox port, never the
-master's (the user: so their cost matters less). Not chosen: a cursor per destination (decision
-note 58, as recorded first); one writer numbering rows in commit order, or a safety margin before
-rows are given out (both keeping the cursor).
+message numbered before but committed after another (Postgres: two sends in parallel, off the
+core's lock, the first committing last), losing it silently, as decision 354 met with its trigger
+cursors. The outbox keeps no destinations at all (the user): at each gather the postman computes
+the batch's destinations from its config (the deployments listening to each name, and each broker
+configured) and keeps them only in its memory; `GET /outbox?limit=` returns the rows not acked
+yet, oldest first (batches of 500, hidden), and `POST /outbox/ack {ids}` acks, per message, those
+every destination of that round took, set-based and idempotent. A message some destination didn't
+take stays unacked and is fetched and delivered again next round, to that round's destinations
+(the inbox dropping the copies it has, by envelope ID); a postman broken mid-batch fetches it
+again the same way. So destinations come and go with the moment a message is fetched (the user):
+a deployment added gets what is gathered after, one removed isn't in the next set. Bounded only by
+the outbox's age cap. The acks' writes are the webserver's, which serves the mailbox port, never
+the master's. Not chosen: a cursor per destination (decision note 58, as recorded first); acks per
+message and destination with the destinations kept in the outbox (a list from the postman to keep
+in step); one writer numbering rows in commit order, or a safety margin before rows are given out
+(both keeping the cursor); a destination down dropped from a batch after a delivery timeout, or at
+once.
 '''
 history = "JOURNAL.md#DN66"

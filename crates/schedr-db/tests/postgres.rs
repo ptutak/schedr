@@ -4076,3 +4076,164 @@ async fn times_read_whatever_the_databases_date_style() {
     let holds = db.trigger_holds().await.unwrap();
     assert_eq!(holds[0].started_at, ts("2026-11-30T10:00:00Z"));
 }
+
+mod messages {
+    use super::{Database, fresh, fresh_url, json, ts};
+    use jiff::SignedDuration;
+    use pretty_assertions::assert_eq;
+    use schedr_db::messages::{InboxMessage, Retry, Sent};
+    use schedr_db::named_events::NewNamedEvent;
+    use sqlx::Connection as _;
+
+    const RETRY: Retry = Retry {
+        first: SignedDuration::from_secs(10),
+        most: SignedDuration::from_secs(300),
+    };
+
+    fn event<'a>(key: &'a str, data: &'a serde_json::Value) -> NewNamedEvent<'a> {
+        NewNamedEvent {
+            name: "orders.paid",
+            key,
+            data,
+            at: ts("2026-12-02T10:00:00Z"),
+        }
+    }
+
+    async fn sent(db: &Database, key: &str, at: &str) -> String {
+        let data = json!({"key": key});
+        match db
+            .send_message(&event(key, &data), "anna", None, ts(at), 100)
+            .await
+            .unwrap()
+        {
+            Sent::New(message) => message.id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn ids(batch: &[schedr_db::messages::OutboxMessage]) -> Vec<String> {
+        batch.iter().map(|m| m.id.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn the_outbox_sends_gives_out_acks_and_caps_on_postgres() {
+        let db = fresh().await;
+        let data = json!({"amount": 1});
+        let at = ts("2026-12-02T10:00:01Z");
+        let Sent::New(queued) = db
+            .send_message(&event("o1", &data), "anna", Some("k"), at, 2)
+            .await
+            .unwrap()
+        else {
+            panic!("not queued")
+        };
+        let first = queued.id.clone();
+        assert_eq!(
+            db.send_message(&event("o1", &data), "anna", Some("k"), at, 2)
+                .await
+                .unwrap(),
+            Sent::Again(queued)
+        );
+        let second = sent(&db, "o2", "2026-12-02T10:00:02Z").await;
+        assert_eq!(
+            db.send_message(&event("o3", &data), "anna", None, at, 2)
+                .await
+                .unwrap(),
+            Sent::Full(2)
+        );
+        let now = ts("2026-12-02T10:00:05Z");
+        assert_eq!(
+            ids(&db.outbox_due(1, now, RETRY).await.unwrap()),
+            std::slice::from_ref(&first)
+        );
+        // Given out, the first waits its next try: the newer one comes past it.
+        assert_eq!(ids(&db.outbox_due(10, now, RETRY).await.unwrap()), [second]);
+        assert_eq!(
+            db.ack_outbox(std::slice::from_ref(&first)).await.unwrap(),
+            1
+        );
+        assert_eq!(db.ack_outbox(&[first]).await.unwrap(), 0);
+        assert_eq!(db.outbox_size().await.unwrap(), 1);
+        assert_eq!(
+            db.delete_old_outbox(ts("2026-12-03T00:00:00Z"), 10)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    /// Decision note 66: a message numbered (and timed) before another but committed after it
+    /// is still given out: nothing moves past it, it is fetched once its transaction commits.
+    #[tokio::test]
+    async fn a_message_committed_late_is_still_given_out() {
+        let url = fresh_url().await;
+        let db = Database::connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let mut late = sqlx::PgConnection::connect(&url).await.unwrap();
+        let mut tx = late.begin().await.unwrap();
+        let early_id = uuid::Uuid::now_v7().to_string();
+        sqlx::query(
+            "INSERT INTO outbox (id, name, key, data, at, sent_at, sent_by, tries, next_try_at) \
+             VALUES ($1::uuid, 'orders.paid', 'late', '{}'::jsonb, $2::timestamptz, \
+             $2::timestamptz, 'anna', 0, $2::timestamptz)",
+        )
+        .bind(&early_id)
+        .bind("2026-12-02T10:00:00Z")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        // Sent and committed after it, though stamped later.
+        let after = sent(&db, "after", "2026-12-02T10:00:01Z").await;
+        let now = ts("2026-12-02T10:00:05Z");
+        assert_eq!(
+            ids(&db.outbox_due(10, now, RETRY).await.unwrap()),
+            std::slice::from_ref(&after)
+        );
+        assert_eq!(db.ack_outbox(&[after]).await.unwrap(), 1);
+        tx.commit().await.unwrap();
+        assert_eq!(
+            ids(&db.outbox_due(10, now, RETRY).await.unwrap()),
+            [early_id]
+        );
+    }
+
+    /// Two copies of a postman fetching at once don't take the same rows (`SKIP LOCKED`).
+    #[tokio::test]
+    async fn rows_another_fetch_holds_are_skipped() {
+        let url = fresh_url().await;
+        let db = Database::connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let held = sent(&db, "o1", "2026-12-02T10:00:01Z").await;
+        let free = sent(&db, "o2", "2026-12-02T10:00:02Z").await;
+        let mut other = sqlx::PgConnection::connect(&url).await.unwrap();
+        let mut tx = other.begin().await.unwrap();
+        sqlx::query("SELECT id FROM outbox WHERE id = $1::uuid FOR UPDATE")
+            .bind(&held)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let now = ts("2026-12-02T10:00:05Z");
+        assert_eq!(ids(&db.outbox_due(10, now, RETRY).await.unwrap()), [free]);
+        tx.rollback().await.unwrap();
+        assert_eq!(ids(&db.outbox_due(10, now, RETRY).await.unwrap()), [held]);
+    }
+
+    #[tokio::test]
+    async fn a_delivered_message_is_stored_once_per_envelope_on_postgres() {
+        let db = fresh().await;
+        let data = json!({"amount": 5});
+        let envelope = uuid::Uuid::now_v7().to_string();
+        let delivered = [InboxMessage {
+            id: &envelope,
+            event: event("o1", &data),
+            federation: Some("acme-eu"),
+            sender: Some("prod-eu"),
+        }];
+        let now = ts("2026-12-02T10:00:09Z");
+        assert_eq!(db.receive_messages(&delivered, now).await.unwrap(), 1);
+        assert_eq!(db.receive_messages(&delivered, now).await.unwrap(), 0);
+        let stored = db.named_events(Some("orders.paid"), 10).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].posted_by, "message:acme-eu/prod-eu");
+    }
+}

@@ -55,6 +55,7 @@ flowchart LR
 | REST API | webserver, and standalone | 8080 | the CLI, `schedr ui`; browsers too, when standalone serves the UI on this port |
 | Web UI | `schedr ui` | 8082 | browsers |
 | UI's REST API | webserver | 8083 | `schedr ui`, using mTLS in `app` mode; in `mesh` mode, only when `ui_port_in_mesh` is enabled |
+| Mailbox | webserver, and standalone | 8084 | `schedr postman`, using mTLS in `app` mode; otherwise the mesh (`mailbox_port_in_mesh`) or its token (`mailbox_token_file`); not served without one of them |
 | gRPC | master | 8070 | workers |
 | Log endpoint | worker | 8081 | the webserver |
 | Ops (`/healthz`, `/readyz`, `/metrics`) | every role | 8090 | kubelet probes, Prometheus |

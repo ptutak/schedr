@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+import schedr
 from schedr import api
 from schedr.runner.task import api_caller
 from schedr.testing import task_context
@@ -156,3 +157,28 @@ def test_a_path_that_could_name_another_host_is_refused(path: str) -> None:
     with pytest.raises(ValueError, match="one `/`"):
         api.Client(caller=api_caller(agent)).request("GET", path)
     assert agent.asked == []
+
+
+def test_in_a_task_context_a_message_is_sent_once_per_key() -> None:
+    # Decision note 69: a task sends with schedr.send; the test context keeps what it sent.
+    with task_context() as values:
+        first = schedr.send("orders.paid", {"amount": 3}, key="o-1", idempotency_key="k")
+        again = schedr.send("orders.paid", {"amount": 3}, key="o-1", idempotency_key="k")
+        with pytest.raises(api.ApiError, match="422"):
+            schedr.send("orders.paid", {"amount": 4}, key="o-1", idempotency_key="k")
+        with pytest.raises(api.ApiError, match=r"400.*event name `orders:paid` contains `:`"):
+            schedr.send("orders:paid", key="o-2")
+    assert first == again
+    assert first.name == "orders.paid"
+    assert first.data == {"amount": 3}
+    assert [m["key"] for m in values.sent_messages] == ["o-1"]
+    assert values.posted_events == []
+
+
+def test_a_message_is_sent_from_a_coroutine() -> None:
+    async def send() -> api.SentMessage:
+        return await schedr.asend("orders.paid", key="o-1")
+
+    with task_context() as values:
+        sent = asyncio.run(send())
+    assert sent.id == values.sent_messages[0]["id"]

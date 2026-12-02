@@ -105,6 +105,8 @@ class TestRunValues(RunValues):
             gives them (JSON).
         notifications: The notifications the block sent (``WebhookChannel.send``,
             ``schedr.api.notify``), in order: ``{"channel": ..., "text": ..., "data": ...}``.
+        sent_messages: The messages to other deployments the block sent (``schedr.send``), in
+            order, as the API gives them (JSON).
     """
 
     __test__ = False  # not a test class, for pytest
@@ -112,6 +114,7 @@ class TestRunValues(RunValues):
     handles: list[object] = field(default_factory=list)
     posted_events: list[dict[str, object]] = field(default_factory=list)
     notifications: list[dict[str, object]] = field(default_factory=list)
+    sent_messages: list[dict[str, object]] = field(default_factory=list)
 
 
 @contextlib.contextmanager
@@ -203,11 +206,12 @@ def task_context(
 def _fake_api(values: TestRunValues, caller: str) -> ApiCaller:
     """``schedr.api`` in a ``task_context``.
 
-    Events are posted to ``values.posted_events`` and listed from them; notifications are
-    recorded in ``values.notifications`` (the channel isn't checked: the master does that);
+    Events are posted to ``values.posted_events`` and listed from them; messages sent are
+    recorded in ``values.sent_messages``, as by a deployment with a sender name; notifications
+    are recorded in ``values.notifications`` (the channel isn't checked: the master does that);
     another route is refused, as on a master.
     """
-    keys: dict[str, dict[str, object]] = {}
+    keys: dict[tuple[str, str], dict[str, object]] = {}
 
     def call(method: str, path: str, body: object, key: str | None) -> tuple[int, object]:
         bare, _, query = path.partition("?")
@@ -219,10 +223,12 @@ def _fake_api(values: TestRunValues, caller: str) -> ApiCaller:
         if (method, bare) == ("POST", "/api/v1/notifications"):
             return _notified(values, body)
         if (method, bare) == ("POST", "/api/v1/events"):
-            return post(body, key)
+            return post(body, key, "event")
+        if (method, bare) == ("POST", "/api/v1/messages"):
+            return post(body, key, "message")
         return 403, {"error": f"`{method} {bare}` isn't open to tasks"}
 
-    def post(body: object, key: str | None) -> tuple[int, object]:
+    def post(body: object, key: str | None, kind: str) -> tuple[int, object]:
         # As the API, in its order (agy's review of M5.4a): the body's fields, the name
         # (decision note 60), then the key.
         if (
@@ -230,7 +236,7 @@ def _fake_api(values: TestRunValues, caller: str) -> ApiCaller:
             or not isinstance(body.get("name"), str)
             or not isinstance(body.get("key"), str)
         ):
-            return 400, {"error": "the event: a name and a key"}
+            return 400, {"error": f"the {kind}: a name and a key"}
         try:
             validate_event_name(body["name"])
         except IdError as error:
@@ -242,31 +248,34 @@ def _fake_api(values: TestRunValues, caller: str) -> ApiCaller:
                 "line-separator or bidirectional characters, got "
                 f"{len(event_key.encode())} bytes"
             }
-        if key is not None and key in keys:
-            first = keys[key]
-            # As the API: the same key with another event is refused.
+        if key is not None and (kind, key) in keys:
+            first = keys[kind, key]
+            # As the API: the same key with another event (message) is refused.
             same = (first["name"], first["key"], first["data"]) == (
                 body["name"],
                 body["key"],
                 body.get("data"),
             ) and (body.get("at") is None or body.get("at") == first["at"])
             if not same:
-                return 422, {"error": "this `Idempotency-Key` was sent before with another event"}
+                return 422, {"error": f"this `Idempotency-Key` was sent before with another {kind}"}
             return 200, first
         now = _now().isoformat()
-        event: dict[str, object] = {
+        stored: dict[str, object] = {
             "id": str(uuid.uuid7()),
             "name": body["name"],
             "key": body["key"],
             "data": body.get("data"),
             "at": body.get("at") or now,
-            "posted_at": now,
-            "posted_by": caller,
         }
-        values.posted_events.append(event)
+        if kind == "event":
+            stored |= {"posted_at": now, "posted_by": caller}
+            values.posted_events.append(stored)
+        else:
+            stored["sent_at"] = now
+            values.sent_messages.append(stored)
         if key is not None:
-            keys[key] = event
-        return 201, event
+            keys[kind, key] = stored
+        return 201, stored
 
     return call
 

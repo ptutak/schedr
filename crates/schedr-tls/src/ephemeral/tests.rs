@@ -62,7 +62,11 @@ fn each_renewal_is_a_new_key_signed_by_the_same_ca() {
     let second = ephemeral.issue(SystemTime::now()).unwrap();
     assert_eq!(first.ca, second.ca);
     assert_ne!(first.key, second.key);
-    let tls = Tls::in_memory(first, "schedr-worker", "schedr-worker").unwrap();
+    let tls = Tls::in_memory(
+        first,
+        &crate::RoleNames::new("schedr-worker", "schedr-worker", "schedr-worker"),
+    )
+    .unwrap();
     assert_eq!(tls.generation(), 0);
     tls.replace(second).unwrap();
     assert_eq!(tls.generation(), 1);

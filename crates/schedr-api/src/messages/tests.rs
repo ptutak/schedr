@@ -1,0 +1,416 @@
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use pretty_assertions::assert_eq;
+use schedr_db::Database;
+use serde_json::{Value as Json, json};
+use tower::ServiceExt;
+
+use super::*;
+use crate::router;
+use crate::state::Messages;
+
+async fn state(sender: Option<&str>, outbox_max: u64) -> ApiState {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    ApiState::new(db, Some("x-forwarded-user".to_owned()))
+        .with_max_event_size(64)
+        .with_messages(Messages {
+            sender: sender.map(str::to_owned),
+            outbox_max,
+            batch: 3,
+            ..Messages::default()
+        })
+}
+
+/// The mailbox as its port serves it: each request proven the postman's.
+fn mailbox(state: ApiState) -> Router {
+    mailbox_router(state).layer(axum::middleware::map_request(
+        |mut request: axum::extract::Request| async move {
+            request.extensions_mut().insert(ProvenPostman);
+            request
+        },
+    ))
+}
+
+async fn call(
+    app: &Router,
+    (method, uri): (Method, &str),
+    body: Option<&Json>,
+    key: Option<&str>,
+) -> (StatusCode, Json) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-forwarded-user", "anna")
+        .header("content-type", "application/json");
+    if let Some(key) = key {
+        request = request.header("idempotency-key", key);
+    }
+    let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
+    let response = app
+        .clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Json::Null))
+}
+
+async fn send(app: &Router, body: &Json, key: Option<&str>) -> (StatusCode, Json) {
+    call(app, (Method::POST, "/api/v1/messages"), Some(body), key).await
+}
+
+#[tokio::test]
+async fn a_message_is_queued_once_per_key_checked_as_an_event_is() {
+    let api = router(state(Some("prod-eu"), 10).await);
+    let message = json!({"name": "orders.paid", "key": "o-1", "data": {"amount": 3}});
+    let (status, first) = send(&api, &message, Some("k")).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    assert_eq!(first["name"], "orders.paid");
+    assert_eq!(first["key"], "o-1");
+    assert_eq!(first["data"], json!({"amount": 3}));
+    let (status, again) = send(&api, &message, Some("k")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["id"], first["id"]);
+    let other = json!({"name": "orders.paid", "key": "o-2"});
+    let (status, body) = send(&api, &other, Some("k")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // An event's checks, the one rule for names among them (decision note 60).
+    let cases = [
+        (
+            json!({"name": "orders:paid", "key": "k"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (json!({"name": "paid", "key": ""}), StatusCode::BAD_REQUEST),
+        (
+            json!({"name": "paid", "key": "k", "data": "x".repeat(100)}),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+        (json!({"name": "paid"}), StatusCode::BAD_REQUEST),
+    ];
+    for (message, want) in cases {
+        let (status, body) = send(&api, &message, None).await;
+        assert_eq!(status, want, "{message}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn a_deployment_without_a_sender_name_sends_nothing() {
+    let api = router(state(None, 10).await);
+    let (status, body) = send(&api, &json!({"name": "paid", "key": "k"}), None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body["error"],
+        "this deployment sends no messages: set `[messages] sender` to the name it sends under"
+    );
+}
+
+#[tokio::test]
+async fn a_full_outbox_refuses_a_send_and_says_how_many_wait() {
+    let api = router(state(Some("prod-eu"), 1).await);
+    let (status, _) = send(&api, &json!({"name": "paid", "key": "a"}), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, body) = send(&api, &json!({"name": "paid", "key": "b"}), None).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("the outbox holds 1 messages waiting for a postman"),
+        "{error}"
+    );
+    assert!(error.contains("[messages] outbox_max"), "{error}");
+}
+
+#[tokio::test]
+async fn the_postman_fetches_due_messages_and_acks_them() {
+    let state = state(Some("prod-eu"), 10).await;
+    let api = router(state.clone());
+    let postman = mailbox(state);
+    for key in ["a", "b", "c", "d"] {
+        let (status, _) = send(&api, &json!({"name": "orders.paid", "key": key}), None).await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    // At most the batch (3), oldest first; the sender stamped by the postman, and the inbox's
+    // most bytes, said.
+    let (status, batch) = call(&postman, (Method::GET, "/outbox?limit=10"), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{batch}");
+    assert_eq!(batch["sender"], "prod-eu");
+    assert_eq!(batch["inbox_max_bytes"], 64 * 1024 * 1024);
+    let keys: Vec<&str> = batch["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["a", "b", "c"]);
+    let ids: Vec<Json> = batch["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].clone())
+        .collect();
+    // Given out, they wait their next try: the next fetch gives the fourth.
+    let (_, next) = call(&postman, (Method::GET, "/outbox"), None, None).await;
+    assert_eq!(next["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(next["messages"][0]["key"], "d");
+    let (status, acked) = call(
+        &postman,
+        (Method::POST, "/outbox/ack"),
+        Some(&json!({"ids": ids})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{acked}");
+    assert_eq!(acked["acked"], 3);
+    let (_, again) = call(
+        &postman,
+        (Method::POST, "/outbox/ack"),
+        Some(&json!({"ids": ids})),
+        None,
+    )
+    .await;
+    assert_eq!(again["acked"], 0);
+    let (status, body) = call(
+        &postman,
+        (Method::POST, "/outbox/ack"),
+        Some(&json!({"ids": ["not-a-uuid"]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn a_deployment_without_a_sender_name_gives_the_postman_nothing() {
+    let postman = mailbox(state(None, 10).await);
+    let (status, batch) = call(&postman, (Method::GET, "/outbox"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(batch["sender"], Json::Null);
+    assert_eq!(batch["messages"], json!([]));
+}
+
+#[tokio::test]
+async fn a_delivery_stores_each_envelope_once_and_drops_what_isnt_an_event_here() {
+    let state = state(None, 10).await;
+    let state = state.clone().with_messages(Messages {
+        batch: 10,
+        ..state.messages
+    });
+    let api = router(state.clone());
+    let postman = mailbox(state);
+    let envelope = uuid::Uuid::now_v7().to_string();
+    let delivery = json!({"messages": [
+        {"id": envelope, "name": "orders.paid", "key": "o-1", "data": {"n": 1},
+         "at": "2026-12-02T10:00:00Z", "federation": "acme-eu", "sender": "prod-eu"},
+        {"id": uuid::Uuid::now_v7().to_string(), "name": "orders:paid", "key": "o-2",
+         "at": "2026-12-02T10:00:00Z"},
+        {"id": uuid::Uuid::now_v7().to_string(), "name": "orders.paid", "key": "o-3",
+         "data": "x".repeat(100), "at": "2026-12-02T10:00:00Z"},
+        {"id": uuid::Uuid::now_v7().to_string(), "name": "orders.paid", "key": "o-4",
+         "at": "2026-12-02T10:00:00Z", "sender": "prod/eu"},
+    ]});
+    let (status, delivered) = call(&postman, (Method::POST, "/inbox"), Some(&delivery), None).await;
+    assert_eq!(status, StatusCode::OK, "{delivered}");
+    assert_eq!(delivered, json!({"stored": 1, "repeated": 0, "dropped": 3}));
+    let (_, again) = call(&postman, (Method::POST, "/inbox"), Some(&delivery), None).await;
+    assert_eq!(again, json!({"stored": 0, "repeated": 1, "dropped": 3}));
+    let (_, listed) = call(
+        &api,
+        (Method::GET, "/api/v1/events?name=orders.paid"),
+        None,
+        None,
+    )
+    .await;
+    let events = listed["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["posted_by"], "message:acme-eu/prod-eu");
+    assert_eq!(events[0]["key"], "o-1");
+}
+
+#[tokio::test]
+async fn a_delivery_over_the_batch_is_refused() {
+    let postman = mailbox(state(None, 10).await);
+    let one = |key: &str| {
+        json!({"id": uuid::Uuid::now_v7().to_string(), "name": "paid", "key": key,
+               "at": "2026-12-02T10:00:00Z"})
+    };
+    let delivery = json!({"messages": [one("a"), one("b"), one("c"), one("d")]});
+    let (status, body) = call(&postman, (Method::POST, "/inbox"), Some(&delivery), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "messages: 4 given, 3 at most at once");
+}
+
+#[tokio::test]
+async fn the_mailbox_refuses_a_caller_not_proven_the_postman() {
+    // Served without the port's proof: anyone else is refused, every route.
+    let unproven = mailbox_router(state(Some("prod-eu"), 10).await);
+    for (method, uri) in [
+        (Method::GET, "/outbox"),
+        (Method::POST, "/outbox/ack"),
+        (Method::POST, "/inbox"),
+    ] {
+        let (status, body) = call(&unproven, (method, uri), Some(&json!({})), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        assert_eq!(
+            body["error"],
+            "the mailbox is for `schedr postman` alone, proven by its certificate or token"
+        );
+    }
+}
+
+/// agy's review of M5.4b: an envelope ID is stored as one form of its UUID, whichever form it
+/// came in: on SQLite, text compared byte for byte; on Postgres, a cast refusing `urn:uuid:`.
+#[tokio::test]
+async fn an_envelope_id_in_any_form_of_its_uuid_is_one_envelope() {
+    let state = state(Some("prod-eu"), 10).await;
+    let api = router(state.clone());
+    let postman = mailbox(state);
+    let id = uuid::Uuid::now_v7();
+    let forms = [
+        id.hyphenated().to_string(),
+        id.hyphenated().to_string().to_uppercase(),
+        id.simple().to_string(),
+        id.urn().to_string(),
+        id.braced().to_string(),
+    ];
+    for (i, form) in forms.iter().enumerate() {
+        let delivery = json!({"messages": [{"id": form, "name": "paid", "key": "o-1",
+            "at": "2026-12-02T10:00:00Z"}]});
+        let (status, delivered) =
+            call(&postman, (Method::POST, "/inbox"), Some(&delivery), None).await;
+        assert_eq!(status, StatusCode::OK, "{form}: {delivered}");
+        let stored = u64::from(i == 0);
+        assert_eq!(delivered["stored"], stored, "{form}: {delivered}");
+        assert_eq!(delivered["repeated"], 1 - stored, "{form}: {delivered}");
+    }
+    let (_, listed) = call(&api, (Method::GET, "/api/v1/events?name=paid"), None, None).await;
+    assert_eq!(listed["events"].as_array().unwrap().len(), 1);
+    // An ack in another form takes the message all the same.
+    let (_, sent) = send(&api, &json!({"name": "paid", "key": "o-2"}), None).await;
+    let upper = sent["id"].as_str().unwrap().to_uppercase();
+    let (status, acked) = call(
+        &postman,
+        (Method::POST, "/outbox/ack"),
+        Some(&json!({"ids": [upper]})),
+        None,
+    )
+    .await;
+    assert_eq!((status, acked["acked"].clone()), (StatusCode::OK, json!(1)));
+}
+
+/// agy's review of M5.4b: a message delivered is checked as an event posted here, its time too:
+/// none far ahead (a run planned years on), none before year 1 (no database stores it).
+#[tokio::test]
+async fn a_message_delivered_with_a_time_an_event_cant_have_is_dropped() {
+    let postman = mailbox(state(None, 10).await);
+    let one = |key: &str, at: &str| json!({"id": uuid::Uuid::now_v7().to_string(), "name": "paid", "key": key, "at": at});
+    let delivery = json!({"messages": [
+        one("ahead", "2999-01-01T00:00:00Z"),
+        one("year-0", "0000-01-01T00:00:00Z"),
+        one("now", "2026-12-02T10:00:00Z"),
+    ]});
+    let (status, delivered) = call(&postman, (Method::POST, "/inbox"), Some(&delivery), None).await;
+    assert_eq!(status, StatusCode::OK, "{delivered}");
+    assert_eq!(delivered, json!({"stored": 1, "repeated": 0, "dropped": 2}));
+}
+
+/// agy's review of M5.4b: a retry with the same key and the same `at`, given to the nanosecond,
+/// is the message queued (stored to the microsecond), not another one.
+#[tokio::test]
+async fn a_retry_with_a_time_finer_than_stored_is_the_same_message() {
+    let api = router(state(Some("prod-eu"), 10).await);
+    let message = json!({"name": "paid", "key": "o-1", "at": "2020-12-02T10:00:00.123456789Z"});
+    let (status, first) = send(&api, &message, Some("k")).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (status, again) = send(&api, &message, Some("k")).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["id"], first["id"]);
+    // Another time is another message.
+    let other = json!({"name": "paid", "key": "o-1", "at": "2020-12-02T10:00:01Z"});
+    let (status, _) = send(&api, &other, Some("k")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// A message delivered says nothing of where it is local: the field is refused, so no header of
+/// a message makes an event local (decision note 65).
+#[tokio::test]
+async fn a_delivery_cant_say_a_message_is_local_and_an_ack_takes_a_batch_at_most() {
+    let postman = mailbox(state(None, 10).await);
+    let delivery = json!({"messages": [{"id": uuid::Uuid::now_v7().to_string(), "name": "paid",
+        "key": "o-1", "at": "2026-12-02T10:00:00Z", "local": true}]});
+    let (status, body) = call(&postman, (Method::POST, "/inbox"), Some(&delivery), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let ids: Vec<String> = (0..4).map(|_| uuid::Uuid::now_v7().to_string()).collect();
+    let (status, body) = call(
+        &postman,
+        (Method::POST, "/outbox/ack"),
+        Some(&json!({"ids": ids})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "ids: 4 given, 3 at most at once");
+}
+
+/// agy's second review of M5.4b: every mailbox request is bounded by the delivery body limit, an
+/// ack too (not by the framework's default).
+#[tokio::test]
+async fn an_ack_is_bounded_by_the_mailbox_body_limit() {
+    let state = state(None, 10).await;
+    let small = state.clone().with_messages(Messages {
+        body: 64,
+        batch: 100,
+        ..state.messages
+    });
+    let postman = mailbox(small);
+    let ids: Vec<String> = (0..3).map(|_| uuid::Uuid::now_v7().to_string()).collect();
+    let (status, _) = call(
+        &postman,
+        (Method::POST, "/outbox/ack"),
+        Some(&json!({"ids": ids})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+/// agy's second review of M5.4b: why a delivered message was dropped is logged masked, as its
+/// name is: a secret in a name or a sender isn't written out.
+#[tokio::test]
+async fn a_dropped_message_is_logged_masked() {
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buffer = Buffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+    let postman = mailbox(state(None, 10).await);
+    let delivery = json!({"messages": [
+        {"id": uuid::Uuid::now_v7().to_string(), "name": "postgres://etl:hunter2@db/dw",
+         "key": "o-1", "at": "2026-12-02T10:00:00Z"},
+        {"id": uuid::Uuid::now_v7().to_string(), "name": "paid", "key": "o-2",
+         "at": "2026-12-02T10:00:00Z", "sender": "password=hunter2"},
+    ]});
+    let (status, delivered) = call(&postman, (Method::POST, "/inbox"), Some(&delivery), None).await;
+    assert_eq!(
+        (status, delivered["dropped"].clone()),
+        (StatusCode::OK, json!(2))
+    );
+    let logged = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(logged.matches("dropped").count(), 2, "{logged}");
+    assert!(!logged.contains("hunter2"), "{logged}");
+}

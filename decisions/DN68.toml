@@ -1,0 +1,20 @@
+title = "A message reaches its own deployment's inbox as any other; one nobody listens to is acked, counted and shown"
+date = 2026-12-02
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The postman computes a message's destinations at gather (decision note 66) from every deployment
+whose DAGs accept its name, the sending one included (the user): a DAG of the sender listening to
+that name gets it as any message, never `local`, verified with its own federation and sender
+(decision note 65), its `event.local` telling it from what was posted there. A message with no
+destination (no deployment accepting its name, no broker configured) is acked at once and gone:
+nothing waits for a listener that may come later (as decision note 57 has a DAG newly accepting
+see messages from then on, and decision note 54 stores nothing no DAG accepts). It isn't silent
+(the user): counted in a metric by name, logged once a minute at most per name, and a line in the
+sending run's timeline ("message `orders.paid` had no listener"), so a name nobody listens to,
+a typo, shows. The postman learns each deployment's accepted names from its inbox (computed from
+its active DAGs, decision 543), its call designed with the postman (M5.4c, M5.4d). Not chosen:
+the postman skipping the sending deployment; a message waiting for a listener.
+'''
+history = "JOURNAL.md#DN68"

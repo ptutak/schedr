@@ -1048,8 +1048,11 @@ fn test_config(config: &Config, roots: Vec<Root>, data: &Path) -> Config {
     local.ops.bind = loopback;
     local.worker.log_bind = loopback;
     local.webserver.auth = schedr_config::config::AuthSection::default();
-    // Nor the deployment's UI token, which its own UI doesn't need (Grok's review of B212).
+    // Nor the deployment's UI token, which its own UI doesn't need (Grok's review of B212), nor
+    // its postman's: a test serves no mailbox (agy's review of M5.4b), nor binds its port.
     local.webserver.ui_token_file = None;
+    local.webserver.mailbox_token_file = None;
+    local.webserver.mailbox_port = 0;
     // Nor its folder of connection files: one set there is swept at start, a live worker's
     // with it on the same host (Grok's review); unset, it is the test's own, from its data.
     local.worker.connection_dir = None;

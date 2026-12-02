@@ -734,9 +734,12 @@ fn a_test_runs_on_no_deployment_folder_or_secret() {
     let mut config = Config::default();
     config.worker.connection_dir = Some("/var/lib/schedr/connections".into());
     config.webserver.ui_token_file = Some("/var/run/schedr/ui-token".into());
+    config.webserver.mailbox_token_file = Some("/var/run/schedr/postman-token".into());
     let local = test_config(&config, Vec::new(), Path::new("/tmp/schedr-test-data"));
     assert_eq!(local.worker.connection_dir, None);
     assert_eq!(local.webserver.ui_token_file, None);
+    assert_eq!(local.webserver.mailbox_token_file, None);
+    assert_eq!(local.webserver.mailbox_port, 0);
 }
 
 /// Grok's review: a notification's body is masked as data: in an email's text, a nested

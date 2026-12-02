@@ -4482,7 +4482,7 @@ verified being local or with a federation.
 The user added that `local` also tells this deployment's own events from a verified message of its
 federation carrying the same sender name (its own echo, or a deployment sharing the name).
 
-### <a id="DN66"></a>2026-12-02: The postman acks the messages of a batch by their IDs, per destination: no cursors in the outbox (decision note 66; corrects D543)
+### <a id="DN66"></a>2026-12-02: The postman acks each message of a batch once every destination of its round took it; destinations only in its memory, no cursors (decision note 66; corrects D543)
 
 Asked for gaps in the postman's design, Claude found that decision note 58's cursor per
 destination, moved to the highest number acked, would skip a row numbered before but committed
@@ -4491,3 +4491,55 @@ order, a safety margin, a flag per row and destination, or Postgres's transactio
 the postman acks a batch of messages, not the highest number. Asked who writes the acks: the
 webserver serving the mailbox port, the master only inserting a task's sends, off its lock; the
 user: so it doesn't matter so much.
+
+Asked next where a new destination starts and when a gone one is dropped (Claude proposing a list
+of destinations from the postman kept in the outbox), the user: the postman computes a batch's
+destinations at gather (the deployments, and the brokers configured) and keeps them in memory
+only; a new fetch after a break has that moment's set, gaining or losing some. Asked about a
+destination down, the user: the ack is per message, so what wasn't delivered isn't acked and is
+fetched and delivered again next round.
+
+### <a id="DN67"></a>2026-12-02: The outbox refuses a send over its count cap; each row has a next try, so a destination down slows only its own messages (decision note 67; adds to D543)
+
+Asked about the outbox's size, Claude showed that only the age cap bounds it (a task's loop, a
+sender without a postman, a destination down for days), and that decision note 66's per-message
+acks bring head-of-line blocking: the oldest 500 unacked rows, refetched each round while one
+destination is down, would stop every newer message. Proposed a count cap refusing new sends (A)
+or dropping the oldest (B), and a next try per row (A) or the postman remembering its failures (B).
+The user chose A and A.
+
+### <a id="DN68"></a>2026-12-02: A message reaches its own deployment's inbox as any other; one nobody listens to is acked, counted and shown (decision note 68; adds to D543)
+
+Before M5.4b Claude asked whether a send also reaches its own deployment's inbox (A, yes, as any
+message, `local` false; B, the postman skipping the sender); the user chose A. Asked what happens
+when nobody listens: by decision note 66 the message has no destination and is acked at once; a
+broker configured, it is published. Claude proposed making it visible (a metric, a log line, the
+run's timeline); the user agreed.
+
+### <a id="DN69"></a>2026-12-02: Tasks and API users send messages alike (decision note 69; adds to D543)
+
+Before M5.4b Claude asked who may send: tasks and API users alike through one route, or tasks only.
+The user chose both.
+
+### <a id="DN70"></a>2026-12-02: The postman leaves out a deployment refusing three deliveries in a row (decision note 70; adds to D543)
+
+A side note to the user found that one deployment down for days would hold every message it
+listens to in the outbox and, through the count cap, have every send refused. The user proposed
+leaving out a deployment that doesn't accept messages, after three refusals in a row, with a
+backoff from 10 s to 10 minutes; Claude added that what is gathered while it is out never reaches
+it, and proposed what counts as a refusal, the state in the postman's memory, hidden settings and
+how it shows. The user: yes; once back, its three refusals count again from nothing; and the number is
+configurable, `0` leaving a deployment out at once, `-1` never.
+
+### <a id="DN71"></a>2026-12-02: A hidden limit that is a size in bytes is bounded as one, up to 1 GiB (decision note 71; adds to D493)
+
+agy's review of M5.4b found the mailbox's delivery body limit refused at its own default, over
+decision 493's bound for hidden limits (one for counts). Claude bounded a size at 1 GiB, as the
+gRPC message size is, and added a test giving every hidden limit its own default back.
+
+### <a id="DN72"></a>2026-12-02: messages= takes Messages.TRUSTED, ANYONE and OWN; a prefix ends with . (decision note 72; adds to D543)
+
+Before M5.4c Claude asked how decision note 57's named forms of `messages=` are spelled: one enum
+(A), three top-level constants (B) or marker strings (C), and gave three defaults: a name and a
+prefix exclusive, every DAG not removed counting for acceptance, each DAG's listened names stored
+at parse. The user chose A, and added that a prefix ends with `.`.

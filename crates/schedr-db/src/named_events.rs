@@ -8,6 +8,32 @@ use uuid::Uuid;
 use crate::database::{Database, DbError};
 use crate::query::{db_time, from_json, in_tx, on_pool, parse_time, sql, sql_text, to_json};
 
+/// Clears what waits for an event named `$name` once it is stored, in transaction `$tx`: its
+/// triggers' listeners, looked at by the master's trigger loop (decision 486: their stored next
+/// time cleared, once until the loop has looked, so a burst writes each row once), and the
+/// `wait_for` steps waiting for it (decision 487), looked at by the next round. Gives what it
+/// woke: (listeners, waiters). A macro: a transaction's connection is each backend's own type.
+macro_rules! wake {
+    ($tx:ident, $backend:ident, $name:expr) => {{
+        const LISTENERS: &str = "UPDATE dag_triggers SET next_fire_at = NULL \
+            WHERE event_name = $1 AND next_fire_at IS NOT NULL";
+        const WAITERS: &str = "UPDATE task_instances SET look_at = NULL \
+            WHERE waits_event = $1 AND look_at IS NOT NULL";
+        let listeners = crate::query::query(crate::query::sql($backend, LISTENERS))
+            .bind($name)
+            .execute(&mut *$tx)
+            .await?
+            .rows_affected();
+        let waiters = crate::query::query(crate::query::sql($backend, WAITERS))
+            .bind($name)
+            .execute(&mut *$tx)
+            .await?
+            .rows_affected();
+        (listeners > 0, waiters > 0)
+    }};
+}
+pub(crate) use wake;
+
 /// An event to post.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewNamedEvent<'a> {
@@ -90,13 +116,6 @@ impl Database {
             ON CONFLICT (posted_by, request_key) WHERE request_key IS NOT NULL DO NOTHING";
         const BY_KEY: &str = "SELECT id{text}, name, key, data{text} FROM named_events \
             WHERE posted_by = $1 AND request_key = $2";
-        // Its listeners looked at by the master's trigger loop (decision 486): their stored
-        // next time cleared, once until the loop has looked (a burst writes each row once).
-        const LISTENERS: &str = "UPDATE dag_triggers SET next_fire_at = NULL \
-            WHERE event_name = $1 AND next_fire_at IS NOT NULL";
-        // And the `wait_for` steps waiting for it (decision 487): looked at by the next round.
-        const WAITERS: &str = "UPDATE task_instances SET look_at = NULL \
-            WHERE waits_event = $1 AND look_at IS NOT NULL";
         let id = Uuid::now_v7().to_string();
         let data = to_json(event.data);
         // What it woke (decision 486): its triggers' listeners, its waiting steps.
@@ -117,17 +136,7 @@ impl Database {
                 .await?
                 .rows_affected();
             if inserted == 1 {
-                let listeners = crate::query::query(sql(backend, LISTENERS))
-                    .bind(event.name)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                let waiters = crate::query::query(sql(backend, WAITERS))
-                    .bind(event.name)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                woke = (listeners > 0, waiters > 0);
+                woke = wake!(tx, backend, event.name);
                 None
             } else {
                 Some(
@@ -140,21 +149,7 @@ impl Database {
             }
         });
         let Some((earlier, name, key, stored)) = earlier else {
-            // The waiting steps are the round's: told at once in this process (a standalone);
-            // the master elsewhere by the notification, which says what to look at. Nobody
-            // waiting, nothing sent.
-            if woke.1 {
-                self.waits_woken();
-            }
-            let payload = match woke {
-                (true, true) => Some("tw"),
-                (true, false) => Some("t"),
-                (false, true) => Some("w"),
-                (false, false) => None,
-            };
-            if let Some(payload) = payload {
-                self.notify(crate::commands::EVENTS_CHANNEL, payload).await;
-            }
+            self.tell_woken(woke).await;
             return Ok(Posted::New(id));
         };
         let stored: serde_json::Value = from_json("named_events.data", &stored)?;
@@ -444,5 +439,25 @@ impl Database {
                 .await?;
         });
         Ok(())
+    }
+}
+
+impl Database {
+    /// Tells the master what storing events woke, once committed: the waiting steps are the
+    /// round's, told at once in this process (a standalone); the master elsewhere by the
+    /// notification, which says what to look at. Nothing woken, nothing sent.
+    pub(crate) async fn tell_woken(&self, woke: (bool, bool)) {
+        if woke.1 {
+            self.waits_woken();
+        }
+        let payload = match woke {
+            (true, true) => Some("tw"),
+            (true, false) => Some("t"),
+            (false, true) => Some("w"),
+            (false, false) => None,
+        };
+        if let Some(payload) = payload {
+            self.notify(crate::commands::EVENTS_CHANNEL, payload).await;
+        }
     }
 }

@@ -117,7 +117,7 @@ const RETENTION_DELETED: MetricDoc = MetricDoc {
     kind: MetricKind::Counter,
     labels: &["kind"],
     help: "Rows the retention job deleted: runs, outputs (runs whose outputs went), events, \
-           commands, dags, versions",
+           commands, dags, versions, outbox (messages no postman took)",
 };
 const NOTIFICATIONS_FAILED: MetricDoc = MetricDoc {
     name: "notifications_failed",

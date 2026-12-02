@@ -221,3 +221,27 @@ async fn a_bad_event_s_error_shows_none_of_its_values() {
         }
     }
 }
+
+/// agy's review of M5.4b: one rule for an event's time (`event_refusal`): a retry with a time
+/// finer than stored is the event posted, and none before year 1 is taken.
+#[tokio::test]
+async fn a_retry_finer_than_stored_is_the_same_event_and_no_time_before_year_1_is_taken() {
+    let app = app(64).await;
+    let event = json!({"name": "paid", "key": "o-1", "at": "2020-12-02T10:00:00.123456789Z"});
+    let (status, first) = post(&app, &event, Some("k")).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (status, again) = post(&app, &event, Some("k")).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["id"], first["id"]);
+    let (status, body) = post(
+        &app,
+        &json!({"name": "paid", "key": "o-2", "at": "0000-01-01T00:00:00Z"}),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("before year 1"),
+        "{body}"
+    );
+}

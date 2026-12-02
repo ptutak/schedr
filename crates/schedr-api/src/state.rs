@@ -53,6 +53,41 @@ pub struct ApiState {
     pub flow: Arc<crate::task_flow::FlowCache>,
     /// How far its reads reach and what they allow (decision 493).
     pub limits: ApiLimits,
+    /// This deployment's messages to others (decision 543): its sender name and its outbox's.
+    pub messages: Messages,
+}
+
+/// What the webserver needs of `[messages]` and the mailbox's hidden settings (decision notes
+/// 57, 58 and 67).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Messages {
+    /// `[messages] sender`: unset, this deployment sends nothing.
+    pub sender: Option<String>,
+    /// `[messages] outbox_max`: past it a send is refused.
+    pub outbox_max: u64,
+    /// The most messages the outbox gives a postman at once, and a delivery takes
+    /// (`WEBSERVER__MAILBOX_BATCH`).
+    pub batch: usize,
+    /// How long a message given out waits before it is given out again.
+    pub retry: schedr_db::messages::Retry,
+    /// The most bytes one delivery to the inbox may carry (`WEBSERVER__MAILBOX_BODY`).
+    pub body: usize,
+}
+
+impl Default for Messages {
+    /// The configuration's defaults: no sender.
+    fn default() -> Self {
+        Self {
+            sender: None,
+            outbox_max: 100_000,
+            batch: 500,
+            retry: schedr_db::messages::Retry {
+                first: jiff::SignedDuration::from_secs(10),
+                most: jiff::SignedDuration::from_mins(5),
+            },
+            body: 64 * 1024 * 1024,
+        }
+    }
 }
 
 impl ApiState {
@@ -85,7 +120,14 @@ impl ApiState {
             series: Arc::default(),
             flow: Arc::default(),
             limits: ApiLimits::default(),
+            messages: Messages::default(),
         }
+    }
+
+    /// This state with this deployment's messages' settings.
+    #[must_use]
+    pub fn with_messages(self, messages: Messages) -> Self {
+        Self { messages, ..self }
     }
 
     /// This state with the webserver's limits, its Metrics cache's included (decision 493).

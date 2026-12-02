@@ -7,7 +7,7 @@ section = "Timelines"  # the subheading of the topic's page it goes under
 history = "JOURNAL.md#D542"  # <a id="D542"></a> starts its JOURNAL.md entry
 step = "M5.3k"  # the plan step that builds it; "later"; "n/a" for a rule
 code = ["crates/schedr-master/src/timeline.rs", "crates/schedr-db/src/timeline.rs", "crates/schedr-master/src/service.rs::Held", "crates/schedr-api/src/routes.rs::run_timeline", "crates/schedr-ui/templates/timeline.html"]
-checked = 2026-12-01
+checked = 2026-12-02
 summary = '''
 A run and a DAG each have a timeline: dated lines of what the master did and why (a task given
 to a worker, given back and why, why it waits, an attempt's end and its retry, a lost worker, a

@@ -35,13 +35,17 @@ __all__ = [
     "ApiError",
     "Client",
     "PostedEvent",
+    "SentMessage",
     "aevents",
     "apost_event",
+    "asend",
     "events",
     "post_event",
+    "send",
 ]
 
 _EVENTS = "/api/v1/events"
+_MESSAGES = "/api/v1/messages"
 _NOTIFICATIONS = "/api/v1/notifications"
 _CTX_FD_ENV = "SCHEDR_CTX_FD"
 _TIMEOUT = 100.0
@@ -113,6 +117,60 @@ class PostedEvent:
             posted_at=datetime.fromisoformat(str(value["posted_at"])),
             posted_by=str(value["posted_by"]),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class SentMessage:
+    """A message sent to other deployments, as the outbox holds it (decision 543).
+
+    Attributes:
+        id: Its envelope ID.
+        name: Its event's name.
+        key: Its event's key.
+        data: Its event's data, JSON.
+        at: When its event happened.
+        sent_at: When it was sent.
+    """
+
+    id: str
+    name: str
+    key: str
+    data: object
+    at: datetime
+    sent_at: datetime
+
+    @classmethod
+    def from_json(cls, value: Mapping[str, Any]) -> SentMessage:
+        """The message in the API's answer.
+
+        Args:
+            value: Its JSON.
+
+        Returns:
+            The message.
+        """
+        return cls(
+            id=str(value["id"]),
+            name=str(value["name"]),
+            key=str(value["key"]),
+            data=value.get("data"),
+            at=datetime.fromisoformat(str(value["at"])),
+            sent_at=datetime.fromisoformat(str(value["sent_at"])),
+        )
+
+
+def _event_body(name: str, key: str, data: object, at: datetime | None) -> dict[str, object]:
+    """An event's body, posted or sent as a message.
+
+    Raises:
+        ValueError: For a naive ``at``.
+    """
+    body: dict[str, object] = {"name": name, "key": key, "data": data}
+    if at is not None:
+        if at.tzinfo is None or at.utcoffset() is None:
+            raise ValueError("`at` must be aware (it has no time zone)")
+        body["at"] = at.isoformat()
+    return body
 
 
 def _http_caller(
@@ -263,13 +321,41 @@ class Client:
         Raises:
             ValueError: For a naive ``at``.
         """
-        body: dict[str, object] = {"name": name, "key": key, "data": data}
-        if at is not None:
-            if at.tzinfo is None or at.utcoffset() is None:
-                raise ValueError("`at` must be aware (it has no time zone)")
-            body["at"] = at.isoformat()
+        body = _event_body(name, key, data, at)
         answer = self.request("POST", _EVENTS, json=body, idempotency_key=idempotency_key)
         return PostedEvent.from_json(_object(answer))
+
+    def send(
+        self,
+        name: str,
+        data: object = None,
+        *,
+        key: str,
+        at: datetime | None = None,
+        idempotency_key: str | None = None,
+    ) -> SentMessage:
+        """Sends a message to other deployments (decision 543).
+
+        An event under its name, which a postman delivers to every deployment whose DAGs accept
+        it, this one's too. Needs ``[messages] sender`` set; refused (429) while the outbox holds
+        its most.
+
+        Args:
+            name: Its name: ASCII letters, digits, ``_``, ``-`` and ``.`` (between non-empty
+                segments), at most 200 bytes.
+            data: Its data, JSON.
+            key: Its key: a trigger starts one run per key wherever it arrives, so a task sends
+                a stable one (an order's ID), the same when retried.
+            at: When it happened (aware); now by default.
+            idempotency_key: Sent again with the same key (a retried task), it is the message
+                queued the first time.
+
+        Returns:
+            The message as queued.
+        """
+        body = _event_body(name, key, data, at)
+        answer = self.request("POST", _MESSAGES, json=body, idempotency_key=idempotency_key)
+        return SentMessage.from_json(_object(answer))
 
     def notify(self, channel: str, *, text: str | None = None, data: object = None) -> None:
         """Sends a message to a notification channel, from a running task (decision 421).
@@ -335,6 +421,55 @@ def post_event(
         The event as stored.
     """
     return Client().post_event(name, key=key, data=data, at=at, idempotency_key=idempotency_key)
+
+
+def send(
+    name: str,
+    data: object = None,
+    *,
+    key: str,
+    at: datetime | None = None,
+    idempotency_key: str | None = None,
+) -> SentMessage:
+    """Sends a message to other deployments as :meth:`Client.send`, with a client made here.
+
+    Args:
+        name: Its name.
+        data: Its data, JSON.
+        key: Its key, stable for a retried task.
+        at: When it happened (aware); now by default.
+        idempotency_key: Sent again with the same key, it is the message queued the first time.
+
+    Returns:
+        The message as queued.
+    """
+    return Client().send(name, data, key=key, at=at, idempotency_key=idempotency_key)
+
+
+async def asend(
+    name: str,
+    data: object = None,
+    *,
+    key: str,
+    at: datetime | None = None,
+    idempotency_key: str | None = None,
+) -> SentMessage:
+    """:func:`send` from a coroutine: run in a thread, the loop goes on meanwhile.
+
+    Args:
+        name: Its name.
+        data: Its data, JSON.
+        key: Its key, stable for a retried task.
+        at: When it happened (aware); now by default.
+        idempotency_key: Sent again with the same key, it is the message queued the first time.
+
+    Returns:
+        The message as queued.
+    """
+    client = Client()
+    return await asyncio.to_thread(
+        client.send, name, data, key=key, at=at, idempotency_key=idempotency_key
+    )
 
 
 def notify(channel: str, *, text: str | None = None, data: object = None) -> None:

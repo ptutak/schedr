@@ -883,3 +883,49 @@ fn listing_events_by_a_name_stored_before_the_name_rule_isnt_refused_here() {
         "{error}"
     );
 }
+
+#[test]
+fn a_message_is_sent_with_an_events_arguments() {
+    use clap::Parser as _;
+    // Decision note 69: as `events post`, a name or key may start with `-`.
+    let parsed = Small::try_parse_from([
+        "schedr-ctx",
+        "messages",
+        "send",
+        "orders.paid",
+        "--key",
+        "-1",
+        "--data",
+        "{\"n\": 1}",
+        "--idempotency-key",
+        "k",
+    ]);
+    assert!(parsed.is_ok(), "{parsed:?}");
+    // Outside a task it says so, past its arguments; data that isn't JSON before that.
+    let send = |data: &str| TaskMessagesCommand::Send {
+        name: "orders.paid".to_owned(),
+        key: "o-1".to_owned(),
+        data: Some(data.to_owned()),
+        at: None,
+        idempotency_key: None,
+    };
+    let error = run_task_ctx_messages(
+        &send("{}"),
+        &BTreeMap::new(),
+        "1",
+        (&mut Vec::new(), &mut Vec::new()),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("must be run inside a schedr task"),
+        "{error}"
+    );
+    let error = run_task_ctx_messages(
+        &send("{not json"),
+        &BTreeMap::new(),
+        "1",
+        (&mut Vec::new(), &mut Vec::new()),
+    )
+    .unwrap_err();
+    assert!(error.contains("--data"), "{error}");
+}

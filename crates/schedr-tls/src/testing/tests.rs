@@ -24,7 +24,7 @@ fn write_puts_the_files_where_tls_files_say() {
         build(
             &files.read().unwrap(),
             &files,
-            ("schedr-worker", "schedr-ui")
+            &crate::RoleNames::new("schedr-worker", "schedr-ui", "schedr-postman")
         )
         .is_ok()
     );

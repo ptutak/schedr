@@ -69,37 +69,8 @@ pub async fn post_event(
 ) -> Result<(StatusCode, Json<NamedEventView>), ApiError> {
     let request: PostEventRequest = crate::routes::read_body(&body)
         .map_err(|why| ApiError::BadRequest(format!("the event: {why}")))?;
-    let name = EventName::new(&request.name)
-        .map_err(|error| ApiError::BadRequest(format!("name: {error}")))?;
-    check_event_key(&request.key).map_err(|why| ApiError::BadRequest(format!("key: {why}")))?;
-    if schedr_model::params::nul_at(&request.data).is_some() {
-        return Err(ApiError::BadRequest(
-            "data: text containing NUL (\\u0000) can't be stored".to_owned(),
-        ));
-    }
-    let size = serde_json::to_vec(&request.data).map_or(usize::MAX, |bytes| bytes.len());
-    if size > state.max_event_size {
-        return Err(ApiError::TooLarge(format!(
-            "the event's data is {size} bytes, over the {} taken ([events] max_size)",
-            state.max_event_size
-        )));
-    }
     let now = (state.clock)();
-    // As `--for`: a run planned years ahead would start now (Grok's review).
-    let ahead = now.checked_add(state.limits.event_future_tolerance);
-    if let (Some(at), Ok(ahead)) = (request.at, ahead)
-        && at > ahead
-    {
-        return Err(ApiError::BadRequest(format!(
-            "at: {at} is in the future: an event is for when it happened"
-        )));
-    }
-    let event = NewNamedEvent {
-        name: name.as_str(),
-        key: &request.key,
-        data: &request.data,
-        at: request.at.unwrap_or(now),
-    };
+    let event = checked_event(&state, &request, now)?;
     let posted = state
         .db
         .post_named_event(&event, &user.0, key.0.as_deref(), now)
@@ -121,13 +92,82 @@ pub async fn post_event(
         .named_events_by_id(&id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("no event `{id}`")))?;
-    // Sent again with another `at` of its own is another event (Codex's review); without one,
-    // a retry's "now" differs and is the first's.
-    if status == StatusCode::OK && request.at.is_some_and(|at| at != stored.at) {
+    // Sent again with another `at` of its own is another event (Codex's review), compared as
+    // stored (agy's review of M5.4b: to the microsecond); without one, a retry's "now" differs
+    // and is the first's.
+    if status == StatusCode::OK && request.at.is_some() && event.at != stored.at {
         return Err(taken());
     }
     Ok((status, Json(NamedEventView::from(&stored))))
 }
+
+/// `request` as an event, once it is one (posted, or sent as a message: decision note 69), by
+/// [`event_refusal`]; at `now` when it doesn't say, its time as stored (to the microsecond).
+pub(crate) fn checked_event<'a>(
+    state: &ApiState,
+    request: &'a PostEventRequest,
+    now: jiff::Timestamp,
+) -> Result<NewNamedEvent<'a>, ApiError> {
+    let event = NewNamedEvent {
+        name: &request.name,
+        key: &request.key,
+        data: &request.data,
+        at: schedr_db::stored_time(request.at.unwrap_or(now)),
+    };
+    match event_refusal(state, &event, now) {
+        Some(refused) => Err(refused),
+        None => Ok(event),
+    }
+}
+
+/// Why `event` isn't one this deployment takes, if it isn't: the one rule for an event posted,
+/// sent or delivered as a message (decision 543). Its name by decision note 60's rule, its key,
+/// data without NUL and within `[events] max_size`, and a time from year 1 (what every database
+/// stores) to no later than `now` and the tolerance for clock skew (a run planned years ahead
+/// would start now: Grok's review).
+pub(crate) fn event_refusal(
+    state: &ApiState,
+    event: &NewNamedEvent<'_>,
+    now: jiff::Timestamp,
+) -> Option<ApiError> {
+    if let Err(error) = EventName::new(event.name) {
+        return Some(ApiError::BadRequest(format!("name: {error}")));
+    }
+    if let Err(why) = check_event_key(event.key) {
+        return Some(ApiError::BadRequest(format!("key: {why}")));
+    }
+    if schedr_model::params::nul_at(event.data).is_some() {
+        return Some(ApiError::BadRequest(
+            "data: text containing NUL (\\u0000) can't be stored".to_owned(),
+        ));
+    }
+    let size = serde_json::to_vec(event.data).map_or(usize::MAX, |bytes| bytes.len());
+    if size > state.max_event_size {
+        return Some(ApiError::TooLarge(format!(
+            "the event's data is {size} bytes, over the {} taken ([events] max_size)",
+            state.max_event_size
+        )));
+    }
+    let ahead = now
+        .checked_add(state.limits.event_future_tolerance)
+        .unwrap_or(jiff::Timestamp::MAX);
+    if event.at > ahead {
+        return Some(ApiError::BadRequest(format!(
+            "at: {} is in the future: an event is for when it happened",
+            event.at
+        )));
+    }
+    if event.at < EARLIEST_AT {
+        return Some(ApiError::BadRequest(format!(
+            "at: {} is before year 1, which no database stores",
+            event.at
+        )));
+    }
+    None
+}
+
+/// The earliest time an event may say it happened: year 1 (Postgres takes none before it).
+const EARLIEST_AT: jiff::Timestamp = jiff::Timestamp::constant(-62_135_596_800, 0);
 
 /// Which posted events.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]

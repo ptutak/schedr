@@ -92,6 +92,12 @@ pub struct Timings {
     /// How often the master writes the timeline's lines held (M5.3k), sooner when half its room
     /// is used. (`MASTER__TIMELINE_FLUSH_INTERVAL`)
     pub timeline_flush_interval: Duration,
+    /// How long a message the outbox gave a postman waits before it is given out again, after
+    /// its first try (decision note 67); doubling each try. (`WEBSERVER__MAILBOX_RETRY_FIRST`)
+    pub mailbox_retry_first: Duration,
+    /// The longest a message given out waits before it is given out again.
+    /// (`WEBSERVER__MAILBOX_RETRY_MOST`)
+    pub mailbox_retry_most: Duration,
     /// The longest one write of timeline lines may take; past it, they are dropped, counted.
     /// (`MASTER__TIMELINE_WRITE_TIMEOUT`)
     pub timeline_write_timeout: Duration,
@@ -328,6 +334,8 @@ impl Default for Timings {
             extension_write_timeout: Duration::from_secs(2),
             registry_flush_interval: Duration::from_secs(1),
             timeline_flush_interval: Duration::from_secs(1),
+            mailbox_retry_first: Duration::from_secs(10),
+            mailbox_retry_most: Duration::from_mins(5),
             timeline_write_timeout: Duration::from_secs(2),
             timeline_prune_interval: Duration::from_mins(1),
             listen_retry: Duration::from_mins(30),
@@ -559,6 +567,9 @@ pub struct Config {
     pub grpc: GrpcSection,
     /// `[events]`: events posted through the API (decision 354).
     pub events: EventsSection,
+    /// `[messages]`: this deployment's messages to others, through `schedr postman` (decision
+    /// 543).
+    pub messages: MessagesSection,
     /// `[notifications]`: what the master sends when runs and tasks end (decisions 408-429).
     pub notifications: NotificationsSection,
     /// `[retention]`: how long the database keeps runs, outputs, events and commands
@@ -711,6 +722,12 @@ pub struct HiddenLimits {
     pub timeline_queue: usize,
     /// The timeline lines kept per run and per DAG, the newest. (`MASTER__TIMELINE_KEPT`)
     pub timeline_kept: usize,
+    /// The most messages the outbox gives a postman at once, and a delivery to the inbox takes
+    /// (decision note 58). (`WEBSERVER__MAILBOX_BATCH`)
+    pub mailbox_batch: usize,
+    /// The most bytes one delivery to the inbox may carry; the outbox tells the postman, which
+    /// splits its deliveries to fit. (`WEBSERVER__MAILBOX_BODY`)
+    pub mailbox_body: usize,
     /// The changes a slow event stream may fall behind by before it gets `refresh`. (`WEBSERVER__EVENTS_BACKLOG`)
     pub webserver_events_backlog: usize,
     /// The changes a slow browser may fall behind by before it gets `refresh`. (`UI__EVENTS_BACKLOG`)
@@ -772,6 +789,8 @@ impl Default for HiddenLimits {
             extension_events_per_flush: 100,
             timeline_queue: 10_000,
             timeline_kept: 500,
+            mailbox_batch: 500,
+            mailbox_body: 64 * 1024 * 1024,
             webserver_events_backlog: 1024,
             ui_events_backlog: 1024,
             auth_remembered_max: 1000,
@@ -1452,6 +1471,21 @@ pub struct WebserverSection {
     /// Secret. None: no caller is trusted that way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_token_file: Option<PathBuf>,
+    /// The port serving this deployment's outbox and inbox to `schedr postman` alone (decision
+    /// note 58), built as `ui_port` is: in `[tls] mode = "app"` over mTLS (its certificate must
+    /// name `[tls] postman_name`); in `mesh` mode only with `mailbox_port_in_mesh`. Elsewhere
+    /// the postman proves itself by `mailbox_token_file`, on this port.
+    pub mailbox_port: u16,
+    /// In `[tls] mode = "mesh"`: serve `mailbox_port` in plain HTTP, trusting the mesh to let
+    /// only `schedr postman` reach it (an `AuthorizationPolicy` admitting only its account).
+    /// Nothing in schedr guards that port then: whoever reaches it could send and take this
+    /// deployment's messages.
+    pub mailbox_port_in_mesh: bool,
+    /// A file holding the token `schedr postman` presents (`X-Schedr-Postman-Token`) on
+    /// `mailbox_port` where there is no mTLS: `mesh` mode without `mailbox_port_in_mesh`, and
+    /// standalone; mounted from a Secret. None there: the port isn't served.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mailbox_token_file: Option<PathBuf>,
     /// How long a whole request to a worker may take, to fetch a task's log. Raise it when
     /// large logs come slowly; a user waits this long at most for a worker that hangs.
     #[serde(
@@ -1484,6 +1518,9 @@ impl Default for WebserverSection {
             ui_port: 8083,
             ui_port_in_mesh: false,
             ui_token_file: None,
+            mailbox_port: 8084,
+            mailbox_port_in_mesh: false,
+            mailbox_token_file: None,
             auth: AuthSection::default(),
         }
     }
@@ -1819,6 +1856,63 @@ impl Default for EventsSection {
     }
 }
 
+/// `[messages]`: this deployment's messages to others (decision 543), through `schedr
+/// postman`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct MessagesSection {
+    /// The name this deployment sends under (decision note 57): the postman stamps it on what it
+    /// takes from this outbox, and other deployments' DAGs accept senders by it
+    /// (`messages="prod-eu"`). ASCII letters, digits, `-` and `_`. Unset, this deployment sends
+    /// no messages (a send is refused naming this key) and still receives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
+    /// The most messages the outbox holds waiting for a postman (decision note 67): past it a
+    /// send is refused (`429`), nothing queued dropped.
+    pub outbox_max: u64,
+    /// How long a message waits in the outbox for a postman at most; older ones are deleted.
+    #[serde(
+        deserialize_with = "deserialize_duration",
+        serialize_with = "serialize_duration"
+    )]
+    #[schemars(with = "DurationText")]
+    pub outbox_max_age: Duration,
+}
+
+impl Default for MessagesSection {
+    /// No sender name (nothing sent), 100,000 messages waiting at most, for 7 days at most.
+    fn default() -> Self {
+        Self {
+            sender: None,
+            outbox_max: 100_000,
+            outbox_max_age: Duration::from_hours(7 * 24),
+        }
+    }
+}
+
+/// Why a sender name or a postman's ID isn't one (decision note 57): `federation/sender` is how
+/// the pair is written, so each takes ASCII letters, digits, `-` and `_` only.
+///
+/// # Errors
+///
+/// A message naming `key`, the value and what it may hold.
+pub fn check_message_name(key: &str, name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err(format!(
+            "{key} is empty: ASCII letters, digits, `-` and `_`"
+        ));
+    }
+    if let Some(ch) = name
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || *c == '-' || *c == '_'))
+    {
+        return Err(format!(
+            "{key} `{name}` contains `{ch}`: ASCII letters, digits, `-` and `_` only"
+        ));
+    }
+    Ok(())
+}
+
 /// `[grpc]`: the link between the master and its workers. Set the same on both: each end reads
 /// its own.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -1872,6 +1966,10 @@ pub struct TlsSection {
     /// The name a webserver expects in `schedr ui`'s certificate on its `[webserver] ui_port`
     /// (decision 36: only a caller so proven may pass a user's name on).
     pub ui_name: String,
+    /// The name a webserver expects in `schedr postman`'s certificate on its
+    /// `[webserver] mailbox_port` (decision note 58): only a caller so proven sends and takes
+    /// the deployment's messages there.
+    pub postman_name: String,
     /// How often the files are read again for a change.
     #[serde(
         deserialize_with = "deserialize_duration",
@@ -1882,8 +1980,8 @@ pub struct TlsSection {
 }
 
 impl Default for TlsSection {
-    /// `app` mode, no files yet, workers named `schedr-worker`, the UI `schedr-ui`, files read
-    /// every 30 s, 10 s for a handshake.
+    /// `app` mode, no files yet, workers named `schedr-worker`, the UI `schedr-ui`, the postman
+    /// `schedr-postman`, files read every 30 s, 10 s for a handshake.
     fn default() -> Self {
         Self {
             mode: TlsMode::App,
@@ -1893,6 +1991,7 @@ impl Default for TlsSection {
             worker_name: "schedr-worker".to_owned(),
             worker_identity: WorkerIdentity::Role,
             ui_name: "schedr-ui".to_owned(),
+            postman_name: "schedr-postman".to_owned(),
             reload_interval: Duration::from_secs(30),
         }
     }

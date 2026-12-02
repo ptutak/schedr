@@ -1,0 +1,19 @@
+title = "The outbox refuses a send over its count cap; each row has a next try, so a destination down slows only its own messages"
+date = 2026-12-02
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Two bounds decision note 66 leaves open. The outbox holds at most `[messages] outbox_max` rows
+(100,000 by default) beside its 7-day age cap: past it a send is refused with 429 naming the key
+and how many wait, nothing queued dropped, so a task's loop, a sender without a postman, or a
+destination down for days fills no database unseen. And each row has a next try: `GET /outbox`
+gives out only unacked rows whose next try has come, oldest first, and moves theirs on (10 s,
+doubling to 5 minutes; hidden settings), set-based on the batch, in the webserver. A message a
+destination didn't take waits its turn while newer ones are fetched past it: without it the
+oldest 500 unacked, refetched every round, would hold back the whole federation while one
+deployment is down. It also keeps two copies of a postman from fetching the same rows at once.
+Not chosen: dropping the oldest past the cap (lost without the sender knowing); the postman
+remembering the IDs that failed and skipping them (lost at its restart, the requests growing).
+'''
+history = "JOURNAL.md#DN67"

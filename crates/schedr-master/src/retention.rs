@@ -25,6 +25,8 @@ pub struct RetentionSettings {
     pub events: Option<Duration>,
     /// Decided commands.
     pub commands: Option<Duration>,
+    /// Messages no postman took from the outbox (`[messages] outbox_max_age`, decision note 67).
+    pub outbox: Option<Duration>,
     /// How often a pass runs.
     pub interval: Duration,
     /// The most runs (events, commands) one transaction deletes.
@@ -39,6 +41,7 @@ impl Default for RetentionSettings {
             outputs: None,
             events: None,
             commands: None,
+            outbox: None,
             interval: Duration::from_hours(1),
             batch: 100,
         }
@@ -64,8 +67,19 @@ impl RetentionSettings {
             outputs,
             events: kept(section.events()),
             commands: kept(section.commands),
+            outbox: None,
             interval,
             batch: u32::try_from(batch).unwrap_or(u32::MAX).max(1),
+        }
+    }
+
+    /// These settings, deleting messages sent longer than `age` ago that no postman took
+    /// (`[messages] outbox_max_age`).
+    #[must_use]
+    pub const fn with_outbox(self, age: Duration) -> Self {
+        Self {
+            outbox: Some(age),
+            ..self
         }
     }
 }
@@ -85,13 +99,22 @@ pub struct Pass {
     pub dags: u64,
     /// DAG versions no run, trigger or DAG uses any more.
     pub versions: u64,
+    /// Messages past the outbox's age cap.
+    pub outbox: u64,
 }
 
 impl Pass {
     /// Whether it deleted anything.
     #[must_use]
     pub const fn any(&self) -> bool {
-        self.runs + self.outputs + self.events + self.commands + self.dags + self.versions > 0
+        self.runs
+            + self.outputs
+            + self.events
+            + self.commands
+            + self.dags
+            + self.versions
+            + self.outbox
+            > 0
     }
 }
 
@@ -161,6 +184,11 @@ pub async fn pass(
         let before = cut(now, age);
         pass.commands = batches(&leading, || db.delete_old_commands(before, batch)).await?;
         metrics.retention_deleted("commands", pass.commands);
+    }
+    if let Some(age) = settings.outbox {
+        let before = cut(now, age);
+        pass.outbox = batches(&leading, || db.delete_old_outbox(before, batch)).await?;
+        metrics.retention_deleted("outbox", pass.outbox);
     }
     Ok(pass)
 }

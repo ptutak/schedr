@@ -1,0 +1,22 @@
+title = "messages= takes Messages.TRUSTED, ANYONE and OWN beside sender names; a prefix is whole segments, ending with ."
+date = 2026-12-02
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Decision note 57's named forms of `messages=` are one enum, `schedr.Messages` (the user, A):
+`Messages.TRUSTED` (the default), `Messages.ANYONE`, `Messages.OWN`, beside `False` or `[]` and
+the sender forms as strings (`"prod-eu"`, `"acme-eu/prod-eu"`, `"acme-eu/*"`, `"*/prod-eu"`),
+mixed in a list: no plain string can mean one of them, so a sender named `own` stays a sender.
+`EventNamed(prefix=...)` (decision note 59) ends with `.` (the user): whole segments of a name
+(`"orders."` matches `orders.paid`, never `ordersx`), its segments otherwise as a name's
+(decision note 60); a prefix without the `.` is refused at load, naming the rule. A name and a
+prefix exclude each other: exactly one given, a wait step taking the same forms (Claude's default,
+unopposed). Some DAG accepts a message when any DAG not removed does, paused ones included (a wait
+step in a run of a paused DAG still waits; unpausing starts nothing for events before it); each
+DAG's names and prefixes listened to and their `messages=` are stored when it is parsed (migration
+0005), read by the inbox and the postman, never the master (Claude's defaults). Not chosen: three
+top-level constants (`from schedr import OWN`: generic names in the package); marker strings
+(`":own"`: a typo found only at load).
+'''
+history = "JOURNAL.md#DN72"

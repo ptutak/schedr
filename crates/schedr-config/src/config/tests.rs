@@ -304,6 +304,7 @@ fn worker_and_tls_defaults() {
             worker_name: "schedr-worker".into(),
             worker_identity: WorkerIdentity::Role,
             ui_name: "schedr-ui".into(),
+            postman_name: "schedr-postman".into(),
             reload_interval: Duration::from_secs(30),
         }
     );
@@ -404,6 +405,7 @@ fn reads_the_tls_section() {
             worker_name: "worker.schedr".into(),
             worker_identity: WorkerIdentity::Role,
             ui_name: "schedr-ui".into(),
+            postman_name: "schedr-postman".into(),
             reload_interval: Duration::from_mins(1),
         }
     );

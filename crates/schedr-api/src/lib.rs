@@ -18,6 +18,7 @@ pub mod events;
 pub mod extensions;
 pub mod log_download;
 pub mod logs;
+pub mod messages;
 pub mod metrics;
 pub mod named_events;
 pub mod routes;
@@ -88,6 +89,7 @@ pub use state::ApiState;
         events::events,
         named_events::post_event,
         named_events::list_events,
+        messages::send_message,
         routes::drain_worker,
         routes::resume_worker,
         routes::list_connections,
@@ -276,6 +278,10 @@ pub fn router(state: ApiState) -> Router {
             get(named_events::list_events)
                 .post(named_events::post_event)
                 .layer(axum::extract::DefaultBodyLimit::max(event_body)),
+        )
+        .route(
+            "/api/v1/messages",
+            post(messages::send_message).layer(axum::extract::DefaultBodyLimit::max(event_body)),
         )
         .merge(run_routes())
         .merge(trigger_routes())

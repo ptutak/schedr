@@ -54,6 +54,12 @@ pub enum TaskCtxCommand {
         #[command(subcommand)]
         command: TaskEventsCommand,
     },
+    /// Messages to other deployments, sent as this task (decision 543).
+    Messages {
+        /// The messages command.
+        #[command(subcommand)]
+        command: TaskMessagesCommand,
+    },
     /// Sends a message to a notification channel of the task's DAG (or a server one); the
     /// master fills the channel's body and delivers it later.
     Notify {
@@ -200,6 +206,33 @@ pub enum TaskEventsCommand {
         /// How many at most (500 at most).
         #[arg(long, default_value_t = 50)]
         limit: u32,
+    },
+}
+
+/// `schedr task-ctx messages ...`: as `schedr messages`, made as the task.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum TaskMessagesCommand {
+    /// Send a message: an event under its name, delivered by a postman to the deployments whose
+    /// DAGs accept it; prints it as queued, as one line of JSON.
+    Send {
+        /// Its name: ASCII letters, digits, `_`, `-` and `.` (between non-empty segments), at
+        /// most 200 bytes
+        #[arg(allow_hyphen_values = true)]
+        name: String,
+        /// Its key: a trigger starts one run per key, wherever it arrives; give a retried task
+        /// the same key.
+        #[arg(long, allow_hyphen_values = true)]
+        key: String,
+        /// Its data: JSON, or `@file.json`.
+        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+        data: Option<String>,
+        /// When it happened (UTC without an offset); now otherwise.
+        #[arg(long, value_name = "TIME")]
+        at: Option<String>,
+        /// Sent again with the same key (a retried task), it is the message queued the first
+        /// time.
+        #[arg(long, value_name = "KEY")]
+        idempotency_key: Option<String>,
     },
 }
 

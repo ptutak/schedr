@@ -4684,8 +4684,7 @@ fn another_process_cant_reach_standalones_grpc_port() {
     let ca = schedr_tls::testing::TestCa::new("another CA");
     let other = schedr_tls::Tls::load(
         ca.write(dir.path(), "other", &["schedr-worker"]),
-        "schedr-worker",
-        "schedr-ui",
+        &schedr_tls::RoleNames::new("schedr-worker", "schedr-ui", "schedr-postman"),
     )
     .unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -5180,4 +5179,173 @@ with Dag("ticked", trigger=ticks()):
     wait_log(&standalone, "caller Some(Task) of ");
     // A task's connection closed with its attempt.
     wait_log(&standalone, " closed");
+}
+
+/// M5.4b: a task sends with `schedr.send`, a command with `task-ctx messages send`; `ship` runs
+/// on a message the postman delivers.
+const MESSAGES: &str = r#"
+import schedr
+from schedr import CommandOperator, Dag, EventNamed, dag_ctx, task
+
+SCHEDR = @SCHEDR@
+
+@task
+def notify_paid() -> None:
+    sent = schedr.send("orders.paid", {"amount": 40}, key="o-1", idempotency_key="pay-o-1")
+    again = schedr.send("orders.paid", {"amount": 40}, key="o-1", idempotency_key="pay-o-1")
+    print("same message", sent.id == again.id)
+
+with Dag("order"):
+    notify_paid() >> CommandOperator("pack", ["sh", "-c",
+        f"{SCHEDR} task-ctx messages send orders.packed --key o-1 --data '{{\"box\": 3}}'"])
+
+@task
+def ship(order: str) -> None:
+    print("shipped", order)
+
+with Dag("ship", trigger=EventNamed("orders.shipped")):
+    ship(dag_ctx.event.key)
+"#;
+
+/// The mailbox's address, from standalone's log line about it.
+fn mailbox_from_log(standalone: &Standalone) -> String {
+    let mut address = None;
+    standalone.wait("the mailbox's address", || {
+        address = standalone
+            .log()
+            .split("the mailbox for `schedr postman` on http://")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .map(|address| format!("http://{address}"));
+        address.is_some()
+    });
+    address.unwrap()
+}
+
+/// A call to the mailbox with `token` (none: without it): its status and JSON.
+fn mailbox_call(url: &str, token: Option<&str>, body: Option<&Value>) -> (u16, Value) {
+    let mut command = Command::new("curl");
+    command.args(["-s", "-o", "-", "-w", "\n%{http_code}", url]);
+    if let Some(token) = token {
+        command.args(["-H", &format!("x-schedr-postman-token: {token}")]);
+    }
+    if let Some(body) = body {
+        command.args([
+            "-X",
+            "POST",
+            "-H",
+            "content-type: application/json",
+            "--data",
+            &body.to_string(),
+        ]);
+    }
+    let output = command.output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let (body, status) = text.rsplit_once('\n').unwrap();
+    (
+        status.trim().parse().unwrap(),
+        serde_json::from_str(body).unwrap_or(Value::Null),
+    )
+}
+
+/// M5.4b (decision 543, decision notes 58, 66 and 69): what tasks, commands and the CLI send
+/// waits in the outbox; the postman, proven by its token on the mailbox port, takes it, acks it,
+/// and delivers a message that starts a run of the DAG listening for its name.
+#[test]
+fn messages_sent_wait_for_the_postman_and_one_delivered_starts_a_run() {
+    let token_dir = TempDir::new().unwrap();
+    let token_file = token_dir.path().join("postman-token");
+    let token = "a-postman-token-long-enough";
+    std::fs::write(&token_file, token).unwrap();
+    let dag = MESSAGES.replace("@SCHEDR@", &format!("{BINARY:?}"));
+    let standalone = Standalone::start_configured(
+        &[("order.py", &dag)],
+        None,
+        &[],
+        "\n[messages]\nsender = \"prod-eu\"\n",
+        &[
+            ("SCHEDR_CONFIG__WEBSERVER__MAILBOX_PORT", "0"),
+            (
+                "SCHEDR_CONFIG__WEBSERVER__MAILBOX_TOKEN_FILE",
+                token_file.to_str().unwrap(),
+            ),
+        ],
+    );
+    standalone.wait("DAGs", || standalone.dag_ids() == ["order", "ship"]);
+    let sent = standalone.cli_json(&[
+        "messages",
+        "send",
+        "orders.paid",
+        "--key",
+        "o-cli",
+        "--data",
+        "{\"amount\": 7}",
+    ]);
+    assert_eq!(sent["name"], "orders.paid", "{sent}");
+    let command = standalone.cli_json(&["runs", "trigger", "order"]);
+    let order = command["result"]["run_id"].as_str().unwrap().to_owned();
+    standalone.wait_for_state(&order, "success");
+    let ran = logs(standalone.dir.path());
+    assert!(ran.contains("same message True"), "{ran}");
+    let mailbox = mailbox_from_log(&standalone);
+    let outbox = format!("{mailbox}/outbox");
+    // Without its token: refused.
+    assert_eq!(mailbox_call(&outbox, None, None).0, 403);
+    let (status, batch) = mailbox_call(&outbox, Some(token), None);
+    assert_eq!(status, 200, "{batch}");
+    assert_eq!(batch["sender"], "prod-eu");
+    let mut sent: Vec<(String, String)> = batch["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["name"].as_str().unwrap().to_owned(),
+                m["key"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    sent.sort();
+    assert_eq!(
+        sent,
+        [
+            ("orders.packed".to_owned(), "o-1".to_owned()),
+            ("orders.paid".to_owned(), "o-1".to_owned()),
+            ("orders.paid".to_owned(), "o-cli".to_owned()),
+        ]
+    );
+    let ids: Vec<Value> = batch["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].clone())
+        .collect();
+    let (status, acked) = mailbox_call(
+        &format!("{mailbox}/outbox/ack"),
+        Some(token),
+        Some(&json!({"ids": ids})),
+    );
+    assert_eq!((status, acked["acked"].as_u64()), (200, Some(3)), "{acked}");
+    // A message delivered starts a run of `ship`; its copy (the same envelope) doesn't.
+    let (code, _, err) = standalone.cli(&["dags", "unpause", "ship"]);
+    assert_eq!(code, 0, "{err}");
+    let delivery = json!({"messages": [{
+        "id": "0193a4f0-0000-7000-8000-000000000001", "name": "orders.shipped", "key": "o-9",
+        "data": {"carrier": "x"}, "at": "2026-12-02T10:00:00Z",
+        "federation": "acme-eu", "sender": "prod-us"}]});
+    let inbox = format!("{mailbox}/inbox");
+    let (status, delivered) = mailbox_call(&inbox, Some(token), Some(&delivery));
+    assert_eq!(status, 200, "{delivered}");
+    assert_eq!(delivered, json!({"stored": 1, "repeated": 0, "dropped": 0}));
+    let (_, again) = mailbox_call(&inbox, Some(token), Some(&delivery));
+    assert_eq!(again["repeated"], 1);
+    standalone.wait("a run of ship", || standalone.runs("ship").len() == 1);
+    let run = standalone.runs("ship")[0]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    standalone.wait_for_state(&run, "success");
+    assert!(logs(standalone.dir.path()).contains("shipped o-9"));
+    let listed = standalone.cli_json(&["events", "list", "--name", "orders.shipped"]);
+    assert_eq!(listed["events"][0]["posted_by"], "message:acme-eu/prod-us");
 }

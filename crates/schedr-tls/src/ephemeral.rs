@@ -114,7 +114,10 @@ impl Ephemeral {
     ///
     /// [`TlsError`] if the certificate can't be made or used.
     pub fn tls(&self, worker_name: &str) -> Result<Tls, TlsError> {
-        Tls::in_memory(self.issue(SystemTime::now())?, worker_name, worker_name)
+        // Its one certificate is every role's (a standalone): its UI and mailbox ports in
+        // memory only prove themselves otherwise.
+        let names = crate::material::RoleNames::new(worker_name, worker_name, worker_name);
+        Tls::in_memory(self.issue(SystemTime::now())?, &names)
     }
 
     /// Replaces `tls`'s certificate with a new one every `every` of wall time until `stop`

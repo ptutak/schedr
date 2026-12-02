@@ -33,7 +33,13 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
-| DN66 | 2026-12-02 | user | corrects D543 | The postman acks the messages of a batch by their IDs, per destination: no cursors in the outbox |
+| DN72 | 2026-12-02 | user | adds to D543 | messages= takes Messages.TRUSTED, ANYONE and OWN beside sender names; a prefix is whole segments, ending with . |
+| DN71 | 2026-12-02 | claude | adds to D493 | A hidden limit that is a size in bytes is bounded as one, up to 1 GiB; every hidden limit takes its own default |
+| DN70 | 2026-12-02 | user | adds to D543 | The postman leaves out a deployment refusing three deliveries in a row, retrying it with a backoff; what is gathered meanwhile never reaches it |
+| DN69 | 2026-12-02 | user | adds to D543 | Tasks and API users send messages alike: POST /api/v1/messages, schedr messages send, schedr-ctx messages send |
+| DN68 | 2026-12-02 | user | adds to D543 | A message reaches its own deployment's inbox as any other; one nobody listens to is acked, counted and shown |
+| DN67 | 2026-12-02 | user | adds to D543 | The outbox refuses a send over its count cap; each row has a next try, so a destination down slows only its own messages |
+| DN66 | 2026-12-02 | user | corrects D543 | The postman acks each message of a batch once every destination of its round took it; destinations only in its memory, no cursors |
 | DN65 | 2026-12-02 | user | adds to D543 | An event stores whether it is local (event.local, event.verified derived); one run per name and key, a verified copy first only among those seen at once |
 | DN64 | 2026-12-01 | user | adds to D521 | A worker's last heartbeat and watcher hosts are written off the core's lock, quietly, by a writer of their own |
 | DN63 | 2026-12-01 | user | adds to D543 | The receiving postman keeps a short cache of the envelope IDs it has seen, on by default |

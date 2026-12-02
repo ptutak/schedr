@@ -159,7 +159,7 @@ impl Cluster {
              [worker]\nid = \"w1\"\ndata_dir = \"{data}\"\nslots = 4\n\
              log_bind = \"127.0.0.1\"\nlog_port = 0\nlog_address = \"127.0.0.1\"\n\n\
              [master]\nbind = \"127.0.0.1\"\ngrpc_port = 0\n\n\
-             [webserver]\nbind = \"127.0.0.1\"\nport = 0\nui_port = 0\n\n\
+             [webserver]\nbind = \"127.0.0.1\"\nport = 0\nui_port = 0\nmailbox_port = 0\n\n\
              [ops]\nbind = \"127.0.0.1\"\nport = 0\n\n\
              [tls]\nmode = \"mesh\"\n",
             python = python(),

@@ -26,6 +26,7 @@ fn the_command_tree_is_consistent() {
 #[case(&["workers", "drain", "worker-1"], "workers")]
 #[case(&["task-ctx", "secret", "get", "ci/deploy#token"], "task-ctx")]
 #[case(&["dag-ctx", "run", "get"], "dag-ctx")]
+#[case(&["messages", "send", "orders.paid", "--key", "o-1"], "messages")]
 fn every_top_level_command_parses(#[case] args: &[&str], #[case] name: &str) {
     assert_eq!(parse(args).unwrap().command.name(), name);
 }

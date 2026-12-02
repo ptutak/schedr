@@ -93,3 +93,37 @@ async fn a_pass_stops_once_this_master_no_longer_leads() {
         Pass::default()
     );
 }
+
+/// Decision note 67: messages no postman took go at the outbox's age cap, counted.
+#[tokio::test]
+async fn a_pass_deletes_messages_past_the_outbox_age_cap() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    let data = serde_json::json!(null);
+    for (key, at) in [
+        ("old", "2026-11-01T00:00:00Z"),
+        ("new", "2026-11-09T12:00:00Z"),
+    ] {
+        let message = schedr_db::named_events::NewNamedEvent {
+            name: "orders.paid",
+            key,
+            data: &data,
+            at: at.parse().unwrap(),
+        };
+        db.send_message(&message, "anna", None, at.parse().unwrap(), 10)
+            .await
+            .unwrap();
+    }
+    let settings = RetentionSettings::default().with_outbox(Duration::from_hours(7 * 24));
+    let now = "2026-11-10T00:00:00Z".parse().unwrap();
+    let metrics = MasterMetrics::default();
+    let done = pass(&db, &settings, now, || true, &metrics).await.unwrap();
+    assert_eq!(
+        done,
+        Pass {
+            outbox: 1,
+            ..Pass::default()
+        }
+    );
+    assert_eq!(db.outbox_size().await.unwrap(), 1);
+}

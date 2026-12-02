@@ -16,8 +16,8 @@ use schedr_api::views::{
 
 use crate::app::AppError;
 use crate::cli::{
-    ConnectionsCommand, DagsCommand, EventsCommand, LogsArgs, ResourcesCommand, RunsCommand,
-    SensorsCommand, TasksCommand, TriggersCommand, WorkersCommand,
+    ConnectionsCommand, DagsCommand, EventsCommand, LogsArgs, MessagesCommand, ResourcesCommand,
+    RunsCommand, SensorsCommand, TasksCommand, TriggersCommand, WorkersCommand,
 };
 use crate::client::{Client, TaskAction, Transport, WorkerAction};
 use crate::times::{parse_for, parse_time_flag, show, show_short, trigger_text};
@@ -354,6 +354,51 @@ fn trigger_row(trigger: &TriggerView) -> Vec<String> {
         trigger.failures.to_string(),
         shown(&trigger.last_error),
     ]
+}
+
+/// `schedr messages ...` (decision 543).
+///
+/// # Errors
+///
+/// [`AppError::BadArgument`] for data that isn't JSON or a time that doesn't read;
+/// [`AppError::Client`] as for [`run_dags`].
+pub async fn run_messages<T: Transport>(
+    command: &MessagesCommand,
+    client: &Client<T>,
+    output: &Output,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<(), AppError> {
+    let MessagesCommand::Send {
+        name,
+        key,
+        data,
+        at,
+    } = command;
+    let data = given_event_data(data.as_deref())
+        .map_err(|why| AppError::BadArgument(why.replace("--event-data", "--data")))?;
+    let request = PostEventRequest {
+        name: name.clone(),
+        key: key.clone(),
+        data: data.unwrap_or_default(),
+        at: for_time(at.as_deref(), err)?,
+    };
+    // One key for every try: a send whose answer was lost is queued once.
+    let sent = client
+        .submit(schedr_client::new_command_key(), || {
+            client.send_message(&request)
+        })
+        .await?;
+    if output.json {
+        return print_json(out, &sent);
+    }
+    writeln!(
+        out,
+        "sent message {} ({name}, key {})",
+        sent.id,
+        one_line(&sent.key)
+    )?;
+    Ok(())
 }
 
 /// `schedr events ...` (decision 354).
