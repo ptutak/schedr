@@ -8090,3 +8090,46 @@ async fn a_running_runs_late_stop_counts_its_failure_or_return() {
         }
     }
 }
+
+/// agy's review of decision note 64: what a worker's heartbeat handed to the writer before it
+/// registered again lands after the registration at worst, and leaves neither an older last
+/// heartbeat nor the replaced process's watcher hosts.
+#[tokio::test]
+async fn a_registration_isnt_undone_by_writes_handed_over_before_it() {
+    let mut core = with_dag().await;
+    core.settings.registry_flush_interval = Duration::from_millis(500);
+    let beat = |hosts: Vec<pb::WatcherHost>| {
+        worker_message::Message::Heartbeat(pb::Heartbeat {
+            watcher_hosts: hosts,
+            ..pb::Heartbeat::default()
+        })
+    };
+    // A first flush: the next one waits its interval.
+    core.handle_in_round("w1", beat(Vec::new()), later(10))
+        .await
+        .unwrap();
+    core.registry_flushed().await;
+    let old = pb::WatcherHost {
+        code: "old".to_owned(),
+        wait_steps: 1,
+        threads: 1,
+        tied_threads: 0,
+        memory_bytes: 1,
+        hosts_lost: 0,
+    };
+    core.handle_in_round("w1", beat(vec![old]), later(20))
+        .await
+        .unwrap();
+    core.disconnected("w1", later(21)).await.unwrap();
+    core.register(&register("w1", "i2", vec![]), later(21))
+        .await
+        .unwrap();
+    core.registry_flushed().await;
+    let stored = core.db.workers().await.unwrap().remove(0);
+    assert_eq!(
+        stored.last_heartbeat_at,
+        later(21),
+        "not back to the older heartbeat"
+    );
+    assert_eq!(stored.watcher_hosts, [], "not the replaced process's hosts");
+}

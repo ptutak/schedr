@@ -535,13 +535,26 @@ fn a_forked_task_whose_shim_died_failed_with_an_unknown_status() {
     let summary: ErrorSummary = serde_json::from_slice(&message.error_summary_json).unwrap();
     assert_eq!(summary.exception, "ProcessStatusUnknown");
     // Stopped by the agent first: its status stays, the unknown end is still explained.
-    let stopped = finished(
-        "a1",
-        &plain_task(),
-        &ran(Termination::Unknown, Some(StopReason::Cancelled), None),
-    );
+    let mut forked = ran(Termination::Unknown, Some(StopReason::Cancelled), None);
+    forked.forked = true;
+    let stopped = finished("a1", &plain_task(), &forked);
     assert_eq!(stopped.status, i32::from(pb::AttemptStatus::Cancelled));
     assert_eq!(stopped.error_kind, PROCESS_STATUS_UNKNOWN);
+    // Stopped before any process started (agy's review: waiting for its service): the stop
+    // says why, no shim is told of.
+    let never = finished(
+        "a1",
+        &plain_task(),
+        &ran(Termination::Unknown, Some(StopReason::TimedOut), None),
+    );
+    assert_eq!(never.status, i32::from(pb::AttemptStatus::TimedOut));
+    assert_eq!(never.error_kind, "");
+    let summary: ErrorSummary = serde_json::from_slice(&never.error_summary_json).unwrap();
+    assert_eq!(summary.exception, "Stopped");
+    assert_eq!(
+        summary.message,
+        "its timeout passed before its process started"
+    );
 }
 
 #[test]

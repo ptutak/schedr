@@ -39,8 +39,17 @@ impl Pending {
 struct Shared {
     /// The writes waiting, and how many flushes have taken theirs so far.
     pending: Mutex<(BTreeMap<String, Pending>, u64)>,
-    /// Told when something is handed over.
-    wake: Notify,
+    /// Told when something is handed over; shared with the writer, which holds it and not
+    /// this (agy's review of decision note 64, as the timeline's writer): dropped, the writer
+    /// ends at its next look.
+    wake: Arc<Notify>,
+}
+
+impl Drop for Shared {
+    /// The writer, asleep until something comes, ends at once.
+    fn drop(&mut self) {
+        self.wake.notify_one();
+    }
 }
 
 /// The writes' hand-over: [`RegistryWrites::seen`] and [`RegistryWrites::hosts`] never wait.
@@ -57,7 +66,8 @@ impl RegistryWrites {
     pub fn start(db: Database, every: Duration) -> Self {
         let shared = Arc::new(Shared::default());
         let (done, flushes) = watch::channel(0);
-        tokio::spawn(write_on(db, Arc::clone(&shared), every, done));
+        let wake = Arc::clone(&shared.wake);
+        tokio::spawn(write_on(db, (Arc::downgrade(&shared), wake), every, done));
         Self { shared, flushes }
     }
 
@@ -119,15 +129,35 @@ impl RegistryWrites {
 }
 
 /// The writer: waits for something handed over, at most once `every` takes all of it, writes
-/// each worker's, and keeps what failed for the next flush.
-async fn write_on(db: Database, shared: Arc<Shared>, every: Duration, done: watch::Sender<u64>) {
+/// each worker's, and keeps what failed for the next flush; it ends once its hand-over is gone.
+async fn write_on(
+    db: Database,
+    (shared, wake): (std::sync::Weak<Shared>, Arc<Notify>),
+    every: Duration,
+    done: watch::Sender<u64>,
+) {
     let mut last: Option<tokio::time::Instant> = None;
     loop {
-        shared.wake.notified().await;
+        wake.notified().await;
+        // Its interval, cut short when the hand-over goes (agy's second review: it slept on).
         if let Some(last) = last {
-            tokio::time::sleep_until(last + every).await;
+            let due = tokio::time::sleep_until(last + every);
+            tokio::pin!(due);
+            loop {
+                if shared.strong_count() == 0 {
+                    return;
+                }
+                tokio::select! {
+                    () = &mut due => break,
+                    () = wake.notified() => {}
+                }
+            }
+            // Woken meanwhile for something handed over: it is taken now.
         }
         last = Some(tokio::time::Instant::now());
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
         let taken = {
             let mut pending = shared
                 .pending
@@ -138,8 +168,20 @@ async fn write_on(db: Database, shared: Arc<Shared>, every: Duration, done: watc
         };
         let mut failed = BTreeMap::new();
         for (worker_id, pending) in taken {
-            if let Some(left) = write(&db, &worker_id, pending).await {
-                failed.insert(worker_id, left);
+            match write(&db, &worker_id, pending).await {
+                Written::Done => {}
+                Written::Again(left) => {
+                    failed.insert(worker_id, left);
+                }
+                // Another master leads: none of the rest can be written either (agy's second
+                // review: each tried and warned of).
+                Written::NotLeading => {
+                    tracing::info!(
+                        "this master no longer leads: its workers' last heartbeats and watcher \
+                         hosts are left to the master that does"
+                    );
+                    break;
+                }
             }
         }
         if !failed.is_empty() {
@@ -156,27 +198,56 @@ async fn write_on(db: Database, shared: Arc<Shared>, every: Duration, done: watc
             }
             drop(pending);
             // Tried again at the next flush, whether or not more comes.
-            shared.wake.notify_one();
+            wake.notify_one();
         }
         // The flushes done, as many as taken: this one's number.
         done.send_modify(|count| *count = count.wrapping_add(1));
+        drop(shared);
     }
 }
 
-/// Writes one worker's `pending`, quietly; what failed, if anything, to try again.
-async fn write(db: &Database, worker_id: &str, pending: Pending) -> Option<Pending> {
+/// How one worker's writes went.
+#[derive(Debug, PartialEq)]
+enum Written {
+    /// Stored.
+    Done,
+    /// What failed, to try again at the next flush.
+    Again(Pending),
+    /// Refused because another master leads now: dropped, its heartbeats going to that master,
+    /// which writes them (agy's review of decision note 64: tried again, a deposed master's
+    /// writer kept failing for good).
+    NotLeading,
+}
+
+/// Writes one worker's `pending`, quietly.
+async fn write(db: &Database, worker_id: &str, pending: Pending) -> Written {
     let mut left = Pending::default();
     if let Some(now) = pending.seen
         && let Err(error) = db.quietly(db.worker_seen(worker_id, now)).await
     {
-        tracing::warn!(worker_id, %error, "worker's last heartbeat not recorded; tried again");
+        if !again(&error) {
+            return Written::NotLeading;
+        }
+        tracing::warn!(worker_id, %error, "worker's last heartbeat not recorded");
         left.seen = Some(now);
     }
     if let Some(hosts) = pending.hosts
         && let Err(error) = db.quietly(db.set_worker_hosts(worker_id, &hosts)).await
     {
-        tracing::warn!(worker_id, %error, "worker's watcher hosts not recorded; tried again");
+        if !again(&error) {
+            return Written::NotLeading;
+        }
+        tracing::warn!(worker_id, %error, "worker's watcher hosts not recorded");
         left.hosts = Some(hosts);
     }
-    (left != Pending::default()).then_some(left)
+    if left == Pending::default() {
+        Written::Done
+    } else {
+        Written::Again(left)
+    }
+}
+
+/// Whether a failed write is tried again: not once this master no longer leads.
+const fn again(error: &schedr_db::DbError) -> bool {
+    !matches!(error, schedr_db::DbError::NotLeading)
 }

@@ -1266,13 +1266,21 @@ pub fn finished(attempt_id: &str, task: &Task, ran: &Ran) -> pb::Finished {
             message.error_summary_json =
                 summary("RunnerFailed", "the runner exited without a result");
         }
+        // Stopped before any process started (waiting for a service, say): the stop says why,
+        // its status already (agy's review: such a timeout told of a fork server's shim). An
+        // end isn't known otherwise only from a fork server's shim (a spawned process's always
+        // is), which keeps saying so.
         (None, _) if termination == crate::status::Termination::Unknown => {
-            PROCESS_STATUS_UNKNOWN.clone_into(&mut message.error_kind);
-            message.error_summary_json = summary(
-                "ProcessStatusUnknown",
-                "the task's process ended, but how isn't known: the fork server's shim that \
-                 reports it ended first (what was left of its process group was killed)",
-            );
+            if let (Some(reason), false) = (ran.supervised.stopped, ran.forked) {
+                message.error_summary_json = summary("Stopped", stopped_before(reason));
+            } else {
+                PROCESS_STATUS_UNKNOWN.clone_into(&mut message.error_kind);
+                message.error_summary_json = summary(
+                    "ProcessStatusUnknown",
+                    "the task's process ended, but how isn't known: the fork server's shim that \
+                     reports it ended first (what was left of its process group was killed)",
+                );
+            }
         }
         _ => {}
     }
@@ -1309,6 +1317,23 @@ pub fn failed_before_start(attempt_id: &str, kind: &str, message: &str) -> pb::F
         error_kind: kind.to_owned(),
         error_summary_json: summary("TaskNotStarted", message),
         ..pb::Finished::default()
+    }
+}
+
+/// Why a task the agent stopped before any process of it started was stopped.
+const fn stopped_before(reason: crate::status::StopReason) -> &'static str {
+    match reason {
+        crate::status::StopReason::TimedOut => "its timeout passed before its process started",
+        crate::status::StopReason::Cancelled => "it was cancelled before its process started",
+        crate::status::StopReason::Interrupted => {
+            "the worker's drain ended before its process started"
+        }
+        crate::status::StopReason::CutOff => {
+            "the worker had no word from the master for its lease before its process started"
+        }
+        crate::status::StopReason::OomKilled => {
+            "it went past its memory before its process started"
+        }
     }
 }
 

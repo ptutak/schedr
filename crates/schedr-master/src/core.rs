@@ -3146,6 +3146,12 @@ impl MasterCore {
                 usage_at: None,
             },
         );
+        // The registration stored no hosts: one of the replaced process's, handed over and not
+        // yet written (or being written), is written over by these (agy's review of decision
+        // note 64: else the new process's same report was skipped as unchanged).
+        if let Some(writes) = &self.registry_writes {
+            writes.hosts(worker_id, Vec::new());
+        }
     }
 
     /// Binds each message to its worker's stream current now (none: one no stream has), so it

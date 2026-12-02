@@ -120,6 +120,10 @@ async fn barrier_word(
 /// again when the master's word didn't come in time (B255): no try is counted meanwhile.
 const UNANSWERED_AGAIN: Duration = Duration::from_secs(1);
 
+/// A cleanup that didn't start within its timeout: its secrets not read, its services not
+/// ready.
+const CLEANUP_TIMED_OUT: &str = "timed_out";
+
 /// The longest wait between attempts to reach the master.
 pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
@@ -579,8 +583,9 @@ impl ProcessExecutor {
     /// applying.
     ///
     /// The connection is waited for within the attempt's timeout and stops (agy's review: a
-    /// slow service held a cancelled attempt, and its plugin started after); a cleanup waits
-    /// for a restarting service to be ready. `service_run` gets the run of the service reached.
+    /// slow service held a cancelled attempt, and its plugin started after); a cleanup's try
+    /// waited for its services before it got here (`ready_try`). `service_run` gets the run of
+    /// the service reached.
     async fn run_with_service(
         &self,
         (spec, process): (&AttemptSpec, &crate::process::ProcessSpec),
@@ -593,12 +598,9 @@ impl ProcessExecutor {
         let deadline = limits
             .timeout
             .map(|timeout| tokio::time::Instant::now() + timeout);
-        let cleanup = spec.cleanup_handles.is_some();
-        let linked = crate::launch::unless_stopped(
-            self.service_link(spec, cleanup),
-            Some((&mut stop, deadline)),
-        )
-        .await;
+        let linked =
+            crate::launch::unless_stopped(self.service_link(spec), Some((&mut stop, deadline)))
+                .await;
         let link = match linked {
             Err(reason) => {
                 let supervised = crate::supervise::Supervised {
@@ -695,15 +697,7 @@ impl ProcessExecutor {
     async fn service_link(
         &self,
         spec: &AttemptSpec,
-        wait_ready: bool,
     ) -> Result<Option<crate::service::Link>, String> {
-        // A cleanup's try waits for the services it calls too (decision 536), as an attempt is
-        // rejected until they are ready: it can't move (B309, decision note 62).
-        if wait_ready {
-            for service in &spec.task.settings.services {
-                self.services.back(&service.name).await;
-            }
-        }
         let TaskKind::Extension { name, version, .. } = &spec.task.kind else {
             return Ok(None);
         };
@@ -715,7 +709,7 @@ impl ProcessExecutor {
             version: version.clone(),
         };
         self.services
-            .connect(&spec.attempt_id, task, wait_ready)
+            .connect(&spec.attempt_id, task)
             .await
             .map(Some)
             .map_err(|why| refusal_detail(name, &why))
@@ -937,7 +931,7 @@ impl ProcessExecutor {
             Err(_) => {
                 let message = "the cleanup's secrets weren't read within its timeout";
                 let summary = ErrorSummary::json("CleanupNotRun", message).into_bytes();
-                return failed("timed_out", summary);
+                return failed(CLEANUP_TIMED_OUT, summary);
             }
         };
         let handles = Arc::new(AttemptHandles::restored(handles, Arc::clone(&secrets.mask)));
@@ -1031,13 +1025,15 @@ impl ProcessExecutor {
             }
             rest |= take_rest(&mut spec, shared.handles);
             append_log(&log, &format!("cleanup: try {try_number}\n")).await;
-            let (planned, word) = self.plan_try(&spec, rest, barrier.as_ref());
+            let (planned, word, left) = self
+                .ready_try(&spec, (rest, timeout), barrier.as_ref())
+                .await;
             let (_sender, stops) = Stops::new();
             let mut ended = match planned {
                 Ok(plan) => {
                     let python = matches!(plan, Plan::Python { .. });
                     let mut ended = self
-                        .run_planned(&spec, plan, Some(timeout), stops, shared)
+                        .run_planned(&spec, plan, Some(left), stops, shared)
                         .await;
                     ended_with_secrets(&mut ended, shared.secrets, python);
                     ended
@@ -1074,6 +1070,96 @@ impl ProcessExecutor {
         }
         result.rest = rest;
         Some(result)
+    }
+
+    /// A cleanup try once its services are ready ([`Self::plan_try`]), and what is left of its
+    /// `timeout`: its services first, all of them ready at once, before anything of the try
+    /// starts (its barrier's wait included), the wait within its timeout (B309, decision note
+    /// 62; agy's review: a barrier's wait ran out during it, and a wait past the timeout told
+    /// of a fork server's shim). Not ready within it, the try fails saying which.
+    async fn ready_try(
+        &self,
+        spec: &AttemptSpec,
+        (rest, timeout): (bool, Duration),
+        barrier: Option<&Result<(crate::barrier::CleanupAsk, PathBuf), NotRun>>,
+    ) -> (
+        Result<Plan, NotRun>,
+        Option<crate::barrier::BarrierWord>,
+        Duration,
+    ) {
+        // Without services, nothing to wait for (agy's second review: a timeout at its edge
+        // blamed none).
+        if self.cleanup_services(spec).is_empty() {
+            let (planned, word) = self.plan_try(spec, rest, barrier);
+            return (planned, word, timeout);
+        }
+        let waiting = std::time::Instant::now();
+        let ready = tokio::time::timeout(timeout, self.cleanup_services_back(spec)).await;
+        let left = timeout.saturating_sub(waiting.elapsed());
+        if ready.is_ok() && !left.is_zero() {
+            let (planned, word) = self.plan_try(spec, rest, barrier);
+            return (planned, word, left);
+        }
+        let failed = NotRun::Failed {
+            kind: CLEANUP_TIMED_OUT.to_owned(),
+            message: self.services_not_back(spec, timeout),
+        };
+        (Err(failed), None, left)
+    }
+
+    /// The services a cleanup try of `spec` needs: its extension's, and those its code calls
+    /// (decision 536).
+    fn cleanup_services(&self, spec: &AttemptSpec) -> Vec<String> {
+        let own = match &spec.task.kind {
+            TaskKind::Extension { name, .. } if self.services.has(name) => Some(name.clone()),
+            _ => None,
+        };
+        let mut names: Vec<String> = own
+            .into_iter()
+            .chain(spec.task.settings.services.iter().map(|s| s.name.clone()))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Waits until none of a cleanup try's services is coming back (starting, restarting or
+    /// turned off) at the same time: each wait ended, all are looked at again (agy's review: one
+    /// at a time, the first could crash while the second was waited for).
+    async fn cleanup_services_back(&self, spec: &AttemptSpec) {
+        let names = self.cleanup_services(spec);
+        while let Some(name) = names.iter().find(|name| {
+            self.services
+                .state(name)
+                .is_some_and(|state| state.coming_back())
+        }) {
+            self.services.back(name).await;
+        }
+    }
+
+    /// Why a cleanup try didn't start within `timeout`: each of its services still coming back.
+    fn services_not_back(&self, spec: &AttemptSpec, timeout: Duration) -> String {
+        let waiting: Vec<String> = self
+            .cleanup_services(spec)
+            .into_iter()
+            .filter_map(|name| {
+                let state = self.services.state(&name)?;
+                state
+                    .coming_back()
+                    .then(|| format!("`{name}`: {}", state.not_ready("").unwrap_or_default()))
+            })
+            .collect();
+        let timeout = jiff::SignedDuration::try_from(timeout).unwrap_or(jiff::SignedDuration::MAX);
+        if waiting.is_empty() {
+            // Ready by the time it was looked at again: the wait used up the timeout.
+            return format!(
+                "its services weren't ready in time: the cleanup's timeout ({timeout:#}) ran out while it waited for them"
+            );
+        }
+        format!(
+            "its services weren't ready within the cleanup's timeout ({timeout:#}): {}",
+            waiting.join("; ")
+        )
     }
 
     /// A cleanup try's plan, behind its barrier if it has one, and the barrier's word to come.

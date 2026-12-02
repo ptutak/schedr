@@ -144,14 +144,14 @@ if mode == "tell":
 time.sleep(60)
 "#;
 
-struct Fake {
+pub(crate) struct Fake {
     _dir: TempDir,
-    services: Services,
+    pub(crate) services: Services,
     figures: Figures,
-    stop: watch::Sender<bool>,
+    pub(crate) stop: watch::Sender<bool>,
 }
 
-fn start(mode: &str, change: impl FnOnce(&mut ServiceSpec)) -> Fake {
+pub(crate) fn start(mode: &str, change: impl FnOnce(&mut ServiceSpec)) -> Fake {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("fake.py");
     std::fs::write(&script, FAKE).unwrap();
@@ -210,11 +210,11 @@ fn start(mode: &str, change: impl FnOnce(&mut ServiceSpec)) -> Fake {
 }
 
 impl Fake {
-    fn state(&self) -> State {
+    pub(crate) fn state(&self) -> State {
         self.services.state("fake").unwrap()
     }
 
-    async fn until(&self, what: &str, mut check: impl FnMut(&Self) -> bool) {
+    pub(crate) async fn until(&self, what: &str, mut check: impl FnMut(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !check(self) {
             assert!(
@@ -365,11 +365,7 @@ async fn an_attempt_connects_the_drain_is_told_and_the_stop_waits_for_it() {
         name: "fake".to_owned(),
         version: "1.0".to_owned(),
     };
-    let link = fake
-        .services
-        .connect("a-1", task.clone(), false)
-        .await
-        .unwrap();
+    let link = fake.services.connect("a-1", task.clone()).await.unwrap();
     assert_eq!(link.run(), 1);
     // Its built-in metrics (M5.2i12): its accept time, timed by the worker, and its memory,
     // measured each memory check, beside its extension's own.
@@ -392,7 +388,7 @@ async fn an_attempt_connects_the_drain_is_told_and_the_stop_waits_for_it() {
         version: "9.9".to_owned(),
         ..task
     };
-    assert!(fake.services.connect("a-2", unserved, false).await.is_err());
+    assert!(fake.services.connect("a-2", unserved).await.is_err());
     fake.services.maintenance_drained(true);
     let mut seen = Vec::new();
     fake.until("drained told", |f| {
@@ -739,26 +735,33 @@ async fn a_cleanups_connection_waits_for_a_service_turned_off_to_come_back() {
         name: "fake".to_owned(),
         version: "1.0".to_owned(),
     };
-    let refused = fake.services.connect("a-1", task.clone(), false).await;
-    assert!(refused.is_err(), "an attempt doesn't wait");
-    // A Python cleanup's wait for the services it calls: none here is no wait.
-    tokio::time::timeout(Duration::from_secs(1), fake.services.back("spark"))
-        .await
-        .expect("no service: no wait");
-    tokio::time::timeout(Duration::from_secs(15), fake.services.back("fake"))
-        .await
-        .expect("back once its settle passed");
+    let refused = fake.services.connect("a-1", task.clone()).await;
+    assert!(refused.is_err(), "a connection doesn't wait");
+    // A cleanup's wait (`ready_try`), asked while it is turned off (agy's review: asked once it
+    // was back, it proved nothing).
+    let waiting = tokio::spawn({
+        let services = fake.services.clone();
+        async move { services.back("fake").await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
-        matches!(fake.state(), State::Ready(_)),
+        matches!(fake.state(), State::TurnedOff(_)),
         "{:?}",
         fake.state()
     );
-    let link = tokio::time::timeout(
-        Duration::from_secs(15),
-        fake.services.connect("a-1", task, true),
-    )
-    .await
-    .expect("connected once the service came back")
-    .unwrap();
+    assert!(
+        !waiting.is_finished(),
+        "it waits while the service is turned off"
+    );
+    tokio::time::timeout(Duration::from_secs(15), waiting)
+        .await
+        .expect("back once its settle passed")
+        .unwrap();
+    let link = fake.services.connect("a-1", task).await.unwrap();
     assert_eq!(link.run(), 2);
+    // None here is no wait.
+    tokio::time::timeout(Duration::from_secs(1), fake.services.back("spark"))
+        .await
+        .expect("no service: no wait");
+    fake.stop.send_replace(true);
 }

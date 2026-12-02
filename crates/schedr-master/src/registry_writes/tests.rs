@@ -118,3 +118,22 @@ async fn its_writes_are_quiet() {
     assert!(!woken.is_finished(), "a write woke the trigger loop");
     woken.abort();
 }
+
+/// agy's review: the writer ends once its hand-over is gone, and drops a write refused because
+/// another master leads (tried again, it failed for good).
+#[tokio::test]
+async fn the_writer_ends_with_its_hand_over_and_drops_a_deposed_masters_writes() {
+    let db = with_worker().await;
+    // Dropped after a flush, its next one an hour away, it ends at once (agy's second
+    // review: it slept the interval out).
+    let writes = RegistryWrites::start(db.clone(), Duration::from_hours(1));
+    writes.seen("w1", ts("2026-10-01T00:00:10Z"));
+    writes.flushed().await;
+    let mut flushes = writes.flushes.clone();
+    flushes.borrow_and_update();
+    drop(writes);
+    let ended = tokio::time::timeout(Duration::from_secs(2), flushes.changed()).await;
+    assert!(matches!(ended, Ok(Err(_))), "the writer ended: {ended:?}");
+    assert!(!again(&schedr_db::DbError::NotLeading));
+    assert!(again(&schedr_db::DbError::CommitUnknown));
+}

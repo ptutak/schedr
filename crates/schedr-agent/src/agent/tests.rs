@@ -6658,3 +6658,60 @@ async fn a_task_or_a_trigger_calling_a_service_not_ready_is_refused() {
     assert_eq!(stopped[0].error_kind, "not_placed");
     assert_eq!(stopped[0].message, "extension `x`: its service is starting");
 }
+
+/// B309 and agy's review of its fix: a cleanup try waits for its services, all of them ready at
+/// once, before anything of it starts (its barrier's wait included), within its timeout; past
+/// it, the try fails saying which service and why, never as a fork server's shim.
+#[tokio::test]
+async fn a_cleanup_try_waits_for_its_services_before_it_starts_within_its_timeout() {
+    let fake = crate::service::tests::start("crash_once", |spec| {
+        spec.config.restarts = 0;
+        spec.config.settle = Duration::from_secs(1);
+    });
+    fake.until("turned off", |f| {
+        matches!(f.state(), crate::service::State::TurnedOff(_))
+    })
+    .await;
+    let (mut executor, mut spec, _plan, _dir) =
+        command_needing_secret(Arc::new(Delayed), &json!(null), &["true"]);
+    executor.services = fake.services.clone();
+    spec.task
+        .settings
+        .services
+        .push(schedr_model::task::ServiceUse {
+            name: "fake".to_owned(),
+            versions: vec!["1.0".to_owned()],
+        });
+    let (planned, word, left) = executor
+        .ready_try(&spec, (false, Duration::from_millis(200)), None)
+        .await;
+    assert!(word.is_none(), "no barrier put");
+    assert!(left.is_zero());
+    let Err(NotRun::Failed { kind, message }) = planned else {
+        panic!("failed past its timeout")
+    };
+    assert_eq!(kind, "timed_out");
+    assert!(
+        message.contains("`fake`") && message.contains("turned off") && message.contains("200ms"),
+        "{message}"
+    );
+    let (planned, _, left) = executor
+        .ready_try(&spec, (false, Duration::from_secs(15)), None)
+        .await;
+    assert!(planned.is_ok(), "planned once the service was back");
+    assert!(
+        matches!(fake.state(), crate::service::State::Ready(_)),
+        "{:?}",
+        fake.state()
+    );
+    assert!(left < Duration::from_secs(15), "the wait counts");
+    // Without services nothing is waited for, its timeout whole (agy's second review: one at
+    // its edge blamed none).
+    spec.task.settings.services.clear();
+    let (planned, _, left) = executor
+        .ready_try(&spec, (false, Duration::ZERO), None)
+        .await;
+    assert!(planned.is_ok());
+    assert_eq!(left, Duration::ZERO);
+    fake.stop.send_replace(true);
+}

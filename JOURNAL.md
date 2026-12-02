@@ -4432,3 +4432,33 @@ every trigger (12 ms), the holds and the release rule (7 ms), the queued event r
 Claude proposed B1, the looks read first and written only when one is to be taken; B2, the DAGs'
 and triggers' reads kept across passes and read again on a change (the state decision 485's probe
 avoids); B3, fewer passes (later events); B4, stopping. The user chose B1, then to stop and review.
+
+### 2026-12-02: agy's review of rc2's fixes
+
+agy reviewed the code of B309's fix, A, B and C, the 20-row boxes, decision note 64's writer and
+B1, and found six things, all confirmed and fixed (the user: every bug before the release fixed,
+none logged, but B306, B38 and B39). The writer never ended and tried a deposed master's writes
+again for good (medium, likely: it ends with its hand-over, drops `NotLeading`); a write handed
+over before a worker registered again rewound its last heartbeat and left its old process's hosts
+(medium, possible: the heartbeat's write never goes back in time, a registration hands over empty
+hosts); a `cleanup_anywhere` cleanup waiting for its service past its barrier's window failed its
+try, and one waiting past its timeout told of a fork server's shim (medium, possible: one rule, a
+cleanup try waits for all its services before anything of it starts, within its timeout, and
+fails naming them; a stop before any process started says so, `attempt.rs`); a Python cleanup's
+services waited for one at a time, and a crash between ready and connect gave up (low, rare);
+B309's test passed without its fix (tests). agy rated three of them high; Claude lowered them, none
+running a task twice, losing data or stopping a worker.
+agy's second round found four, all fixed, the highest scoring 4, so the series ends (the user,
+2026-11-30). A service's state said ready for a moment after it ended, while its process was
+reaped, and a connection waiting on it was answered first (medium, possible): its waiting
+connections are now kept by `run_once`, which says the service is down before they are dropped.
+A cleanup try's services were still waited for in three places, the connection's own wait
+running while a `cleanup_anywhere` barrier's window did, and a timeout there lost its kind
+(medium, possible): `ready_try` is now the one place that waits, the connection after it never
+waiting (a crash in between fails the try as any crash does, low and rare); the waits added to
+`Services::connect` and `service_link` are removed. A timeout at its edge blamed no service, and
+a sub-second one read 0 s (low, rare): a cleanup without services waits for nothing, names are
+taken once, the timeout shown as it is. The writer still tried the rest of a flush after
+`NotLeading`, and slept its interval out once dropped (low, possible): it stops the flush there,
+and ends when dropped mid-interval. A test of the first one passed with or without its fix (the
+order of two steps a few milliseconds apart): removed, the order checked by reading.

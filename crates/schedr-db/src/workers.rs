@@ -171,7 +171,10 @@ impl Database {
     ///
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn worker_seen(&self, worker_id: &str, now: Timestamp) -> Result<(), DbError> {
-        const SEEN: &str = "UPDATE workers SET last_heartbeat_at = $1{ts} WHERE worker_id = $2";
+        // Never back in time: a write handed over before a registration (decision note 64)
+        // lands after it at worst (agy's review).
+        const SEEN: &str = "UPDATE workers SET last_heartbeat_at = $1{ts} WHERE worker_id = $2 \
+            AND last_heartbeat_at < $1{ts}";
         in_tx!(self, |tx, backend| {
             crate::query::query(sql(backend, SEEN))
                 .bind(db_time(now))

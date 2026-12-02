@@ -57,7 +57,7 @@ use crate::mask::MaskSet;
 use crate::secrets::SecretStores;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The environment variable naming a service's control socket, and a plugin's end of its
 /// attempt's connection to the service.
@@ -470,27 +470,19 @@ impl Services {
         Some(self.by_extension.get(extension)?.state.borrow().clone())
     }
 
-    /// A private connection for attempt `attempt_id` of `task` to its extension's service;
-    /// `wait_ready` waits while the service is coming back first ([`Self::back`]: a cleanup,
-    /// agy's review and B309), else one not ready is refused at once.
+    /// A private connection for attempt `attempt_id` of `task` to its extension's service; one
+    /// not ready is refused at once. A cleanup try waits for its services before it gets here
+    /// (`ProcessExecutor::ready_try`, B309), the one place that waits (agy's second review).
     ///
     /// # Errors
     ///
     /// Why not: no service, not ready (or turned off, or stopped), or it couldn't be handed the
     /// connection.
-    pub async fn connect(
-        &self,
-        attempt_id: &str,
-        task: ServiceTask,
-        wait_ready: bool,
-    ) -> Result<Link, String> {
+    pub async fn connect(&self, attempt_id: &str, task: ServiceTask) -> Result<Link, String> {
         let handle = self
             .by_extension
             .get(&task.name)
             .ok_or_else(|| format!("extension `{}` has no service here", task.name))?;
-        if wait_ready {
-            self.back(&task.name).await;
-        }
         if let Some(why) = handle.state.borrow().not_ready(&task.version) {
             return Err(why);
         }
@@ -1043,15 +1035,30 @@ async fn run_once(
             .take()
             .map(|err| tag_output(spec.extension.clone(), "stderr", err, Arc::clone(&mask))),
     ];
+    // Connections handed over, waiting for their `attempt_accepted` (DN32): kept here, so that
+    // when it ends they are answered only once its state says so (agy's review of B309's fix: a
+    // connection dropped with the service still `Ready`, reaped and drained for up to 2 s, read
+    // as a refusal of a service up).
+    let mut accepting = BTreeMap::new();
     let ended = Box::pin(serve_control(
         spec,
         deps,
         (ours, &mask),
         (state, ready_at, started),
-        (requests, counted, unanswered),
+        (requests, counted, unanswered, &mut accepting),
         (stopping, &mut child, group, drained),
     ))
     .await;
+    match &ended {
+        Ended::Crashed(why) => drop(state.send_replace(State::Down(why.clone()))),
+        Ended::OverMemory(used) => drop(state.send_replace(State::Down(format!(
+            "{} used, past its service_memory of {}",
+            crate::memory::show_size(*used),
+            crate::memory::show_size(spec.config.memory)
+        )))),
+        Ended::Stopped => {}
+    }
+    drop(accepting);
     let _ = kill_process_group(group, Signal::KILL);
     let _ = child.wait().await;
     for reader in output.into_iter().flatten() {
@@ -1121,7 +1128,12 @@ async fn serve_control(
     deps: &ServiceDeps,
     (ours, mask): (std::os::unix::net::UnixStream, &Arc<MaskSet>),
     (state, ready_at, started): (&watch::Sender<State>, &mut Option<Instant>, Instant),
-    (requests, counted, unanswered): (&mut mpsc::Receiver<Connect>, &Arc<Counted>, &mut u32),
+    (requests, counted, unanswered, accepting): (
+        &mut mpsc::Receiver<Connect>,
+        &Arc<Counted>,
+        &mut u32,
+        &mut BTreeMap<String, Accepting>,
+    ),
     (stopping, child, group, drained): (
         &mut watch::Receiver<bool>,
         &mut tokio::process::Child,
@@ -1263,8 +1275,6 @@ async fn serve_control(
         }
         told_drained = true;
     }
-    // Connections handed over, waiting for their `attempt_accepted` (DN32).
-    let mut accepting: BTreeMap<String, Accepting> = BTreeMap::new();
     loop {
         // Stopping: no new attempts; once the last connected one ended, it is stopped.
         if *stopping.borrow() {
