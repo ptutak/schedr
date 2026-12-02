@@ -25,10 +25,9 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 
 ## In progress
 
-- M5.3j and M5.3k built and committed locally, unpushed; DN52 (one release rule) built, agy rounds 13-14 fixed, round 15 cut by agy's quota (~51 h from 2026-12-01). The user then chose DN53: trigger messages acknowledged by the worker's clock (handled, held, heard), built as 3f317ae1 and eb2faca2 (the stuck-stream rule built then dropped, the user's option 1). Codex reviewing it (agy out; worktree /home/ptutak/Git/schedr-codex-dn53, env schedr-codex-dn53, prompt scratchpad codex-dn53-review.md).
-- Then: decision 446's simulator extended to triggers (the user, 2026-12-01); make check, make docs, make test-ui; squash with backup/<point>; undone gate; push rc2 (the user's word given for rc2, not 1.3.0); version commit, tag, Stress, chaos, Kind on CI; report and stop.
+- 1.3.0rc2 tagged (v1.3.0rc2 on 011f772a) and pushed; CI passed on it, make check passed locally. Its checks were running when the session ended: the Release run 46683565502 (tag push) and the full Stress run 46683621546 (chaos on kind included). Next: read both with gh run view; once Release passed, dispatch Kind with version=1.3.0rc2; report all three to the user and stop. No 1.3.0 (the user's word covered rc2 only).
 - After rc2: Stress on the trigger rebuild's extra database reads (the user, 2026-11-30).
-- Cleanup due: agy worktrees /home/ptutak/Git/schedr-agy-s17 and /home/ptutak/Git/schedr-agy-m53k (their pyenv envs); agy USAGE.md rows for M5.3j rounds 6-15 and M5.3k rounds 2-3.
+- Backup branches to delete once rc2 is reported: backup/rc2-points, backup/postman-records, backup/postman-ui.
 
 ## Waiting for the user
 
