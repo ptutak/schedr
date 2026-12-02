@@ -4362,3 +4362,18 @@ introduces only the postman's id and brokers and proposed the postman reporting 
 the user corrected the design: the federated UI is a federated postman UI from the start, listing
 postmen, not deployments, each postman knowing every fact itself. Decision note 61 now corrects
 decision note 54 and decision 543: each postman serves its view on a read-only port.
+
+### <a id="DN62"></a>2026-12-01: A cleanup waits for its extension's service as a task does: a try that couldn't start for a service not ready isn't counted (decision note 62; adds to D518)
+
+rc2's Stress, scenario 21b, failed a run whose tasks all succeeded: a try's cleanup used its 21
+tries in under a second, each failing to connect to the extension's service the scenario had
+crashed, while the service restarted (bug B309). Claude read the worker's cleanup loop: a task
+is checked for a service not ready and rejected without using a try (decision 518), a cleanup
+isn't checked and counts each failure; the same loop already doesn't count a try that never ran
+behind an unanswered `cleanup_anywhere` barrier. Claude proposed A, a cleanup try not counted
+while the service isn't ready, waiting on the service's state, bounded by the cleanup's timeout;
+B, counting it with at least the service's backoff between tries; C, changing only the scenario.
+The user chose A, with the timeout as the bound. Building it, Claude found the wait already
+there for a service starting or restarting (agy's earlier review), bounded by the cleanup's
+timeout and stops; 21b's service was turned off (6 crashes within 2 min), which the wait didn't
+cover. The fix adds that state, and the same wait for a Python cleanup's services.

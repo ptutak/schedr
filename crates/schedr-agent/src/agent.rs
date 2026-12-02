@@ -697,6 +697,13 @@ impl ProcessExecutor {
         spec: &AttemptSpec,
         wait_ready: bool,
     ) -> Result<Option<crate::service::Link>, String> {
+        // A cleanup's try waits for the services it calls too (decision 536), as an attempt is
+        // rejected until they are ready: it can't move (B309, decision note 62).
+        if wait_ready {
+            for service in &spec.task.settings.services {
+                self.services.back(&service.name).await;
+            }
+        }
         let TaskKind::Extension { name, version, .. } = &spec.task.kind else {
             return Ok(None);
         };

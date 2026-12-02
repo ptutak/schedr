@@ -78,6 +78,9 @@ if mode == "grow_starting":
 if mode == "slow_ready":
     time.sleep(1.5)
 send({"type": "ready"})
+if mode == "crash_once" and not os.path.exists("crashed"):
+    open("crashed", "w").close()
+    sys.exit(1)
 if mode == "flood":
     for _ in range(50000):
         send({"type": "secret_get", "secret": {"path": "svc", "key": "token"}})
@@ -113,7 +116,7 @@ def answer_calls(fd, caller, version):
             c.sendall(struct.pack(">I", len(r)) + r)
         except OSError:
             return
-if mode in ("serve", "offer", "offer-twice"):
+if mode in ("serve", "offer", "offer-twice", "crash_once"):
     while True:
         h, anc, _, _ = s.recvmsg(4, socket.CMSG_SPACE(4))
         if not h:
@@ -719,4 +722,43 @@ async fn a_method_listed_twice_keeps_its_fingerprint() {
         .await;
     assert!(matches!(refused, Err(CallError::Refused(_))), "{refused:?}");
     let _ = fake.stop.send(true);
+}
+
+/// B309: a cleanup's connection waits for a service turned off (past its restarts) to be
+/// started again after its settle, as for one restarting, instead of failing each try at once;
+/// an attempt's doesn't wait.
+#[tokio::test]
+async fn a_cleanups_connection_waits_for_a_service_turned_off_to_come_back() {
+    let fake = start("crash_once", |spec| {
+        spec.config.restarts = 0;
+        spec.config.settle = Duration::from_secs(1);
+    });
+    fake.until("turned off", |f| matches!(f.state(), State::TurnedOff(_)))
+        .await;
+    let task = ServiceTask {
+        name: "fake".to_owned(),
+        version: "1.0".to_owned(),
+    };
+    let refused = fake.services.connect("a-1", task.clone(), false).await;
+    assert!(refused.is_err(), "an attempt doesn't wait");
+    // A Python cleanup's wait for the services it calls: none here is no wait.
+    tokio::time::timeout(Duration::from_secs(1), fake.services.back("spark"))
+        .await
+        .expect("no service: no wait");
+    tokio::time::timeout(Duration::from_secs(15), fake.services.back("fake"))
+        .await
+        .expect("back once its settle passed");
+    assert!(
+        matches!(fake.state(), State::Ready(_)),
+        "{:?}",
+        fake.state()
+    );
+    let link = tokio::time::timeout(
+        Duration::from_secs(15),
+        fake.services.connect("a-1", task, true),
+    )
+    .await
+    .expect("connected once the service came back")
+    .unwrap();
+    assert_eq!(link.run(), 2);
 }

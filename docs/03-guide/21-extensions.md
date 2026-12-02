@@ -556,6 +556,9 @@ service_secrets = [{path = "spark/api", key = "token"}]
    refusal carries how many times the service had become ready, and each heartbeat the count
    now; once a worker's count is past its refusal's (the service ready again since), the refusal
    is forgotten and the task queued again in the next round, its code wait starting over.
+   A cleanup can't move to another worker, so each of its tries waits instead while the service
+   is starting, restarting or turned off, within the cleanup's timeout, no try used until then;
+   a Python task's cleanup waits so for the services it calls.
 7. When the worker stops, its drain done (no attempt connected any more), the service gets
    `SIGTERM`, and `SIGKILL` after the grace. A worker drained for maintenance keeps it running.
 

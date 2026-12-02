@@ -1,0 +1,21 @@
+title = "A cleanup waits for its extension's service as a task does: a try that couldn't start for a service not ready isn't counted"
+date = 2026-12-01
+by = "user"  # user, claude
+on = "D518"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Decision 518's not-ready rule, a task's attempt waited for and costing no try, holds for a
+cleanup too, which can't move to another worker. Before each cleanup try of an extension task,
+or of a Python task calling a service (decision 536), the worker checks the service; not ready,
+it waits for the service's state to change, the try not counted, bounded by the cleanup's
+timeout: past it, the try fails and counts, saying the service wasn't ready after that long.
+An extension cleanup's connection already waited while its service was starting or
+restarting; it now waits while it is turned off too (past `service_restarts`, until its settle
+has passed: `State::coming_back`, `Services::back`). Bug B309 (rc2's Stress, scenario 21b: 21
+tries used in under a second while the service was turned off, the run failed with every task
+successful). Not chosen: counting the try with at
+least the service's backoff before the next (tries still run out over a long settle, DN29);
+changing only the scenario (the bug stays); waiting while the service only restarts and failing
+at once when it is turned off (a state to track).
+'''
+history = "JOURNAL.md#DN62"

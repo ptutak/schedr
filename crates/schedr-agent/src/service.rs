@@ -189,6 +189,13 @@ impl State {
             Self::Stopped => Some("its service has stopped (the worker stops)".to_owned()),
         }
     }
+
+    /// Whether it comes back by itself: starting, restarting, or turned off until its settle
+    /// has passed (B309); stopped, or ready, it stays as it is.
+    #[must_use]
+    pub const fn coming_back(&self) -> bool {
+        matches!(self, Self::Starting | Self::Down(_) | Self::TurnedOff(_))
+    }
 }
 
 /// An attempt's connection to its service: the plugin's end, and the hold that counts it
@@ -447,6 +454,16 @@ impl Services {
         }
     }
 
+    /// Waits while `extension`'s service is coming back ([`State::coming_back`]); at once
+    /// without one. A cleanup's try waits so, bounded by its timeout (B309, decision note 62):
+    /// it can't move to another worker, as an attempt rejected as not ready does.
+    pub async fn back(&self, extension: &str) {
+        if let Some(handle) = self.by_extension.get(extension) {
+            let mut state = handle.state.clone();
+            let _ = state.wait_for(|state| !state.coming_back()).await;
+        }
+    }
+
     /// Where `extension`'s service is; none without one.
     #[must_use]
     pub fn state(&self, extension: &str) -> Option<State> {
@@ -454,8 +471,8 @@ impl Services {
     }
 
     /// A private connection for attempt `attempt_id` of `task` to its extension's service;
-    /// `wait_ready` waits for the service to be ready first (a cleanup after its crash, agy's
-    /// review), else one not ready is refused at once.
+    /// `wait_ready` waits while the service is coming back first ([`Self::back`]: a cleanup,
+    /// agy's review and B309), else one not ready is refused at once.
     ///
     /// # Errors
     ///
@@ -472,10 +489,7 @@ impl Services {
             .get(&task.name)
             .ok_or_else(|| format!("extension `{}` has no service here", task.name))?;
         if wait_ready {
-            let mut state = handle.state.clone();
-            let _ = state
-                .wait_for(|state| !matches!(state, State::Starting | State::Down(_)))
-                .await;
+            self.back(&task.name).await;
         }
         if let Some(why) = handle.state.borrow().not_ready(&task.version) {
             return Err(why);
