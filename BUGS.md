@@ -53,9 +53,27 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 2 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-| 3 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+| 1 | B309: a cleanup counts a try each time its extension's service isn't ready, so a service restarting uses up its retries and fails the run | 4 | medium | possible | reliability |
+| 2 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 3 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 4 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+
+## B309: a cleanup counts a try each time its extension's service isn't ready, so a service restarting uses up its retries and fails the run
+
+- **Rating:** severity **medium**, probability **possible**, reliability (score 4): an extension task's cleanup on a worker whose service crashed fails each try at once (start_failed: can't start the extension's service connection) while the service restarts with its backoff (1 s to 60 s, decision 518); with a short cleanup_retry_delay its tries run out before the service is ready, the cleanup fails, and the run fails though the task's retry succeeded.
+- **Found:** rc2's full Stress, scenario 21b (run 46683621546, seed 1796140661028626113): run
+  `chaos0027` failed with all 8 tasks `success`; `c0007` try 1 failed, its cleanup failed 21 tries
+  (`cleanup_retries=20`, `cleanup_retry_delay=0`) with `TaskNotStarted: can't start the
+  extension's service connection` after the scenario's `crash` fault killed the service. The
+  report is in the run's artifact `stress-report-stress_21b_random_chaos_extensions`.
+- **Why it matters:** a task is given back (`EXTENSION_NOT_READY`, decisions 527 and 536) and
+  costs no try while its service isn't ready; its cleanup, which can't move (no
+  `cleanup_anywhere`), counts one each time. A real deployment with a few cleanup retries and a
+  service restarting for a minute fails runs whose work succeeded.
+- **A fix (to design):** a cleanup try that can't connect to a service not ready waits for it (as
+  the task's placement does) instead of counting, bounded by the cleanup's timeout; or the scenario
+  gives its cleanups a delay. Touches decision 518's service lifecycle and the cleanup's retry
+  rules: a design question for the user.
 
 ## B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected)
 
