@@ -4399,3 +4399,13 @@ page lists its 50 newest runs, for 20 in both. Asked what 20 meant, the user cho
 rows scrolling for the rest, the page still reading 50 runs and 100 lines; not chosen: reading
 only 20, or 20 in a box of 10. The box's height is its header and 20 one-line rows (a longer
 line takes more room), the header kept in view, as the page's other long areas scroll.
+
+### <a id="DN63"></a>2026-12-01: The receiving postman keeps a short cache of the envelope IDs it has seen, on by default (decision note 63; adds to D543)
+
+The user suggested the postman could use a short cache for deduplication. Claude read decision
+notes 57 and 58: 57 left it open as a measure of work saved; a cache of envelope IDs in the
+receiving postman would catch the bus's redeliveries and the second copy's sends during a
+takeover, never a crash's replay or a redelivery to another copy, and could wait for a counter of
+the inbox's repeats. The user decided to include it by default, the cost being so small. Claude
+chose the rest: the receiving postman only, the envelope ID, the last 100,000 or 10 minutes as
+hidden settings, a metric of what it dropped.

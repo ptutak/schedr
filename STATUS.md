@@ -14,11 +14,11 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 
 ## Recent
 
+- DN63 (2026-12-01): The receiving postman keeps a short cache of the envelope IDs it has seen, on by default (adds to D543)
 - DN62 (2026-12-01): A cleanup waits for its extension's service as a task does: a try that couldn't start for a service not ready isn't counted (adds to D518)
 - DN61 (2026-12-01): The federated postman UI's page (corrects D543)
 - DN60 (2026-12-01): An event name's characters (adds to D354)
 - DN59 (2026-12-01): No channels; a message under its event's name, its topic from the name (corrects D543)
-- DN58 (2026-12-01): The postman stateless; the mailbox port, the inbox's cap, the bus clients (adds to D543)
 - M5.3e (2026-11-27): Scenario 24's long rounds investigated
 - M5.3i (2026-11-26): A worker's session owned by the core: the registration path restructured
 - M5.3h (2026-11-26): One kind test on CI by hand, on 1.2.1's images

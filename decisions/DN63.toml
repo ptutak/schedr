@@ -1,0 +1,19 @@
+title = "The receiving postman keeps a short cache of the envelope IDs it has seen, on by default"
+date = 2026-12-01
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Closes decision note 57's open measure (whether the postman keeps a store of what it has seen):
+the receiving postman keeps in memory the envelope IDs it has handed to the inbox, the last
+100,000 or 10 minutes' worth, whichever is fewer (`SCHEDR_HIDDEN__POSTMAN__SEEN_IDS`,
+`SCHEDR_HIDDEN__POSTMAN__SEEN_FOR`), and drops a message whose ID is there before calling the
+inbox: the bus's redeliveries and the second of two copies' sends during a takeover, counted in a
+metric. On by default (the user: the cost is so small). It only saves work: the inbox still drops
+repeats by envelope ID and the trigger keeps one run per key, so it is lost on a restart, not
+shared between copies, and the postman stays without a database (decision note 58). Not chosen:
+measuring the repeats first (the user); a cache in the sending postman (what it would catch, a
+crash's replay, dies with it); a cache shared between copies (the postman database decision note
+58 rejected).
+'''
+history = "JOURNAL.md#DN63"
