@@ -255,8 +255,12 @@ A worker's turn hands its extensions' reports to a queue and goes on (decision 5
 `extension_reports.rs`): a heartbeat's figures and events (`Report::Figures`, `Report::Events`)
 and an attempt's statuses and links (`Report::Attempt`). The turn writes none of them, and holds
 the lock only for `try_send`; a full queue (`MASTER__EXTENSION_QUEUE`, 10 000) drops the report.
-A heartbeat's other parts (the worker heard from, its watcher hosts, its usage, its triggers)
-are still written in the turn (`heartbeat`, core.rs).
+A heartbeat's sign of life and its watcher hosts are written off the turn too (decision note
+64, `registry_writes.rs`): the turn hands them over (`workers.last_heartbeat_at` at most once a
+heartbeat interval, the hosts when they changed on the connection) and a writer of their own
+stores each worker's newest at most once a `MASTER__REGISTRY_FLUSH_INTERVAL` (1 s), quietly, a
+failed write kept for the next flush. Its usage and its triggers are still written in the turn
+(`heartbeat`, core.rs): the poke results' failures decide a `wait_for` trigger's retries.
 
 The writer, a task of its own with no lock, takes what is queued at most once a
 `MASTER__EXTENSION_FLUSH_INTERVAL` (1 s) and writes it in parts, each within

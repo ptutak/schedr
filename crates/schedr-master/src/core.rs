@@ -146,6 +146,9 @@ pub struct Settings {
     pub extension_reports: crate::extension_reports::ReportSettings,
     /// The timeline's writer's limits (M5.3k).
     pub timeline: crate::timeline::TimelineSettings,
+    /// How often a worker's last heartbeat and watcher hosts are written at most, off the
+    /// core's lock (decision note 64; `SCHEDR_HIDDEN__MASTER__REGISTRY_FLUSH_INTERVAL`).
+    pub registry_flush_interval: Duration,
 }
 
 /// How much one round or pass of the master does at most (B18's caps, decision 493), each a
@@ -321,6 +324,7 @@ impl Default for Settings {
             slow_equals: crate::slow_equals::SlowEqualsSettings::default(),
             extension_reports: crate::extension_reports::ReportSettings::default(),
             timeline: crate::timeline::TimelineSettings::default(),
+            registry_flush_interval: Duration::from_secs(1),
         }
     }
 }
@@ -1033,6 +1037,9 @@ pub struct MasterCore {
     extension_reports: Option<crate::extension_reports::ExtensionReports>,
     /// The timeline's ring (M5.3k), its writer started at the first lines published.
     timeline: Option<crate::timeline::Timeline>,
+    /// A worker's last heartbeat and watcher hosts, handed to their writer (decision note 64),
+    /// started with the first.
+    registry_writes: Option<crate::registry_writes::RegistryWrites>,
     arrivals: Arrivals,
     /// Each worker's session (its current stream), written here alone, so under the core's
     /// lock, beside its connection and the dispatcher's worker (M5.3i, decision 531).
@@ -1119,6 +1126,7 @@ impl MasterCore {
             connections: BTreeMap::new(),
             extension_reports: None,
             timeline: None,
+            registry_writes: None,
             arrivals,
             sessions: crate::session::SessionWriter::default(),
             metrics: MasterMetrics::default(),
@@ -1683,7 +1691,7 @@ impl MasterCore {
     }
 
     /// Any message is a sign of life.
-    async fn heard_from(&mut self, worker_id: &str, now: Timestamp) {
+    fn heard_from(&mut self, worker_id: &str, now: Timestamp) {
         let heartbeat = SignedDuration::try_from(self.settings.heartbeat_interval)
             .unwrap_or(SignedDuration::MAX);
         let steady = (self.steady)(now);
@@ -1691,14 +1699,25 @@ impl MasterCore {
             connection.heard = steady;
             if now.duration_since(connection.persisted) >= heartbeat {
                 connection.persisted = now;
-                // A sign of life in the registry is for people: a failed write mustn't cost
-                // the message it came with (the next interval writes it again).
-                // Housekeeping: nothing a trigger depends on (decision 486).
-                if let Err(error) = self.db.quietly(self.db.worker_seen(worker_id, now)).await {
-                    tracing::warn!(worker_id, %error, "worker's last heartbeat not recorded");
-                }
+                // A sign of life in the registry is for people: handed to its writer, never
+                // waited on under the lock (decision note 64).
+                self.registry_writes().seen(worker_id, now);
             }
         }
+    }
+
+    /// A worker's last heartbeat and watcher hosts' writer (decision note 64), started on first
+    /// use (on the runtime the core's messages are handled on).
+    fn registry_writes(&mut self) -> &crate::registry_writes::RegistryWrites {
+        let (db, every) = (&self.db, self.settings.registry_flush_interval);
+        self.registry_writes
+            .get_or_insert_with(|| crate::registry_writes::RegistryWrites::start(db.clone(), every))
+    }
+
+    /// Waits until a worker's last heartbeat and watcher hosts handed over so far have had a
+    /// write (decision note 64).
+    pub async fn registry_flushed(&mut self) {
+        self.registry_writes().clone().flushed().await;
     }
 
     /// What a worker uses, by part (decision 463), written at most once every [`USAGE_EVERY`]:
@@ -1763,7 +1782,7 @@ impl MasterCore {
 
     /// For people, like the last heartbeat: a failed write is logged, not the message's failure
     /// (the next heartbeat that differs from what was written writes it).
-    async fn heard_of_hosts(&mut self, worker_id: &str, hosts: Vec<pb::WatcherHost>) {
+    fn heard_of_hosts(&mut self, worker_id: &str, hosts: Vec<pb::WatcherHost>) {
         let Some(connection) = self.connections.get_mut(worker_id) else {
             return;
         };
@@ -1791,12 +1810,9 @@ impl MasterCore {
                 hosts_lost: host.hosts_lost,
             })
             .collect();
-        match self.db.set_worker_hosts(worker_id, &records).await {
-            Ok(()) => connection.watcher_hosts = hosts,
-            Err(error) => {
-                tracing::warn!(worker_id, %error, "worker's wait step hosts not recorded");
-            }
-        }
+        // Handed to their writer (decision note 64), which tries a failed write again.
+        connection.watcher_hosts = hosts;
+        self.registry_writes().hosts(worker_id, records);
     }
 
     /// Handles an attempt registered.
@@ -1856,7 +1872,7 @@ impl MasterCore {
         beat: pb::Heartbeat,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
-        self.heard_of_hosts(worker_id, beat.watcher_hosts).await;
+        self.heard_of_hosts(worker_id, beat.watcher_hosts);
         // Handed to their writer, never waited on (decision 521).
         if !beat.extension_figures_json.is_empty() {
             self.extension_reports()
@@ -1939,7 +1955,7 @@ impl MasterCore {
         message: worker_message::Message,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
-        self.heard_from(worker_id, now).await;
+        self.heard_from(worker_id, now);
         Ok(match message {
             worker_message::Message::Register(_) => {
                 return Err(CoreError::BadMessage {
@@ -2585,7 +2601,7 @@ impl MasterCore {
         group: Group,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, Group> {
-        self.heard_from(worker_id, now).await;
+        self.heard_from(worker_id, now);
         let (db, memory) = (self.db.clone(), self.dispatcher.memory());
         self.metrics.stage();
         self.dispatcher.take_witnesses();

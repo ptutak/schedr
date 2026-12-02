@@ -26,6 +26,7 @@ pub mod planning;
 pub mod problems;
 pub mod progress;
 pub mod quiet;
+pub mod registry_writes;
 pub mod retention;
 pub mod samples;
 pub mod scheduler;

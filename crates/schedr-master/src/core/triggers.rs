@@ -1017,7 +1017,7 @@ impl MasterCore {
         messages: Vec<worker_message::Message>,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, TriggersFailed> {
-        self.heard_from(worker_id, now).await;
+        self.heard_from(worker_id, now);
         let db = self.db.clone();
         let before = self.trigger_before();
         let again = messages.clone();

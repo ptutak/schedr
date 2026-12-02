@@ -4409,3 +4409,16 @@ takeover, never a crash's replay or a redelivery to another copy, and could wait
 the inbox's repeats. The user decided to include it by default, the cost being so small. Claude
 chose the rest: the receiving postman only, the envelope ID, the last 100,000 or 10 minutes as
 hidden settings, a metric of what it dropped.
+
+### <a id="DN64"></a>2026-12-01: A worker's last heartbeat and watcher hosts are written off the core's lock, quietly, by a writer of their own (decision note 64; adds to D521)
+
+Profiling rc2's scenario 24 (full profile, timers around the heartbeat's and the trigger paths'
+steps) found the core's lock held by the trigger pass 130 s of 675 (65 ms a pass, about 17 of it
+its reads of every trigger, DAG and hold) and by heartbeats 120 s: the poke results 47 s, the
+sign of life 26 s, the watcher hosts 18 s, `hold_unknown` 11 s; the memory copied before a trigger
+operation, the holds rebuilt after it and the timeline's publishing under a second together.
+Claude proposed A, the heartbeat's writes for people off the lock as decision 521's reports, B, a
+second profiling of the trigger pass, C, a pass over the DAGs that changed only, D, accepting it.
+Asked what the heartbeat's writes are for, Claude found the poke results' `failures` read by the
+master's decisions (a `wait_for` trigger's `run_retries`), so A narrowed to the sign of life and
+the watcher hosts; the user chose the narrowed A, then B.

@@ -33,6 +33,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN64 | 2026-12-01 | user | adds to D521 | A worker's last heartbeat and watcher hosts are written off the core's lock, quietly, by a writer of their own |
 | DN63 | 2026-12-01 | user | adds to D543 | The receiving postman keeps a short cache of the envelope IDs it has seen, on by default |
 | DN62 | 2026-12-01 | user | adds to D518 | A cleanup waits for its extension's service as a task does: a try that couldn't start for a service not ready isn't counted |
 | DN61 | 2026-12-01 | user | corrects D543 | The federated postman UI lists postmen, each serving its whole view on a read-only port; one page, the picture with zoom, a detail panel, warnings, freshness, links, a name-prefix filter |

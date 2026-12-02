@@ -342,6 +342,7 @@ pub fn master_settings(config: &Config) -> Settings {
             ..schedr_master::extension_reports::ReportSettings::default()
         },
         timeline: timeline_settings(config),
+        registry_flush_interval: config.timings.registry_flush_interval,
     }
 }
 

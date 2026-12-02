@@ -86,6 +86,9 @@ pub struct Timings {
     /// The longest one write of extensions' reports may take; past it, they are dropped
     /// (decision 521), so a slow database never holds them up for long.
     pub extension_write_timeout: Duration,
+    /// How often the master writes its workers' last heartbeats and watcher hosts at most, off
+    /// its core's lock (decision note 64). (`MASTER__REGISTRY_FLUSH_INTERVAL`)
+    pub registry_flush_interval: Duration,
     /// How often the master writes the timeline's lines held (M5.3k), sooner when half its room
     /// is used. (`MASTER__TIMELINE_FLUSH_INTERVAL`)
     pub timeline_flush_interval: Duration,
@@ -323,6 +326,7 @@ impl Default for Timings {
             cleanup_move_wait: Duration::from_secs(10),
             extension_flush_interval: Duration::from_secs(1),
             extension_write_timeout: Duration::from_secs(2),
+            registry_flush_interval: Duration::from_secs(1),
             timeline_flush_interval: Duration::from_secs(1),
             timeline_write_timeout: Duration::from_secs(2),
             timeline_prune_interval: Duration::from_mins(1),

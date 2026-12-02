@@ -1,0 +1,20 @@
+title = "A worker's last heartbeat and watcher hosts are written off the core's lock, quietly, by a writer of their own"
+date = 2026-12-01
+by = "user"  # user, claude
+on = "D521"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+As decision 521 does for extensions' reports, a worker's heartbeat hands its sign of life
+(`workers.last_heartbeat_at`, still at most once a heartbeat interval) and its watcher hosts (when
+they changed on this connection) to a writer of their own instead of writing them under the core's
+lock: profiling rc2's scenario 24 (full profile) found the heartbeat holding the lock 120 s of
+675, about 44 s of it these two writes. Nothing the master decides reads them (the Workers page,
+the API and the metrics' samples do), so they may lag a flush (1 s,
+`SCHEDR_HIDDEN__MASTER__REGISTRY_FLUSH_INTERVAL`). The writer keeps each worker's newest (the later
+time heard, the last hosts), writes quietly (decision 486: the hosts' write used to wake the trigger
+loop), and keeps a failed write for the next flush unless a newer one came. The poke results stay
+in the turn: `trigger_progress.failures` decides a `wait_for` trigger's `run_retries`. Not chosen:
+the poke results moved too (a stop could judge its retries on a stale count); writing these in the
+turn as before.
+'''
+history = "JOURNAL.md#DN64"

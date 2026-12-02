@@ -525,6 +525,8 @@ async fn what_a_worker_says_of_its_hosts_is_kept_for_people() {
     core.handle_in_round("w1", beat(vec![host.clone()]), later(1))
         .await
         .unwrap();
+    // Written off the core's lock (decision note 64).
+    core.registry_flushed().await;
     let stored = core.db.workers().await.unwrap();
     assert_eq!(stored[0].watcher_hosts.len(), 1);
     assert_eq!(stored[0].watcher_hosts[0].code, "abc");
@@ -540,11 +542,13 @@ async fn what_a_worker_says_of_its_hosts_is_kept_for_people() {
     core.handle_in_round("w1", beat(vec![tied_past_its_threads]), later(2))
         .await
         .unwrap();
+    core.registry_flushed().await;
     let stored = core.db.workers().await.unwrap();
     assert_eq!(stored[0].watcher_hosts[0].tied_threads, 31);
     core.handle_in_round("w1", beat(Vec::new()), later(3))
         .await
         .unwrap();
+    core.registry_flushed().await;
     assert_eq!(core.db.workers().await.unwrap()[0].watcher_hosts, []);
 }
 
@@ -2026,20 +2030,21 @@ async fn a_deregistered_worker_stays_listed_as_offline() {
 
 #[tokio::test]
 async fn signs_of_life_are_written_at_most_once_per_heartbeat_interval() {
+    // Written off the core's lock (decision note 64): read once its writer has flushed.
+    async fn seen(core: &mut MasterCore) -> Timestamp {
+        core.registry_flushed().await;
+        core.db.workers().await.unwrap()[0].last_heartbeat_at
+    }
     let mut core = with_dag().await;
     let heartbeat = || worker_message::Message::Heartbeat(pb::Heartbeat::default());
     core.handle_in_round("w1", heartbeat(), later(5))
         .await
         .unwrap();
-    let seen = |core: &MasterCore| {
-        let db = core.db.clone();
-        async move { db.workers().await.unwrap()[0].last_heartbeat_at }
-    };
-    assert_eq!(seen(&core).await, ts(NOW));
+    assert_eq!(seen(&mut core).await, ts(NOW));
     core.handle_in_round("w1", heartbeat(), later(10))
         .await
         .unwrap();
-    assert_eq!(seen(&core).await, later(10));
+    assert_eq!(seen(&mut core).await, later(10));
 }
 
 #[tokio::test]
@@ -4769,6 +4774,8 @@ async fn what_a_worker_reports_for_people_is_kept_within_limits() {
         warnings: vec![warning; 300],
     });
     core.handle_in_round("w1", report, later(2)).await.unwrap();
+    // The hosts written off the core's lock (decision note 64).
+    core.registry_flushed().await;
     let workers = core.db.workers().await.unwrap();
     let w1 = workers.iter().find(|w| w.id == "w1").unwrap();
     assert_eq!(w1.watcher_hosts.len(), 256);

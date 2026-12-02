@@ -574,6 +574,7 @@ fn timing_named<'a>(timings: &'a mut Timings, key: &str) -> Option<&'a mut std::
         "MASTER__CLEANUP_MOVE_WAIT" => &mut timings.cleanup_move_wait,
         "MASTER__EXTENSION_FLUSH_INTERVAL" => &mut timings.extension_flush_interval,
         "MASTER__EXTENSION_WRITE_TIMEOUT" => &mut timings.extension_write_timeout,
+        "MASTER__REGISTRY_FLUSH_INTERVAL" => &mut timings.registry_flush_interval,
         "MASTER__TIMELINE_FLUSH_INTERVAL" => &mut timings.timeline_flush_interval,
         "MASTER__TIMELINE_WRITE_TIMEOUT" => &mut timings.timeline_write_timeout,
         "MASTER__TIMELINE_PRUNE_INTERVAL" => &mut timings.timeline_prune_interval,
