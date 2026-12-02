@@ -1,17 +1,21 @@
-title = "An event stores whether it is its deployment's own (event.own, event.verified derived); one run per name and key, a verified copy first only among those seen at once"
+title = "An event stores whether it is local (event.local, event.verified derived); one run per name and key, a verified copy first only among those seen at once"
 date = 2026-12-02
 by = "user"  # user, claude
 on = "D543"
 kind = "adds"  # corrects (update the decision's summary too), adds
 summary = '''
 Decision note 57 leaves a local event (posted through the API, the CLI or a task) and an
-unverified message alike: no federation, no sender. So every event stores `own`, set by the code
+unverified message alike: no federation, no sender. So every event stores `local`, set by the code
 that stores it, never read from a message's headers: true for an event posted in this deployment,
-false for every message (the user: `own` rather than `verified`, to be exact). A message whose
+false for every message (the user: `local` rather than `verified`, then rather than `own`, to be exact: the
+federation's other deployments are its own too, their messages carrying a sender and, stamped by
+the postman, the federation). A message whose
 signature a trusted peer's key verified already carries its federation (decision note 57), so
-verified is derived: own, or with a federation; a message without one is unverified. `messages=`
+verified is derived: local, or with a federation; a message without one is unverified. `messages=`
 reads them so, never inferring "local" from an empty federation and sender, so no message passes as
-local. A trigger still
+local. So a message of the deployment's own federation carrying its own sender name (its own
+message the postman brought back, or another deployment sharing the name, decision note 57) is
+verified but never local: `event.local` tells what was posted here from it (the user). A trigger still
 starts at most one run per name and key over the copies it accepts (decision 354, decision note
 57), never two for the same event (the user). Among the copies of a name and key one trigger pass
 sees at once, a verified one is taken first, then arrival order: a fixed rule, no option (the user
@@ -20,7 +24,7 @@ more); nothing waits for a verified copy (the user): an unverified copy seen fir
 and a verified one later starts nothing. A wait step on `EventNamed` in a run keeps the same rule.
 It matters only to a DAG taking unverified copies (`ANYONE`): any other never sees them, so their
 keys never use up its own. What protects an `ANYONE` DAG is its tasks seeing where the data came
-from: `event.own` and `event.verified` (derived as above) are read-only metadata beside
+from: `event.local` and `event.verified` (derived as above) are read-only metadata beside
 `event.federation` and `event.sender`. Not
 chosen: a stored `verified` column (first recorded so: verified is already the federation's
 presence, what was missing is only local against unverified); an origin column with unverified copies' keys apart (one event could start two runs);

@@ -249,7 +249,8 @@ class Client:
         A trigger on its name starts a run per key; a step waiting for it goes on.
 
         Args:
-            name: Its name, written as a DAG ID is.
+            name: Its name: ASCII letters, digits, ``_``, ``-`` and ``.`` (between non-empty
+                segments), at most 200 bytes.
             key: Its key.
             data: Its data, JSON.
             at: When it happened (aware); now by default.

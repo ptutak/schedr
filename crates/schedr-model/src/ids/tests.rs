@@ -22,7 +22,11 @@ fn dag_id_rejects_too_long() {
     let id = "a".repeat(MAX_ID_LEN + 1);
     assert_eq!(
         DagId::new(id.clone()),
-        Err(IdError::TooLong { kind: "DAG ID", id })
+        Err(IdError::TooLong {
+            kind: "DAG ID",
+            id,
+            max: MAX_ID_LEN
+        })
     );
 }
 
@@ -133,7 +137,8 @@ fn error_messages_are_readable() {
     assert_eq!(
         IdError::TooLong {
             kind: "DAG ID",
-            id: "x".into()
+            id: "x".into(),
+            max: MAX_ID_LEN
         }
         .to_string(),
         format!("DAG ID `x` is longer than {MAX_ID_LEN} bytes")
@@ -144,11 +149,14 @@ fn error_messages_are_readable() {
 fn schemas_describe_strings_with_the_validation_pattern() {
     let dag = serde_json::to_value(schema_for!(DagId)).unwrap();
     let task = serde_json::to_value(schema_for!(TaskId)).unwrap();
+    let event = serde_json::to_value(schema_for!(EventName)).unwrap();
     assert_eq!(dag["type"], "string");
     assert_eq!(dag["maxLength"], MAX_ID_LEN);
     assert_eq!(dag["pattern"], r"^[A-Za-z0-9_.:/#-]+$");
     assert_eq!(task["pattern"], r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$");
     assert_eq!(dag["title"], "DagId");
+    assert_eq!(event["maxLength"], MAX_EVENT_NAME_LEN);
+    assert_eq!(event["pattern"], r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$");
 }
 
 #[rstest]
@@ -164,4 +172,115 @@ fn dag_id_rejects_a_url_dot_segment(#[case] id: &str) {
     // Dots within an ID are fine.
     assert!(DagId::new("...").is_ok());
     assert!(DagId::new("a/..").is_ok());
+}
+
+// Decision note 60: one rule for every event name, so any can go on a bus as it is.
+#[rstest]
+#[case("orders")]
+#[case("orders.paid")]
+#[case("a.b.c")]
+#[case("----")]
+#[case("__x--y__")]
+#[case("Order_7-x.Paid")]
+fn event_name_accepts_letters_digits_dash_underscore_and_dotted_segments(#[case] name: &str) {
+    assert_eq!(EventName::new(name).unwrap().as_str(), name);
+}
+
+#[rstest]
+#[case("orders:paid", ':')]
+#[case("team/orders", '/')]
+#[case("orders#1", '#')]
+#[case("orders paid", ' ')]
+#[case("zamówienie", 'ó')]
+#[case("orders*", '*')]
+fn event_name_rejects_other_characters_naming_the_character_and_the_set(
+    #[case] name: &str,
+    #[case] ch: char,
+) {
+    let error = EventName::new(name).unwrap_err();
+    assert_eq!(
+        error,
+        IdError::InvalidChar {
+            kind: "event name",
+            id: name.to_owned(),
+            ch,
+            allowed: "ASCII letters, digits and `_ . -`",
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "event name `{name}` contains `{ch}`; allowed are ASCII letters, digits and `_ . -`"
+        )
+    );
+}
+
+#[rstest]
+#[case(".")]
+#[case("..")]
+#[case(".orders")]
+#[case("orders.")]
+#[case("orders..paid")]
+fn event_name_rejects_an_empty_segment(#[case] name: &str) {
+    let error = EventName::new(name).unwrap_err();
+    assert_eq!(
+        error,
+        IdError::EmptySegment {
+            name: name.to_owned()
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "event name `{name}` has an empty segment: `.` separates segments, so it can't start \
+             or end with `.` or hold `..`; allowed are ASCII letters, digits and `_ . -`"
+        )
+    );
+}
+
+#[test]
+fn event_name_takes_at_most_200_bytes() {
+    assert_eq!(MAX_EVENT_NAME_LEN, 200);
+    assert!(EventName::new("a".repeat(MAX_EVENT_NAME_LEN)).is_ok());
+    // Bytes, not characters, and the length before the characters, as in Python: 101
+    // two-byte characters are 202 bytes.
+    assert!(matches!(
+        EventName::new("ó".repeat(101)),
+        Err(IdError::TooLong { max: 200, .. })
+    ));
+    let long = "a".repeat(MAX_EVENT_NAME_LEN + 1);
+    assert_eq!(
+        EventName::new(long.clone()),
+        Err(IdError::TooLong {
+            kind: "event name",
+            id: long.clone(),
+            max: MAX_EVENT_NAME_LEN
+        })
+    );
+    assert_eq!(
+        IdError::TooLong {
+            kind: "event name",
+            id: "x".into(),
+            max: MAX_EVENT_NAME_LEN
+        }
+        .to_string(),
+        "event name `x` is longer than 200 bytes"
+    );
+}
+
+#[test]
+fn event_name_rejects_empty() {
+    assert_eq!(
+        EventName::new(""),
+        Err(IdError::Empty { kind: "event name" })
+    );
+}
+
+#[test]
+fn deserializing_an_invalid_event_name_fails_with_the_rule() {
+    let error = serde_json::from_value::<EventName>(serde_json::json!("a:b")).unwrap_err();
+    assert!(
+        error.to_string().contains("event name `a:b` contains `:`"),
+        "{error}"
+    );
 }

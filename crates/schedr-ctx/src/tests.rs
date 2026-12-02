@@ -831,3 +831,55 @@ fn the_environment_read_leaves_out_what_isnt_utf8() {
     assert_eq!(env.len(), 1, "{env:?}");
     assert_eq!(env["SCHEDR_CTX_FD"], "7");
 }
+
+#[test]
+fn an_event_name_key_or_data_may_start_with_a_dash() {
+    use clap::Parser as _;
+    // agy's review of M5.4a: `----` is a name (decision note 60), `-1` a key or JSON.
+    for args in [
+        &[
+            "schedr-ctx",
+            "events",
+            "post",
+            "----",
+            "--key",
+            "-1",
+            "--data",
+            "-2",
+        ][..],
+        &[
+            "schedr-ctx",
+            "events",
+            "list",
+            "--name",
+            "-paid",
+            "--limit",
+            "5",
+        ][..],
+    ] {
+        let parsed = Small::try_parse_from(args);
+        assert!(parsed.is_ok(), "{args:?}: {parsed:?}");
+    }
+}
+
+#[test]
+fn listing_events_by_a_name_stored_before_the_name_rule_isnt_refused_here() {
+    // agy's review of M5.4a: a filter, not a name entering; events stored before decision note
+    // 60 keep `:` in their names, listed through the API by it. Without an agent the call
+    // fails only at the channel, past the name.
+    let command = TaskEventsCommand::List {
+        name: Some("orders:paid".to_owned()),
+        limit: 5,
+    };
+    let error = run_task_ctx_events(
+        &command,
+        &BTreeMap::new(),
+        "1",
+        (&mut Vec::new(), &mut Vec::new()),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("must be run inside a schedr task"),
+        "{error}"
+    );
+}

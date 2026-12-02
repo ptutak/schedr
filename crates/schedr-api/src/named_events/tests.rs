@@ -66,6 +66,54 @@ async fn an_event_is_posted_each_time_and_a_retry_with_its_key_is_the_same() {
     assert_eq!(list(&app, "?name=other").await["events"], json!([]));
 }
 
+/// Decision note 60 (agy's review of M5.4a): the API refuses a name breaking the rule, naming
+/// the character or the rule, and takes every name it allows.
+#[tokio::test]
+async fn a_name_is_taken_by_the_rule_of_event_names() {
+    let app = app(64).await;
+    let allowed = "ASCII letters, digits and `_ . -`";
+    let refused = [
+        (
+            "orders:paid".to_owned(),
+            format!("name: event name `orders:paid` contains `:`; allowed are {allowed}"),
+        ),
+        (
+            "team/orders".to_owned(),
+            format!("name: event name `team/orders` contains `/`; allowed are {allowed}"),
+        ),
+        (
+            "orders#1".to_owned(),
+            format!("name: event name `orders#1` contains `#`; allowed are {allowed}"),
+        ),
+        (String::new(), "name: event name is empty".to_owned()),
+        (
+            "a".repeat(201),
+            format!(
+                "name: event name `{}` is longer than 200 bytes",
+                "a".repeat(201)
+            ),
+        ),
+    ];
+    for (name, error) in refused {
+        let (status, body) = post(&app, &json!({"name": name, "key": "k"}), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {body}");
+        assert_eq!(body["error"], error, "{name}");
+    }
+    for name in [".", "orders.", ".orders", "orders..paid"] {
+        let (status, body) = post(&app, &json!({"name": name, "key": "k"}), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(
+            error.starts_with(&format!("name: event name `{name}` has an empty segment")),
+            "{error}"
+        );
+    }
+    for name in ["----".to_owned(), "orders.paid".to_owned(), "a".repeat(200)] {
+        let (status, body) = post(&app, &json!({"name": name, "key": "k"}), None).await;
+        assert_eq!(status, StatusCode::CREATED, "{name}: {body}");
+    }
+}
+
 #[tokio::test]
 async fn what_an_event_cant_be_is_refused() {
     let app = app(64).await;

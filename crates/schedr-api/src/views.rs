@@ -949,7 +949,8 @@ pub struct EventView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PostEventRequest {
-    /// Its name, written as a DAG ID is.
+    /// Its name: ASCII letters, digits, `_`, `-` and `.` (between non-empty segments), at most
+    /// 200 bytes.
     pub name: String,
     /// Its key: a trigger starts one run per key, a waiting step matches its own key.
     pub key: String,

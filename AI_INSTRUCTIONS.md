@@ -29,7 +29,8 @@ worktrees left over from finished steps (`git worktree list`).
    the step `done` in `plan/`; `status.toml` rewritten; `make records`.
 6. **Full checks once, on the final state:** `make check` and `make docs`; `make test-ui` too for
    a step touching the UI. Never say something passes without having run it.
-7. **Summary, then wait for my "push":** what was built, decisions (so I can overrule them), the
+7. **Summary, then push** (a finished plan step, since 2026-12-02; anything else waits for my
+   "push"): what was built, decisions (so I can overrule them), the
    review's findings (fixed, left and why), new bugs, surprises, coverage close to the floor.
 8. **After the push:** dispatch Stress on CI where the change needs it (`AI_PROJECT.md`, Stress),
    watch CI (poll `gh run view` every 5 minutes; not `gh run watch`, it uses up the API limit).
@@ -140,13 +141,15 @@ I talk only to you. You design, write all code, docs and records, and decide wha
 - **Local commits need no asking:** one per finished piece; the reviewed state and the review's
   fixes apart. Staging only within a piece. Not committed: experiments, debug code, stray files.
 - **The agent's skill repositories** (`~/.claude/skills/<name>`) are committed and pushed at once
-  after each change, without asking (the user, 2026-11-26); this repository waits for my word.
+  after each change, without asking (the user, 2026-11-26); this repository by the push rule below.
 - **Squash per point before the push** (a step, a set of fixes), one message listing the pieces:
   `M2.1: <what>, <what>; <what>`, then the co-author trailer. `git branch backup/<point>` before
   a squash, reset or large revert.
-- **Pushing waits for my word, each time;** an earlier yes doesn't carry over. Larger reworks of
-  guide pages or the README stay unpushed until I have read them. I push too, often without
-  saying so: check `gh run list`.
+- **A finished plan step you push yourself** (the user, 2026-12-02): once its review series
+  ended and is fixed, `make check` passed, its records are done and it is squashed, through
+  `undone.py`. **Any other push waits for my word, each time;** an earlier yes doesn't carry
+  over. Larger reworks of guide pages or the README stay unpushed until I have read them. I push
+  too, often without saying so: check `gh run list`.
 - Before a commit read `git status` and `git diff --cached --stat`. Before a push run
   `python3 scripts/undone.py --range origin/main..HEAD`, unpiped, the push gated on its exit code.
   A commit meant to remove recent work says `Undoes: <what, why>`.

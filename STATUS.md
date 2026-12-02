@@ -6,27 +6,27 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 ## Now (2026-12-02)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
-- **Next step:** M5.4a, Event names: ASCII letters, digits, `-`, `.` and `_`, at most 200 bytes. Done when: a name breaking a rule refused everywhere a name enters (DAG load, API, CLI), with unit tests for
-each rule; the docs say the rule.
-- **Then:** M5.4b, M5.4c, M5.4d, M5.4e, M5.4f.
+- **Next step:** M5.4b, The sending side: `[messages] sender`, `schedr.send`, the outbox and the mailbox port. Done when: a task's sends land in the outbox; the port's three calls tested on SQLite and Postgres, a row
+committed late still given out, an ack repeated changing nothing; migration 0005 passes the upgrade check.
+- **Then:** M5.4c, M5.4d, M5.4e, M5.4f, M5.4g.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 3; first: B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
 
 ## Recent
 
-- DN65 (2026-12-02): An event stores whether it is its deployment's own (event.own, event.verified derived); one run per name and key, a verified copy first only among those seen at once (adds to D543)
+- DN66 (2026-12-02): The postman acks the messages of a batch by their IDs, per destination: no cursors in the outbox (corrects D543)
+- DN65 (2026-12-02): An event stores whether it is local (event.local, event.verified derived); one run per name and key, a verified copy first only among those seen at once (adds to D543)
 - DN64 (2026-12-01): A worker's last heartbeat and watcher hosts are written off the core's lock, quietly, by a writer of their own (adds to D521)
 - DN63 (2026-12-01): The receiving postman keeps a short cache of the envelope IDs it has seen, on by default (adds to D543)
 - DN62 (2026-12-01): A cleanup waits for its extension's service as a task does: a try that couldn't start for a service not ready isn't counted (adds to D518)
-- DN61 (2026-12-01): The federated postman UI's page (corrects D543)
 - R1.3 (2026-12-02): Release 1.3.0
+- M5.4a (2026-12-02): Event names: ASCII letters, digits, `-`, `.` and `_`, at most 200 bytes
 - M5.3j (2026-12-01): Python service calls and typed extensions: create_service, create_plugin, connect_service
-- M5.3k (2026-11-30): A timeline per run and per DAG: what happened to it, in one place
 
 ## In progress
 
-- 1.3.0 released (2026-12-02): on PyPI and its images on ghcr.io (Release run 46797814476); the full Stress on the tag passed (46797865920). Kind on 1.3.0's images passed (46825328298). Next: M5.4a (1.4.0 planned as M5.4a to M5.4h, the user, 2026-12-02).
+- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a done (event names, decision note 60; agy's review, 4 findings scoring 4 at most, fixed). Next: M5.4b, the sending side. 1.3.0 released 2026-12-02 (PyPI, ghcr.io, the full Stress on the tag, Kind on its images).
 - To measure on CI, paired against v1.3.0rc1 (-f base=v1.3.0rc1 -f pairs=3): scenario 24 (rc2 was 16 % slower; fewer trigger reads, decision note 64's writer and the looks claimed only when needed were measured locally by profiling only), and 14 and 15b.
 - Scenario 14 (quiet DAGs) fails now and then in the quick profile only: the 2026-11-24 nightly 45394831223 (round ratio 6.2) and the 2026-12-01 nightly 46726358719 (4.4); every full run passes (about 1.25). Not logged as a bug (the user, 2026-12-01).
 - Older backup branches left from earlier steps (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5.
@@ -37,6 +37,7 @@ Nothing.
 
 ## Rules in force
 
+- Each plan step is pushed by Claude once done and checked (review ended, make check, records, squash, undone gate); anything else waits for the user's word (the user, 2026-12-02).
 - Before a release, every bug found is fixed, none logged, but B306, B38 and B39 (the user, 2026-12-02).
 - Profiling runs locally (stress scenarios with timers or statement counts on one build); a comparison of versions is a paired run on CI, never local (the user, 2026-12-01).
 - Review rules (the user, 2026-11-26 and 2026-11-30, in AI_INSTRUCTIONS.md): before fixing a finding, find the similar places and fix the rule they keep in one place; after three rounds, findings less severe or fewer, else propose a better design and wait; a series ends on a round whose findings all score 4 or less, fixed.

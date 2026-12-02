@@ -89,7 +89,9 @@ def test_a_key_from_an_upstream_output_makes_it_downstream_of_that_task() -> Non
 @pytest.mark.parametrize(
     ("given", "match"),
     [
-        (lambda: EventNamed("no spaces"), "ID"),
+        (lambda: EventNamed("no spaces"), "event name `no spaces` contains ` `"),
+        (lambda: EventNamed("team:orders"), "event name `team:orders` contains `:`"),
+        (lambda: EventNamed("orders."), "event name `orders.` has an empty segment"),
         (lambda: EventNamed("paid", key=""), "1 to 1024 bytes"),
         (lambda: EventNamed("paid", key="a\nb"), "control"),
         (lambda: EventNamed("paid", key="a\u2028b"), "line-separator"),

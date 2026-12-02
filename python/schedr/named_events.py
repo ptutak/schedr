@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from schedr import _build
 from schedr import outcomes as _outcomes
-from schedr._model import EdgeKind, EventNamedTrigger, WaitForEventKind, validate_dag_id
+from schedr._model import EdgeKind, EventNamedTrigger, WaitForEventKind, validate_event_name
 from schedr._model.values import LiteralValue
 from schedr._serialization.describe import describe
 from schedr.event_triggers import MAX_KEY_BYTES, Event, acts_on_display
@@ -38,7 +38,8 @@ class EventNamed(Trigger):
     began waiting counts).
 
     Attributes:
-        name: The events' name, written as a DAG ID is.
+        name: The events' name: ASCII letters, digits, ``_``, ``-`` and ``.`` (separating
+            non-empty segments), at most 200 bytes.
         key: Which key ``wait_for`` waits for: a string, a run parameter, ``dag_ctx.run.id``,
             ``dag_ctx.dag_id``, ``dag_ctx.event.key`` or an upstream task's output; ``None``:
             any. A trigger takes none: every key starts a run.
@@ -54,7 +55,7 @@ class EventNamed(Trigger):
             TypeError: For a key that is neither a string nor a reference, or one that can't
                 be an event's (empty, over 1024 bytes, control characters).
         """
-        validate_dag_id(self.name)
+        validate_event_name(self.name)
         key: object = self.key
         if key is None or _build.is_reference(key):
             return

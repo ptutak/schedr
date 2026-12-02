@@ -924,23 +924,24 @@ done_when = '''
 a name breaking a rule refused everywhere a name enters (DAG load, API, CLI), with unit tests for
 each rule; the docs say the rule.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-02
 
 [[steps]]
 id = "M5.4b"
 part_of = "M5.4"
 title = "The sending side: `[messages] sender`, `schedr.send`, the outbox and the mailbox port"
 scope = '''
-Decisions 543, notes 57 to 59: `[messages] sender` (unset: nothing sent, said once at start);
+Decisions 543, notes 57 to 59 and 66: `[messages] sender` (unset: nothing sent, said once at start);
 `schedr.send(name, data, key=)` in Python and a `schedr-ctx` form for scripts; the outbox in the
-deployment's database with a cursor per destination (migration 0005), a row gone once every cursor
-passed it or at the age cap; the mailbox port as the UI's (mTLS `[tls] postman_name`, a token file in
-mesh mode or standalone): `GET /outbox?after=&limit=`, `POST /outbox/ack {destination, up_to}` (only
-forward), `POST /inbox` (a batch, idempotent by envelope ID), batches of 500 (hidden).
+deployment's database (migration 0005), acked by message ID per destination (decision note 66), a
+row gone once every destination acked it or at the age cap; the mailbox port as the UI's (mTLS `[tls] postman_name`, a token file in
+mesh mode or standalone): `GET /outbox?destination=&limit=` (what it hasn't acked), `POST /outbox/ack
+{destination, ids}` (idempotent), `POST /inbox` (a batch, idempotent by envelope ID), batches of 500 (hidden).
 '''
 done_when = '''
-a task's sends land in the outbox; the port's three calls tested on SQLite and Postgres, an ack
-never moving a cursor back; migration 0005 passes the upgrade check.
+a task's sends land in the outbox; the port's three calls tested on SQLite and Postgres, a row
+committed late still given out, an ack repeated changing nothing; migration 0005 passes the upgrade check.
 '''
 status = "planned"
 
@@ -955,8 +956,8 @@ computed from its active DAGs and logged as they change; a message stored only w
 accepts it, under its full identity (name, federation, sender, key), each trigger's one run per
 key over the copies it accepts; `event.federation` and `event.sender`; caps per name and sender
 (`[messages] inbox_per_sender`, 10,000; `inbox_max_age`, 7 days), drops counted by reason.
-Every event stores `own` (decision note 65): true only for one posted in this deployment;
-`event.own`, `event.verified` (own or with a federation); among copies one pass sees, a verified one first, never waiting; wait
+Every event stores `local` (decision note 65): true only for one posted in this deployment;
+`event.local`, `event.verified` (local or with a federation); among copies one pass sees, a verified one first, never waiting; wait
 steps alike.
 '''
 done_when = '''

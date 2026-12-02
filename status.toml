@@ -4,7 +4,7 @@
 updated = 2026-12-02
 
 in_progress = [
-    "1.3.0 released (2026-12-02): on PyPI and its images on ghcr.io (Release run 46797814476); the full Stress on the tag passed (46797865920). Kind on 1.3.0's images passed (46825328298). Next: M5.4a (1.4.0 planned as M5.4a to M5.4h, the user, 2026-12-02).",
+    "1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a done (event names, decision note 60; agy's review, 4 findings scoring 4 at most, fixed). Next: M5.4b, the sending side. 1.3.0 released 2026-12-02 (PyPI, ghcr.io, the full Stress on the tag, Kind on its images).",
     "To measure on CI, paired against v1.3.0rc1 (-f base=v1.3.0rc1 -f pairs=3): scenario 24 (rc2 was 16 % slower; fewer trigger reads, decision note 64's writer and the looks claimed only when needed were measured locally by profiling only), and 14 and 15b.",
     "Scenario 14 (quiet DAGs) fails now and then in the quick profile only: the 2026-11-24 nightly 45394831223 (round ratio 6.2) and the 2026-12-01 nightly 46726358719 (4.4); every full run passes (about 1.25). Not logged as a bug (the user, 2026-12-01).",
     "Older backup branches left from earlier steps (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5.",
@@ -13,6 +13,7 @@ in_progress = [
 waiting = []
 
 rules = [
+    "Each plan step is pushed by Claude once done and checked (review ended, make check, records, squash, undone gate); anything else waits for the user's word (the user, 2026-12-02).",
     "Before a release, every bug found is fixed, none logged, but B306, B38 and B39 (the user, 2026-12-02).",
     "Profiling runs locally (stress scenarios with timers or statement counts on one build); a comparison of versions is a paired run on CI, never local (the user, 2026-12-01).",
     "Review rules (the user, 2026-11-26 and 2026-11-30, in AI_INSTRUCTIONS.md): before fixing a finding, find the similar places and fix the rule they keep in one place; after three rounds, findings less severe or fewer, else propose a better design and wait; a series ends on a round whose findings all score 4 or less, fixed.",

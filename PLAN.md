@@ -10,7 +10,7 @@ approach) are in `plan/notes.md`. A step's decisions are those whose `step` name
 To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `done` with its
 `done` date and `commits` when it is committed), then `make records`.
 
-**Next:** M5.4a, Event names: ASCII letters, digits, `-`, `.` and `_`, at most 200 bytes.
+**Next:** M5.4b, The sending side: `[messages] sender`, `schedr.send`, the outbox and the mailbox port.
 
 ## M0: Foundations
 
@@ -300,8 +300,8 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.3k | A timeline per run and per DAG: what happened to it, in one place | done 2026-11-30 | D542 |
 | R1.3 | Release 1.3.0 | done 2026-12-02 |  |
 | M5.4 | schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka and RabbitMQ) | planned | D543 |
-| M5.4a (part of M5.4) | Event names: ASCII letters, digits, `-`, `.` and `_`, at most 200 bytes | **next** |  |
-| M5.4b (part of M5.4) | The sending side: `[messages] sender`, `schedr.send`, the outbox and the mailbox port | planned |  |
+| M5.4a (part of M5.4) | Event names: ASCII letters, digits, `-`, `.` and `_`, at most 200 bytes | done 2026-12-02 |  |
+| M5.4b (part of M5.4) | The sending side: `[messages] sender`, `schedr.send`, the outbox and the mailbox port | **next** |  |
 | M5.4c (part of M5.4) | The receiving side: `EventNamed(messages=, prefix=)`, acceptance, storage and caps | planned |  |
 | M5.4d (part of M5.4) | `schedr postman` between deployments: stateless, signed, a lease per source | planned |  |
 | M5.4e (part of M5.4) | The buses: Kafka through rdkafka, RabbitMQ through lapin | planned |  |

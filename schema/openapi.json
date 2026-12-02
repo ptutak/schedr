@@ -2033,7 +2033,7 @@
             "type": "string"
           },
           "name": {
-            "description": "Its name, written as a DAG ID is.",
+            "description": "Its name: ASCII letters, digits, `_`, `-` and `.` (between non-empty segments), at most\n200 bytes.",
             "type": "string"
           }
         },

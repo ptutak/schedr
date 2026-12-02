@@ -1,0 +1,20 @@
+title = "The postman acks the messages of a batch by their IDs, per destination: no cursors in the outbox"
+date = 2026-12-02
+by = "user"  # user, claude
+on = "D543"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+Corrects decision note 58's cursor per destination (the user: the postman acks a batch of
+messages, not the highest number). A cursor moved to the highest number acked would skip a
+message whose number was taken before but committed after (Postgres: two sends in parallel,
+off the core's lock, the first committing last), losing it silently, as decision 354 met with
+its trigger cursors. So `GET /outbox?destination=<d>&limit=` returns the rows that destination
+hasn't acked, oldest first (batches of 500, hidden), and `POST /outbox/ack {destination, ids}`
+acks exactly those envelope IDs for it, set-based, idempotent; a row goes once every destination
+known to the outbox acked it, or at the age cap. A destination down still holds back only its own
+unacked rows. The acks' writes are the webserver's, which serves the mailbox port, never the
+master's (the user: so their cost matters less). Not chosen: a cursor per destination (decision
+note 58, as recorded first); one writer numbering rows in commit order, or a safety margin before
+rows are given out (both keeping the cursor).
+'''
+history = "JOURNAL.md#DN66"

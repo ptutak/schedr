@@ -394,3 +394,33 @@ fn standalones_dag_and_script_paths_are_lists_over_the_configuration() {
         "standalone only"
     );
 }
+
+#[test]
+fn an_event_name_key_or_data_may_start_with_a_dash() {
+    // agy's review of M5.4a: `----` is a name (decision note 60), `-1` a key or JSON; clap read
+    // them as flags.
+    let cli = parse(&["events", "post", "----", "--key", "-1", "--data", "-2"]).unwrap();
+    let Command::Events { command, .. } = cli.command else {
+        panic!("events, got {:?}", cli.command)
+    };
+    assert_eq!(
+        command,
+        EventsCommand::Post {
+            name: "----".to_owned(),
+            key: "-1".to_owned(),
+            data: Some("-2".to_owned()),
+            at: None,
+        }
+    );
+    let cli = parse(&["events", "list", "--name", "-paid", "--limit", "5"]).unwrap();
+    let Command::Events { command, .. } = cli.command else {
+        panic!("events, got {:?}", cli.command)
+    };
+    assert_eq!(
+        command,
+        EventsCommand::List {
+            name: Some("-paid".to_owned()),
+            limit: 5,
+        }
+    );
+}

@@ -20,7 +20,11 @@ curl -X POST "$SCHEDR_URL/api/v1/events" -H 'Content-Type: application/json' \
 schedr events post packed --key order-123 --data '{"box":"A"}'
 ```
 
-The name is written as a DAG ID. The key is 1 to 1024 UTF-8 bytes, with no control
+A name takes ASCII letters, digits, `_`, `-` and `.`, at most 200 bytes. A `.` separates
+segments, so a name can't start or end with one or hold `..`; `-` and `_` may stand anywhere
+(`orders.paid`, `order-paid`, `orders_v2.paid`). The same rule holds wherever a name appears
+(posted, waited for, or sent to another deployment), so any event can travel on a message bus
+as it is. A name breaking it is refused with the character or the rule it broke. The key is 1 to 1024 UTF-8 bytes, with no control
 characters, line separators or bidirectional marks. Data is JSON, `null` if omitted, and is
 limited by `[events] max_size` (1 MiB by default). `at` is when the event happened; it
 defaults to the posting time. By default, it may be at most a minute ahead of that time. An

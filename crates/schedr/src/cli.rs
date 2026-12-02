@@ -591,13 +591,15 @@ pub enum EventsCommand {
     /// Post an event: a trigger on its name starts a run per key, a step waiting for it in a
     /// run goes on.
     Post {
-        /// Its name, written as a DAG ID is.
+        /// Its name: ASCII letters, digits, `_`, `-` and `.` (between non-empty segments), at
+        /// most 200 bytes
+        #[arg(allow_hyphen_values = true)]
         name: String,
         /// Its key.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         key: String,
         /// Its data: JSON, or `@file.json`.
-        #[arg(long, value_name = "JSON")]
+        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
         data: Option<String>,
         /// When it happened (UTC without an offset); now otherwise.
         #[arg(long, value_name = "TIME")]
@@ -606,7 +608,7 @@ pub enum EventsCommand {
     /// List the events posted, newest first.
     List {
         /// Only those of this name.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         name: Option<String>,
         /// How many at most.
         #[arg(long, default_value_t = 50)]

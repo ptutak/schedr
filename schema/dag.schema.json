@@ -370,9 +370,9 @@
       ]
     },
     "EventName": {
-      "maxLength": 250,
+      "maxLength": 200,
       "minLength": 1,
-      "pattern": "^[A-Za-z0-9_.:/#-]+$",
+      "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$",
       "type": "string"
     },
     "EventNamed": {

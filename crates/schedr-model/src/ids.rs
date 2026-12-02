@@ -1,4 +1,4 @@
-//! Identifiers: DAG IDs and task IDs.
+//! Identifiers: DAG IDs, task IDs and event names.
 //!
 //! Both are validated when created, so a value of these types is always well formed. They
 //! serialize as plain strings.
@@ -16,11 +16,19 @@ mod tests;
 /// The longest allowed identifier, in bytes.
 pub const MAX_ID_LEN: usize = 250;
 
+/// The longest allowed event name, in bytes (decision note 60): a name's first segment is a
+/// Kafka topic and the bus-prefixed name a `RabbitMQ` routing key (255 bytes), leaving 55 for the
+/// prefix.
+pub const MAX_EVENT_NAME_LEN: usize = 200;
+
 /// Characters allowed in a DAG ID, as shown in error messages.
 const DAG_ID_ALLOWED: &str = "ASCII letters, digits and `_ . - : / #`";
 
 /// Characters allowed in a task ID, as shown in error messages.
 const TASK_ID_ALLOWED: &str = "ASCII letters, digits and `_ . -`";
+
+/// Characters allowed in an event name, as shown in error messages (decision note 60).
+const EVENT_NAME_ALLOWED: &str = "ASCII letters, digits and `_ . -`";
 
 /// Why a string isn't a valid identifier.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -31,13 +39,16 @@ pub enum IdError {
         /// Which kind of identifier ("DAG ID", "task ID").
         kind: &'static str,
     },
-    /// The identifier is longer than [`MAX_ID_LEN`] bytes.
-    #[error("{kind} `{id}` is longer than {MAX_ID_LEN} bytes")]
+    /// The identifier is longer than its kind's limit ([`MAX_ID_LEN`],
+    /// [`MAX_EVENT_NAME_LEN`]).
+    #[error("{kind} `{id}` is longer than {max} bytes")]
     TooLong {
         /// Which kind of identifier.
         kind: &'static str,
         /// The rejected identifier.
         id: String,
+        /// The most bytes its kind takes.
+        max: usize,
     },
     /// The identifier contains a character that isn't allowed.
     #[error("{kind} `{id}` contains `{ch}`; allowed are {allowed}")]
@@ -66,11 +77,21 @@ pub enum IdError {
         /// The rejected identifier.
         id: String,
     },
+    /// An event name starting or ending with `.`, or with `..` in it: `.` separates its
+    /// segments, none of which may be empty (decision note 60).
+    #[error(
+        "event name `{name}` has an empty segment: `.` separates segments, so it can't start or \
+         end with `.` or hold `..`; allowed are {EVENT_NAME_ALLOWED}"
+    )]
+    EmptySegment {
+        /// The rejected name.
+        name: String,
+    },
 }
 
 /// Checks length and characters shared by every identifier kind.
 fn check_chars(
-    kind: &'static str,
+    (kind, max): (&'static str, usize),
     id: &str,
     allowed: &'static str,
     is_allowed: fn(char) -> bool,
@@ -78,10 +99,11 @@ fn check_chars(
     if id.is_empty() {
         return Err(IdError::Empty { kind });
     }
-    if id.len() > MAX_ID_LEN {
+    if id.len() > max {
         return Err(IdError::TooLong {
             kind,
             id: id.to_owned(),
+            max,
         });
     }
     if let Some(ch) = id.chars().find(|&c| !is_allowed(c)) {
@@ -110,7 +132,7 @@ impl DagId {
     /// allowed, or is `.` or `..` (a URL couldn't name it).
     pub fn new(id: impl Into<String>) -> Result<Self, IdError> {
         let id = id.into();
-        check_chars("DAG ID", &id, DAG_ID_ALLOWED, |c| {
+        check_chars(("DAG ID", MAX_ID_LEN), &id, DAG_ID_ALLOWED, |c| {
             c.is_ascii_alphanumeric() || "_.-:/#".contains(c)
         })?;
         if id == "." || id == ".." {
@@ -126,7 +148,10 @@ impl DagId {
     }
 }
 
-/// The name of an event posted through the API (decision 354): written as a DAG ID is.
+/// The name of an event, posted, waited for or sent as a message (decision 354, decision note
+/// 60): ASCII letters, digits, `_`, `-` and `.`, at most [`MAX_EVENT_NAME_LEN`] bytes, `.`
+/// separating segments none of which is empty. One rule for every name, so any event can go on
+/// a bus as it is (a Kafka topic, a `RabbitMQ` routing key).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct EventName(String);
@@ -137,14 +162,17 @@ impl EventName {
     /// # Errors
     ///
     /// Returns an [`IdError`] if `name` is empty, too long, contains a character that isn't
-    /// allowed, or is `.` or `..`.
+    /// allowed, or has an empty segment (a `.` at either end, or `..`).
     pub fn new(name: impl Into<String>) -> Result<Self, IdError> {
         let name = name.into();
-        check_chars("event name", &name, DAG_ID_ALLOWED, |c| {
-            c.is_ascii_alphanumeric() || "_.-:/#".contains(c)
-        })?;
-        if name == "." || name == ".." {
-            return Err(IdError::DotSegment { id: name });
+        check_chars(
+            ("event name", MAX_EVENT_NAME_LEN),
+            &name,
+            EVENT_NAME_ALLOWED,
+            |c| c.is_ascii_alphanumeric() || "_.-".contains(c),
+        )?;
+        if name.split('.').any(str::is_empty) {
+            return Err(IdError::EmptySegment { name });
         }
         Ok(Self(name))
     }
@@ -170,7 +198,7 @@ impl TaskId {
     /// allowed, or has an empty part around a `.`.
     pub fn new(id: impl Into<String>) -> Result<Self, IdError> {
         let id = id.into();
-        check_chars("task ID", &id, TASK_ID_ALLOWED, |c| {
+        check_chars(("task ID", MAX_ID_LEN), &id, TASK_ID_ALLOWED, |c| {
             c.is_ascii_alphanumeric() || "_.-".contains(c)
         })?;
         if id.split('.').any(str::is_empty) {
@@ -188,7 +216,7 @@ impl TaskId {
 
 /// Implements the string conversions and the JSON Schema shared by both identifier types.
 macro_rules! id_conversions {
-    ($ty:ident, $pattern:literal) => {
+    ($ty:ident, $pattern:literal, $max:expr) => {
         impl fmt::Display for $ty {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(&self.0)
@@ -226,7 +254,7 @@ macro_rules! id_conversions {
                 json_schema!({
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": MAX_ID_LEN,
+                    "maxLength": $max,
                     "pattern": $pattern,
                 })
             }
@@ -234,6 +262,10 @@ macro_rules! id_conversions {
     };
 }
 
-id_conversions!(DagId, r"^[A-Za-z0-9_.:/#-]+$");
-id_conversions!(EventName, r"^[A-Za-z0-9_.:/#-]+$");
-id_conversions!(TaskId, r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$");
+id_conversions!(DagId, r"^[A-Za-z0-9_.:/#-]+$", MAX_ID_LEN);
+id_conversions!(
+    EventName,
+    r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$",
+    MAX_EVENT_NAME_LEN
+);
+id_conversions!(TaskId, r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$", MAX_ID_LEN);

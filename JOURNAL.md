@@ -4463,7 +4463,7 @@ taken once, the timeout shown as it is. The writer still tried the rest of a flu
 and ends when dropped mid-interval. A test of the first one passed with or without its fix (the
 order of two steps a few milliseconds apart): removed, the order checked by reading.
 
-### <a id="DN65"></a>2026-12-02: An event stores whether it is its deployment's own (event.own, event.verified derived); one run per name and key, a verified copy first only among those seen at once (decision note 65; adds to D543)
+### <a id="DN65"></a>2026-12-02: An event stores whether it is local (event.local, event.verified derived); one run per name and key, a verified copy first only among those seen at once (decision note 65; adds to D543)
 
 The user noted that a local event and an unverified message are stored alike, with no federation
 and no sender, so an `ANYONE` DAG's unverified copy could use up a local key. Claude added that a
@@ -4475,5 +4475,19 @@ preference waits for a verified copy (a grace period) or applies only to copies 
 user: it starts at once, the first copy winning when the unverified one came first. Asked for
 Claude's view: the preference acts only within a pass (about a second), so it is a fixed rule with
 no option, and what protects an `ANYONE` DAG is `event.verified` in its tasks; wait steps keep the
-same rule. The user agreed and removed `prefer_verified`; then, to be exact, the column is `own`
-(true for an event posted in this deployment), verified being own or with a federation.
+same rule. The user agreed and removed `prefer_verified`; then, to be exact, the column is `local`
+(first `own`, but the federation's other deployments are its own too, their messages carrying a
+sender and the federation the postman stamps; true only for an event posted in this deployment),
+verified being local or with a federation.
+The user added that `local` also tells this deployment's own events from a verified message of its
+federation carrying the same sender name (its own echo, or a deployment sharing the name).
+
+### <a id="DN66"></a>2026-12-02: The postman acks the messages of a batch by their IDs, per destination: no cursors in the outbox (decision note 66; corrects D543)
+
+Asked for gaps in the postman's design, Claude found that decision note 58's cursor per
+destination, moved to the highest number acked, would skip a row numbered before but committed
+after another (Postgres, sends in parallel), and proposed one writer numbering rows in commit
+order, a safety margin, a flag per row and destination, or Postgres's transaction order. The user:
+the postman acks a batch of messages, not the highest number. Asked who writes the acks: the
+webserver serving the mailbox port, the master only inserting a task's sends, off its lock; the
+user: so it doesn't matter so much.

@@ -33,7 +33,8 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
-| DN65 | 2026-12-02 | user | adds to D543 | An event stores whether it is its deployment's own (event.own, event.verified derived); one run per name and key, a verified copy first only among those seen at once |
+| DN66 | 2026-12-02 | user | corrects D543 | The postman acks the messages of a batch by their IDs, per destination: no cursors in the outbox |
+| DN65 | 2026-12-02 | user | adds to D543 | An event stores whether it is local (event.local, event.verified derived); one run per name and key, a verified copy first only among those seen at once |
 | DN64 | 2026-12-01 | user | adds to D521 | A worker's last heartbeat and watcher hosts are written off the core's lock, quietly, by a writer of their own |
 | DN63 | 2026-12-01 | user | adds to D543 | The receiving postman keeps a short cache of the envelope IDs it has seen, on by default |
 | DN62 | 2026-12-01 | user | adds to D518 | A cleanup waits for its extension's service as a task does: a try that couldn't start for a service not ready isn't counted |

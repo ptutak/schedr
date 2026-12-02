@@ -29,6 +29,7 @@ from urllib.parse import parse_qsl
 from schedr import run_of
 from schedr._model import (
     CommandKind,
+    IdError,
     PythonKind,
     SecretRef,
     SensorKind,
@@ -36,6 +37,7 @@ from schedr._model import (
     WaitForEventKind,
     WaitForKind,
     registry,
+    validate_event_name,
 )
 from schedr._model.values import covers
 from schedr._serialization import decode, decode_any
@@ -51,7 +53,14 @@ from schedr.context import (
     declared_secrets,
     running,
 )
-from schedr.event_triggers import Event, EventTrigger, TriggerFunction, event_for_run
+from schedr.event_triggers import (
+    MAX_KEY_BYTES,
+    Event,
+    EventTrigger,
+    TriggerFunction,
+    acts_on_display,
+    event_for_run,
+)
 from schedr.outcomes import FAILED_NAME, TIMED_OUT_NAME, Failed, TimedOut
 from schedr.runner.parse import extend_sys_path, import_dag_entries
 from schedr.runner.task import member_named
@@ -214,8 +223,25 @@ def _fake_api(values: TestRunValues, caller: str) -> ApiCaller:
         return 403, {"error": f"`{method} {bare}` isn't open to tasks"}
 
     def post(body: object, key: str | None) -> tuple[int, object]:
-        if not isinstance(body, dict) or not body.get("name") or not body.get("key"):
+        # As the API, in its order (agy's review of M5.4a): the body's fields, the name
+        # (decision note 60), then the key.
+        if (
+            not isinstance(body, dict)
+            or not isinstance(body.get("name"), str)
+            or not isinstance(body.get("key"), str)
+        ):
             return 400, {"error": "the event: a name and a key"}
+        try:
+            validate_event_name(body["name"])
+        except IdError as error:
+            return 400, {"error": f"name: {error}"}
+        event_key = body["key"]
+        if not event_key or len(event_key.encode()) > MAX_KEY_BYTES or acts_on_display(event_key):
+            return 400, {
+                "error": f"key: an event's key has 1 to {MAX_KEY_BYTES} bytes and no control, "
+                "line-separator or bidirectional characters, got "
+                f"{len(event_key.encode())} bytes"
+            }
         if key is not None and key in keys:
             first = keys[key]
             # As the API: the same key with another event is refused.

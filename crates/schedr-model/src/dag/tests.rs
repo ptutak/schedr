@@ -251,3 +251,57 @@ fn a_dag_listens_for_an_event_by_its_trigger_or_any_wait_step() {
     assert_eq!(waits.listens_for("shipped"), Some(Listens::WaitStep));
     assert_eq!(waits.listens_for("paid"), None);
 }
+
+/// Decision note 60 (agy's review of M5.4a): a DAG read by the master refuses a name breaking
+/// the rule in each of the four places a name stands: `EventNamed`, `@trigger(wait_for=...)`,
+/// `wait_for(...)` and `@sensor(wait_for=...)`.
+#[test]
+fn a_dag_naming_an_event_the_rule_refuses_isnt_read_wherever_the_name_stands() {
+    let settings = json!({
+        "retries": 0, "retry_delay_ms": 0, "timeout_ms": null,
+        "queue": "default", "max_output_size": 1_048_576
+    });
+    let sensor = |name: &str| {
+        json!({
+            "id": "sensed", "kind": "sensor", "mode": "loop", "arguments": {},
+            "wait_for": {"event": {"name": name}, "param": "event"},
+            "settings": settings, "output_type": {"type": "none"}
+        })
+    };
+    let wait = |name: &str| {
+        json!({
+            "id": "wait", "kind": "wait_for_event", "event": {"name": name},
+            "settings": settings, "output_type": {"type": "any"}
+        })
+    };
+    let read = |trigger: serde_json::Value, tasks: serde_json::Value| {
+        let mut value = serde_json::to_value(dag()).unwrap();
+        value["trigger"] = trigger;
+        value["tasks"] = tasks;
+        value["edges"] = json!([]);
+        serde_json::from_value::<Dag>(value)
+    };
+    let places = |name: &str| {
+        [
+            read(
+                json!({"kind": "event_named", "event": {"name": name}}),
+                json!([]),
+            ),
+            read(json!({"kind": "event", "task": sensor(name)}), json!([])),
+            read(json!({"kind": "none"}), json!([wait(name)])),
+            read(json!({"kind": "none"}), json!([sensor(name)])),
+        ]
+    };
+    for (place, read) in places("orders.paid").into_iter().enumerate() {
+        assert!(read.is_ok(), "place {place}: {read:?}");
+    }
+    for name in ["orders:paid", "orders..paid", "orders."] {
+        for (place, read) in places(name).into_iter().enumerate() {
+            let error = read.unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("event name `{name}`")),
+                "place {place}: {error}"
+            );
+        }
+    }
+}

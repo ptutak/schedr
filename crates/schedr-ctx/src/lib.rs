@@ -597,10 +597,10 @@ pub fn run_task_ctx_events(
         TaskEventsCommand::List { name, limit } => {
             let mut path = format!("/api/v1/events?limit={limit}");
             if let Some(name) = name {
-                let name =
-                    schedr_model::EventName::new(name).map_err(|e| format!("--name: {e}"))?;
-                // Encoded: a name may hold `#` or `/` (Grok's review: `#` cut the query).
-                let _ = write!(path, "&name={}", query_value(name.as_str()));
+                // Only a filter, not checked (agy's review of M5.4a): events stored before decision
+                // note 60 keep names with `:`, `/` or `#`, and are listed by them as through the
+                // API. Encoded, so such a name can't cut the query (Grok's review: `#` did).
+                let _ = write!(path, "&name={}", query_value(name));
             }
             CtxRequest::ApiCall {
                 method: "GET".to_owned(),

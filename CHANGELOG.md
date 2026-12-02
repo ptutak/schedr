@@ -5,6 +5,15 @@ on, the database schema changes only through new migrations and the protocol bet
 processes only additively within a major version (decision 456); 0.1.0 was a preview, its
 schema and protocol changed in place (decision 156).
 
+## 1.4.0
+
+- **Event names take ASCII letters, digits, `_`, `-` and `.` only, at most 200 bytes** (decision
+  note 60): `:`, `/` and `#` are no longer accepted, and `.` separates non-empty segments, so a
+  name can't start or end with `.` or hold `..`. One rule wherever a name appears (posted, waited
+  for by `EventNamed`, and later sent between deployments), so any event can travel on a message
+  bus as it is. Events already stored keep their names; a DAG naming an event the rule refuses
+  fails to load, naming the character or the rule.
+
 ## 1.3.0
 
 Workers, their connections and moved cleanups made sound under faults found by a chaos run on

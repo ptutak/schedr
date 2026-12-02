@@ -90,6 +90,32 @@ def test_in_a_task_context_events_are_posted_to_its_values() -> None:
     assert [e.id for e in listed] == [first.id]
 
 
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        ({"name": "team:paid", "key": "o-1"}, "name: event name `team:paid` contains `:`"),
+        ({"name": "", "key": "o-1"}, "name: event name is empty"),
+        ({"name": "orders.", "key": "o-1"}, "name: event name `orders.` has an empty segment"),
+        ({"name": "a" * 201, "key": "o-1"}, "is longer than 200 bytes"),
+        ({"name": "team:paid", "key": ""}, "name: event name `team:paid` contains `:`"),
+        ({"name": "paid", "key": ""}, "key: an event's key has 1 to 1024 bytes"),
+        ({"name": "paid", "key": "a\nb"}, "key: an event's key has 1 to 1024 bytes"),
+        ({"name": 123, "key": "o-1"}, "the event: a name and a key"),
+        ({"name": "paid", "key": 5}, "the event: a name and a key"),
+    ],
+)
+def test_in_a_task_context_an_event_is_checked_as_the_api_does(
+    body: dict[str, object], error: str
+) -> None:
+    # Decision note 60, agy's review of M5.4a: the test context answers as the API, 400 with
+    # the API's message, in its order: the fields, the name, then the key.
+    with task_context() as values:
+        with pytest.raises(api.ApiError, match="400") as raised:
+            api.Client().request("POST", "/api/v1/events", json=body)
+        assert error in str(raised.value)
+    assert values.posted_events == []
+
+
 def test_the_async_calls_run_in_the_task_context() -> None:
     async def post() -> api.PostedEvent:
         await api.apost_event("paid", key="o-1")
