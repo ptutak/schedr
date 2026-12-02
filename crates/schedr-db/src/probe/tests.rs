@@ -812,8 +812,14 @@ async fn a_handed_step_is_no_longer_parked_and_a_look_cleared_during_a_pass_stay
         .unwrap();
     assert_eq!(db.next_fires().await.unwrap()[&paid], None);
     // The pass takes it: claimed, so a post during the pass finds a look to clear.
+    db.count_writes();
     let looks = db.claim_looks().await.unwrap();
     assert_eq!(looks[&paid], Some(crate::dags::NO_FIRE));
+    assert_eq!(db.writes(), 1, "a look to take: one write");
+    // Nothing to take: read only (rc2's scenario 24: a write every pass).
+    db.count_writes();
+    assert_eq!(db.claim_looks().await.unwrap(), looks);
+    assert_eq!(db.writes(), 0, "no look to take: no write");
     assert!(
         !db.probe(now).await.unwrap().found(Check::TriggersDue),
         "claimed"

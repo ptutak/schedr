@@ -697,6 +697,9 @@ impl Database {
     /// look to clear, and is announced; one before it is in the pass's scans (Grok's second
     /// review of M5.1f2: a post while the look was already `NULL` cleared nothing, and the
     /// pass's store hid it). The pass looks at every trigger anyway; the look only wakes it.
+    /// Read first, written only when a look is to be taken (rc2's scenario 24: a write
+    /// transaction every pass, most taking none); one cleared after the read is left for the
+    /// next pass, as [`Self::set_next_fire_if`] stores only over the look read.
     ///
     /// # Errors
     ///
@@ -705,15 +708,27 @@ impl Database {
         const CLAIM: &str = "UPDATE dag_triggers SET next_fire_at = $1{ts} \
             WHERE kind IN ('run_of', 'event') AND NOT paused AND next_fire_at IS NULL";
         const ALL: &str = "SELECT dag_id, {ts<}next_fire_at{>ts} FROM dag_triggers";
-        let rows: Vec<(String, Option<String>)> = in_tx!(self, |tx, backend| {
-            crate::query::query(sql(backend, CLAIM))
-                .bind(db_time(NO_FIRE))
-                .execute(&mut *tx)
-                .await?;
-            crate::query::query_as(sql(backend, ALL))
-                .fetch_all(&mut *tx)
+        const READ: &str = "SELECT dag_id, {ts<}next_fire_at{>ts}, \
+            kind IN ('run_of', 'event') AND NOT paused AND next_fire_at IS NULL \
+            FROM dag_triggers";
+        let read: Vec<(String, Option<String>, bool)> = on_pool!(self, |pool, backend| {
+            crate::query::query_as(sql(backend, READ))
+                .fetch_all(pool)
                 .await?
         });
+        let rows: Vec<(String, Option<String>)> = if read.iter().any(|(_, _, take)| *take) {
+            in_tx!(self, |tx, backend| {
+                crate::query::query(sql(backend, CLAIM))
+                    .bind(db_time(NO_FIRE))
+                    .execute(&mut *tx)
+                    .await?;
+                crate::query::query_as(sql(backend, ALL))
+                    .fetch_all(&mut *tx)
+                    .await?
+            })
+        } else {
+            read.into_iter().map(|(dag, at, _)| (dag, at)).collect()
+        };
         rows.into_iter()
             .map(|(dag, at)| {
                 let at = at

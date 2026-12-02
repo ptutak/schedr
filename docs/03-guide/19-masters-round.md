@@ -155,8 +155,10 @@ once, then after any write ended in this master, when the round's probe says a t
 `round_part_seconds{part="triggers"}`, its wait `core_lock_wait_seconds{by="triggers"}`.
 
 A pass: `exists(Check::Triggers)` (one EXISTS; nothing to look after, no pass), then under the
-lock `claim_looks` (own transaction), `triggers` (every `trigger_progress` row; read 4 times
-a pass), `active_dags` (every DAG), `queued_event_runs`, the triggers to stop
+lock `claim_looks` (every look read; its own transaction only when one isn't known, to take it),
+`triggers` (every `trigger_progress` row) and the holds (every unreleased `trigger_runs` row),
+each read once a pass and again only after a write ended in this master since (`PassReads`),
+`active_dags` (every DAG), `queued_event_runs`, the triggers to stop
 (`stop_trigger`: writes and a `CancelTrigger`), to start (`start_trigger`: writes, a
 `StartTrigger` to a worker's watcher slot), `RunOf` and named-event DAGs' runs, and
 `store_next_looks` (an UPDATE per DAG whose next look changed). Outside a round, the probe

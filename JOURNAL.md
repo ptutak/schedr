@@ -4422,3 +4422,13 @@ second profiling of the trigger pass, C, a pass over the DAGs that changed only,
 Asked what the heartbeat's writes are for, Claude found the poke results' `failures` read by the
 master's decisions (a `wait_for` trigger's `run_retries`), so A narrowed to the sign of life and
 the watcher hosts; the user chose the narrowed A, then B.
+
+### 2026-12-02: The trigger pass's looks claimed only when one is to be taken
+
+Profiling the trigger pass step by step (rc2's scenario 24, full profile: 71 ms a pass, 1,906
+passes) found about 50 ms of it in whole-table reads: every DAG with its trigger (14 ms), the
+looks claimed (12 ms: a write transaction every pass, five round trips, most passes taking none),
+every trigger (12 ms), the holds and the release rule (7 ms), the queued event runs (5 ms).
+Claude proposed B1, the looks read first and written only when one is to be taken; B2, the DAGs'
+and triggers' reads kept across passes and read again on a change (the state decision 485's probe
+avoids); B3, fewer passes (later events); B4, stopping. The user chose B1, then to stop and review.
