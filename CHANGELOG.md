@@ -69,6 +69,27 @@ from a copy of the 1.2 database instead.
   does, and its socket file is always removed.
 - **A cleanup that exited just before its deadline isn't run again** (found by scenario 21): on
   Linux, a deadline finding its process already ended takes the end, not a timeout.
+- **A trigger run is let go by one rule, from what its worker said** (decision notes 52 and 53):
+  only when its process said it stopped, when the worker's clock (protocol 2.3: what it handled,
+  heard and holds) says it handled the run's assignment or cancel and no longer lists it, or when
+  nothing vouched for it for the hold: one place decides, reading the stream's facts where it has
+  them instead of timing.
+- **A trigger stopped while its call ran still counts that call's end** (B308): its failure
+  counts a strike and its `run_retries`, a returned generator stops as one, instead of being lost
+  with the stop.
+- **A cleanup waits for its extension's services** (B309, decision note 62): each try waits, within
+  the cleanup's timeout, until none of its services is starting, restarting or turned off (past
+  `service_restarts`, until `service_settle`), its own extension's and those its Python code calls,
+  before anything of it starts; it used up its tries in under a second while a crashed service was
+  turned off, failing a run whose tasks all succeeded. Past its timeout it fails naming the
+  services, and a task stopped before any process of it started says why.
+- **Fewer reads on the master's trigger paths:** a heartbeat reads only its own triggers and the
+  instances it reports, a trigger pass reads every trigger and hold once (again only after a
+  write), and claims its looks in a write only when one is to be taken. A heartbeat's sign of life
+  and watcher hosts are written off the master's lock by a writer of their own (decision note 64),
+  at most a second behind on the Workers page.
+- A DAG's runs and a run's or DAG's timeline show 20 rows, scrolling for the rest, their header in
+  view.
 - A worker's connection to the master is kept in one place the master's hot paths read without its
   lock (M5.3i, decision 531): deliveries, the stream readers' checks and heartbeat answers no longer
   wait behind a round.
