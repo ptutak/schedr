@@ -696,3 +696,32 @@ def test_back_gives_the_name_field_the_addresss_value(
     expect(page).to_have_url(re.compile(r"name=form"))
     expect(rows).to_have_text(["form_params"])
     expect(search).to_have_value("form")
+
+
+def test_a_dags_runs_and_timeline_show_20_rows_and_scroll_for_the_rest(
+    page: Page, standalone: dict[str, str]
+) -> None:
+    # Each table given 30 more rows like its first: its box shows the header and 20 of them,
+    # scrolls for the rest, and keeps the header in view.
+    page.goto(f"{standalone['url']}/d/default/dags/{standalone['dag']}")
+    for table in ("table.runs", "table.timeline"):
+        expect(page.locator(f"{table} tbody tr").first).to_be_visible()
+        sizes = page.evaluate(
+            """(table) => {
+                const body = document.querySelector(table + " tbody");
+                for (let i = 0; i < 30; i++) body.appendChild(body.rows[0].cloneNode(true));
+                const box = document.querySelector(table).closest(".table-scroll");
+                const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
+                const head = rect(table + " thead").height;
+                const row = body.rows[0].getBoundingClientRect().height;
+                box.scrollTop = box.scrollHeight;
+                const headTop = rect(table + " thead th").top;
+                return {box: box.clientHeight, scroll: box.scrollHeight, head, row,
+                        headAtTop: Math.abs(headTop - box.getBoundingClientRect().top) < 2};
+            }""",
+            table,
+        )
+        shown = (sizes["box"] - sizes["head"]) / sizes["row"]
+        assert 19.5 <= shown <= 20.5, (table, sizes)
+        assert sizes["scroll"] > sizes["box"], (table, sizes)
+        assert sizes["headAtTop"], (table, sizes)

@@ -6,6 +6,7 @@
 {% else if timeline.rows.is_empty() %}
 <p class="empty">Nothing yet.</p>
 {% else %}
+<div class="table-scroll">
 <table class="list timeline">
   <thead><tr><th>When</th><th>Task</th><th>What happened</th></tr></thead>
   <tbody>
@@ -18,5 +19,6 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 <p class="dim">The newest {{ timeline.rows.len() }}; the master keeps a few hundred, and may drop some when it is busy.</p>
 {% endif %}

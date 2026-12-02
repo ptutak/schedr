@@ -271,6 +271,11 @@ svg.dag text.sub { fill: var(--dim); font: 11px system-ui, sans-serif; }
 .tries .try { padding: 0 6px; }
 .tries .try.open { font-weight: 700; color: var(--text); }
 .error { color: var(--failed); }
+/* A long table in a box of its header and 20 one-line rows (a row: a line, its padding and its
+   border), scrolling for the rest with its header kept in view: a DAG's runs, a timeline. */
+.table-scroll { max-height: calc(21 * (1.5em + 17px)); overflow-y: auto; border-radius: 8px; }
+.table-scroll table.list { overflow: visible; }
+.table-scroll table.list thead th { position: sticky; top: 0; z-index: 1; }
 /* A timeline's line held back by something outside it (M5.3k): amber, an error's red above. */
 .timeline td.warning { color: var(--waiting); }
 tr.error-row td { border-top: none; padding-top: 0; }

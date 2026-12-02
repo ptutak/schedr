@@ -4391,3 +4391,11 @@ when memory agrees (against decision note 52). The user chose A, B and C. Locall
 trigger reads by about 70 % and the hold reads by 60 %, the lock times unchanged within one quick
 run: what remains is the master's work in memory, to be found next. Not chosen: D (the trigger
 messages' lock time didn't grow), E.
+
+### 2026-12-01: A DAG's runs and a timeline in a box of 20 rows
+
+The user asked for the timeline to show at most 10 rows with a scrollbar, then, told the DAG
+page lists its 50 newest runs, for 20 in both. Asked what 20 meant, the user chose a box of 20
+rows scrolling for the rest, the page still reading 50 runs and 100 lines; not chosen: reading
+only 20, or 20 in a box of 10. The box's height is its header and 20 one-line rows (a longer
+line takes more room), the header kept in view, as the page's other long areas scroll.

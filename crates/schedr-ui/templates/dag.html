@@ -171,6 +171,7 @@
 {% if runs.is_empty() %}
 <p class="empty">No runs yet.</p>
 {% else %}
+<div class="table-scroll">
 <table class="list runs">
   <thead>
     <tr><th>Run</th><th>State</th><th>For</th><th>Kind</th><th>Triggered</th><th>By</th><th>Ended</th></tr>
@@ -189,6 +190,7 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 {% include "timeline.html" %}
 </div>
