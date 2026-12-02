@@ -25,6 +25,7 @@ function (the interface then holds the code); stub functions (`...` fails mypy -
 body draws basedpyright's unused parameters: decision note 48); the object used bare as a task
 (`a() >> command`: no task ID of its own, nowhere for its arguments); arguments constants only.
 '''
+unverified = ["`create_plugin(run)`, not chosen"]
 history = "JOURNAL.md#D538"  # <a id="D538"></a> starts its JOURNAL.md entry
 step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
 code = ["python/schedr_extension/_typed_plugin.py::connect_plugin", "python/schedr_extension/_typed_plugin.py::serve_plugin", "crates/schedr-agent/src/attempt.rs::extension_arguments", "python/schedr/operators.py::ExtensionTask"]

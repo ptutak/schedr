@@ -25,7 +25,7 @@ One line per decision; the file `decisions/D<n>.toml` has its summary, and its `
 
 ## Unverified claims
 
-Active decisions with a claim nobody found in the code yet (`unverified`): D57, D65, D66, D129, D192, D221, D222, D242, D243, D245, D262, D294, D303, D408, D425, D516.
+Active decisions with a claim nobody found in the code yet (`unverified`): D57, D65, D66, D129, D192, D221, D222, D242, D243, D245, D262, D294, D303, D408, D425, D516, D537, D538.
 
 ## Decision notes
 
@@ -33,6 +33,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN65 | 2026-12-02 | user | adds to D543 | An event stores whether it is its deployment's own (event.own, event.verified derived); one run per name and key, a verified copy first only among those seen at once |
 | DN64 | 2026-12-01 | user | adds to D521 | A worker's last heartbeat and watcher hosts are written off the core's lock, quietly, by a writer of their own |
 | DN63 | 2026-12-01 | user | adds to D543 | The receiving postman keeps a short cache of the envelope IDs it has seen, on by default |
 | DN62 | 2026-12-01 | user | adds to D518 | A cleanup waits for its extension's service as a task does: a try that couldn't start for a service not ready isn't counted |
@@ -103,17 +104,17 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
 | D543 | 2026-11-30 | user | planned (M5.4) | runs | schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond |
-| D542 | 2026-11-30 | user | planned (M5.3k) | observability | A run's and a DAG's timeline: what the master did and why, cheap and lossy, written off the round |
-| D541 | 2026-11-30 | user | planned (M5.3j) | task-processes | The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension |
-| D540 | 2026-11-29 | user | planned (M5.3j) | task-processes | Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration |
-| D539 | 2026-11-29 | user | planned (M5.3j) | task-processes | A service in any language behind a Protocol's proxy, the arguments' JSON form public with a schema and a fingerprint per method |
-| D538 | 2026-11-29 | user | planned (M5.3j) | task-processes | connect_plugin and serve_plugin: a typed factory of extension tasks declared by a Protocol, its arguments constants or upstream outputs |
-| D537 | 2026-11-29 | user | planned (M5.3j) | task-processes | connect_service and serve_service: a service declared by a Protocol in its interface, implemented in its program, its hooks a Protocol |
-| D536 | 2026-11-29 | user | planned (M5.3j) | task-processes | Python tasks, sensors and triggers call extension services that opt in, through the agent; the plugin's own link stays |
+| D542 | 2026-11-30 | user | built M5.3k | observability | A run's and a DAG's timeline: what the master did and why, cheap and lossy, written off the round |
+| D541 | 2026-11-30 | user | built M5.3j | task-processes | The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension |
+| D540 | 2026-11-29 | user | built M5.3j | task-processes | Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration |
+| D539 | 2026-11-29 | user | built M5.3j | task-processes | A service in any language behind a Protocol's proxy, the arguments' JSON form public with a schema and a fingerprint per method |
+| D538 | 2026-11-29 | user | built M5.3j | task-processes | connect_plugin and serve_plugin: a typed factory of extension tasks declared by a Protocol, its arguments constants or upstream outputs |
+| D537 | 2026-11-29 | user | built M5.3j | task-processes | connect_service and serve_service: a service declared by a Protocol in its interface, implemented in its program, its hooks a Protocol |
+| D536 | 2026-11-29 | user | built M5.3j | task-processes | Python tasks, sensors and triggers call extension services that opt in, through the agent; the plugin's own link stays |
 | D535 | 2026-11-27 | user | built (B304 fixed) | cleanup | A hold of an attempt has its own ID: <attempt>_<n> for a moved cleanup's holder n |
 | D534 | 2026-11-27 | user | superseded by D535 | cleanup | A cleanup's holder is numbered: only its current holder's reports of it count |
 | D533 | 2026-11-27 | user | built (B304 fixed) | cleanup | A worker back while its own cleanup still waits to move gets it back, whatever handles it holds |
-| D532 | 2026-11-26 | user | planned (M5.3c) | task-context | Scripts get schedr-ctx's speed by calling it: the worker's folder first on every task's PATH |
+| D532 | 2026-11-26 | user | built M5.3c | task-context | Scripts get schedr-ctx's speed by calling it: the worker's folder first on every task's PATH |
 | D531 | 2026-11-26 | user | built M5.3i | workers | A worker's sessions published lock-free: one map copied on each change (arc-swap) |
 | D530 | 2026-11-26 | user | built M5.3g | workers | The registration path keeps its structure: no single owner of a worker's registration |
 | D529 | 2026-11-26 | user | built M5.3d | assignment | An extension task nobody offers ends unschedulable after 10 minutes, a hidden timing |

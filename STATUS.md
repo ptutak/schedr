@@ -3,31 +3,33 @@
 
 Start here, then read only what the step needs: `PLAN.md` (the step's row), `DECISIONS.md` and `design/<topic>.md`, `BUGS.md`. Reasons are in `JOURNAL.md` (`archive/PROJECT.md` before D367). The notes below come from `status.toml`: edit that, then `make records`.
 
-## Now (2026-12-01)
+## Now (2026-12-02)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
-- **Next step:** M5.3c, A small `schedr-ctx` program for `schedr task-ctx`, if its start is measured faster (decisions D532). Done when: first, its premise measured: a small binary of `task-ctx`'s code alone against `schedr`'s start on an idle machine (2026-11-23, loaded: `schedr --version` 20-70 ms, `/bin/ls` ~10 ms, mostly kernel time; 86 MB of mapped code; a stripped copy no faster); at most half of its time is the gain asked for (the user, 2026-11-25: "a half is enough"); short of it, the step is dropped with those numbers. Measured (2026-11-26, release builds, 300 runs each alternately, after a warm-up, load 1.8-2.1, both failing without an agent): `schedr task-ctx` median 10.51 ms (p90 12.47), a 0.9 MB program of the same crates and first steps 2.90 ms (p90 3.62), `/bin/true` 1.85 ms: 0.28 of it (0.12 above the floor), so built. Otherwise: a script's `task-ctx` calls run through the small program with the same results (the existing task-ctx tests passing through it); one call's time measured idle before and after; scenario 25's shell plugin run measured again; the guide's pages on `task-ctx` and shell plugins say how it is found
-- **Then:** M5.3j, M5.3k, R1.3, M5.4, M6.1.
+- **Next step:** M5.4a, Event names: ASCII letters, digits, `-`, `.` and `_`, at most 200 bytes. Done when: a name breaking a rule refused everywhere a name enters (DAG load, API, CLI), with unit tests for
+each rule; the docs say the rule.
+- **Then:** M5.4b, M5.4c, M5.4d, M5.4e, M5.4f.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 3; first: B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
 
 ## Recent
 
+- DN65 (2026-12-02): An event stores whether it is its deployment's own (event.own, event.verified derived); one run per name and key, a verified copy first only among those seen at once (adds to D543)
 - DN64 (2026-12-01): A worker's last heartbeat and watcher hosts are written off the core's lock, quietly, by a writer of their own (adds to D521)
 - DN63 (2026-12-01): The receiving postman keeps a short cache of the envelope IDs it has seen, on by default (adds to D543)
 - DN62 (2026-12-01): A cleanup waits for its extension's service as a task does: a try that couldn't start for a service not ready isn't counted (adds to D518)
 - DN61 (2026-12-01): The federated postman UI's page (corrects D543)
-- DN60 (2026-12-01): An event name's characters (adds to D354)
-- M5.3e (2026-11-27): Scenario 24's long rounds investigated
-- M5.3i (2026-11-26): A worker's session owned by the core: the registration path restructured
-- M5.3h (2026-11-26): One kind test on CI by hand, on 1.2.1's images
+- R1.3 (2026-12-02): Release 1.3.0
+- M5.3j (2026-12-01): Python service calls and typed extensions: create_service, create_plugin, connect_service
+- M5.3k (2026-11-30): A timeline per run and per DAG: what happened to it, in one place
 
 ## In progress
 
-- 1.3.0rc2 tagged (v1.3.0rc2 on 011f772a) and pushed; CI passed on it, make check passed locally. Its checks were running when the session ended: the Release run 46683565502 (tag push) and the full Stress run 46683621546 (chaos on kind included). Next: read both with gh run view; once Release passed, dispatch Kind with version=1.3.0rc2; report all three to the user and stop. No 1.3.0 (the user's word covered rc2 only).
-- After rc2: Stress on the trigger rebuild's extra database reads (the user, 2026-11-30).
-- Backup branches to delete once rc2 is reported: backup/rc2-points, backup/postman-records, backup/postman-ui.
+- 1.3.0 released (2026-12-02): on PyPI and its images on ghcr.io (Release run 46797814476); the full Stress on the tag passed (46797865920). Kind on 1.3.0's images passed (46825328298). Next: M5.4a (1.4.0 planned as M5.4a to M5.4h, the user, 2026-12-02).
+- To measure on CI, paired against v1.3.0rc1 (-f base=v1.3.0rc1 -f pairs=3): scenario 24 (rc2 was 16 % slower; fewer trigger reads, decision note 64's writer and the looks claimed only when needed were measured locally by profiling only), and 14 and 15b.
+- Scenario 14 (quiet DAGs) fails now and then in the quick profile only: the 2026-11-24 nightly 45394831223 (round ratio 6.2) and the 2026-12-01 nightly 46726358719 (4.4); every full run passes (about 1.25). Not logged as a bug (the user, 2026-12-01).
+- Older backup branches left from earlier steps (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5.
 
 ## Waiting for the user
 
@@ -35,15 +37,14 @@ Nothing.
 
 ## Rules in force
 
-- Until 1.3.0 (the user, 2026-11-26, "go on until release 1.3.0"): M5.3c's docs on two pages (the context page and the shell plugin's), the other examples keep `schedr task-ctx`; M5.3e fixes a cause inside the design (test first, review, checks, push), one needing a design change is written up with options and waits; R1.3 prepared to all but the version (changelog, upgrade check, full Stress and the kind workflow on CI, pushed), then ask before the version commit and the tag.
-- The user, 2026-11-26 ("you're good to go for 1-4"): B304's fix pushed after agy's review and make check; M5.3e as above; R1.3 prepared; then the version commit and the tag without asking again: 1.3.0rc1 (the user, 2026-11-27: a protocol field and a migration, so a release candidate first, as is the tradition); then, once rc1's release run passes and the whole plan is done, 1.3.0 and its tag pushed without asking (the user, 2026-11-27). A failure on the way, or M5.3e needing a design change, stops and waits. A cause of M5.3e needing a design change still waits for the user, and the round limit going back to 5 s is theirs.
-- Until 1.3.0 (the user, 2026-11-26): Claude goes on alone; each finished step pushed once reviewed (agy) and checked; ask before the 1.3.0 version commit and the tag.
-- Review rules (the user, 2026-11-26, in AI_INSTRUCTIONS.md): before fixing a finding, find the similar places and fix the rule they keep in one place; after three rounds, findings less severe or fewer, else propose a better design and wait.
-- Compatibility with older versions mostly ignorable (the user, 2026-11-24: no one uses schedr yet): no fallbacks, redirects or old fields kept; released migrations and the protocol rules still hold.
+- Before a release, every bug found is fixed, none logged, but B306, B38 and B39 (the user, 2026-12-02).
+- Profiling runs locally (stress scenarios with timers or statement counts on one build); a comparison of versions is a paired run on CI, never local (the user, 2026-12-01).
+- Review rules (the user, 2026-11-26 and 2026-11-30, in AI_INSTRUCTIONS.md): before fixing a finding, find the similar places and fix the rule they keep in one place; after three rounds, findings less severe or fewer, else propose a better design and wait; a series ends on a round whose findings all score 4 or less, fixed.
+- Compatibility with older versions mostly ignorable (the user, 2026-11-24: no one uses schedr yet): no fallbacks, redirects or old fields kept; released migrations and the protocol rules still hold. From 1.3.0 on, migration 0004 and protocol 2.3 are released: never edited.
 
 ## Colleagues
 
-agy (2026-11-26): M5.3g six rounds (8, 5, 5, 5, 5, 3 findings, all fixed; the last three by the new rules), M5.3d (7, fixed), M5.3b (none) with M5.3f (9, fixed). Its weekly limit reset 2026-11-26 ~08:30 UTC (99.96 % left), a Thursday.
+agy (2026-12-02): rc2's fixes in two rounds (6 findings, then 4 scoring 4 at most, all fixed; the series ended). Usage logged in its skill's USAGE.md.
 
 Resume this session with:
 

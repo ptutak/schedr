@@ -4462,3 +4462,18 @@ taken once, the timeout shown as it is. The writer still tried the rest of a flu
 `NotLeading`, and slept its interval out once dropped (low, possible): it stops the flush there,
 and ends when dropped mid-interval. A test of the first one passed with or without its fix (the
 order of two steps a few milliseconds apart): removed, the order checked by reading.
+
+### <a id="DN65"></a>2026-12-02: An event stores whether it is its deployment's own (event.own, event.verified derived); one run per name and key, a verified copy first only among those seen at once (decision note 65; adds to D543)
+
+The user noted that a local event and an unverified message are stored alike, with no federation
+and no sender, so an `ANYONE` DAG's unverified copy could use up a local key. Claude added that a
+check reading empty columns as "local" would let a message without headers pass even
+`messages=False`, and proposed an origin column with unverified keys apart (A), an origin alone
+(B) or a local event stamped with its own deployment's names (C). The user chose a `verified`
+column with `prefer_verified=True` by default, never two runs for one event; asked whether the
+preference waits for a verified copy (a grace period) or applies only to copies seen at once, the
+user: it starts at once, the first copy winning when the unverified one came first. Asked for
+Claude's view: the preference acts only within a pass (about a second), so it is a fixed rule with
+no option, and what protects an `ANYONE` DAG is `event.verified` in its tasks; wait steps keep the
+same rule. The user agreed and removed `prefer_verified`; then, to be exact, the column is `own`
+(true for an event posted in this deployment), verified being own or with a federation.

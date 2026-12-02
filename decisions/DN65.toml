@@ -1,0 +1,31 @@
+title = "An event stores whether it is its deployment's own (event.own, event.verified derived); one run per name and key, a verified copy first only among those seen at once"
+date = 2026-12-02
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Decision note 57 leaves a local event (posted through the API, the CLI or a task) and an
+unverified message alike: no federation, no sender. So every event stores `own`, set by the code
+that stores it, never read from a message's headers: true for an event posted in this deployment,
+false for every message (the user: `own` rather than `verified`, to be exact). A message whose
+signature a trusted peer's key verified already carries its federation (decision note 57), so
+verified is derived: own, or with a federation; a message without one is unverified. `messages=`
+reads them so, never inferring "local" from an empty federation and sender, so no message passes as
+local. A trigger still
+starts at most one run per name and key over the copies it accepts (decision 354, decision note
+57), never two for the same event (the user). Among the copies of a name and key one trigger pass
+sees at once, a verified one is taken first, then arrival order: a fixed rule, no option (the user
+dropped `prefer_verified`, Claude pointing out that it acts only within a pass and would promise
+more); nothing waits for a verified copy (the user): an unverified copy seen first starts the run,
+and a verified one later starts nothing. A wait step on `EventNamed` in a run keeps the same rule.
+It matters only to a DAG taking unverified copies (`ANYONE`): any other never sees them, so their
+keys never use up its own. What protects an `ANYONE` DAG is its tasks seeing where the data came
+from: `event.own` and `event.verified` (derived as above) are read-only metadata beside
+`event.federation` and `event.sender`. Not
+chosen: a stored `verified` column (first recorded so: verified is already the federation's
+presence, what was missing is only local against unverified); an origin column with unverified copies' keys apart (one event could start two runs);
+`EventNamed(prefer_verified=...)` (the same rule within a pass, an option that would read as a
+protection it isn't); holding an unverified copy for a grace period so a verified one may still win
+(the user: it starts at once); the origin inferred from an empty federation and sender.
+'''
+history = "JOURNAL.md#DN65"

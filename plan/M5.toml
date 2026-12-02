@@ -820,7 +820,8 @@ scope = '''
 done_when = '''
 first, its premise measured: a small binary of `task-ctx`'s code alone against `schedr`'s start on an idle machine (2026-11-23, loaded: `schedr --version` 20-70 ms, `/bin/ls` ~10 ms, mostly kernel time; 86 MB of mapped code; a stripped copy no faster); at most half of its time is the gain asked for (the user, 2026-11-25: "a half is enough"); short of it, the step is dropped with those numbers. Measured (2026-11-26, release builds, 300 runs each alternately, after a warm-up, load 1.8-2.1, both failing without an agent): `schedr task-ctx` median 10.51 ms (p90 12.47), a 0.9 MB program of the same crates and first steps 2.90 ms (p90 3.62), `/bin/true` 1.85 ms: 0.28 of it (0.12 above the floor), so built. Otherwise: a script's `task-ctx` calls run through the small program with the same results (the existing task-ctx tests passing through it); one call's time measured idle before and after; scenario 25's shell plugin run measured again; the guide's pages on `task-ctx` and shell plugins say how it is found
 '''
-status = "planned"
+status = "done"
+done = 2026-11-26
 
 [[steps]]
 id = "M5.3e"
@@ -850,7 +851,8 @@ shell, typed, in unit and integration tests; `create_plugin`'s tasks run with co
 upstream arguments and route by `.on`; the extensions guide and a schema page written; the dummy
 extension shows each; agy's review fixed; Stress 25 and chaos on CI.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-01
 
 [[steps]]
 id = "M5.3k"
@@ -872,7 +874,8 @@ done_when = '''
 a run's and a DAG's page show their timeline, each line dated (UTC and local) with its why; the
 API gives it; the guide's UI and failures pages say where to look; Stress shows no slower round.
 '''
-status = "planned"
+status = "done"
+done = 2026-11-30
 
 [[steps]]
 id = "R1.3"
@@ -883,43 +886,171 @@ scope = '''
 done_when = '''
 1.3.0 on PyPI and its images on ghcr.io, a release candidate first if a migration is in it; the chaos on kind passing on its commit
 '''
-status = "planned"
+status = "done"
+done = 2026-12-02
 
 [[steps]]
 id = "M5.4"
-title = "schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka)"
+title = "schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka and RabbitMQ)"
 scope = '''
-(the user, 2026-11-30, for 1.4.0) decision 543: a MessageEvent (UUID, event, channels) sent by
-tasks and other entities waits in its deployment's outbox; the inbox lists its channels; both in
-the deployment's database, served by the webserver on a port of its own; the inbox's channels
-computed from the event names its DAGs wait for; an `EventNamed` takes verified senders' messages
-by default (`messages=TRUSTED`), `messages=ANYONE` all, `messages=[...]` the senders named,
-`messages=False` or `[]` none: the postman stamps
-`from` with the deployment it pulled a message from, `None` for one from Kafka unless signed by
-a trusted peer's postman: Ed25519 keys, a list of peers by public key). schedr-postman, a binary
-with its own database, configured with its deployments as the UI is, pulls outboxes and acks
-them, fixes each message's deployments at gathering, delivers to their inboxes (named events keyed
-by the UUID, duplicates and channels not listened to dropped but acked), marks each delivered,
-retains 7 days; with Kafka and/or RabbitMQ (either, both or none configured, no relay
-between them), bridges the federation's channels under its prefixes (default `schedr-`), dropping
-what it published itself. The Deployments page draws postmen and their brokers from what each pull introduced (the
-majority's view, with a warning on a mismatch). A message is an envelope around an ordinary event; a postman's id is configured.
-Decision note 54: channels listened to and messages stored only where a DAG may accept them, the
-inbox capped by time and count; the Deployments page per federation (the postman as the link, its
-uplinks, its trusted peers by name and fingerprint, its channels with their DAGs' `messages=`,
-fan-in and fan-out declared and observed, dead edges); and, its last piece and a small one (the
-user), the federated postman UI, reusing that page's drawing: one UI configured with a deployment of each federation, drawing every postman from the reports
-those deployments keep, trust edges matched by name and fingerprint across federations. To design
-first (trusted and untrusted keys settled by decision note 57: keys per sender, `[messages]
-sender`), the inbox's cap, the mailbox port, the
-stateless postman and the bus clients settled by decision note 58; sending under the event's
-name, topics from names and `EventNamed(prefix=...)` by decision note 59; event names'
-characters by decision note 60; the federated postman UI's page by decision note 61.
+(the user, 2026-11-30, for 1.4.0) decision 543, as corrected by decision notes 54 and 57 to 61 and 63:
+a task sends a message, an ordinary event under its own name (`schedr.send(name, data, key=)`, no
+channels), into its deployment's outbox; a postman, `schedr postman`, stateless, pulls outboxes,
+signs and delivers to the inboxes of the deployments whose DAGs accept the name, and bridges Kafka
+and RabbitMQ; the inbox stores only what some DAG accepts (`EventNamed(messages=...)`), capped per
+sender and by age; the Deployments page per federation and a federated postman UI show it. Split
+into M5.4a to M5.4h (the user, 2026-12-02: the postman only in 1.4.0, the buses and the federated
+UI included, the UI last); a release candidate after M5.4d. Each piece has its own agy review (the
+master, a migration).
 '''
 done_when = '''
-two deployments exchange messages through a postman, duplicates and stale channels dropped, an
-outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through each; the guide's
-page for it; the chart runs a postman; a UI over a deployment of each of two federations draws both
-postmen and the trust between them.
+M5.4a to M5.4h done: two deployments exchange messages through a postman, duplicates dropped, an
+outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
+each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
+federations' postmen and the trust between them.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.4a"
+part_of = "M5.4"
+title = "Event names: ASCII letters, digits, `-`, `.` and `_`, at most 200 bytes"
+scope = '''
+Decision note 60, first because every later piece names events: posted, waited for (`EventNamed`)
+and sent names checked alike, at load and in the API, errors naming the name and the rule; the
+guide's events page.
+'''
+done_when = '''
+a name breaking a rule refused everywhere a name enters (DAG load, API, CLI), with unit tests for
+each rule; the docs say the rule.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.4b"
+part_of = "M5.4"
+title = "The sending side: `[messages] sender`, `schedr.send`, the outbox and the mailbox port"
+scope = '''
+Decisions 543, notes 57 to 59: `[messages] sender` (unset: nothing sent, said once at start);
+`schedr.send(name, data, key=)` in Python and a `schedr-ctx` form for scripts; the outbox in the
+deployment's database with a cursor per destination (migration 0005), a row gone once every cursor
+passed it or at the age cap; the mailbox port as the UI's (mTLS `[tls] postman_name`, a token file in
+mesh mode or standalone): `GET /outbox?after=&limit=`, `POST /outbox/ack {destination, up_to}` (only
+forward), `POST /inbox` (a batch, idempotent by envelope ID), batches of 500 (hidden).
+'''
+done_when = '''
+a task's sends land in the outbox; the port's three calls tested on SQLite and Postgres, an ack
+never moving a cursor back; migration 0005 passes the upgrade check.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.4c"
+part_of = "M5.4"
+title = "The receiving side: `EventNamed(messages=, prefix=)`, acceptance, storage and caps"
+scope = '''
+Decision notes 54, 57 to 59 and 65: `messages=` (`TRUSTED` default, `ANYONE`, `OWN`, `False`/`[]`, sender and
+`federation/sender` forms with `*`), `EventNamed(prefix=...)`; the names an inbox listens to
+computed from its active DAGs and logged as they change; a message stored only where some DAG
+accepts it, under its full identity (name, federation, sender, key), each trigger's one run per
+key over the copies it accepts; `event.federation` and `event.sender`; caps per name and sender
+(`[messages] inbox_per_sender`, 10,000; `inbox_max_age`, 7 days), drops counted by reason.
+Every event stores `own` (decision note 65): true only for one posted in this deployment;
+`event.own`, `event.verified` (own or with a federation); among copies one pass sees, a verified one first, never waiting; wait
+steps alike.
+'''
+done_when = '''
+unit and integration tests for each `messages=` form, a trusted and an untrusted copy of one key,
+and the caps; refused entries are import errors naming them.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.4d"
+part_of = "M5.4"
+title = "`schedr postman` between deployments: stateless, signed, a lease per source"
+scope = '''
+Decision notes 57, 58 and 63: the postman's config (its id, the deployments' addresses and
+credentials, its Ed25519 key pair, trusted peers with one or more public keys); pulls each
+outbox, stamps federation and sender, signs, delivers to the inboxes that listen, acks; copies
+split sources by a lease stored in the deployment, for the work alone; the seen-ID cache
+(`SCHEDR_HIDDEN__POSTMAN__SEEN_IDS`, `SEEN_FOR`); each pull introduces the postman to the
+deployment. A release candidate after it.
+'''
+done_when = '''
+two deployments exchange messages through a postman in an integration test, a crash between delivery
+and ack delivering again without a second run, two copies of one postman without a second run.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.4e"
+part_of = "M5.4"
+title = "The buses: Kafka through rdkafka, RabbitMQ through lapin"
+scope = '''
+Decision notes 58 and 59: each behind a cargo feature, on in release builds (librdkafka in the
+wheels and images); Kafka topics the bus prefix (default `schedr-`) and the name's first dot
+segment, RabbitMQ one exchange with the prefixed name as the routing key; a postman subscribes to
+the topics of the names its deployments accept, drops what it published itself and unaccepted
+names; signatures verified against trusted peers, unverified messages without a federation.
+'''
+done_when = '''
+two federations exchange messages over Kafka and over RabbitMQ (test brokers in podman locally and
+on CI); the wheels and images build with both features.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.4f"
+part_of = "M5.4"
+title = "The Deployments page per federation"
+scope = '''
+Decision note 54: the postman as the link between its deployments, its uplinks to each broker,
+its trusted peers by name and short fingerprint, the names accepted with their DAGs' `messages=`,
+fan-in and fan-out declared (found at parse) and observed (the last hour), dead edges warned; the
+majority's report with a warning on a mismatch.
+'''
+done_when = '''
+the page draws a federation with a bus in a browser test; the guide's UI page.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.4g"
+part_of = "M5.4"
+title = "The federated postman UI"
+scope = '''
+Decision note 61, the last piece (the user): one page configured with postmen, each serving its
+whole view on a read-only port; pan and zoom, a detail panel, warnings, freshness, links, a
+name-prefix filter; trust edges matched by name and fingerprint across federations.
+'''
+done_when = '''
+a UI over two federations' postmen draws both and the trust between them, in a browser test.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.4h"
+part_of = "M5.4"
+title = "The postman packaged: the chart, the guide, a stress scenario"
+scope = '''
+The chart runs a postman (its key from a Secret); the guide's page for messages and the postman;
+a stress scenario sending messages between two deployments beside scenario 1's load.
+'''
+done_when = '''
+the chart's postman on kind delivers between two deployments; the stress scenario shows the round
+no slower than scenario 1's.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.4"
+title = "Release 1.4.0"
+scope = '''
+(the user, 2026-12-02) M5.4: messages between deployments, the postman, Kafka and RabbitMQ, the
+federation pages. A release candidate after M5.4d (migration 0005), another before the release.
+'''
+done_when = '''
+1.4.0 on PyPI and its images on ghcr.io; the chaos on kind passing on its commit.
 '''
 status = "planned"
