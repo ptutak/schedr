@@ -4350,7 +4350,7 @@ And point 8: no rate limit beyond the inbox's per-sender cap; asked where one wo
 placed it in the receiving postman (the first layer knowing the sender for certain), if ever
 needed (the user).
 
-### <a id="DN61"></a>2026-12-01: The federated postman UI's page (decision note 61; adds to D543)
+### <a id="DN61"></a>2026-12-01: The federated postman UI's page (decision note 61; corrects D543)
 
 The user saw the federated postman UI as one page, the picture, to be made pretty. Claude read
 decision note 54 and proposed five things beside the picture on the same page (a detail panel,
