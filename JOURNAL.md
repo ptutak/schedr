@@ -4377,3 +4377,17 @@ The user chose A, with the timeout as the bound. Building it, Claude found the w
 there for a service starting or restarting (agy's earlier review), bounded by the cleanup's
 timeout and stops; 21b's service was turned off (6 crashes within 2 min), which the wait didn't
 cover. The fix adds that state, and the same wait for a Python cleanup's services.
+
+### 2026-12-01: rc2's slower scenario 24: fewer trigger reads (A, B and C)
+
+rc2's paired Stress (scenario 24 against rc1, three pairs) was 16 % slower in tasks a second,
+the heartbeats' lock time up 44 %, the trigger messages' unchanged. Measured locally with
+Postgres's statement counts, rc2 added a read of every trigger hold on each heartbeat
+(`hold_unknown`). Claude proposed A, that read limited to the instances reported; B, the heartbeat's
+read of every trigger limited to its worker's and the DAGs it poked; C, a trigger pass reading
+every trigger and every hold once, again only after a write in this process (as decision 485's
+probe); D, a stop or start re-reading only its worker's holds; E, the heartbeat's reads skipped
+when memory agrees (against decision note 52). The user chose A, B and C. Locally they cut the
+trigger reads by about 70 % and the hold reads by 60 %, the lock times unchanged within one quick
+run: what remains is the master's work in memory, to be found next. Not chosen: D (the trigger
+messages' lock time didn't grow), E.

@@ -286,6 +286,32 @@ impl Database {
         rows.into_iter().map(record).collect()
     }
 
+    /// The triggers a heartbeat reads ([`Self::triggers`], fewer): those running on `worker_id`
+    /// and those of `dag_ids`, by DAG.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if the query fails or stored data doesn't read.
+    pub async fn triggers_for(
+        &self,
+        worker_id: &str,
+        dag_ids: &[&str],
+    ) -> Result<Vec<TriggerRecord>, DbError> {
+        let some = format!(
+            "SELECT {COLUMNS} WHERE worker_id = $1 \
+             OR dag_id IN (SELECT value FROM {{json_each}}($2{{json}})) ORDER BY dag_id"
+        );
+        let list = crate::query::to_json(&dag_ids);
+        let rows: Vec<Row> = on_pool!(self, |pool, backend| {
+            crate::query::query_as(sql_text(backend, &some))
+                .bind(worker_id)
+                .bind(&list)
+                .fetch_all(pool)
+                .await?
+        });
+        rows.into_iter().map(record).collect()
+    }
+
     /// A DAG's trigger, if it has run or found anything.
     ///
     /// # Errors
@@ -497,6 +523,31 @@ impl Database {
             },
         )
         .transpose()
+    }
+
+    /// Which of `instances` a trigger run holds ([`Self::trigger_holds`], only those asked
+    /// about): what a heartbeat's report is checked against.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if the query fails.
+    pub async fn held_among(
+        &self,
+        instances: &[String],
+    ) -> Result<std::collections::BTreeSet<String>, DbError> {
+        const READ: &str = "SELECT instance_id FROM trigger_runs WHERE released_at IS NULL \
+            AND instance_id IN (SELECT value FROM {json_each}($1{json}))";
+        if instances.is_empty() {
+            return Ok(std::collections::BTreeSet::new());
+        }
+        let list = crate::query::to_json(&instances);
+        let held: Vec<String> = on_pool!(self, |pool, backend| {
+            crate::query::query_scalar(sql(backend, READ))
+                .bind(&list)
+                .fetch_all(pool)
+                .await?
+        });
+        Ok(held.into_iter().collect())
     }
 
     /// The trigger runs holding `worker_id`'s slots ([`Self::trigger_holds`], one worker's).

@@ -246,8 +246,9 @@ impl MasterCore {
         let looks = self.db.claim_looks().await?;
         // The one place a run is let go on time (decision note 52), memory rebuilt with it,
         // before anything is stopped or started.
-        let holds = self.release_due(now).await?;
-        let records = self.db.triggers().await?;
+        let mut reads = PassReads::default();
+        let holds = self.release_due_in(now, &mut reads).await?;
+        let records = self.pass_triggers(&mut reads).await?;
         let active = self.db.active_dags().await?;
         let queued: BTreeMap<String, i64> =
             self.db.queued_event_runs().await?.into_iter().collect();
@@ -288,8 +289,8 @@ impl MasterCore {
             }
         }
         // What it stopped is stopping before it decides what starts.
-        self.synced().await?;
-        let records = self.db.triggers().await?;
+        self.pass_synced(&mut reads).await?;
+        let records = self.pass_triggers(&mut reads).await?;
         for dag in active.iter().filter(|a| wanted(a, now)) {
             let record = records.iter().find(|r| r.dag_id == dag.dag.id.as_str());
             if self
@@ -309,8 +310,9 @@ impl MasterCore {
         }
         // Again at its end: what it stopped timed from now, memory rebuilt, and the next moment
         // published.
-        self.release_due(now).await?;
-        self.count_triggers(&active, now).await?;
+        self.release_due_in(now, &mut reads).await?;
+        let records = self.pass_triggers(&mut reads).await?;
+        self.count_triggers(&active, &records, now);
         for dag in active
             .iter()
             .filter(|a| matches!(a.dag.trigger, Trigger::RunOf { .. }))
@@ -325,7 +327,39 @@ impl MasterCore {
             self.event_named_pass(dag, queued_of(dag.dag.id.as_str()), now)
                 .await?;
         }
-        Box::pin(self.store_next_looks(&active, &looks, now)).await
+        let records = self.pass_triggers(&mut reads).await?;
+        Box::pin(self.store_next_looks(&active, &records, &looks, now)).await
+    }
+
+    /// Every trigger, as a pass reads it: the read before, unless a write ended since
+    /// ([`PassReads`]).
+    async fn pass_triggers(
+        &self,
+        reads: &mut PassReads,
+    ) -> Result<std::sync::Arc<Vec<TriggerRecord>>, CoreError> {
+        let writes = self.db.writes_ended();
+        if let Some((at, records)) = &reads.records
+            && *at == writes
+        {
+            return Ok(std::sync::Arc::clone(records));
+        }
+        let records = std::sync::Arc::new(self.db.triggers().await?);
+        reads.records = Some((writes, std::sync::Arc::clone(&records)));
+        Ok(records)
+    }
+
+    /// [`Self::synced`], as a pass reads it: memory already rebuilt from the read before, unless
+    /// a write ended since ([`PassReads`]).
+    async fn pass_synced(&mut self, reads: &mut PassReads) -> Result<Vec<TriggerHold>, CoreError> {
+        let writes = self.db.writes_ended();
+        if let Some((at, holds)) = &reads.holds
+            && *at == writes
+        {
+            return Ok(holds.clone());
+        }
+        let holds = self.synced().await?;
+        reads.holds = Some((writes, holds.clone()));
+        Ok(holds)
     }
 
     /// Stores, for each trigger the pass looks after, when it must look again (decision 486),
@@ -335,10 +369,10 @@ impl MasterCore {
     async fn store_next_looks(
         &self,
         active: &[ActiveDag],
+        records: &[TriggerRecord],
         stored: &std::collections::HashMap<DagId, Option<Timestamp>>,
         now: Timestamp,
     ) -> Result<(), CoreError> {
-        let records = self.db.triggers().await?;
         for dag in active.iter().filter(|a| !a.paused) {
             if !matches!(
                 dag.dag.trigger,
@@ -669,8 +703,7 @@ impl MasterCore {
     }
 
     /// Sets the triggers' gauge: each DAG with a trigger that wants to run, by how it goes.
-    async fn count_triggers(&self, active: &[ActiveDag], now: Timestamp) -> Result<(), CoreError> {
-        let records = self.db.triggers().await?;
+    fn count_triggers(&self, active: &[ActiveDag], records: &[TriggerRecord], now: Timestamp) {
         let mut counts = TriggerCounts::default();
         for dag in active.iter().filter(|a| wanted(a, now)) {
             let record = records.iter().find(|r| r.dag_id == dag.dag.id.as_str());
@@ -688,7 +721,6 @@ impl MasterCore {
             }
         }
         self.metrics.set_triggers(counts);
-        Ok(())
     }
 
     /// Gives a DAG's trigger to a worker with a free watcher slot; with none, the next pass asks
@@ -1832,7 +1864,10 @@ impl MasterCore {
         if reported.is_empty() && pokes.is_empty() {
             return Ok(Vec::new());
         }
-        let records = self.db.triggers().await?;
+        // Its own and those it poked, not every trigger: once a heartbeat, per worker (rc2's
+        // scenario 24).
+        let poked_dags: Vec<&str> = pokes.iter().map(|p| p.dag_id.as_str()).collect();
+        let records = self.db.triggers_for(worker_id, &poked_dags).await?;
         let current: BTreeSet<&str> = records
             .iter()
             .filter(|r| r.worker_id.as_deref() == Some(worker_id))
@@ -1936,13 +1971,9 @@ impl MasterCore {
         reported: &[String],
         now: Timestamp,
     ) -> Result<(), CoreError> {
-        let held: BTreeSet<String> = self
-            .db
-            .trigger_holds()
-            .await?
-            .into_iter()
-            .map(|h| h.instance_id)
-            .collect();
+        // Only those it reports, never every hold: once a heartbeat, per worker (rc2's scenario
+        // 24).
+        let held = self.db.held_among(reported).await?;
         let mut added = false;
         let mut stored = Ok(());
         for instance in reported.iter().filter(|i| !held.contains(*i)) {
@@ -2261,9 +2292,18 @@ impl MasterCore {
         &mut self,
         now: Timestamp,
     ) -> Result<Vec<TriggerHold>, CoreError> {
+        self.release_due_in(now, &mut PassReads::default()).await
+    }
+
+    /// [`Self::release_due`] in a pass, its reads shared with the pass's ([`PassReads`]).
+    async fn release_due_in(
+        &mut self,
+        now: Timestamp,
+        reads: &mut PassReads,
+    ) -> Result<Vec<TriggerHold>, CoreError> {
         // Memory as the database holds it before deciding (agy's sixth review, A), the read the
         // decisions use (agy's fourteenth review: one read, not one per step).
-        let holds = self.synced().await?;
+        let holds = self.pass_synced(reads).await?;
         let master_now = (self.steady)(now);
         let mut next: Option<Timestamp> = None;
         let mut due = Vec::new();
@@ -2304,7 +2344,7 @@ impl MasterCore {
             let_go?;
             holds
         } else {
-            let still = self.synced().await;
+            let still = self.pass_synced(reads).await;
             let_go?;
             still?
         };
@@ -2321,6 +2361,17 @@ impl MasterCore {
         self.dispatcher.set_trigger_release_at(due_at);
         Ok(still)
     }
+}
+
+/// What a trigger pass read of every trigger and every hold, with [`Database::writes_ended`] as
+/// it was before each read: read again only once a write has ended in this process since (rc2's
+/// scenario 24: every trigger read four times a pass, every hold three). The pass holds the
+/// core's lock, so what changes them is a write of its own or of this process, each counted, as
+/// decision 485's probe counts them; a rollback counts too, and puts memory back.
+#[derive(Default)]
+struct PassReads {
+    holds: Option<(u64, Vec<TriggerHold>)>,
+    records: Option<(u64, std::sync::Arc<Vec<TriggerRecord>>)>,
 }
 
 /// What was said and done about trigger runs, and when, in master time (decision note 52): facts

@@ -509,3 +509,54 @@ async fn an_unknown_instance_is_held_as_a_stopping_run_of_no_dag_until_released(
     db.trigger_unknown("x", ("w1", "i1"), at(7)).await.unwrap();
     assert!(db.trigger_hold("x").await.unwrap().is_some());
 }
+
+/// A heartbeat's report is checked against the runs holding those instances only (rc2's
+/// scenario 24: every hold read per heartbeat): released ones and others aren't among them.
+#[tokio::test]
+async fn held_among_says_which_of_the_instances_asked_about_a_run_holds() {
+    let (db, dag, version) = with_dag().await;
+    let at = |hour: u32| ts(&format!("2026-10-14T{hour:02}:00:00Z"));
+    for instance in ["a", "b", "c"] {
+        db.trigger_assigned(dag.as_str(), instance, "w1", &version, "h1", at(1))
+            .await
+            .unwrap();
+    }
+    db.release_trigger_runs(&["b".to_owned()], at(2))
+        .await
+        .unwrap();
+    db.trigger_unknown("x", ("w2", "i2"), at(3)).await.unwrap();
+    let asked: Vec<String> = ["a", "b", "x", "y"].map(str::to_owned).to_vec();
+    let held = db.held_among(&asked).await.unwrap();
+    assert_eq!(
+        held.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["a", "x"]
+    );
+    assert_eq!(db.held_among(&[]).await.unwrap(), BTreeSet::new());
+}
+
+/// A heartbeat reads the triggers running on its worker and those of the DAGs it poked, not
+/// every trigger (rc2's scenario 24).
+#[tokio::test]
+async fn triggers_for_reads_a_workers_triggers_and_the_dags_named() {
+    let (db, dag, version) = with_dag().await;
+    let at = ts("2026-10-14T01:00:00Z");
+    db.trigger_assigned(dag.as_str(), "a", "w1", &version, "h1", at)
+        .await
+        .unwrap();
+    let dag_ids = |records: Vec<TriggerRecord>| -> Vec<String> {
+        records.into_iter().map(|r| r.dag_id).collect()
+    };
+    assert_eq!(
+        dag_ids(db.triggers_for("w1", &[]).await.unwrap()),
+        ["ingest"]
+    );
+    assert_eq!(db.triggers_for("w2", &[]).await.unwrap(), Vec::new());
+    assert_eq!(
+        dag_ids(db.triggers_for("w2", &["ingest", "other"]).await.unwrap()),
+        ["ingest"]
+    );
+    assert_eq!(
+        db.triggers_for("w2", &["ingest"]).await.unwrap(),
+        db.triggers().await.unwrap()
+    );
+}
