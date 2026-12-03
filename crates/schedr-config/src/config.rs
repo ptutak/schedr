@@ -98,6 +98,19 @@ pub struct Timings {
     /// The longest a message given out waits before it is given out again.
     /// (`WEBSERVER__MAILBOX_RETRY_MOST`)
     pub mailbox_retry_most: Duration,
+    /// How long a postman's lease on this deployment's outbox lasts unless its copy fetches
+    /// again (decision note 80). (`WEBSERVER__POSTMAN_LEASE`)
+    pub postman_lease: Duration,
+    /// How often `schedr-postman` fetches every outbox and delivers. (`POSTMAN__ROUND`)
+    pub postman_round: Duration,
+    /// How long `schedr-postman` remembers an envelope ID it handed a deployment (decision note
+    /// 63). (`POSTMAN__SEEN_FOR`)
+    pub postman_seen_for: Duration,
+    /// How long a deployment that refused deliveries in a row is left out at first, doubling
+    /// each time (decision note 70). (`POSTMAN__OUT_FIRST`)
+    pub postman_out_first: Duration,
+    /// The longest a deployment is left out. (`POSTMAN__OUT_MOST`)
+    pub postman_out_most: Duration,
     /// The longest one write of timeline lines may take; past it, they are dropped, counted.
     /// (`MASTER__TIMELINE_WRITE_TIMEOUT`)
     pub timeline_write_timeout: Duration,
@@ -336,6 +349,11 @@ impl Default for Timings {
             timeline_flush_interval: Duration::from_secs(1),
             mailbox_retry_first: Duration::from_secs(10),
             mailbox_retry_most: Duration::from_mins(5),
+            postman_lease: Duration::from_secs(30),
+            postman_round: Duration::from_secs(1),
+            postman_seen_for: Duration::from_mins(10),
+            postman_out_first: Duration::from_secs(10),
+            postman_out_most: Duration::from_mins(10),
             timeline_write_timeout: Duration::from_secs(2),
             timeline_prune_interval: Duration::from_mins(1),
             listen_retry: Duration::from_mins(30),
@@ -570,6 +588,8 @@ pub struct Config {
     /// `[messages]`: this deployment's messages to others, through `schedr-postman` (decision
     /// 543).
     pub messages: MessagesSection,
+    /// `[postman]`: `schedr-postman`'s own settings (decision note 80); other roles ignore it.
+    pub postman: PostmanSection,
     /// `[notifications]`: what the master sends when runs and tasks end (decisions 408-429).
     pub notifications: NotificationsSection,
     /// `[retention]`: how long the database keeps runs, outputs, events and commands
@@ -728,6 +748,9 @@ pub struct HiddenLimits {
     /// The most bytes one delivery to the inbox may carry; the outbox tells the postman, which
     /// splits its deliveries to fit. (`WEBSERVER__MAILBOX_BODY`)
     pub mailbox_body: usize,
+    /// How many envelope IDs `schedr-postman` remembers handing each deployment, dropping a
+    /// repeat before calling its inbox (decision note 63). (`POSTMAN__SEEN_IDS`)
+    pub postman_seen_ids: usize,
     /// The changes a slow event stream may fall behind by before it gets `refresh`. (`WEBSERVER__EVENTS_BACKLOG`)
     pub webserver_events_backlog: usize,
     /// The changes a slow browser may fall behind by before it gets `refresh`. (`UI__EVENTS_BACKLOG`)
@@ -790,6 +813,7 @@ impl Default for HiddenLimits {
             timeline_queue: 10_000,
             timeline_kept: 500,
             mailbox_batch: 500,
+            postman_seen_ids: 100_000,
             mailbox_body: 64 * 1024 * 1024,
             webserver_events_backlog: 1024,
             ui_events_backlog: 1024,
@@ -1856,8 +1880,8 @@ impl Default for EventsSection {
     }
 }
 
-/// `[messages]`: this deployment's messages to others (decision 543), through `schedr
-/// postman`.
+/// `[messages]`: this deployment's messages to others (decision 543), through
+/// `schedr-postman`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct MessagesSection {
@@ -1888,6 +1912,74 @@ pub struct MessagesSection {
     )]
     #[schemars(with = "DurationText")]
     pub inbox_max_age: Duration,
+}
+
+/// `[postman]`: what `schedr-postman` carries between which deployments (decision note 80).
+/// Other roles read the same file and ignore it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PostmanSection {
+    /// This postman's name, shared by its copies: each copy takes a deployment's outbox under
+    /// it (decision note 80). ASCII letters, digits, `-` and `_`. Required by `schedr-postman`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The federation this postman serves (decision note 57): stamped on every message it
+    /// delivers, `own` where a deployment is of it. Required by `schedr-postman`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub federation: Option<String>,
+    /// Its Ed25519 private key, a PKCS#8 PEM file only its owner reads (`schedr-postman keys
+    /// new`, or `openssl genpkey -algorithm ed25519`): what it publishes on a bus is signed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<PathBuf>,
+    /// After this many deliveries in a row a deployment refuses, it is left out of destinations
+    /// and tried again with a backoff (decision note 70); 0 at the first, -1 never.
+    pub refusals_before_out: i64,
+    /// The deployments it carries messages between: each one's outbox is fetched, and what its
+    /// DAGs take delivered to its inbox.
+    pub deployments: Vec<PostmanDeployment>,
+    /// The other federations' postmen it trusts, by their public keys (decision note 57).
+    pub peers: Vec<PostmanPeer>,
+}
+
+impl Default for PostmanSection {
+    /// No id, federation or key; a deployment left out after 3 refusals in a row; none to
+    /// carry between, no peers.
+    fn default() -> Self {
+        Self {
+            id: None,
+            federation: None,
+            key_file: None,
+            refusals_before_out: 3,
+            deployments: Vec::new(),
+            peers: Vec::new(),
+        }
+    }
+}
+
+/// `[[postman.deployments]]`: a deployment the postman carries messages for.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PostmanDeployment {
+    /// Its name in the postman's logs and metrics, unique among them.
+    pub name: String,
+    /// Its mailbox port's URL (`[webserver] mailbox_port`): `https://` with the postman's
+    /// certificate from `[tls]` in app mode, `http://` in a mesh or with a token.
+    pub url: String,
+    /// A file holding the token its mailbox port takes (`[webserver] mailbox_token_file`),
+    /// sent as `X-Schedr-Postman-Token`; unset, the certificate or the mesh proves the postman.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<PathBuf>,
+}
+
+/// `[[postman.peers]]`: another federation's postman, trusted by its keys.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PostmanPeer {
+    /// Its name in the postman's logs, unique among them.
+    pub name: String,
+    /// Its Ed25519 public keys, base64 as `schedr-postman keys new` prints them: one or more,
+    /// so a key can be rotated (decision note 57).
+    pub keys: Vec<String>,
 }
 
 impl Default for MessagesSection {
@@ -1924,8 +2016,19 @@ pub fn check_message_name(key: &str, name: &str) -> Result<(), String> {
             "{key} `{name}` contains `{ch}`: ASCII letters, digits, `-` and `_` only"
         ));
     }
+    // One cap for every name of a message, here (agy's second review of M5.4d: the postman's
+    // were capped, a sender's and a delivery's federation weren't).
+    if name.len() > MESSAGE_NAME_MOST {
+        return Err(format!(
+            "{key} is {} characters: at most {MESSAGE_NAME_MOST}",
+            name.len()
+        ));
+    }
     Ok(())
 }
+
+/// The most characters of a sender's, a federation's or a postman's name.
+pub const MESSAGE_NAME_MOST: usize = 200;
 
 /// `[grpc]`: the link between the master and its workers. Set the same on both: each end reads
 /// its own.

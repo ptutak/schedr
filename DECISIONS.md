@@ -33,6 +33,12 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN84 | 2026-12-03 | user | adds to D543 | A deployment that doesn't answer: its messages held, left out after the same streak as refusals; down until each part works again |
+| DN83 | 2026-12-03 | user | adds to D543 | A deployment down is said: the postman's warning once a minute and its down time; the outbox's oldest message age |
+| DN82 | 2026-12-03 | user | adds to D543 | The postman's chart component in a step of its own, M5.4d2 |
+| DN81 | 2026-12-03 | user | adds to D544 | a step's build changes the spec through spec.py built, recorded in its plan entry |
+| DN80 | 2026-12-03 | user | adds to D543 | schedr-postman's lease, introduction, destinations, config and keys |
+| DN79 | 2026-12-03 | user | adds to D543 | schedr-postman ships in the schedr wheel and images, its chart component optional |
 | DN78 | 2026-12-03 | user | adds to D543 | The postman a separate binary, schedr-postman: decision note 58's 'same binary' was a slip in its summary, never agreed |
 | DN77 | 2026-12-02 | user | adds to D543 | Event names compare as bytes in the database (Postgres COLLATE "C"); ReceivedEvent a class of its own, not an Event |
 | DN76 | 2026-12-02 | user | adds to D543 | The inbox caps a sender under each prefix listened to too, beside each name |

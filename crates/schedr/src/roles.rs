@@ -799,7 +799,7 @@ pub fn worker_identity(config: &Config) -> Option<schedr_master::service::Worker
 }
 
 /// Reads the role's certificates again every `[tls] reload_interval` until `stop`.
-fn watch_tls(tls: Option<&Tls>, config: &Config, stop: &watch::Receiver<u32>) {
+pub fn watch_tls(tls: Option<&Tls>, config: &Config, stop: &watch::Receiver<u32>) {
     if let Some(tls) = tls {
         tokio::spawn(
             tls.clone()
@@ -1308,6 +1308,8 @@ impl ApiTimings {
                     most: signed(config.timings.mailbox_retry_most),
                 },
                 body: config.limits.mailbox_body,
+                postman_lease: signed(config.timings.postman_lease),
+                outbox_max_age: signed(config.messages.outbox_max_age),
             },
         }
     }

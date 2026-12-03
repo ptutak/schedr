@@ -5,6 +5,7 @@
 //! Needs `SCHEDR_TEST_PYTHON` (a Python with `schedr` installed) and, for the Postgres test,
 //! `SCHEDR_TEST_POSTGRES_URL`; `make test-integration` sets both.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -5288,7 +5289,9 @@ fn messages_sent_wait_for_the_postman_and_one_delivered_starts_a_run() {
     let ran = logs(standalone.dir.path());
     assert!(ran.contains("same message True"), "{ran}");
     let mailbox = mailbox_from_log(&standalone);
-    let outbox = format!("{mailbox}/outbox");
+    let outbox = format!(
+        "{mailbox}/outbox?postman=p1&copy=00000000-0000-4000-8000-00000000000a&version=1.4.0"
+    );
     // Without its token: refused.
     assert_eq!(mailbox_call(&outbox, None, None).0, 403);
     let (status, batch) = mailbox_call(&outbox, Some(token), None);
@@ -5384,5 +5387,337 @@ fn a_delivery_starts_one_run_from_its_trusted_copy(
             &json!(false),
             &json!(false)
         )
+    );
+}
+
+/// A deployment of the postman tests (decision note 80): `sender`, a mailbox port with a token,
+/// a DAG `ship` started by `orders.paid` and a DAG `invoice` by `orders.packed`; the mailbox's
+/// next try after 200 ms, so a message not acked comes again soon.
+fn messaging(sender: &str, token_dir: &Path) -> Standalone {
+    const DAGS: &str = r#"
+from schedr import Dag, EventNamed, dag_ctx, task
+
+@task
+def ship(key: str, sender: str | None, own: bool, verified: bool) -> None:
+    print("shipped", key, "from", sender, "own", own, "verified", verified)
+
+with Dag("ship", trigger=EventNamed("orders.paid")):
+    ship(dag_ctx.event.key, dag_ctx.event.sender, dag_ctx.event.own, dag_ctx.event.verified)
+
+@task
+def invoice(key: str, sender: str | None) -> None:
+    print("invoiced", key, "from", sender)
+
+with Dag("invoice", trigger=EventNamed("orders.packed")):
+    invoice(dag_ctx.event.key, dag_ctx.event.sender)
+"#;
+    let token_file = token_dir.join(format!("{sender}-token"));
+    std::fs::write(&token_file, format!("{sender}-postman-token-long-enough")).unwrap();
+    let standalone = Standalone::start_configured(
+        &[("orders.py", DAGS)],
+        None,
+        &[],
+        &format!("\n[messages]\nsender = \"{sender}\"\n"),
+        &[
+            ("SCHEDR_CONFIG__WEBSERVER__MAILBOX_PORT", "0"),
+            (
+                "SCHEDR_CONFIG__WEBSERVER__MAILBOX_TOKEN_FILE",
+                token_file.to_str().unwrap(),
+            ),
+            ("SCHEDR_HIDDEN__WEBSERVER__MAILBOX_RETRY_FIRST", "200ms"),
+        ],
+    );
+    standalone.wait("DAGs", || standalone.dag_ids() == ["invoice", "ship"]);
+    // Both triggers on: a paused trigger takes no events.
+    for dag in ["invoice", "ship"] {
+        standalone.cli_json(&["dags", "unpause", dag]);
+    }
+    standalone
+}
+
+/// The `[postman]` section serving `deployments` (name, mailbox, token file).
+fn postman_config(id: &str, deployments: &[(&str, &str, PathBuf)]) -> String {
+    let mut config = format!("[postman]\nid = \"{id}\"\nfederation = \"acme\"\n[ops]\nport = 0\n");
+    for (name, mailbox, token) in deployments {
+        use std::fmt::Write as _;
+        let _ = write!(
+            config,
+            "[[postman.deployments]]\nname = \"{name}\"\nurl = \"{mailbox}\"\n\
+             token_file = \"{}\"\n",
+            token.display()
+        );
+    }
+    config
+}
+
+/// A `schedr-postman` process, stopped when dropped.
+struct PostmanProcess {
+    child: Child,
+    log: PathBuf,
+}
+
+impl PostmanProcess {
+    fn start(dir: &Path, name: &str, config: &str) -> Self {
+        let file = dir.join(format!("{name}.toml"));
+        std::fs::write(&file, config).unwrap();
+        let log = dir.join(format!("{name}.log"));
+        let out = std::fs::File::create(&log).unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_schedr-postman"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("SCHEDR_HIDDEN__POSTMAN__ROUND", "100ms")
+            .env("SCHEDR_CONFIG__LOG__LEVEL", "info,schedr_postman=debug")
+            .arg("--config")
+            .arg(&file)
+            .stdout(Stdio::from(out.try_clone().unwrap()))
+            .stderr(Stdio::from(out))
+            .spawn()
+            .unwrap();
+        Self { child, log }
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    /// Waits up to 60 s for `check`, showing the postman's log and the deployment's on failure.
+    fn wait(&self, on: &Standalone, what: &str, mut check: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
+            if check() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!(
+            "timed out waiting for {what}\n--- postman ---\n{}\n--- deployment ---\n{}",
+            self.log(),
+            on.log()
+        );
+    }
+}
+
+impl Drop for PostmanProcess {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-INT", &self.child.id().to_string()])
+            .status();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// How many runs of `dag` succeeded.
+fn succeeded(standalone: &Standalone, dag: &str) -> usize {
+    standalone
+        .runs(dag)
+        .iter()
+        .filter(|r| r["state"] == "success")
+        .count()
+}
+
+/// M5.4d: two deployments exchange messages through a postman; each is stamped with its
+/// sender, verified and of the postman's own federation (decision note 75).
+#[test]
+fn two_deployments_exchange_messages_through_a_postman() {
+    let tokens = TempDir::new().unwrap();
+    let eu = messaging("prod-eu", tokens.path());
+    let us = messaging("prod-us", tokens.path());
+    let config = postman_config(
+        "p1",
+        &[
+            (
+                "eu",
+                &mailbox_from_log(&eu),
+                tokens.path().join("prod-eu-token"),
+            ),
+            (
+                "us",
+                &mailbox_from_log(&us),
+                tokens.path().join("prod-us-token"),
+            ),
+        ],
+    );
+    let postman = PostmanProcess::start(tokens.path(), "postman", &config);
+    eu.cli_json(&["messages", "send", "orders.paid", "--key", "o-1"]);
+    us.cli_json(&["messages", "send", "orders.packed", "--key", "o-1"]);
+    postman.wait(&us, "a ship on us", || succeeded(&us, "ship") == 1);
+    postman.wait(&eu, "a ship on eu too, its own", || {
+        succeeded(&eu, "ship") == 1
+    });
+    postman.wait(&eu, "an invoice on eu", || succeeded(&eu, "invoice") == 1);
+    assert_eq!(
+        succeeded(&us, "invoice"),
+        1,
+        "us got its own packed message too"
+    );
+    let shipped = logs(us.dir.path());
+    assert!(
+        shipped.contains("shipped o-1 from prod-eu own True verified True"),
+        "{shipped}\n--- postman ---\n{}",
+        postman.log()
+    );
+    assert!(logs(eu.dir.path()).contains("invoiced o-1 from prod-us"));
+}
+
+/// A mailbox whose acks never arrive: the postman delivered, then died before acking.
+struct DiesBeforeAck(schedr_postman::http::HttpMailbox);
+
+impl schedr_postman::Mailbox for DiesBeforeAck {
+    fn fetch(
+        &self,
+        target: &schedr_postman::Target,
+    ) -> impl Future<Output = Result<schedr_postman::round::Fetched, String>> + Send {
+        self.0.fetch(target)
+    }
+
+    fn listening(
+        &self,
+        target: &schedr_postman::Target,
+        tag: Option<&str>,
+    ) -> impl Future<Output = Result<schedr_postman::round::Listened, String>> + Send {
+        self.0.listening(target, tag)
+    }
+
+    fn deliver(
+        &self,
+        target: &schedr_postman::Target,
+        delivery: &schedr_api::messages::Delivery,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        self.0.deliver(target, delivery)
+    }
+
+    fn ack(
+        &self,
+        _target: &schedr_postman::Target,
+        _ids: &[String],
+        _unheard: &[String],
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        std::future::ready(Err("the postman died before its ack".to_owned()))
+    }
+}
+
+fn http_mailbox(copy: &str) -> schedr_postman::http::HttpMailbox {
+    schedr_postman::http::HttpMailbox::new(
+        schedr_postman::http::Timeouts {
+            connect: Duration::from_secs(5),
+            request: Duration::from_secs(10),
+        },
+        None,
+        schedr_postman::http::Introduction {
+            postman: "p1".to_owned(),
+            copy: copy.to_owned(),
+            federation: "acme".to_owned(),
+            version: "test".to_owned(),
+        },
+    )
+}
+
+/// M5.4d: a postman dying between its delivery and its ack leaves the message in the outbox; the
+/// next postman delivers it again, and the inbox, storing each envelope once, starts no second
+/// run.
+#[test]
+fn a_crash_between_delivery_and_ack_delivers_again_without_a_second_run() {
+    let tokens = TempDir::new().unwrap();
+    let eu = messaging("prod-eu", tokens.path());
+    let us = messaging("prod-us", tokens.path());
+    let target = |name: &str, standalone: &Standalone, sender: &str| schedr_postman::Target {
+        name: name.to_owned(),
+        url: mailbox_from_log(standalone),
+        token: Some(std::sync::Arc::new(schedr_api::auth::Followed::fixed(
+            format!("{sender}-postman-token-long-enough"),
+        ))),
+    };
+    let targets = vec![target("eu", &eu, "prod-eu"), target("us", &us, "prod-us")];
+    let settings = schedr_postman::Settings {
+        federation: "acme".to_owned(),
+        refusals_before_out: 3,
+        out_first: Duration::from_secs(10),
+        out_most: Duration::from_mins(10),
+        seen: (100, Duration::from_mins(10)),
+    };
+    eu.cli_json(&["messages", "send", "orders.paid", "--key", "o-1"]);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let metrics = schedr_postman::metrics::Metrics::default();
+    let mut dying = schedr_postman::Postman::new(
+        DiesBeforeAck(http_mailbox("00000000-0000-4000-8000-00000000000a")),
+        settings.clone(),
+        targets.clone(),
+        metrics.clone(),
+    );
+    let turned = runtime.block_on(dying.round(std::time::Instant::now()));
+    assert_eq!(turned.acked, 0, "{turned:?}");
+    us.wait("a ship on us", || succeeded(&us, "ship") == 1);
+    // The next postman, a copy of the same one after its lease: nothing remembered.
+    std::thread::sleep(Duration::from_millis(300));
+    let mut next = schedr_postman::Postman::new(
+        http_mailbox("00000000-0000-4000-8000-00000000000a"),
+        settings,
+        targets,
+        metrics,
+    );
+    let mut acked = 0;
+    us.wait("the message delivered again and acked", || {
+        acked += runtime
+            .block_on(next.round(std::time::Instant::now()))
+            .acked;
+        acked > 0
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(us.runs("ship").len(), 1, "no second run");
+    assert_eq!(eu.runs("ship").len(), 1, "nor on the sender's own");
+}
+
+/// M5.4d: two copies of one postman split the outboxes by the lease; every message starts one
+/// run, never two.
+#[test]
+fn two_copies_of_one_postman_start_each_run_once() {
+    let tokens = TempDir::new().unwrap();
+    let eu = messaging("prod-eu", tokens.path());
+    let us = messaging("prod-us", tokens.path());
+    let config = postman_config(
+        "p1",
+        &[
+            (
+                "eu",
+                &mailbox_from_log(&eu),
+                tokens.path().join("prod-eu-token"),
+            ),
+            (
+                "us",
+                &mailbox_from_log(&us),
+                tokens.path().join("prod-us-token"),
+            ),
+        ],
+    );
+    let first = PostmanProcess::start(tokens.path(), "first", &config);
+    let second = PostmanProcess::start(tokens.path(), "second", &config);
+    let keys: Vec<String> = (1..=5).map(|n| format!("o-{n}")).collect();
+    for key in &keys {
+        eu.cli_json(&["messages", "send", "orders.paid", "--key", key]);
+    }
+    first.wait(&us, "five ships on us", || {
+        succeeded(&us, "ship") == keys.len()
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(
+        us.runs("ship").len(),
+        5,
+        "--- first ---\n{}\n--- second ---\n{}",
+        first.log(),
+        second.log()
+    );
+    assert_eq!(eu.runs("ship").len(), 5);
+    let both = format!("{}{}", first.log(), second.log());
+    assert!(
+        both.contains("another copy of this postman serves its outbox"),
+        "one copy met the other's lease: {both}"
     );
 }

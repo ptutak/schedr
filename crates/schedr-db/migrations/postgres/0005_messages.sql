@@ -22,6 +22,22 @@ CREATE INDEX outbox_sent ON outbox (sent_at, id);
 CREATE UNIQUE INDEX outbox_by_request ON outbox (sent_by, request_key)
     WHERE request_key IS NOT NULL;
 
+-- The postmen fetching this outbox (decision note 80), a row per postman id: the lease on this
+-- source held by one of its copies (`holder`, the copy's UUID) until `held_until`, so copies of
+-- one postman split their sources, for the work only (a message two copies deliver is stored
+-- once); and what the postman said of itself at its latest fetch, taken or not: its federation
+-- and version.
+CREATE TABLE postman_leases (
+    postman      TEXT PRIMARY KEY,
+    holder       TEXT NOT NULL,
+    held_until   TIMESTAMPTZ NOT NULL,
+    federation   TEXT,
+    version      TEXT NOT NULL,
+    seen_at      TIMESTAMPTZ NOT NULL
+);
+-- Postmen not seen for long are forgotten at each fetch.
+CREATE INDEX postman_leases_seen ON postman_leases (seen_at);
+
 -- Where an event came from (decision notes 57 and 65): `local`, posted in this deployment, set by
 -- the code that stores it and never from a message's headers; a message's federation (set only
 -- when its signature verified, or by its own federation's postman) and sender; its envelope ID,

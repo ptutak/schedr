@@ -74,6 +74,11 @@ pub struct Messages {
     pub retry: schedr_db::messages::Retry,
     /// The most bytes one delivery to the inbox may carry (`WEBSERVER__MAILBOX_BODY`).
     pub body: usize,
+    /// How long a postman's lease on the outbox lasts (`WEBSERVER__POSTMAN_LEASE`, decision
+    /// note 80).
+    pub postman_lease: jiff::SignedDuration,
+    /// `[messages] outbox_max_age`: a postman not seen for as long is forgotten.
+    pub outbox_max_age: jiff::SignedDuration,
 }
 
 impl Default for Messages {
@@ -90,6 +95,8 @@ impl Default for Messages {
                 most: jiff::SignedDuration::from_mins(5),
             },
             body: 64 * 1024 * 1024,
+            postman_lease: jiff::SignedDuration::from_secs(30),
+            outbox_max_age: jiff::SignedDuration::from_hours(7 * 24),
         }
     }
 }

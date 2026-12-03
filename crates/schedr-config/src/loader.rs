@@ -255,6 +255,7 @@ pub fn load(
     }
     check_not_zero(&config)?;
     check_messages(&config.messages)?;
+    check_postman(&config.postman)?;
     check_secret_storage(&config.secret_storage)?;
     check_extensions(&config.extensions)?;
     for name in config.secret_storage.storages.keys() {
@@ -363,6 +364,61 @@ fn check_messages(section: &crate::config::MessagesSection) -> Result<(), Config
     Ok(())
 }
 
+/// `[postman]`: names as decision note 57 has them, each deployment and peer named once, URLs
+/// over HTTP(S), each peer with a key, `refusals_before_out` -1 or more. What only
+/// `schedr-postman` needs (an id, a federation, deployments) it checks at its start.
+fn check_postman(section: &crate::config::PostmanSection) -> Result<(), ConfigError> {
+    let invalid = |why: String| Err(ConfigError::Invalid(why));
+    for (key, value) in [
+        ("[postman] id", &section.id),
+        ("[postman] federation", &section.federation),
+    ] {
+        if let Some(name) = value {
+            crate::config::check_message_name(key, name).map_err(ConfigError::Invalid)?;
+        }
+    }
+    if section.refusals_before_out < -1 {
+        return invalid(format!(
+            "[postman] refusals_before_out is {}: give 0 (left out at the first refusal), a \
+             count, or -1 (never left out)",
+            section.refusals_before_out
+        ));
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for deployment in &section.deployments {
+        if deployment.name.trim().is_empty() || !names.insert(deployment.name.as_str()) {
+            return invalid(format!(
+                "[[postman.deployments]] name {:?}: each deployment has a name of its own",
+                deployment.name
+            ));
+        }
+        if !(deployment.url.starts_with("https://") || deployment.url.starts_with("http://")) {
+            return invalid(format!(
+                "[[postman.deployments]] {:?}: url {:?} is its mailbox port's, `https://...` or \
+                 `http://...`",
+                deployment.name, deployment.url
+            ));
+        }
+    }
+    let mut peers = std::collections::BTreeSet::new();
+    for peer in &section.peers {
+        if peer.name.trim().is_empty() || !peers.insert(peer.name.as_str()) {
+            return invalid(format!(
+                "[[postman.peers]] name {:?}: each peer has a name of its own",
+                peer.name
+            ));
+        }
+        if peer.keys.is_empty() {
+            return invalid(format!(
+                "[[postman.peers]] {:?} has no keys: list its public keys, base64, as \
+                 `schedr-postman keys new` printed them",
+                peer.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_not_zero(config: &Config) -> Result<(), ConfigError> {
     if config.notifications.max_per_attempt == 0 {
         return Err(ConfigError::NoNotificationsPerAttempt);
@@ -423,7 +479,7 @@ fn check_not_zero(config: &Config) -> Result<(), ConfigError> {
 }
 
 /// The `SCHEDR_HIDDEN__*` variables of [`HiddenLimits`], read by [`hidden_limits`].
-const HIDDEN_LIMITS: [&str; 47] = [
+const HIDDEN_LIMITS: [&str; 48] = [
     "MASTER__WORKER_REPORT_RECORDS",
     "MASTER__WORKER_REPORT_TEXT",
     "MASTER__NOTIFICATION_BODY",
@@ -471,6 +527,7 @@ const HIDDEN_LIMITS: [&str; 47] = [
     "MASTER__TIMELINE_KEPT",
     "WEBSERVER__MAILBOX_BATCH",
     "WEBSERVER__MAILBOX_BODY",
+    "POSTMAN__SEEN_IDS",
 ];
 
 /// The hidden waiting queue's factor (decision 509): a fraction from 0 to 4, not a whole number.
@@ -582,6 +639,7 @@ fn limit_named<'a>(limits: &'a mut HiddenLimits, key: &str) -> Option<&'a mut us
         Some("MASTER__TIMELINE_KEPT") => &mut limits.timeline_kept,
         Some("WEBSERVER__MAILBOX_BATCH") => &mut limits.mailbox_batch,
         Some("WEBSERVER__MAILBOX_BODY") => &mut limits.mailbox_body,
+        Some("POSTMAN__SEEN_IDS") => &mut limits.postman_seen_ids,
         Some("WEBSERVER__EVENTS_BACKLOG") => &mut limits.webserver_events_backlog,
         Some("UI__EVENTS_BACKLOG") => &mut limits.ui_events_backlog,
         Some("WEBSERVER__AUTH_REMEMBERED_MAX") => &mut limits.auth_remembered_max,
@@ -626,6 +684,11 @@ fn timing_named<'a>(timings: &'a mut Timings, key: &str) -> Option<&'a mut std::
         "MASTER__TIMELINE_FLUSH_INTERVAL" => &mut timings.timeline_flush_interval,
         "WEBSERVER__MAILBOX_RETRY_FIRST" => &mut timings.mailbox_retry_first,
         "WEBSERVER__MAILBOX_RETRY_MOST" => &mut timings.mailbox_retry_most,
+        "WEBSERVER__POSTMAN_LEASE" => &mut timings.postman_lease,
+        "POSTMAN__ROUND" => &mut timings.postman_round,
+        "POSTMAN__SEEN_FOR" => &mut timings.postman_seen_for,
+        "POSTMAN__OUT_FIRST" => &mut timings.postman_out_first,
+        "POSTMAN__OUT_MOST" => &mut timings.postman_out_most,
         "MASTER__TIMELINE_WRITE_TIMEOUT" => &mut timings.timeline_write_timeout,
         "MASTER__TIMELINE_PRUNE_INTERVAL" => &mut timings.timeline_prune_interval,
         "MASTER__LISTEN_RETRY" => &mut timings.listen_retry,

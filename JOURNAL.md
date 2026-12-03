@@ -4617,3 +4617,93 @@ The user, planning M5.4d, said the postman should be a separate binary; Claude f
 decided so and decision note 58's summary had changed it without anyone agreeing. Recorded through
 decision 544's spec as its first declared change (`messages/postman/binary`); M5.4d's title, the
 guide, the design index and the code's comments and messages follow.
+
+### <a id="DN79"></a>2026-12-03: schedr-postman ships in the schedr wheel and images, its chart component optional (decision note 79; adds to D543)
+
+
+### <a id="DN79"></a>2026-12-03: schedr-postman ships in the schedr wheel and images, its chart component optional (decision note 79; adds to D543)
+
+How the postman reaches users, M5.4d's first decision. Options: A (Claude's recommendation) a
+crate, wheel and image of its own, `pip install schedr-postman`, the `schedr` wheel unchanged for
+those who don't federate, at the cost of two wheels published in lockstep; B a third binary in the
+`schedr` wheel and images; C image and chart only, raw binaries on the GitHub release. The user
+chose B: one install. Its cost: every wheel carries the buses' libraries from M5.4e and their C
+build runs for every target. maturin builds one crate's binaries, so the postman is a `[[bin]]` of
+the `schedr` crate over a `schedr-postman` library crate: the `schedr` binary never calls it, so
+never links rdkafka or lapin. The chart's optional component (off by default) was Claude's
+addition, agreed: the images carry the binary, so something runs it. The spec's change: added
+`messages/postman/ships`; changed `messages/postman/binary` (linked only into the postman, though
+in the same wheel). Not chosen: A (two wheels to keep in step), C (no pip route).
+
+### <a id="DN80"></a>2026-12-03: schedr-postman's lease, introduction, destinations, config and keys (decision note 80; adds to D543)
+
+
+### <a id="DN80"></a>2026-12-03: schedr-postman's lease, introduction, destinations, config and keys (decision note 80; adds to D543)
+
+M5.4d's remaining design: the mailbox served only `GET /outbox`, `POST /outbox/ack` and
+`POST /inbox`. Claude's options, each A recommended: (1) the lease taken by the fetch (A) or by an
+endpoint of its own (B); (2) destinations from a `GET /listening` endpoint (A) or the outbox batch
+(B); (3) schedr's config format and loader (A) or one of its own (B); (4) a `keys new` command (A)
+or keys from openssl (B). The user chose 1 A, 2 A and B (the endpoint for every deployment, the
+batch for a source too), 3 A, 4 A and B (the command, and openssl's keys work too: PKCS#8 PEM).
+Claude's additions, agreed: the lease's 30 s as a hidden timing; a key file others can read refused.
+The spec's change: added `messages/postman/lease`, `introduction`, `destinations`, `config` and
+`keys`; `messages/sending/mailbox-port` gains `GET /listening` when it is built. Not chosen: a
+lease endpoint (two calls a pull), a config format of its own, keys from openssl only.
+
+### <a id="DN81"></a>2026-12-03: a step's build changes the spec through spec.py built, recorded in its plan entry (decision note 81; adds to D544)
+
+
+### <a id="DN81"></a>2026-12-03: A step's build changes the spec through spec.py built, recorded in its plan entry (decision note 81; adds to D544)
+
+At M5.4d's start: when a step is built, its statements go from `decided <step>` to `built`, and
+some built ones gain what the step adds (the mailbox's `GET /listening`), but `decide` records a
+decision's change once, so a build had no sanctioned way to edit the spec. Options (Claude's): A
+`spec.py built <step> [<id>...]`, checked like `decide` and recorded in the plan step; B the build as
+one more decision note; C state flips by hand, text only through decisions. The user chose A. The
+spec's change: `development/records/spec` names the build's route. Not chosen: B (a note deciding
+nothing, building mixed with deciding), C (the flips unchecked).
+
+### <a id="DN82"></a>2026-12-03: The postman's chart component in a step of its own, M5.4d2 (decision note 82; adds to D543)
+
+
+### <a id="DN82"></a>2026-12-03: The postman's chart component in a step of its own, M5.4d2 (decision note 82; adds to D543)
+
+Building M5.4d, the chart turned out to expose no mailbox port yet, so its optional postman
+component (decision note 79) needs the port on the webserver, the postman's certificate by the
+chart's three routes, token Secrets and an Istio AuthorizationPolicy in mesh mode: a trust
+boundary. Options (Claude's): A a step of its own, M5.4d2, right after M5.4d, with its own review
+and Grok's second security review; B inside M5.4d. The user chose A. The spec's change:
+`messages/postman/ships` keeps the wheel and images; `messages/postman/chart`, decided for M5.4d2,
+holds the chart's part, both texts decision note 79's. Not chosen: B (one larger review over two
+areas).
+
+### <a id="DN83"></a>2026-12-03: A deployment down is said: the postman's warning once a minute and its down time; the outbox's oldest message age (decision note 83; adds to D543)
+
+A side agent's note on M5.4d's review fix: with `refusals_before_out = -1`, one deployment down
+from the postman's start holds every message back, outboxes filling to their cap. Claude: that is
+-1's meaning (hold rather than lose), true of a known deployment down too, so make it loud. The
+user: warn when a deployment is down every time, more so with -1, on the postman's side; schedr's
+side can only warn when the outbox keeps growing. Claude's table: the postman's warning (once a
+minute, saying what -1 holds) and a down-time gauge now; the Deployments page's dead edges
+(M5.4f's scope already); the outbox's oldest message age rather than its size (a busy outbox is
+big and healthy). The user: the first two now, the oldest age into M5.4f. The spec's change: added
+`messages/postman/down` (M5.4d) and `messages/sending/oldest-age` (M5.4f). Not chosen: -1 leaving
+out a deployment never heard from.
+
+### <a id="DN84"></a>2026-12-03: A deployment that doesn't answer: its messages held, left out after the same streak as refusals; down until each part works again (decision note 84; adds to D543)
+
+agy's fourth review of M5.4d: an answer never ended a refusal streak once a deployment was heard
+from, so hiccups apart added up to a leave-out; down was cleared while an inbox still refused;
+with -1 an unreachable deployment was asked every round, each waiting for its timeout. Both
+reviewers traced it to one counter for two failures (not answering, refusing deliveries) and a
+second timer out of step with it. Claude's shape: two streaks, each ended by what shows that part
+works, one call schedule, down from the state. Grok's fourth review: silences leave a deployment
+out though its inbox would take messages. The user asked why messages are held: the fetch carries
+each deployment's listening, so one silent is down; the question is only how long its messages
+are kept for it. Claude's tables: (1) kept until left out after `refusals_before_out` silences
+(A), kept until it answers (B), a threshold of its own (C); also trusting the last listening for a
+while, and an ack per receiver (changes the ack's unit; a rework); (2) down until a delivery is
+taken (A), or also when nothing waits (B, flaps). The user: 1 A, 2 A. The spec's change:
+`messages/postman/left-out` and `messages/postman/down` changed, `messages/postman/silent` added.
+Not chosen: B and C of each.

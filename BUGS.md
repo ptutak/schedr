@@ -53,10 +53,23 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
-| 2 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 3 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-| 4 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+| 1 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
+| 2 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
+| 3 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 4 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 5 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+
+## B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected)
+
+- **Rating:** severity **low**, probability **possible**, tests (score 2): `schedr::roles a_restarted_agent_runs_the_cleanup_of_the_task_it_lost` panicked in `make check` (2026-12-03, on a20ccc04): "waited too long for the run to end" after 79.7 s; alone it passes in 7.5 to 9.7 s, five times of five. Its logs show the worker's stream failing (an h2 broken pipe), the worker restarted as a new incarnation, the old agent's task process stopped, then nothing ending the run.
+- **Found:** the integration run of `make check` after the upgrade check's fix, a change only to
+  which trigger rows `db migrate` rewrites; the failure stopped that run at 101 of 369 tests.
+  Not reproduced alone (5 of 5 pass against a test Postgres). Unknown yet whether the lost
+  attempt's end or its cleanup's start waits on a timing the loaded suite stretches past the
+  test's limit, or something real stays stuck: the test's whole log is in that run only.
+- **A fix:** first reproduce under load (the suite's parallelism, or the stress build), with the
+  master's log of the lost attempt: when its lease ends, whether the cleanup is assigned, and to
+  which incarnation.
 
 ## B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected)
 

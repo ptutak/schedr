@@ -472,6 +472,16 @@ async fn the_uis_token_follows_its_file() {
             .unwrap_err()
             .contains("shorter than 16")
     );
+    // Two tokens on two lines, or one with a space, can't be a header: refused, the token kept
+    // (agy's second review of M5.4d).
+    std::fs::write(&path, "fedcba9876543210-a\nfedcba9876543210-b\n").unwrap();
+    due(&token);
+    assert_eq!(token.current().0.as_str(), "fedcba9876543210-new");
+    assert!(
+        read_ui_token(&path, RECHECK)
+            .unwrap_err()
+            .contains("visible ASCII only")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

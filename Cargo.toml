@@ -14,6 +14,7 @@ schedr = { path = "crates/schedr" }
 schedr-fd = { path = "crates/schedr-fd" }
 schedr-extension = { path = "crates/schedr-extension" }
 schedr-model = { path = "crates/schedr-model" }
+schedr-postman = { path = "crates/schedr-postman" }
 schedr-proto = { path = "crates/schedr-proto" }
 schedr-config = { path = "crates/schedr-config" }
 schedr-db = { path = "crates/schedr-db" }
@@ -28,6 +29,7 @@ schedr-tls = { path = "crates/schedr-tls" }
 # Third-party crates: versions live here only (see archive/PROJECT.md, Repository and tooling:
 # Libraries).
 askama = "0.16.1"
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["alloc", "aws-lc-sys"] }
 axum = "0.8.9"
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 croner = { version = "4.0.1", default-features = false, features = ["jiff"] }

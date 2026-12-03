@@ -1,0 +1,21 @@
+title = "A deployment down is said: the postman's warning once a minute and its down time; the outbox's oldest message age"
+date = 2026-12-03
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+With `[postman] refusals_before_out = -1` a deployment down holds every message it takes in its
+sender's outbox, as one never heard from does after M5.4d's review: that is what -1 asks (hold
+rather than lose), so it is made loud, not changed. The postman warns about a deployment it
+can't reach or that refuses at most once a minute while it lasts, with -1 saying that its
+messages are held and outboxes fill, and `schedr_postman_down_seconds{deployment}` says for how
+long (M5.4d). A deployment shows its outbox's oldest message age, a gauge and a warning on its
+page past an hour (M5.4f): the age, not the size, a busy outbox being big and healthy. Not
+chosen: -1 leaving out a deployment never heard from (it would lose what -1 keeps).
+'''
+history = "JOURNAL.md#DN83"
+changes = ["messages/postman/down", "messages/sending/oldest-age"]
+diff = [
+  "+- `messages/postman/down` [decided M5.4d] (DN83): While the postman can't reach a deployment, or it refuses deliveries, a warning says so at most once a minute; with `refusals_before_out = -1` it also says that every message the deployment takes is held in its sender's outbox. `schedr_postman_down_seconds{deployment}` says for how long.",
+  "+- `messages/sending/oldest-age` [decided M5.4f] (DN83): A deployment shows the age of its outbox's oldest message, as a gauge and as a warning on its page past an hour.",
+]

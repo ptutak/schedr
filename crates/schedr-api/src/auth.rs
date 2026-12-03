@@ -239,6 +239,13 @@ fn read_token(
                 "the token is shorter than {MIN_UI_TOKEN} characters"
             ));
         }
+        // Sent in a header: visible ASCII only, so one written wrong is refused here, the one
+        // read before kept, not sent broken (agy's second review of M5.4d).
+        if let Some(bad) = token.chars().find(|c| !c.is_ascii_graphic()) {
+            return Err(format!(
+                "the token holds {bad:?}: visible ASCII only (one token, on one line)"
+            ));
+        }
         Ok(token.to_owned())
     };
     Followed::read(path, what, parse, recheck).map(Arc::new)

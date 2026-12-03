@@ -4104,7 +4104,7 @@ mod messages {
     use super::{Database, fresh, fresh_url, json, ts};
     use jiff::SignedDuration;
     use pretty_assertions::assert_eq;
-    use schedr_db::messages::{InboxMessage, Retry, Sent};
+    use schedr_db::messages::{InboxMessage, PostmanLease, Retry, Sent};
     use schedr_db::named_events::NewNamedEvent;
     use sqlx::Connection as _;
 
@@ -4136,6 +4136,125 @@ mod messages {
 
     fn ids(batch: &[schedr_db::messages::OutboxMessage]) -> Vec<String> {
         batch.iter().map(|m| m.id.clone()).collect()
+    }
+
+    /// Decision note 80 on Postgres: one copy holds a postman's lease until it ends, the other
+    /// is told who; two copies asking at once see one holder; what each said of itself is kept.
+    #[tokio::test]
+    async fn a_postmans_lease_is_one_copys_until_it_ends_on_postgres() {
+        let db = fresh().await;
+        let hold = SignedDuration::from_secs(30);
+        let at = ts("2026-12-03T10:00:00Z");
+        let (a, b) = tokio::join!(
+            db.take_postman_lease(
+                "p1",
+                "copy-a",
+                (Some("acme"), "1.4.0"),
+                at,
+                (hold, jiff::Timestamp::MIN)
+            ),
+            db.take_postman_lease(
+                "p1",
+                "copy-b",
+                (Some("acme"), "1.4.0"),
+                at,
+                (hold, jiff::Timestamp::MIN)
+            ),
+        );
+        let taken = [a.unwrap(), b.unwrap()];
+        let holders: Vec<&PostmanLease> = taken
+            .iter()
+            .filter(|l| matches!(l, PostmanLease::Taken { .. }))
+            .collect();
+        assert_eq!(holders.len(), 1, "one holder: {taken:?}");
+        let over = ts("2026-12-03T10:00:31Z");
+        assert!(matches!(
+            db.take_postman_lease(
+                "p1",
+                "copy-b",
+                (None, "1.4.1"),
+                over,
+                (hold, jiff::Timestamp::MIN)
+            )
+            .await
+            .unwrap(),
+            PostmanLease::Taken { .. }
+        ));
+        let pool = super::admin_pool(&db);
+        let introduced: (Option<String>, String) =
+            sqlx::query_as("SELECT federation, version FROM postman_leases WHERE postman = 'p1'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(introduced, (None, "1.4.1".to_owned()));
+        sqlx::query("INSERT INTO dags (dag_id, first_seen_at) VALUES ('ship', now())")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO event_listeners (dag_id, listened, messages) \
+             VALUES ('ship', 'orders.', '[\"trusted\"]'), ('ship', 'orders.', '[\"trusted\"]')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let listening = db.listening().await.unwrap();
+        assert_eq!(listening.len(), 1);
+        assert_eq!(listening[0].listened, "orders.");
+    }
+
+    /// Decision note 68 on Postgres: an unheard ack's line for the rows it removed alone, a
+    /// mapped task's with its index; a postman not seen for long forgotten.
+    #[tokio::test]
+    async fn an_unheard_ack_and_an_old_postman_on_postgres() {
+        let db = fresh().await;
+        let run = "01930000-0000-7000-8000-000000000002";
+        let data = json!({});
+        let at = ts("2026-12-03T10:00:00Z");
+        let Sent::New(queued) = db
+            .send_message(
+                &event("a", &data),
+                &format!("task:a/b/{run}/notify[2]"),
+                None,
+                at,
+                10,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("not queued")
+        };
+        let ids = [queued.id];
+        assert_eq!(db.ack_outbox_unheard(&ids, &ids, at).await.unwrap(), 1);
+        assert_eq!(db.ack_outbox_unheard(&ids, &ids, at).await.unwrap(), 0);
+        let lines = db.run_timeline(run, 10, None).await.unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].line.about,
+            schedr_db::timeline::About::Run {
+                run_id: run.to_owned(),
+                task: Some(("notify".to_owned(), Some(2))),
+            }
+        );
+        let hold = SignedDuration::from_secs(30);
+        let mine = (Some("acme"), "1.4.0");
+        db.take_postman_lease(
+            "old",
+            "c",
+            mine,
+            ts("2026-11-01T00:00:00Z"),
+            (hold, jiff::Timestamp::MIN),
+        )
+        .await
+        .unwrap();
+        db.take_postman_lease("p1", "c", mine, at, (hold, ts("2026-11-26T00:00:00Z")))
+            .await
+            .unwrap();
+        let left: Vec<String> = sqlx::query_scalar("SELECT postman FROM postman_leases")
+            .fetch_all(super::admin_pool(&db))
+            .await
+            .unwrap();
+        assert_eq!(left, ["p1"]);
     }
 
     #[tokio::test]

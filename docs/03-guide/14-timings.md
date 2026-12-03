@@ -133,6 +133,11 @@ accepted, so an old deployment starts, and have no effect.
 | `SCHEDR_HIDDEN__WEBSERVER__MEMORY_PEAKS_WINDOW` | 30 days | How far back the DAG page's memory p95s reach. Longer reads more attempts on each load of the page. |
 | `SCHEDR_HIDDEN__WEBSERVER__MAILBOX_RETRY_FIRST` | 10 s | How long a message the outbox gave a postman waits before it is given out again, after its first try; the wait doubles each try (decision note 67). Shorter sends again sooner to a destination that didn't take it. |
 | `SCHEDR_HIDDEN__WEBSERVER__MAILBOX_RETRY_MOST` | 5 min | The longest a message given out waits before it is given out again. |
+| `SCHEDR_HIDDEN__WEBSERVER__POSTMAN_LEASE` | 30 s | How long a postman's copy keeps this deployment's outbox to itself after a fetch; another copy of that postman takes it once it is over. |
+| `SCHEDR_HIDDEN__POSTMAN__ROUND` | 1 s | How often `schedr-postman` fetches every outbox and delivers what it fetched. |
+| `SCHEDR_HIDDEN__POSTMAN__SEEN_FOR` | 10 min | How long `schedr-postman` remembers an envelope it handed a deployment, so a repeat isn't sent again (the inbox drops repeats anyway). |
+| `SCHEDR_HIDDEN__POSTMAN__OUT_FIRST` | 10 s | How long a deployment refusing deliveries in a row is left out at first; doubled each time. |
+| `SCHEDR_HIDDEN__POSTMAN__OUT_MOST` | 10 min | The longest a deployment is left out. |
 | `SCHEDR_HIDDEN__EVENTS__FUTURE_TOLERANCE` | 1 min | How far ahead of the clock a posted event's `at` may be, posted to a webserver or by a task through its master; later is refused. Set it on both roles. |
 
 ### UI
@@ -258,6 +263,7 @@ after measuring yours, and one at a time.
 | `SCHEDR_HIDDEN__WEBSERVER__MEMORY_PEAKS_RUNS` | 1000 | The runs a DAG's memory p95s are taken from, its last to end and those still going; and a task's attempts read for its chart. Bounds the query: more reads more on each load of the DAG page. |
 | `SCHEDR_HIDDEN__WEBSERVER__EVENTS_BACKLOG` | 1024 | The changes a slow event stream may fall behind by before it gets `refresh` (the page reloads its live part whole). |
 | `SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BATCH` | 500 | The most messages the outbox gives a postman at once, and the most one delivery to the inbox takes (decision note 58). |
+| `SCHEDR_HIDDEN__POSTMAN__SEEN_IDS` | 100,000 | How many envelopes `schedr-postman` remembers handing each deployment. |
 | `SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BODY` | 67108864 (64 MiB) | The most bytes one delivery to the inbox may carry. The outbox tells the postman, which splits its deliveries to fit; a single message larger than it can't be delivered here. |
 | `SCHEDR_HIDDEN__WEBSERVER__AUTH_REMEMBERED_MAX` | 1000 | The password checks remembered at once, the oldest dropped first; one dropped costs a bcrypt check again. |
 | `SCHEDR_HIDDEN__UI__EVENTS_BACKLOG` | 1024 | The changes a slow browser may fall behind by before it gets `refresh`. |

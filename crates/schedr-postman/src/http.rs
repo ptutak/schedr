@@ -1,0 +1,328 @@
+//! The mailbox calls over HTTP: a deployment's mailbox port, with the postman's certificate
+//! (`[tls]`, app mode), its token, or neither (in a mesh).
+
+use reqwest::StatusCode;
+use schedr_api::auth::POSTMAN_TOKEN_HEADER;
+use schedr_api::messages::{
+    ACK_PATH, AckRequest, Acked, Delivered, Delivery, INBOX_PATH, LISTENING_PATH, LeaseHeld,
+    ListeningView, OUTBOX_PATH,
+};
+
+use crate::round::{Fetched, Listened, Mailbox, Target};
+
+/// Who this postman is on each fetch (decision note 80).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Introduction {
+    /// `[postman] id`.
+    pub postman: String,
+    /// This copy's UUID.
+    pub copy: String,
+    /// `[postman] federation`.
+    pub federation: String,
+    /// This build's version.
+    pub version: String,
+}
+
+/// How long a mailbox call waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    /// To connect.
+    pub connect: std::time::Duration,
+    /// For the whole request.
+    pub request: std::time::Duration,
+}
+
+/// Mailboxes over HTTP; over `https://` with the postman's certificate, the client rebuilt when
+/// the certificate files change.
+#[derive(Debug)]
+pub struct HttpMailbox {
+    timeouts: Timeouts,
+    tls: Option<schedr_tls::Tls>,
+    client: std::sync::Mutex<(u64, reqwest::Client)>,
+    introduction: Introduction,
+}
+
+impl HttpMailbox {
+    /// Mailboxes reached within `timeouts`, presenting `tls`'s certificate where given,
+    /// introducing itself as `introduction`.
+    #[must_use]
+    pub fn new(
+        timeouts: Timeouts,
+        tls: Option<schedr_tls::Tls>,
+        introduction: Introduction,
+    ) -> Self {
+        let generation = tls.as_ref().map_or(0, schedr_tls::Tls::generation);
+        let client = build(timeouts, tls.as_ref());
+        Self {
+            timeouts,
+            tls,
+            client: std::sync::Mutex::new((generation, client)),
+            introduction,
+        }
+    }
+
+    /// The client, built again when the certificate changed since.
+    fn client(&self) -> reqwest::Client {
+        let mut held = self
+            .client
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(tls) = &self.tls
+            && tls.generation() != held.0
+        {
+            *held = (tls.generation(), build(self.timeouts, Some(tls)));
+        }
+        held.1.clone()
+    }
+
+    fn request(
+        &self,
+        method: reqwest::Method,
+        target: &Target,
+        path: &str,
+    ) -> reqwest::RequestBuilder {
+        let url = format!("{}{path}", target.url.trim_end_matches('/'));
+        let request = self.client().request(method, url);
+        match &target.token {
+            Some(token) => request.header(POSTMAN_TOKEN_HEADER, token.current().0.as_str()),
+            None => request,
+        }
+    }
+}
+
+/// A client within `timeouts`, following no redirect (the token would go there too), with
+/// `tls`'s certificate where given.
+fn build(timeouts: Timeouts, tls: Option<&schedr_tls::Tls>) -> reqwest::Client {
+    let builder = reqwest::Client::builder()
+        .connect_timeout(timeouts.connect)
+        .timeout(timeouts.request)
+        .redirect(reqwest::redirect::Policy::none());
+    let builder = match tls {
+        Some(tls) => builder.tls_backend_preconfigured((*tls.api_client()).clone()),
+        None => builder,
+    };
+    builder
+        .build()
+        .expect("the HTTP client builds with its timeouts and TLS configuration")
+}
+
+/// A response not 2xx, as an error naming the status and the server's words.
+async fn refused(response: reqwest::Response) -> String {
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    let said = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .unwrap_or(body);
+    format!("{status}: {}", said.chars().take(300).collect::<String>())
+}
+
+impl Mailbox for HttpMailbox {
+    async fn fetch(&self, target: &Target) -> Result<Fetched, String> {
+        let me = &self.introduction;
+        let response = self
+            .request(reqwest::Method::GET, target, OUTBOX_PATH)
+            .query(&[
+                ("postman", me.postman.as_str()),
+                ("copy", me.copy.as_str()),
+                ("federation", me.federation.as_str()),
+                ("version", me.version.as_str()),
+            ])
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        match response.status() {
+            StatusCode::OK => response
+                .json()
+                .await
+                .map(Fetched::Batch)
+                .map_err(|e| e.to_string()),
+            StatusCode::CONFLICT => response
+                .json::<LeaseHeld>()
+                .await
+                .map(Fetched::Held)
+                .map_err(|e| e.to_string()),
+            _ => Err(refused(response).await),
+        }
+    }
+
+    async fn listening(&self, target: &Target, tag: Option<&str>) -> Result<Listened, String> {
+        let mut request = self.request(reqwest::Method::GET, target, LISTENING_PATH);
+        if let Some(tag) = tag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, tag);
+        }
+        let response = request.send().await.map_err(|e| e.to_string())?;
+        match response.status() {
+            // Unchanged only since a tag it gave (agy's second review of M5.4d).
+            StatusCode::NOT_MODIFIED if tag.is_some() => Ok(Listened::Unchanged),
+            StatusCode::OK => {
+                let tag = response
+                    .headers()
+                    .get(reqwest::header::ETAG)
+                    .and_then(|t| t.to_str().ok())
+                    .map(str::to_owned);
+                let view: ListeningView = response.json().await.map_err(|e| e.to_string())?;
+                Ok(Listened::Changed(view, tag))
+            }
+            _ => Err(refused(response).await),
+        }
+    }
+
+    async fn deliver(&self, target: &Target, delivery: &Delivery) -> Result<(), String> {
+        let response = self
+            .request(reqwest::Method::POST, target, INBOX_PATH)
+            .json(delivery)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        answered::<Delivered>(response).await.map(|_| ())
+    }
+
+    async fn ack(&self, target: &Target, ids: &[String], unheard: &[String]) -> Result<(), String> {
+        let response = self
+            .request(reqwest::Method::POST, target, ACK_PATH)
+            .json(&AckRequest {
+                ids: ids.to_vec(),
+                unheard: unheard.to_vec(),
+            })
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        answered::<Acked>(response).await.map(|_| ())
+    }
+}
+
+/// The mailbox's own answer: `200` with its JSON. Any other `2xx`, or a body that isn't its
+/// answer (a proxy's page), is an error: a delivery or an ack counts only when the mailbox
+/// said so (agy's review of M5.4d).
+async fn answered<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+) -> Result<T, String> {
+    if response.status() != StatusCode::OK {
+        return Err(refused(response).await);
+    }
+    response
+        .json::<T>()
+        .await
+        .map_err(|e| format!("200 without the mailbox's answer: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::routing::post;
+    use schedr_api::messages::{Delivered, Delivery};
+
+    use super::*;
+
+    /// A mailbox stand-in on a free port: `/inbox` answers with `inbox`, `/outbox/ack` with
+    /// `ack`, each a status and a body; the token each call sent is kept.
+    async fn serve(
+        inbox: (u16, &'static str),
+        ack: (u16, &'static str),
+    ) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        let tokens = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = tokens.clone();
+        let answer = move |(status, body): (u16, &'static str)| {
+            let seen = seen.clone();
+            move |headers: axum::http::HeaderMap| async move {
+                if let Some(token) = headers.get(POSTMAN_TOKEN_HEADER) {
+                    seen.lock()
+                        .unwrap()
+                        .push(token.to_str().unwrap().to_owned());
+                }
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap(),
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    body,
+                )
+            }
+        };
+        let app = axum::Router::new()
+            .route(INBOX_PATH, post(answer(inbox)))
+            .route(ACK_PATH, post(answer(ack)))
+            .route(
+                LISTENING_PATH,
+                axum::routing::get(|| async { axum::http::StatusCode::NOT_MODIFIED }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, tokens)
+    }
+
+    fn mailbox() -> HttpMailbox {
+        HttpMailbox::new(
+            Timeouts {
+                connect: std::time::Duration::from_secs(5),
+                request: std::time::Duration::from_secs(5),
+            },
+            None,
+            Introduction {
+                postman: "p1".to_owned(),
+                copy: "00000000-0000-4000-8000-00000000000a".to_owned(),
+                federation: "acme".to_owned(),
+                version: "test".to_owned(),
+            },
+        )
+    }
+
+    fn target(url: String) -> Target {
+        Target {
+            name: "us".to_owned(),
+            url,
+            token: Some(Arc::new(schedr_api::auth::Followed::fixed(
+                "a-postman-token-long-enough".to_owned(),
+            ))),
+        }
+    }
+
+    /// agy's second review of M5.4d: a 304 to a call that gave no tag is no answer.
+    #[tokio::test]
+    async fn a_304_without_a_tag_given_is_no_answer() {
+        let (url, _) = serve((200, "{}"), (200, "{}")).await;
+        let us = target(url);
+        let mailbox = mailbox();
+        assert!(mailbox.listening(&us, None).await.is_err());
+        assert_eq!(
+            mailbox.listening(&us, Some("\"t\"")).await.unwrap(),
+            Listened::Unchanged
+        );
+    }
+
+    /// agy's review of M5.4d: a 2xx that isn't the mailbox's answer (a proxy's page, a 204)
+    /// counts as neither a delivery nor an ack; the mailbox's own answer does.
+    #[tokio::test]
+    async fn only_the_mailboxs_own_answer_counts() {
+        let delivery = Delivery {
+            messages: Vec::new(),
+        };
+        let ok = serde_json::to_string(&Delivered {
+            stored: 0,
+            repeated: 0,
+            dropped: 0,
+            unaccepted: 0,
+            pushed_out: 0,
+        })
+        .unwrap()
+        .leak();
+        let (url, tokens) = serve((200, ok), (200, r#"{"acked": 1}"#)).await;
+        let mailbox = mailbox();
+        let us = target(url);
+        mailbox.deliver(&us, &delivery).await.unwrap();
+        mailbox.ack(&us, &["1".to_owned()], &[]).await.unwrap();
+        assert_eq!(
+            *tokens.lock().unwrap(),
+            ["a-postman-token-long-enough", "a-postman-token-long-enough"]
+        );
+        for answer in [(200, "<html>sign in</html>"), (204, ""), (202, ok)] {
+            let (url, _) = serve(answer, answer).await;
+            let us = target(url);
+            let delivered = mailbox.deliver(&us, &delivery).await;
+            assert!(delivered.is_err(), "{answer:?}: {delivered:?}");
+            let acked = mailbox.ack(&us, &["1".to_owned()], &[]).await;
+            assert!(acked.is_err(), "{answer:?}: {acked:?}");
+        }
+    }
+}

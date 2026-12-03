@@ -17,8 +17,15 @@ lists the statements linked to them to re-read, and records the change in the de
 `changes` (the ids) and `diff` (each changed statement's line before and after), built from the
 same reading as the check, never from a separate diff.
 
+A step that builds what was decided changes the spec too: `spec.py built <step> [<id>...]` takes
+each statement decided for it to `built` (its text unchanged, `unchecked` dropped where now
+checked), refuses any other edit but the statements named (each changed one naming the decision
+that brings the change, a source it didn't name before), and one still decided for the step,
+and records the change in the plan step (`spec_changes`, `spec_diff`) as `decide` does.
+
     python3 scripts/spec.py check
     python3 scripts/spec.py decide <decision> <id> [<id>...]
+    python3 scripts/spec.py built <step> [<id>...]
     python3 scripts/spec.py mv <old id> <new id>
     python3 scripts/spec.py show <id>
 """
@@ -31,7 +38,7 @@ import subprocess
 import sys
 import textwrap
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -467,6 +474,123 @@ def record(path: Path, found: dict[str, str], lines: list[str]) -> None:
     path.write_text(written)
 
 
+def is_built_flip(old: Statement | None, new: Statement | None, step: str) -> bool:
+    """`new` is `old`, decided for `step`, now built: nothing else changed (`unchecked` may go)."""
+    if old is None or new is None or old.built or old.step != step or not new.built:
+        return False
+    flipped = replace(old, built=True, step="", unchecked=old.unchecked and new.unchecked)
+    return flipped.line == new.line
+
+
+def check_build(
+    step: str,
+    declared: set[str],
+    found: dict[str, str],
+    before: dict[str, Statement],
+    after: dict[str, Statement],
+) -> list[str]:
+    """Why a step's change of the spec is refused.
+
+    An edit that is neither one of its statements built nor declared, one declared and not
+    made, one declared that another step's decision holds, one declared and changed without
+    naming the decision that brings it (a source it didn't name before), a statement still
+    decided for it.
+    """
+    refused = [
+        f"`{s}` {k}, neither a statement of {step} built nor declared"
+        for s, k in sorted(found.items())
+        if s not in declared and not is_built_flip(before.get(s), after.get(s), step)
+    ]
+    refused += [
+        f"`{s}` declared for {step} but not changed" for s in sorted(declared - found.keys())
+    ]
+    refused += [
+        f"`{s}` is decided for {side.step}: that step builds it"
+        for s in sorted(declared)
+        for side in (before.get(s), after.get(s))
+        if side is not None and not side.built and side.step not in (step, "")
+    ]
+    refused += [
+        f"`{s}` changed without naming the decision that brings the change (a source it didn't "
+        "name before)"
+        for s in sorted(declared & found.keys())
+        if found[s] == "changed"
+        and not is_built_flip(before.get(s), after.get(s), step)
+        and not set(after[s].sources) - set(before[s].sources)
+    ]
+    refused += [
+        f"`{s}` still decided for {step}: build it, or a decision moves it to another step"
+        for s, st in sorted(after.items())
+        if not st.built and st.step == step
+    ]
+    return refused
+
+
+def step_file(root: Path, step: str) -> Path:
+    """The plan file holding `step`."""
+    for path in sorted((root / "plan").glob("*.toml")):
+        try:
+            data = tomllib.loads(read(path, f"plan/{path.name}"))
+        except tomllib.TOMLDecodeError as error:
+            raise SpecError(f"plan/{path.name}: {error}") from error
+        steps = data.get("steps", [])
+        if isinstance(steps, list) and any(
+            isinstance(e, dict) and e.get("id") == step for e in steps
+        ):
+            return path
+    raise SpecError(f"`{step}` isn't a plan step")
+
+
+def record_step(path: Path, step: str, found: dict[str, str], lines: list[str]) -> None:
+    """Writes a step's change of the spec into its plan entry, checked by reading it back."""
+    text = read(path, f"plan/{path.name}")
+    data = tomllib.loads(text)
+    entries = [e for e in data.get("steps", []) if e.get("id") == step]
+    if any("spec_changes" in e or "spec_diff" in e for e in entries):
+        raise SpecError(f"{step} records its change of the spec already")
+    rows = text.split("\n")
+    head = f"id = {toml_string(step)}"
+    starts = [i for i, row in enumerate(rows) if row == head]
+    if len(starts) != 1:
+        raise SpecError(f"plan/{path.name}: `{head}` is written once, alone on its line")
+    end = next((i for i in range(starts[0] + 1, len(rows)) if rows[i].startswith("[")), len(rows))
+    while end > starts[0] + 1 and rows[end - 1] == "":
+        end -= 1
+    listed = ", ".join(toml_string(s) for s in sorted(found))
+    diff = [f"  {toml_string(line)}," for line in lines]
+    added = [f"spec_changes = [{listed}]", "spec_diff = [", *diff, "]"]
+    written = "\n".join([*rows[:end], *added, *rows[end:]])
+    try:
+        back = tomllib.loads(written)
+    except tomllib.TOMLDecodeError as error:
+        raise SpecError(
+            f"plan/{path.name}: recording the change would break it: {error}"
+        ) from error
+    for entry in entries:
+        entry["spec_changes"], entry["spec_diff"] = sorted(found), lines
+    if back != data:
+        raise SpecError(f"plan/{path.name}: the recorded change doesn't read back as written")
+    path.write_text(written)
+
+
+def build(root: Path, step: str, declared: list[str], revision: str = "HEAD") -> str:
+    """Checks and records a step's change of the spec: what it built, what it declared."""
+    if not STEP.fullmatch(step) or step == "later":
+        raise SpecError(f"`{step}` isn't a plan step")
+    wrong = [s for s in declared if not STATEMENT_ID.fullmatch(s)]
+    if wrong:
+        raise SpecError(f"{step}: not statement ids: {wrong}")
+    path = step_file(root, step)
+    before, after = at_revision(root, revision), load(root / "spec")
+    found = changes(before, after)
+    if not found:
+        raise SpecError(f"{step}: the spec didn't change: nothing decided for it was built")
+    if refused := check_build(step, set(declared), found, before, after):
+        raise SpecError(f"{step} refused:\n  " + "\n  ".join(refused))
+    record_step(path, step, found, diff_lines(found, before, after))
+    return f"{step} built {', '.join(f'{s} ({k})' for s, k in sorted(found.items()))}"
+
+
 def decide(root: Path, decision: str, declared: list[str], revision: str = "HEAD") -> str:
     """Checks and records a decision's change of the spec; returns what to re-read."""
     path = decision_file(root, decision)
@@ -587,6 +711,8 @@ def main(argv: list[str], root: Path = ROOT) -> int:
             )
         elif command == "decide" and len(args) >= DECIDE_ARGS:
             print(decide(root, args[0], args[1:]))
+        elif command == "built" and args:
+            print(build(root, args[0], args[1:]))
         elif command == "mv" and len(args) == PAIR:
             move(root, *args)
         elif command == "show" and len(args) == 1:

@@ -990,19 +990,72 @@ done = 2026-12-03
 [[steps]]
 id = "M5.4d"
 part_of = "M5.4"
-title = "`schedr-postman` between deployments: stateless, signed, a lease per source"
+title = "`schedr-postman` between deployments: stateless, a lease per source"
 scope = '''
 Decision notes 57, 58, 63 and 70: the postman's config (its id, the deployments' addresses and
 credentials, its Ed25519 key pair, trusted peers with one or more public keys); pulls each
-outbox, stamps federation and sender, signs, delivers to the inboxes that listen, acks; copies
+outbox, stamps federation and sender, delivers to the inboxes that listen, acks; copies
 split sources by a lease stored in the deployment, for the work alone; the seen-ID cache
 (`SCHEDR_HIDDEN__POSTMAN__SEEN_IDS`, `SEEN_FOR`); a deployment refusing three deliveries in a row
 left out with a backoff (decision note 70); each pull introduces the postman to the
-deployment. A release candidate after it.
+deployment. A release candidate after it. Signing moved to M5.4e, where messages first cross
+federations (the user, 2026-12-03; `messages/bus/signatures`).
 '''
 done_when = '''
 two deployments exchange messages through a postman in an integration test, a crash between delivery
 and ack delivering again without a second run, two copies of one postman without a second run.
+'''
+status = "done"
+done = 2026-12-03
+spec_changes = ["messages/postman/acks", "messages/postman/binary", "messages/postman/config", "messages/postman/destinations", "messages/postman/down", "messages/postman/introduction", "messages/postman/keys", "messages/postman/lease", "messages/postman/left-out", "messages/postman/seen-cache", "messages/postman/ships", "messages/postman/silent", "messages/postman/stamps", "messages/postman/stateless", "messages/sending/mailbox-port"]
+spec_diff = [
+  "-- `messages/postman/acks` [decided M5.4d] (DN66, DN68): The postman computes each batch's destinations at gather (every deployment whose DAGs accept the name, the sender's own included, and each bus) and acks a message once every one of them took it; one not taken stays and is fetched again. A message with no destination is acked at once, counted by name and shown in the sending run's timeline.",
+  "+- `messages/postman/acks` [built] (DN66, DN68): The postman computes each batch's destinations at gather (every deployment whose DAGs accept the name, the sender's own included, and each bus) and acks a message once every one of them took it; one not taken stays and is fetched again. A message with no destination is acked at once, counted by name and shown in the sending run's timeline.",
+  "-- `messages/postman/binary` [decided M5.4d] (D543, DN78, DN79): The postman is a separate binary, `schedr-postman`; the buses' client libraries (rdkafka, lapin) are linked only into it, never into the `schedr` binary, though they ship in the same wheel.",
+  "+- `messages/postman/binary` [built] (D543, DN78, DN79): The postman is a separate binary, `schedr-postman`; the buses' client libraries (rdkafka, lapin) are linked only into it, never into the `schedr` binary, though they ship in the same wheel.",
+  "-- `messages/postman/config` [decided M5.4d] (DN80): `schedr-postman --config <file>` reads schedr's config format: `[postman] id`, `federation`, `key_file`, `[[postman.deployments]]` (name, URL, a token file or TLS) and `[[postman.peers]]` (name, public keys). `SCHEDR_CONFIG__POSTMAN__*` overrides them, as for the roles.",
+  "+- `messages/postman/config` [built] (DN80): `schedr-postman --config <file>` reads schedr's config format: `[postman] id`, `federation`, `key_file`, `[[postman.deployments]]` (name, URL, a token file or TLS) and `[[postman.peers]]` (name, public keys). `SCHEDR_CONFIG__POSTMAN__*` overrides them, as for the roles.",
+  "-- `messages/postman/destinations` [decided M5.4d] (DN80): The postman learns what each deployment listens to (names and prefixes, with their `messages=`) from the mailbox's `GET /listening`, with an ETag and reread each round, and for a source from its outbox batch too. Destinations are computed from these at gather.",
+  "+- `messages/postman/destinations` [built] (DN80): The postman learns what each deployment listens to (names and prefixes, with their `messages=`) from the mailbox's `GET /listening`, with an ETag and reread each round, and for a source from its outbox batch too. Destinations are computed from these at gather.",
+  "-- `messages/postman/down` [decided M5.4d] (DN83, DN84): While the postman can't reach a deployment, can't fetch its outbox, or its last delivery was refused (until it takes one again), a warning says so at most once a minute; with `refusals_before_out = -1` it also says that every message the deployment takes is held in its sender's outbox. `schedr_postman_down_seconds{deployment}` says for how long.",
+  "+- `messages/postman/down` [built] (DN83, DN84): While the postman can't reach a deployment, can't fetch its outbox, or its last delivery was refused (until it takes one again), a warning says so at most once a minute; with `refusals_before_out = -1` it also says that every message the deployment takes is held in its sender's outbox. `schedr_postman_down_seconds{deployment}` says for how long.",
+  "-- `messages/postman/introduction` [decided M5.4d] (DN80): Each fetch also carries the postman's federation and version; the deployment keeps the latest of each per postman id.",
+  "+- `messages/postman/introduction` [built] (DN80): Each fetch also carries the postman's federation and version; the deployment keeps the latest of each per postman id.",
+  "-- `messages/postman/keys` [decided M5.4d] (DN80): The key pair is an Ed25519 private key in a PKCS#8 PEM file. `schedr-postman keys new <file>` writes one (mode 0600) and prints its public key (base64); one made by `openssl genpkey -algorithm ed25519` works the same. A key file others can read is refused.",
+  "+- `messages/postman/keys` [built] (DN80): The key pair is an Ed25519 private key in a PKCS#8 PEM file. `schedr-postman keys new <file>` writes one (mode 0600) and prints its public key (base64); one made by `openssl genpkey -algorithm ed25519` works the same. A key file others can read is refused.",
+  "-- `messages/postman/lease` [decided M5.4d] (DN80): The fetch takes the lease: `GET /outbox?postman=<id>&copy=<uuid>` takes or renews the source deployment's lease for that postman id (30 s, hidden), stored in the deployment (a `postman_leases` row). A fetch by another copy while the lease is held is answered 409 with the holder and its expiry, and that copy serves other sources.",
+  "+- `messages/postman/lease` [built] (DN80): The fetch takes the lease: `GET /outbox?postman=<id>&copy=<uuid>` takes or renews the source deployment's lease for that postman id (30 s, hidden), stored in the deployment (a `postman_leases` row). A fetch by another copy while the lease is held is answered 409 with the holder and its expiry, and that copy serves other sources.",
+  "-- `messages/postman/left-out` [decided M5.4d] (DN70, DN84): A deployment refusing `[postman] refusals_before_out` deliveries in a row (3; 0 at once, -1 never) is left out of destinations and retried with a backoff (10 s to 10 min, hidden); a delivery it takes ends the streak, and its outbox is still fetched meanwhile. What is gathered meanwhile never reaches it. Kept in memory only.",
+  "+- `messages/postman/left-out` [built] (DN70, DN84): A deployment refusing `[postman] refusals_before_out` deliveries in a row (3; 0 at once, -1 never) is left out of destinations and retried with a backoff (10 s to 10 min, hidden); a delivery it takes ends the streak, and its outbox is still fetched meanwhile. What is gathered meanwhile never reaches it. Kept in memory only.",
+  "-- `messages/postman/seen-cache` [decided M5.4d] (DN63): The receiving postman remembers the envelope IDs it handed to inboxes (100,000 or 10 minutes, hidden) and drops repeats before calling the inbox; it only saves work.",
+  "+- `messages/postman/seen-cache` [built] (DN63): The receiving postman remembers the envelope IDs it handed to inboxes (100,000 or 10 minutes, hidden) and drops repeats before calling the inbox; it only saves work.",
+  "-- `messages/postman/ships` [decided M5.4d] (DN79, DN82): `schedr-postman` ships in the `schedr` wheel and images beside `schedr` and `schedr-ctx`: a `[[bin]]` of the `schedr` crate over a `schedr-postman` library crate.",
+  "+- `messages/postman/ships` [built] (DN79, DN82): `schedr-postman` ships in the `schedr` wheel and images beside `schedr` and `schedr-ctx`: a `[[bin]]` of the `schedr` crate over a `schedr-postman` library crate.",
+  "-- `messages/postman/silent` [decided M5.4d] (DN84): While a deployment not left out hasn't said this round what it listens to, every message fetched is held in its sender's outbox: delivered where known, not acked, never counted unheard. One that doesn't answer is called again (fetched or asked) with a backoff (10 s to 10 min, hidden); after `refusals_before_out` silences in a row (-1 never) it is left out until it answers, and any answer ends the streak.",
+  "+- `messages/postman/silent` [built] (DN84): While a deployment not left out hasn't said this round what it listens to, every message fetched is held in its sender's outbox: delivered where known, not acked, never counted unheard. One that doesn't answer is called again (fetched or asked) with a backoff (10 s to 10 min, hidden); after `refusals_before_out` silences in a row (-1 never) it is left out until it answers, and any answer ends the streak.",
+  "-- `messages/postman/stamps` [decided M5.4d] (DN75): The postman stamps every message it delivers with its federation and sender, and `own` when that federation is its own; an unverified message gets none, its claimed sender kept only in the postman's log and metrics with the reason.",
+  "+- `messages/postman/stamps` [built] (DN75): The postman stamps every message it delivers with its federation and sender, and `own` when that federation is its own; an unverified message gets none, its claimed sender kept only in the postman's log and metrics with the reason.",
+  "-- `messages/postman/stateless` [decided M5.4d] (DN58, DN66): The postman keeps no database: its config is the deployments (addresses, credentials), the buses, its key pair and trusted peers; what it has delivered lives in each sending deployment's outbox. Copies of one postman share its id and split the source deployments by a lease each, for the work only.",
+  "+- `messages/postman/stateless` [built] (DN58, DN66): The postman keeps no database: its config is the deployments (addresses, credentials), the buses, its key pair and trusted peers; what it has delivered lives in each sending deployment's outbox. Copies of one postman share its id and split the source deployments by a lease each, for the work only.",
+  "-- `messages/sending/mailbox-port` [built] (D543, DN58, DN66): The webserver (and standalone) serves the outbox and inbox to the postman on a port of its own, built as the UI's port: mTLS with the role name `[tls] postman_name` (`schedr-postman` by default) in app mode, a token in mesh mode or standalone; `GET /outbox`, `POST /outbox/ack`, `POST /inbox`.",
+  "+- `messages/sending/mailbox-port` [built] (D543, DN58, DN66, DN80): The webserver (and standalone) serves the outbox and inbox to the postman on a port of its own, built as the UI's port: mTLS with the role name `[tls] postman_name` (`schedr-postman` by default) in app mode, a token in mesh mode or standalone; `GET /outbox`, `POST /outbox/ack`, `POST /inbox`, `GET /listening`.",
+]
+
+[[steps]]
+id = "M5.4d2"
+part_of = "M5.4"
+title = "`schedr-postman` in the chart: an optional component, off by default"
+scope = '''
+Decision notes 79 and 82: the webserver's mailbox port on its Service (`[webserver] mailbox_port`),
+an optional postman Deployment with its configuration, its certificate naming `tls.postmanName`
+by the chart's three routes (existing Secrets, cert-manager, generated), token Secrets where a
+deployment takes one, and in mesh mode an AuthorizationPolicy admitting only the postman's account
+on the mailbox port; the chart's tests and the kind check. Security-sensitive: Grok's second
+review.
+'''
+done_when = '''
+`helm template` renders the component off by default and on in app and mesh mode; in kind, a
+postman installed by the chart carries a message between two releases.
 '''
 status = "planned"
 
@@ -1016,7 +1069,7 @@ wheels and images); Kafka topics the bus prefix (default `schedr-`) and the name
 segment, RabbitMQ one exchange with the prefixed name as the routing key; a postman subscribes to
 the topics of the names its deployments accept, drops what it published itself and unaccepted
 names; topics starting with `.` after the prefix reserved for system channels, never an event's
-(decision note 73); signatures verified against trusted peers, unverified messages without a federation.
+(decision note 73); each postman signs what it publishes (Ed25519), signatures verified against trusted peers, unverified messages without a federation.
 '''
 done_when = '''
 two federations exchange messages over Kafka and over RabbitMQ (test brokers in podman locally and
@@ -1033,6 +1086,8 @@ Decision note 54: the postman as the link between its deployments, its uplinks t
 its trusted peers by name and short fingerprint, the names accepted with their DAGs' `messages=`,
 fan-in and fan-out declared (found at parse) and observed (the last hour), dead edges warned; the
 majority's report with a warning on a mismatch.
+Decision note 83: each deployment's outbox's oldest message age, a gauge and a warning on its page
+past an hour.
 '''
 done_when = '''
 the page draws a federation with a bus in a browser test; the guide's UI page.

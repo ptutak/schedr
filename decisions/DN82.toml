@@ -1,0 +1,20 @@
+title = "The postman's chart component in a step of its own, M5.4d2"
+date = 2026-12-03
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The chart's optional `schedr-postman` component (decision note 79) is built in a step of its own,
+M5.4d2, right after M5.4d: it needs the webserver's mailbox port on the chart, the postman's
+certificate by the chart's three routes, its token Secrets and, in mesh mode, an Istio
+AuthorizationPolicy admitting only the postman: a trust boundary with a review of its own.
+M5.4d ships the binary, the wheel and the tests. Not chosen: the chart inside M5.4d (one larger
+review over two areas).
+'''
+history = "JOURNAL.md#DN82"
+changes = ["messages/postman/chart", "messages/postman/ships"]
+diff = [
+  "+- `messages/postman/chart` [decided M5.4d2] (DN79, DN82): The chart runs `schedr-postman` as an optional component, off by default.",
+  "-- `messages/postman/ships` [decided M5.4d] (DN79): `schedr-postman` ships in the `schedr` wheel and images beside `schedr` and `schedr-ctx`: a `[[bin]]` of the `schedr` crate over a `schedr-postman` library crate. The chart runs it as an optional component, off by default.",
+  "+- `messages/postman/ships` [decided M5.4d] (DN79, DN82): `schedr-postman` ships in the `schedr` wheel and images beside `schedr` and `schedr-ctx`: a `[[bin]]` of the `schedr` crate over a `schedr-postman` library crate.",
+]

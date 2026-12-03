@@ -41,6 +41,13 @@ async fn state(sender: Option<&str>, outbox_max: u64) -> ApiState {
         })
 }
 
+/// A fetch by copy `A` of postman `p1` (decision note 80).
+const FETCH: &str =
+    "/outbox?postman=p1&copy=00000000-0000-4000-8000-00000000000a&version=1.4.0&federation=acme";
+/// The same postman's other copy.
+const OTHER_COPY: &str =
+    "/outbox?postman=p1&copy=00000000-0000-4000-8000-00000000000b&version=1.4.0&federation=acme";
+
 /// The mailbox as its port serves it: each request proven the postman's.
 fn mailbox(state: ApiState) -> Router {
     mailbox_router(state).layer(axum::middleware::map_request(
@@ -151,7 +158,13 @@ async fn the_postman_fetches_due_messages_and_acks_them() {
     }
     // At most the batch (3), oldest first; the sender stamped by the postman, and the inbox's
     // most bytes, said.
-    let (status, batch) = call(&postman, (Method::GET, "/outbox?limit=10"), None, None).await;
+    let (status, batch) = call(
+        &postman,
+        (Method::GET, &format!("{FETCH}&limit=10")),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{batch}");
     assert_eq!(batch["sender"], "prod-eu");
     assert_eq!(batch["inbox_max_bytes"], 64 * 1024 * 1024);
@@ -169,7 +182,7 @@ async fn the_postman_fetches_due_messages_and_acks_them() {
         .map(|m| m["id"].clone())
         .collect();
     // Given out, they wait their next try: the next fetch gives the fourth.
-    let (_, next) = call(&postman, (Method::GET, "/outbox"), None, None).await;
+    let (_, next) = call(&postman, (Method::GET, FETCH), None, None).await;
     assert_eq!(next["messages"].as_array().unwrap().len(), 1);
     assert_eq!(next["messages"][0]["key"], "d");
     let (status, acked) = call(
@@ -202,7 +215,7 @@ async fn the_postman_fetches_due_messages_and_acks_them() {
 #[tokio::test]
 async fn a_deployment_without_a_sender_name_gives_the_postman_nothing() {
     let postman = mailbox(state(None, 10).await);
-    let (status, batch) = call(&postman, (Method::GET, "/outbox"), None, None).await;
+    let (status, batch) = call(&postman, (Method::GET, FETCH), None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(batch["sender"], Json::Null);
     assert_eq!(batch["messages"], json!([]));
@@ -273,6 +286,7 @@ async fn the_mailbox_refuses_a_caller_not_proven_the_postman() {
         (Method::GET, "/outbox"),
         (Method::POST, "/outbox/ack"),
         (Method::POST, "/inbox"),
+        (Method::GET, "/listening"),
     ] {
         let (status, body) = call(&unproven, (method, uri), Some(&json!({})), None).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
@@ -459,4 +473,221 @@ async fn a_message_no_dag_here_takes_is_counted_as_unaccepted() {
         delivered,
         json!({"stored": 0, "repeated": 0, "dropped": 1, "unaccepted": 1, "pushed_out": 0})
     );
+}
+
+/// Decision note 80: the fetch takes the postman's lease; the same postman's other copy is told
+/// who holds it until when, and gets no messages; the batch says what this deployment listens to.
+#[tokio::test]
+async fn a_fetch_takes_the_postmans_lease_and_its_other_copy_is_told_who_holds_it() {
+    let state = state(Some("prod-eu"), 10).await;
+    let api = router(state.clone());
+    let postman = mailbox(state);
+    let (status, _) = send(&api, &json!({"name": "orders.paid", "key": "a"}), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, held) = call(&postman, (Method::GET, OTHER_COPY), None, None).await;
+    assert_eq!(status, StatusCode::OK, "the first to ask takes it: {held}");
+    let (status, held) = call(&postman, (Method::GET, FETCH), None, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{held}");
+    assert_eq!(held["holder"], "00000000-0000-4000-8000-00000000000b");
+    assert!(held["until"].is_string(), "{held}");
+    assert!(
+        held.get("messages").is_none(),
+        "no messages to a copy without the lease"
+    );
+    let (status, batch) = call(&postman, (Method::GET, OTHER_COPY), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        batch["listening"],
+        json!([
+            {"listened": "orders.", "messages": ["anyone"]},
+            {"listened": "paid", "messages": ["anyone"]},
+        ])
+    );
+}
+
+/// Decision note 80: a fetch names its postman, copy (a UUID) and version, each checked.
+#[tokio::test]
+async fn a_fetch_without_its_postman_copy_or_version_is_refused_saying_which() {
+    let postman = mailbox(state(Some("prod-eu"), 10).await);
+    for (uri, says) in [
+        ("/outbox", "a fetch names its `postman`"),
+        (
+            "/outbox?postman=p1&copy=00000000-0000-4000-8000-00000000000a",
+            "names its `version`",
+        ),
+        (
+            "/outbox?postman=p1&copy=c1&version=1",
+            "the fetch's `copy` is a UUID",
+        ),
+        (
+            "/outbox?postman=%20&copy=00000000-0000-4000-8000-00000000000a&version=1",
+            "the fetch's `postman` ` ` contains ` `",
+        ),
+        (
+            "/outbox?postman=p&copy=00000000-0000-4000-8000-00000000000a&version=1&federation=",
+            "the fetch's `federation` is empty",
+        ),
+    ] {
+        let (status, body) = call(&postman, (Method::GET, uri), None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains(says), "{uri}: {error}");
+    }
+}
+
+/// Decision note 80: `GET /listening` with an `ETag`; asked again with it, unchanged, `304`;
+/// changed, the new list under a new tag.
+#[tokio::test]
+async fn the_listening_is_served_with_an_etag_and_unchanged_is_a_304() {
+    let state = state(None, 10).await;
+    let db = state.db.clone();
+    let postman = mailbox(state);
+    let get = |tag: Option<String>| {
+        let postman = postman.clone();
+        async move {
+            let mut request = Request::builder().method(Method::GET).uri("/listening");
+            if let Some(tag) = tag {
+                request = request.header("if-none-match", tag);
+            }
+            let response = postman
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let tag = response
+                .headers()
+                .get("etag")
+                .map(|t| t.to_str().unwrap().to_owned());
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            (status, tag, body)
+        }
+    };
+    let (status, tag, body) = get(None).await;
+    assert_eq!(status, StatusCode::OK);
+    let view: Json = serde_json::from_slice(&body).unwrap();
+    assert_eq!(view["listening"][0]["listened"], "orders.");
+    let tag = tag.unwrap();
+    let (status, again, body) = get(Some(tag.clone())).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(again.as_deref(), Some(tag.as_str()));
+    assert!(body.is_empty());
+    let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
+        unreachable!()
+    };
+    sqlx::query("DELETE FROM event_listeners WHERE listened = 'paid'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (status, changed, _) = get(Some(tag.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(changed.unwrap(), tag);
+}
+
+/// Decision note 68: the ack names which of its ids no deployment listened to; one it doesn't
+/// ack is refused; the listening says what one delivery may carry (decision note 80).
+#[tokio::test]
+async fn an_ack_names_its_unheard_ids_among_its_own_and_the_listening_its_limits() {
+    let state = state(Some("prod-eu"), 10).await;
+    let api = router(state.clone());
+    let postman = mailbox(state);
+    let (_, sent) = send(&api, &json!({"name": "orders.paid", "key": "a"}), None).await;
+    let id = sent["id"].clone();
+    let other = "00000000-0000-4000-8000-000000000001";
+    let (status, body) = call(
+        &postman,
+        (Method::POST, "/outbox/ack"),
+        Some(&json!({"ids": [id], "unheard": [other]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("isn't one of the ids acked")
+    );
+    let (status, acked) = call(
+        &postman,
+        (Method::POST, "/outbox/ack"),
+        Some(&json!({"ids": [id], "unheard": [id]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{acked}");
+    assert_eq!(acked["acked"], 1);
+    let (status, listening) = call(&postman, (Method::GET, "/listening"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listening["inbox_max_messages"], 3);
+    assert_eq!(listening["inbox_max_bytes"], 64 * 1024 * 1024);
+}
+
+/// agy's review of M5.4d: what a fetch says of the postman is a name as `[postman] id` is, a
+/// printable version, a copy in its one written form, never stored as it came.
+#[tokio::test]
+async fn a_fetchs_introduction_is_checked_and_its_copy_written_one_way() {
+    let state = state(Some("prod-eu"), 10).await;
+    let db = state.db.clone();
+    let postman = mailbox(state);
+    let long = "p".repeat(201);
+    for (uri, says) in [
+        (
+            format!("/outbox?postman={long}&copy=00000000-0000-4000-8000-00000000000a&version=1"),
+            "at most 200",
+        ),
+        (
+            "/outbox?postman=p1&copy=00000000-0000-4000-8000-00000000000a&version=1%0A".to_owned(),
+            "`version` is printable",
+        ),
+        (
+            "/outbox?postman=p1&copy=00000000-0000-4000-8000-00000000000a&version=1&federation=a.b"
+                .to_owned(),
+            "the fetch's `federation` `a.b` contains `.`",
+        ),
+    ] {
+        let (status, body) = call(&postman, (Method::GET, &uri), None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert!(
+            body["error"].as_str().unwrap().contains(says),
+            "{uri}: {body}"
+        );
+    }
+    let upper = "/outbox?postman=p1&copy=00000000-0000-4000-8000-00000000000A&version=1";
+    let lower = "/outbox?postman=p1&copy=00000000-0000-4000-8000-00000000000a&version=1";
+    assert_eq!(
+        call(&postman, (Method::GET, upper), None, None).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&postman, (Method::GET, lower), None, None).await.0,
+        StatusCode::OK,
+        "the same copy, however its UUID is written"
+    );
+    let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
+        unreachable!()
+    };
+    let holder: String = sqlx::query_scalar("SELECT holder FROM postman_leases")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(holder, "00000000-0000-4000-8000-00000000000a");
+}
+
+/// agy's review of M5.4d: `unheard` names each of the acked ids once; repeats are one.
+#[tokio::test]
+async fn an_acks_unheard_repeated_counts_once() {
+    let state = state(Some("prod-eu"), 10).await;
+    let api = router(state.clone());
+    let postman = mailbox(state);
+    let (_, sent) = send(&api, &json!({"name": "orders.paid", "key": "a"}), None).await;
+    let id = sent["id"].clone();
+    let (status, acked) = call(
+        &postman,
+        (Method::POST, "/outbox/ack"),
+        Some(&json!({"ids": [id], "unheard": [id, id, id]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{acked}");
+    assert_eq!(acked["acked"], 1);
 }

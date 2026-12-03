@@ -22,6 +22,12 @@ path = "src/main.rs"
 name = "schedr-ctx"
 path = "src/ctx_main.rs"
 
+# The postman (decision note 79): its work in the `schedr-postman` crate, so `schedr` itself never
+# links the buses' libraries; here because maturin builds this package's binaries.
+[[bin]]
+name = "schedr-postman"
+path = "src/postman_main.rs"
+
 [dependencies]
 prometheus-client.workspace = true
 rustix.workspace = true
@@ -37,6 +43,7 @@ schedr-ctx.workspace = true
 schedr-ui.workspace = true
 schedr-master.workspace = true
 schedr-model.workspace = true
+schedr-postman.workspace = true
 schedr-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true

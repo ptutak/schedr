@@ -842,8 +842,9 @@ fn the_guide_names_every_fixed_timing_as_the_loader_knows_it() {
     // with `WORKER__REGISTER_TIMEOUT` (B297) and `CLIENT__STREAM_IDLE` (B298); 136 with
     // `WORKER__UNANSWERED_TIMEOUT` (decision 526); 137 with `MASTER__UNOFFERED_WAIT` (decision 529);
     // 138 with `MASTER__SLOW_TICK_LOG` (M5.3e); 142 with the mailbox's retry first and most,
-    // its batch and its body (decision notes 58 and 67).
-    assert_eq!(names.len(), 142, "{names:?}");
+    // its batch and its body (decision notes 58 and 67); 148 with the postman's lease, round,
+    // seen IDs and their time, and its backoff's first and most (decision note 80).
+    assert_eq!(names.len(), 148, "{names:?}");
     for name in names {
         // The lease at least four heartbeats (B226).
         // The lease at least four heartbeats (B226); the Metrics buckets final and the minute
@@ -1883,6 +1884,10 @@ fn a_bad_extension_table_is_refused_naming_it() {
 )]
 #[case("[messages]\nsender = \"\"\n", "[messages] sender is empty")]
 #[case("[messages]\noutbox_max = 0\n", "[messages] outbox_max is 0")]
+#[case(
+    &format!("[messages]\nsender = \"{}\"\n", "s".repeat(201)),
+    "[messages] sender is 201 characters: at most 200"
+)]
 fn a_messages_section_that_cant_work_is_refused(#[case] contents: &str, #[case] start: &str) {
     let ConfigError::Invalid(message) = load(Some(file(contents)), &env(&[]), &[]).unwrap_err()
     else {
@@ -1903,6 +1908,7 @@ fn the_messages_section_and_the_mailbox_port_have_their_defaults() {
     assert_eq!(config.tls.postman_name, "schedr-postman");
     assert_eq!(config.timings.mailbox_retry_first, Duration::from_secs(10));
     assert_eq!(config.timings.mailbox_retry_most, Duration::from_mins(5));
+    assert_eq!(config.timings.postman_lease, Duration::from_secs(30));
     assert_eq!(config.limits.mailbox_batch, 500);
     assert_eq!(config.limits.mailbox_body, 64 * 1024 * 1024);
     let set = load(
@@ -1952,4 +1958,74 @@ fn every_hidden_limit_takes_its_own_default() {
             "{variable}={text}: {refused:?}"
         );
     }
+}
+
+/// Decision note 80: `[postman]` read as schedr's other sections, environment overriding.
+#[test]
+fn the_postman_section_reads_its_deployments_and_peers() {
+    let config = load(None, &env(&[]), &[]).unwrap();
+    assert_eq!(config.postman, crate::config::PostmanSection::default());
+    assert_eq!(config.postman.refusals_before_out, 3);
+    let config = load(
+        Some(file(
+            "[postman]\nid = \"eu-postman\"\nfederation = \"acme\"\nkey_file = \"/k/postman.key\"\n\
+             [[postman.deployments]]\nname = \"eu\"\nurl = \"https://eu:8084\"\n\
+             [[postman.deployments]]\nname = \"us\"\nurl = \"http://us:8084\"\n\
+             token_file = \"/t/us\"\n\
+             [[postman.peers]]\nname = \"partner\"\nkeys = [\"a2V5\", \"b2xk\"]\n",
+        )),
+        &env(&[("SCHEDR_CONFIG__POSTMAN__REFUSALS_BEFORE_OUT", "-1")]),
+        &[],
+    )
+    .unwrap();
+    let postman = &config.postman;
+    assert_eq!(postman.id.as_deref(), Some("eu-postman"));
+    assert_eq!(postman.federation.as_deref(), Some("acme"));
+    assert_eq!(
+        postman.key_file.as_deref(),
+        Some(Path::new("/k/postman.key"))
+    );
+    assert_eq!(postman.refusals_before_out, -1);
+    assert_eq!(postman.deployments.len(), 2);
+    assert_eq!(
+        postman.deployments[1].token_file.as_deref(),
+        Some(Path::new("/t/us"))
+    );
+    assert_eq!(postman.peers[0].keys, ["a2V5", "b2xk"]);
+}
+
+/// Decision note 80: a `[postman]` section that can't work is refused, saying what to change.
+#[rstest]
+#[case("[postman]\nid = \"eu/1\"\n", "[postman] id `eu/1` contains `/`")]
+#[case("[postman]\nfederation = \"\"\n", "[postman] federation is empty")]
+#[case(
+    &format!("[postman]\nid = \"{}\"\n", "p".repeat(201)),
+    "[postman] id is 201 characters: at most 200"
+)]
+#[case(
+    "[postman]\nrefusals_before_out = -2\n",
+    "[postman] refusals_before_out is -2"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://a\"\n\
+     [[postman.deployments]]\nname = \"eu\"\nurl = \"http://b\"\n",
+    "[[postman.deployments]] name \"eu\": each deployment has a name of its own"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"eu:8084\"\n",
+    "[[postman.deployments]] \"eu\": url \"eu:8084\" is its mailbox port's"
+)]
+#[case(
+    "[[postman.peers]]\nname = \"p\"\nkeys = []\n",
+    "[[postman.peers]] \"p\" has no keys"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://a\"\nport = 1\n",
+    "unknown field"
+)]
+fn a_postman_section_that_cant_work_is_refused(#[case] contents: &str, #[case] says: &str) {
+    let refused = load(Some(file(contents)), &env(&[]), &[])
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains(says), "{refused}");
 }

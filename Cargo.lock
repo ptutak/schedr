@@ -3197,6 +3197,7 @@ dependencies = [
  "schedr-fd",
  "schedr-master",
  "schedr-model",
+ "schedr-postman",
  "schedr-proto",
  "schedr-tls",
  "schedr-ui",
@@ -3275,6 +3276,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sha2 0.11.1",
  "sqlx",
  "tempfile",
  "thiserror",
@@ -3429,6 +3431,33 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "schedr-postman"
+version = "1.3.0"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "base64 0.23.1",
+ "futures-util",
+ "jiff",
+ "pretty_assertions",
+ "prometheus-client",
+ "reqwest",
+ "rustix",
+ "rustls",
+ "schedr-api",
+ "schedr-config",
+ "schedr-model",
+ "schedr-tls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

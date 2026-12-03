@@ -1,0 +1,20 @@
+title = "schedr-postman ships in the schedr wheel and images, its chart component optional"
+date = 2026-12-03
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+`schedr-postman` ships in the `schedr` wheel and its images beside `schedr` and `schedr-ctx`: a
+`[[bin]]` of the `schedr` crate (maturin builds one crate's binaries) over a `schedr-postman`
+library crate, so the `schedr` binary never links the buses' libraries though they ship in the
+same wheel. The chart runs it as an optional component, off by default. Not chosen: a wheel,
+crate and image of its own (Claude's recommendation: two wheels to publish in lockstep); image
+and chart only (no pip route).
+'''
+history = "JOURNAL.md#DN79"
+changes = ["messages/postman/binary", "messages/postman/ships"]
+diff = [
+  "-- `messages/postman/binary` [decided M5.4d] (D543, DN78): The postman is a separate binary, `schedr-postman`; the buses' client libraries (rdkafka, lapin) live only there, never in `schedr`.",
+  "+- `messages/postman/binary` [decided M5.4d] (D543, DN78, DN79): The postman is a separate binary, `schedr-postman`; the buses' client libraries (rdkafka, lapin) are linked only into it, never into the `schedr` binary, though they ship in the same wheel.",
+  "+- `messages/postman/ships` [decided M5.4d] (DN79): `schedr-postman` ships in the `schedr` wheel and images beside `schedr` and `schedr-ctx`: a `[[bin]]` of the `schedr` crate over a `schedr-postman` library crate. The chart runs it as an optional component, off by default.",
+]

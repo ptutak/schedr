@@ -1,0 +1,25 @@
+title = "schedr-postman's lease, introduction, destinations, config and keys"
+date = 2026-12-03
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The postman's protocol and setup (M5.4d's design, agreed as statements first): the fetch takes a
+30 s lease per source deployment and postman id (`GET /outbox?postman=&copy=`, a
+`postman_leases` row; another copy gets 409 with the holder) and introduces the postman (its
+federation and version, the latest kept); destinations come from `GET /listening` (ETag, reread
+each round) and, for a source, its outbox batch; `schedr-postman --config` reads schedr's config
+format (`[postman]`, `[[postman.deployments]]`, `[[postman.peers]]`, `SCHEDR_CONFIG__POSTMAN__*`);
+the key is an Ed25519 PKCS#8 PEM file, made by `schedr-postman keys new` (0600, public key
+printed) or by openssl, refused when others can read it. Not chosen: a lease endpoint of its own
+(two calls a pull); a config format of its own; keys from openssl only.
+'''
+history = "JOURNAL.md#DN80"
+changes = ["messages/postman/config", "messages/postman/destinations", "messages/postman/introduction", "messages/postman/keys", "messages/postman/lease"]
+diff = [
+  "+- `messages/postman/config` [decided M5.4d] (DN80): `schedr-postman --config <file>` reads schedr's config format: `[postman] id`, `federation`, `key_file`, `[[postman.deployments]]` (name, URL, a token file or TLS) and `[[postman.peers]]` (name, public keys). `SCHEDR_CONFIG__POSTMAN__*` overrides them, as for the roles.",
+  "+- `messages/postman/destinations` [decided M5.4d] (DN80): The postman learns what each deployment listens to (names and prefixes, with their `messages=`) from the mailbox's `GET /listening`, with an ETag and reread each round, and for a source from its outbox batch too. Destinations are computed from these at gather.",
+  "+- `messages/postman/introduction` [decided M5.4d] (DN80): Each fetch also carries the postman's federation and version; the deployment keeps the latest of each per postman id.",
+  "+- `messages/postman/keys` [decided M5.4d] (DN80): The key pair is an Ed25519 private key in a PKCS#8 PEM file. `schedr-postman keys new <file>` writes one (mode 0600) and prints its public key (base64); one made by `openssl genpkey -algorithm ed25519` works the same. A key file others can read is refused.",
+  "+- `messages/postman/lease` [decided M5.4d] (DN80): The fetch takes the lease: `GET /outbox?postman=<id>&copy=<uuid>` takes or renews the source deployment's lease for that postman id (30 s, hidden), stored in the deployment (a `postman_leases` row). A fetch by another copy while the lease is held is answered 409 with the holder and its expiry, and that copy serves other sources.",
+]

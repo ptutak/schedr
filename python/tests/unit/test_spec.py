@@ -569,3 +569,106 @@ def test_spec_check_fails_on_a_broken_spec(
     (root / "spec" / "messages.md").write_text("# messages\nstray\n")
     assert _spec().main(["check"], root) == 1
     assert "a spec file holds" in capsys.readouterr().err
+
+
+PLAN = """title = "M5"
+order = 5
+done_when = "x"
+
+[[steps]]
+id = "M5.4d"
+title = "the postman"
+scope = "x"
+done_when = "x"
+status = "planned"
+
+[[steps]]
+id = "M5.4e"
+title = "the buses"
+scope = "x"
+done_when = "x"
+status = "planned"
+"""
+LEASE = "- `messages/postman/lease` [decided M5.4d] (DN80): The fetch takes the lease."
+BUS = "- `messages/bus/drivers` [decided M5.4e] (D543): Two bus drivers."
+
+
+def _planned(tmp_path: Path, lines: list[str]) -> Path:
+    (tmp_path / "plan").mkdir()
+    (tmp_path / "plan" / "M5.toml").write_text(PLAN)
+    return _repo(tmp_path, lines, [])
+
+
+def _built(line: str) -> str:
+    return line.replace("[decided M5.4d]", "[built]")
+
+
+def test_a_step_builds_its_statements_and_records_the_change_in_its_plan_entry(
+    tmp_path: Path,
+) -> None:
+    """The user, 2026-12-03 (option A): a build changes the spec as a decision does, recorded."""
+    root = _planned(tmp_path, [STATELESS, LEASE, PORT, BUS])
+    _edit(root, STATELESS, _built(STATELESS))
+    _edit(root, LEASE, _built(LEASE))
+    _edit(root, "serves the mailbox port.", "serves the mailbox port and `GET /listening`.")
+    with pytest.raises(_spec().SpecError, match="without naming the decision that brings"):
+        _spec().build(root, "M5.4d", ["messages/sending/mailbox-port"])
+    _edit(root, "[built] (DN58): The webserver", "[built] (DN58, DN80): The webserver")
+    said = _spec().build(root, "M5.4d", ["messages/sending/mailbox-port"])
+    assert "messages/postman/lease (changed)" in said
+    plan = tomllib.loads((root / "plan" / "M5.toml").read_text())
+    entry, other = plan["steps"]
+    assert entry["spec_changes"] == [
+        "messages/postman/lease",
+        "messages/postman/stateless",
+        "messages/sending/mailbox-port",
+    ]
+    assert entry["spec_diff"][:2] == ["-" + LEASE, "+" + _built(LEASE)]
+    assert "spec_changes" not in other
+    assert plan["title"] == "M5"
+    with pytest.raises(_spec().SpecError, match="records its change of the spec already"):
+        _spec().build(root, "M5.4d", ["messages/sending/mailbox-port"])
+
+
+def test_a_build_refuses_what_it_neither_built_nor_declared(tmp_path: Path) -> None:
+    root = _planned(tmp_path, [STATELESS, LEASE, PORT, BUS])
+    _edit(root, STATELESS, _built(STATELESS))
+    _edit(root, LEASE, _built(LEASE).replace("takes the lease.", "takes it."))
+    _edit(root, "serves the mailbox port.", "serves it.")
+    with pytest.raises(_spec().SpecError) as refused:
+        _spec().build(root, "M5.4d", ["messages/bus/drivers"])
+    said = str(refused.value)
+    assert "`messages/postman/lease` changed, neither a statement of M5.4d built" in said
+    assert "`messages/sending/mailbox-port` changed, neither" in said
+    assert "`messages/bus/drivers` declared for M5.4d but not changed" in said
+    assert "`messages/bus/drivers` is decided for M5.4e" in said
+    assert "spec_changes" not in (root / "plan" / "M5.toml").read_text()
+
+
+def test_a_build_leaves_none_of_its_statements_decided(tmp_path: Path) -> None:
+    root = _planned(tmp_path, [STATELESS, LEASE, PORT])
+    _edit(root, STATELESS, _built(STATELESS))
+    still = r"`messages/postman/lease` still decided for M5\.4d"
+    with pytest.raises(_spec().SpecError, match=still):
+        _spec().build(root, "M5.4d", [])
+
+
+def test_a_built_statement_may_drop_unchecked_and_nothing_else(tmp_path: Path) -> None:
+    unchecked = LEASE.replace("[decided M5.4d]", "[decided M5.4d, unchecked]")
+    root = _planned(tmp_path, [unchecked])
+    _edit(root, unchecked, _built(LEASE))
+    assert "lease (changed)" in _spec().build(root, "M5.4d", [])
+    tool = _spec()
+    old = tool.parse_line(LEASE, "x")
+    assert not tool.is_built_flip(
+        old, tool.parse_line(_built(LEASE).replace("(DN80)", "(DN79)"), "x"), "M5.4d"
+    )
+    assert not tool.is_built_flip(old, tool.parse_line(_built(LEASE), "x"), "M5.4e")
+
+
+def test_a_build_names_a_real_step(tmp_path: Path) -> None:
+    root = _planned(tmp_path, [LEASE])
+    _edit(root, LEASE, _built(LEASE))
+    for step in ("M9.9", "later"):
+        with pytest.raises(_spec().SpecError, match="isn't a plan step"):
+            _spec().build(root, step, [])

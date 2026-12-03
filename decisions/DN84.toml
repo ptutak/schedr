@@ -1,0 +1,28 @@
+title = "A deployment that doesn't answer: its messages held, left out after the same streak as refusals; down until each part works again"
+date = 2026-12-03
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+A deployment that doesn't say what it listens to (in practice: it is down) may listen to a
+message, so the message is kept for it in its sender's outbox (not acked) while it is silent, and
+let go once it is left out: after `[postman] refusals_before_out` silences in a row, the
+refusals' threshold, until it answers (-1: kept until it answers). Silence and refusal are two
+streaks, each ended only by what shows that part works (an answer; a delivery taken); calls to a
+silent one, fetches and asks, back off on one schedule. A deployment is down while it can't be
+reached, its outbox can't be fetched, or its last delivery was refused, until it takes one again.
+Not chosen: holding until it answers whatever the threshold (one deployment gone for good blocks
+everyone); a threshold of its own for silences; trusting its last listening for a while (a DAG
+listening since loses the message silently); an ack per receiver (a schema and protocol rework;
+the message still waits for the silent one); clearing down when nothing waits for it (outbox
+retries make it flap).
+'''
+history = "JOURNAL.md#DN84"
+changes = ["messages/postman/down", "messages/postman/left-out", "messages/postman/silent"]
+diff = [
+  "-- `messages/postman/down` [decided M5.4d] (DN83): While the postman can't reach a deployment, or it refuses deliveries, a warning says so at most once a minute; with `refusals_before_out = -1` it also says that every message the deployment takes is held in its sender's outbox. `schedr_postman_down_seconds{deployment}` says for how long.",
+  "+- `messages/postman/down` [decided M5.4d] (DN83, DN84): While the postman can't reach a deployment, can't fetch its outbox, or its last delivery was refused (until it takes one again), a warning says so at most once a minute; with `refusals_before_out = -1` it also says that every message the deployment takes is held in its sender's outbox. `schedr_postman_down_seconds{deployment}` says for how long.",
+  "-- `messages/postman/left-out` [decided M5.4d] (DN70): A deployment refusing `[postman] refusals_before_out` deliveries in a row (3; 0 at once, -1 never) is left out of destinations and retried with a backoff (10 s to 10 min, hidden); what is gathered meanwhile never reaches it. Kept in memory only.",
+  "+- `messages/postman/left-out` [decided M5.4d] (DN70, DN84): A deployment refusing `[postman] refusals_before_out` deliveries in a row (3; 0 at once, -1 never) is left out of destinations and retried with a backoff (10 s to 10 min, hidden); a delivery it takes ends the streak, and its outbox is still fetched meanwhile. What is gathered meanwhile never reaches it. Kept in memory only.",
+  "+- `messages/postman/silent` [decided M5.4d] (DN84): While a deployment not left out hasn't said this round what it listens to, every message fetched is held in its sender's outbox: delivered where known, not acked, never counted unheard. One that doesn't answer is called again (fetched or asked) with a backoff (10 s to 10 min, hidden); after `refusals_before_out` silences in a row (-1 never) it is left out until it answers, and any answer ends the streak.",
+]

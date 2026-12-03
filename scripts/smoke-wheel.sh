@@ -64,6 +64,12 @@ set -e
 [ "$code" = 1 ] || fail "schedr-ctx outside a task exited $code, not 1: $outside"
 grep -q "must be run inside a schedr task" <<<"$outside" \
     || fail "schedr-ctx outside a task said: $outside"
+# The postman beside them (decision note 79): the same version, and a key pair it makes.
+postman=$work/venv/bin/schedr-postman
+[ -x "$postman" ] || fail "no schedr-postman beside schedr in the wheel"
+[ "$("$postman" --version)" = "schedr-postman $("$schedr" --version | awk '{print $2}')" ] \
+    || fail "schedr-postman's version isn't schedr's: $("$postman" --version)"
+"$postman" keys new "$work/postman.key" >/dev/null || fail "schedr-postman keys new failed"
 
 # A clean environment, as for a new user: the venv isn't activated, and only the system's
 # directories are on PATH, so the venv's Python is found next to the binary.

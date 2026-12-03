@@ -6,27 +6,27 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 ## Now (2026-12-03)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
-- **Next step:** M5.4d, `schedr-postman` between deployments: stateless, signed, a lease per source. Done when: two deployments exchange messages through a postman in an integration test, a crash between delivery
-and ack delivering again without a second run, two copies of one postman without a second run.
+- **Next step:** M5.4d2, `schedr-postman` in the chart: an optional component, off by default. Done when: `helm template` renders the component off by default and on in app and mesh mode; in kind, a
+postman installed by the chart carries a message between two releases.
 - **Then:** M5.4e, M5.4f, M5.4g, M5.4h, R1.4.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
-- **Open bugs:** 4; first: B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
+- **Open bugs:** 5; first: B315 (low/possible), B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
 
 ## Recent
 
-- DN78 (2026-12-03): The postman a separate binary, schedr-postman: decision note 58's 'same binary' was a slip in its summary, never agreed (adds to D543)
-- D544 (2026-12-03): The spec: what is true now; a decision is a declared change of it
-- DN77 (2026-12-02): Event names compare as bytes; an Event read as a ReceivedEvent by the codec (adds to D543)
-- DN76 (2026-12-02): The inbox caps a sender under each prefix listened to too (adds to D543)
-- DN75 (2026-12-02): A message's origin: the postman stamps federation, sender and whether it is its own (adds to D543)
+- DN84 (2026-12-03): A deployment that doesn't answer: its messages held, left out after the same streak as refusals; down until each part works again (adds to D543)
+- DN83 (2026-12-03): A deployment down is said: the postman's warning once a minute and its down time; the outbox's oldest message age (adds to D543)
+- DN82 (2026-12-03): The postman's chart component in a step of its own, M5.4d2 (adds to D543)
+- DN82 (2026-12-03): The postman's chart component in a step of its own, M5.4d2 (adds to D543)
+- DN81 (2026-12-03): A step's build changes the spec through spec.py built, recorded in its plan entry (adds to D544)
+- M5.4d (2026-12-03): `schedr-postman` between deployments: stateless, a lease per source
 - M5.4c2 (2026-12-03): The spec: what is true now, statements a decision changes by a declared edit (decision 544)
 - M5.4c (2026-12-03): The receiving side: `EventNamed(messages=, prefix=)`, acceptance, storage and caps
-- R1.3 (2026-12-02): Release 1.3.0
 
 ## In progress
 
-- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4c done; M5.4c2 done (the spec, decision 544: 359 statements over 32 areas, `scripts/spec.py`, decision note 78 made through it: `schedr-postman` a separate binary; B313's harness fix with it). Next: M5.4d, `schedr-postman`, starting with how it ships (its first decision).
+- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4d done; M5.4d, `schedr-postman` between deployments (decision notes 79 to 84), reviewed in five rounds by agy and Grok. Next: M5.4d2, the chart's postman (Grok's second review with agy's), then M5.4e (the buses), M5.4f (the Deployments page, the outbox's oldest age).
 - To measure on CI, paired against v1.3.0rc1 (-f base=v1.3.0rc1 -f pairs=3): scenario 24 (rc2 was 16 % slower; fewer trigger reads, decision note 64's writer and the looks claimed only when needed were measured locally by profiling only), and 14 and 15b.
 - Scenario 14 (quiet DAGs) fails now and then in the quick profile only: the 2026-11-24 nightly 45394831223 (round ratio 6.2) and the 2026-12-01 nightly 46726358719 (4.4); every full run passes (about 1.25). Not logged as a bug (the user, 2026-12-01).
 - Older backup branches left from earlier steps (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5.
@@ -47,7 +47,7 @@ Nothing.
 
 ## Colleagues
 
-agy (2026-12-03): M5.4c2 in five rounds (14, 9, 5, 4, 2 findings; the fifth's two low, fixed); M5.4c in seven before it. Grok: B313's hunt (the harness, not schedr). Usage logged in the skills' USAGE.md.
+agy and Grok (2026-12-03): M5.4d in five rounds each, both reviewing every round (13, 10, 7, 6, 4 findings; the fifth's all low, fixed); round four's criticals led to a new shape (a silence streak and a refusal streak, decision note 84). Usage logged in the skills' USAGE.md.
 
 Resume this session with:
 

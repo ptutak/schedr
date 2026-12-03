@@ -459,8 +459,9 @@ def read_milestone(path: Path) -> Milestone:
             where,
             entry,
             {"id", "title", "scope", "done_when", "status"},
-            {"done", "commits", "part_of"},
+            {"done", "commits", "part_of", "spec_changes", "spec_diff"},
         )
+        spec_change(where, {k[5:]: v for k, v in entry.items() if k.startswith("spec_")})
         status = entry["status"]
         if status not in STEP_STATUS:
             raise RecordError(f"{where}: `status` is one of {', '.join(STEP_STATUS)}")

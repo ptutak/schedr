@@ -32,6 +32,8 @@ pub const OUTBOX_PATH: &str = "/outbox";
 pub const ACK_PATH: &str = "/outbox/ack";
 /// Deliveries to the inbox.
 pub const INBOX_PATH: &str = "/inbox";
+/// What this deployment listens to, for a postman's destinations (decision note 80).
+pub const LISTENING_PATH: &str = "/listening";
 
 impl From<&OutboxMessage> for SentMessageView {
     fn from(message: &OutboxMessage) -> Self {
@@ -122,16 +124,67 @@ pub struct OutboxBatch {
     /// The most bytes one delivery to this deployment's inbox may carry: the postman splits its
     /// deliveries to fit.
     pub inbox_max_bytes: usize,
+    /// The most messages one delivery to this deployment's inbox may carry.
+    pub inbox_max_messages: usize,
     /// The messages due, oldest sent first.
     pub messages: Vec<SentMessageView>,
+    /// What this deployment listens to, as `GET /listening` gives it (decision note 80: a
+    /// source's batch saves the postman that call).
+    pub listening: Vec<ListenerView>,
 }
 
-/// How many messages a fetch asks for.
-#[derive(Debug, Clone, Copy, Deserialize)]
+/// A name or prefix a deployment listens to, with its `messages=` (decision note 80).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenerView {
+    /// A name, or a prefix ending with `.`.
+    pub listened: String,
+    /// What it takes.
+    pub messages: schedr_model::messages::Accepts,
+}
+
+/// `GET /listening`: everything this deployment listens to, and what one delivery to its
+/// inbox may carry, so a postman that fetches no batch here splits its deliveries to fit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListeningView {
+    /// Each name or prefix with its `messages=`, once, in order.
+    pub listening: Vec<ListenerView>,
+    /// The most messages one delivery may carry.
+    pub inbox_max_messages: usize,
+    /// The most bytes one delivery may carry.
+    pub inbox_max_bytes: usize,
+}
+
+/// The `409` of a fetch while another copy of the same postman holds the lease (decision note
+/// 80): that copy serves this source until `until`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeaseHeld {
+    /// The holding copy's UUID.
+    pub holder: String,
+    /// When its lease ends unless it fetches again.
+    pub until: jiff::Timestamp,
+}
+
+/// A fetch: who asks (decision note 80: the postman's id and copy, taking the lease, and what it
+/// says of itself) and how many messages.
+#[derive(Debug, Clone, Deserialize)]
 pub struct OutboxQuery {
     /// At most this many (the batch's most by default and at most).
     pub limit: Option<usize>,
+    /// The postman's id (`[postman] id`), shared by its copies.
+    pub postman: Option<String>,
+    /// This copy's UUID, new each start.
+    pub copy: Option<String>,
+    /// The postman's federation (`[postman] federation`).
+    pub federation: Option<String>,
+    /// The postman's version.
+    pub version: Option<String>,
 }
+
+/// The most characters of a postman's id, federation or version.
+const NAME_MOST: usize = 200;
 
 /// The postman's acks: the messages every destination of their round took (decision note 66).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +192,10 @@ pub struct OutboxQuery {
 pub struct AckRequest {
     /// Their envelope IDs.
     pub ids: Vec<String>,
+    /// Those of them no deployment listened to (decision note 68): each a task sent gets a
+    /// line in its run's timeline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unheard: Vec<String>,
 }
 
 /// What an ack did.
@@ -205,6 +262,7 @@ pub fn mailbox_router(state: ApiState) -> Router {
     let body = state.messages.body;
     Router::new()
         .route(OUTBOX_PATH, get(outbox))
+        .route(LISTENING_PATH, get(listening))
         .route(ACK_PATH, post(ack))
         .route(INBOX_PATH, post(inbox))
         // Every mailbox request bounded alike (agy's second review: an ack of a large batch).
@@ -227,11 +285,32 @@ async fn require_postman(
     next.run(request).await
 }
 
-/// `GET /outbox?limit=`: the messages due, each given its next try (decision note 67).
+/// `GET /outbox?postman=&copy=&version=[&federation=][&limit=]`: the messages due, each given
+/// its next try (decision note 67), to the copy holding the postman's lease on this outbox, which
+/// the fetch takes or renews (decision note 80); another copy is answered `409` with the holder.
 async fn outbox(
     State(state): State<ApiState>,
     Query(query): Query<OutboxQuery>,
-) -> Result<Json<OutboxBatch>, ApiError> {
+) -> Result<Response, ApiError> {
+    let (postman, copy, version) = introduction(&query)?;
+    let now = (state.clock)();
+    let lease = state
+        .db
+        .take_postman_lease(
+            postman,
+            &copy,
+            (query.federation.as_deref(), version),
+            now,
+            (
+                state.messages.postman_lease,
+                now.checked_sub(state.messages.outbox_max_age)
+                    .unwrap_or(jiff::Timestamp::MIN),
+            ),
+        )
+        .await?;
+    if let schedr_db::messages::PostmanLease::HeldBy { holder, until } = lease {
+        return Ok((StatusCode::CONFLICT, Json(LeaseHeld { holder, until })).into_response());
+    }
     let most = state.messages.batch;
     let limit = query.limit.unwrap_or(most).clamp(1, most);
     let messages = match &state.messages.sender {
@@ -239,7 +318,7 @@ async fn outbox(
             .db
             .outbox_due(
                 u32::try_from(limit).unwrap_or(u32::MAX),
-                (state.clock)(),
+                now,
                 state.messages.retry,
             )
             .await?
@@ -251,8 +330,108 @@ async fn outbox(
     Ok(Json(OutboxBatch {
         sender: state.messages.sender.clone(),
         inbox_max_bytes: state.messages.body,
+        inbox_max_messages: state.messages.batch,
         messages,
-    }))
+        listening: listeners(&state).await?,
+    })
+    .into_response())
+}
+
+/// A fetch's postman id, copy and version, checked: the id and the federation names as a
+/// sender's (`[postman] id`, `federation`: letters, digits, `-` and `_`, at most [`NAME_MOST`]
+/// characters), the version printable and at most as long, the copy a UUID, given back in its
+/// one written form (agy's review of M5.4d: whatever a field held was stored as it came).
+fn introduction(query: &OutboxQuery) -> Result<(&str, String, &str), ApiError> {
+    let bad = |why: String| ApiError::BadRequest(why);
+    let given = |what: &str, value: Option<&str>| -> Result<(), ApiError> {
+        if value.is_none() {
+            return Err(bad(format!(
+                "a fetch names its `{what}` (`schedr-postman` sends `postman`, `copy` and \
+                 `version`)"
+            )));
+        }
+        Ok(())
+    };
+    given("postman", query.postman.as_deref())?;
+    given("version", query.version.as_deref())?;
+    let named = |what: &str, name: &str| -> Result<(), ApiError> {
+        schedr_config::config::check_message_name(&format!("the fetch's `{what}`"), name)
+            .map_err(bad)
+    };
+    let postman = query.postman.as_deref().unwrap_or_default();
+    named("postman", postman)?;
+    if let Some(federation) = query.federation.as_deref() {
+        named("federation", federation)?;
+    }
+    let version = query.version.as_deref().unwrap_or_default();
+    if version.trim().is_empty()
+        || version.chars().count() > NAME_MOST
+        || version.chars().any(char::is_control)
+    {
+        return Err(bad(format!(
+            "the fetch's `version` is printable, not empty and at most {NAME_MOST} characters"
+        )));
+    }
+    let copy = query.copy.as_deref().unwrap_or_default();
+    let copy = envelope_id(copy)
+        .ok_or_else(|| bad(format!("the fetch's `copy` is a UUID, got {copy:?}")))?;
+    Ok((postman, copy, version))
+}
+
+async fn listeners(state: &ApiState) -> Result<Vec<ListenerView>, ApiError> {
+    Ok(state
+        .db
+        .listening()
+        .await?
+        .into_iter()
+        .map(|l| ListenerView {
+            listened: l.listened,
+            messages: l.messages,
+        })
+        .collect())
+}
+
+/// `GET /listening`: what this deployment listens to (decision note 80), with an `ETag` of its
+/// body: asked again with it in `If-None-Match`, unchanged, a `304` and no body.
+async fn listening(
+    State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    use sha2::Digest as _;
+    let view = ListeningView {
+        listening: listeners(&state).await?,
+        inbox_max_messages: state.messages.batch,
+        inbox_max_bytes: state.messages.body,
+    };
+    let body = serde_json::to_vec(&view)
+        .map_err(|e| ApiError::Unavailable(format!("the listening doesn't serialize: {e}")))?;
+    let digest = sha2::Sha256::digest(&body);
+    // The first 16 bytes of its SHA-256, in hex, quoted as an `ETag` is.
+    let mut tag = String::from("\"");
+    for byte in digest.iter().take(16) {
+        use std::fmt::Write as _;
+        let _ = write!(tag, "{byte:02x}");
+    }
+    tag.push('"');
+    let etag = axum::http::HeaderValue::from_str(&tag)
+        .map_err(|e| ApiError::Unavailable(format!("the listening's tag: {e}")))?;
+    let unchanged = headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .is_some_and(|asked| asked.as_bytes() == tag.as_bytes());
+    if unchanged {
+        return Ok((StatusCode::NOT_MODIFIED, [(axum::http::header::ETAG, etag)]).into_response());
+    }
+    Ok((
+        [
+            (axum::http::header::ETAG, etag),
+            (
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/json"),
+            ),
+        ],
+        body,
+    )
+        .into_response())
 }
 
 /// `POST /outbox/ack`: the messages every destination took leave the outbox.
@@ -278,7 +457,27 @@ async fn ack(State(state): State<ApiState>, body: Bytes) -> Result<Json<Acked>, 
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let acked = state.db.ack_outbox(&ids).await?;
+    // Each once, and each one of the ids acked (agy's review of M5.4d: unbounded, repeated).
+    let acking: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut unheard = std::collections::BTreeSet::new();
+    for id in &request.unheard {
+        match envelope_id(id) {
+            Some(id) if acking.contains(id.as_str()) => {
+                unheard.insert(id);
+            }
+            _ => {
+                return Err(ApiError::BadRequest(format!(
+                    "unheard: `{}` isn't one of the ids acked",
+                    schedr_config::masked::mask_text(id)
+                )));
+            }
+        }
+    }
+    let unheard: Vec<String> = unheard.into_iter().collect();
+    let acked = state
+        .db
+        .ack_outbox_unheard(&ids, &unheard, (state.clock)())
+        .await?;
     Ok(Json(Acked { acked }))
 }
 

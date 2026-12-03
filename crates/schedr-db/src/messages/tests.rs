@@ -980,3 +980,206 @@ async fn a_delivery_pushes_out_the_oldest_past_the_cap_up_to_its_bound() {
         ]
     );
 }
+
+/// Decision note 80: copies of one postman split their sources by a lease each takes when it
+/// fetches; the other copy is told who holds it until when, and takes it once it is over. The
+/// postman's introduction is kept whether the lease was taken or not.
+#[tokio::test]
+async fn a_postmans_lease_is_one_copys_until_it_ends_and_its_introduction_always_kept() {
+    let db = db().await;
+    let hold = SignedDuration::from_secs(30);
+    let at = ts("2026-12-03T10:00:00Z");
+    let mine = (Some("acme"), "1.4.0");
+    assert_eq!(
+        db.take_postman_lease("p1", "copy-a", mine, at, (hold, jiff::Timestamp::MIN))
+            .await
+            .unwrap(),
+        PostmanLease::Taken {
+            until: ts("2026-12-03T10:00:30Z")
+        }
+    );
+    let later = ts("2026-12-03T10:00:10Z");
+    assert_eq!(
+        db.take_postman_lease(
+            "p1",
+            "copy-b",
+            (None, "1.4.1"),
+            later,
+            (hold, jiff::Timestamp::MIN)
+        )
+        .await
+        .unwrap(),
+        PostmanLease::HeldBy {
+            holder: "copy-a".to_owned(),
+            until: ts("2026-12-03T10:00:30Z")
+        }
+    );
+    let introduced: (Option<String>, String) =
+        sqlx::query_as("SELECT federation, version FROM postman_leases WHERE postman = 'p1'")
+            .fetch_one(sqlite(&db))
+            .await
+            .unwrap();
+    assert_eq!(
+        introduced,
+        (None, "1.4.1".to_owned()),
+        "refused, still introduced"
+    );
+    assert_eq!(
+        db.take_postman_lease("p1", "copy-a", mine, later, (hold, jiff::Timestamp::MIN))
+            .await
+            .unwrap(),
+        PostmanLease::Taken {
+            until: ts("2026-12-03T10:00:40Z")
+        },
+        "its holder renews it"
+    );
+    let over = ts("2026-12-03T10:00:40Z");
+    assert_eq!(
+        db.take_postman_lease("p1", "copy-b", mine, over, (hold, jiff::Timestamp::MIN))
+            .await
+            .unwrap(),
+        PostmanLease::Taken {
+            until: ts("2026-12-03T10:01:10Z")
+        },
+        "over, another copy takes it"
+    );
+    assert_eq!(
+        db.take_postman_lease("p2", "copy-c", mine, at, (hold, jiff::Timestamp::MIN))
+            .await
+            .unwrap(),
+        PostmanLease::Taken {
+            until: ts("2026-12-03T10:00:30Z")
+        },
+        "another postman has a lease of its own"
+    );
+}
+
+/// Decision note 80: what a deployment listens to, each name or prefix with its `messages=`
+/// once, in order, whatever DAGs share it.
+#[tokio::test]
+async fn the_listening_lists_each_name_or_prefix_and_messages_once_in_order() {
+    let db = db().await;
+    listen(&db, "ship", "orders.paid", &json!(["trusted"])).await;
+    listen(&db, "bill", "orders.paid", &json!(["trusted"])).await;
+    listen(&db, "audit", "orders.", &json!(["anyone"])).await;
+    listen(&db, "own", "orders.paid", &json!(["own"])).await;
+    let listening = db.listening().await.unwrap();
+    let shown: Vec<(&str, serde_json::Value)> = listening
+        .iter()
+        .map(|l| {
+            (
+                l.listened.as_str(),
+                serde_json::to_value(&l.messages).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("orders.", json!(["anyone"])),
+            ("orders.paid", json!(["own"])),
+            ("orders.paid", json!(["trusted"])),
+        ]
+    );
+}
+
+/// Decision note 68: a message acked with no listener anywhere leaves a line in its sending
+/// task's run timeline, a mapped task's with its index; one sent by a person leaves none; an
+/// ack of the same message again (another webserver) writes none (agy's and Grok's reviews of
+/// M5.4d).
+#[tokio::test]
+async fn a_message_acked_unheard_says_so_in_its_sending_runs_timeline() {
+    let db = db().await;
+    let data = json!({});
+    let at = ts("2026-12-03T10:00:00Z");
+    let run = "01930000-0000-7000-8000-000000000002";
+    let mut ids = Vec::new();
+    for (key, by) in [
+        ("a", format!("task:shop/eu/{run}/notify[2]")),
+        ("b", "anna".to_owned()),
+    ] {
+        let Sent::New(queued) = db
+            .send_message(&event(key, &data), &by, None, at, 10)
+            .await
+            .unwrap()
+        else {
+            panic!("not queued")
+        };
+        ids.push(queued.id);
+    }
+    assert_eq!(db.ack_outbox_unheard(&ids, &ids, at).await.unwrap(), 2);
+    assert_eq!(
+        db.ack_outbox_unheard(&ids, &ids, at).await.unwrap(),
+        0,
+        "acked before"
+    );
+    let lines = db.run_timeline(run, 10, None).await.unwrap();
+    let shown: Vec<_> = lines
+        .iter()
+        .map(|l| {
+            (
+                l.line.about.clone(),
+                l.line.level.as_str(),
+                l.line.message.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [(
+            crate::timeline::About::Run {
+                run_id: run.to_owned(),
+                task: Some(("notify".to_owned(), Some(2))),
+            },
+            "warning",
+            "message `orders.paid` had no listener: no deployment's DAGs take it"
+        )]
+    );
+    assert_eq!(
+        sending_task(&format!("task:a/b/{run}/group.notify")),
+        Some((run, "group.notify", None)),
+        "a DAG ID with `/`"
+    );
+    for not_a_task in [
+        "anna".to_owned(),
+        format!("task:shop/{run}/"),
+        "task:shop/run-1/notify".to_owned(),
+        format!("task:/{run}/notify"),
+        format!("task:shop/{run}/notify[-1]"),
+        format!("task:shop/{run}/notify[x]"),
+    ] {
+        assert_eq!(sending_task(&not_a_task), None, "{not_a_task}");
+    }
+}
+
+/// agy's review of M5.4d: a postman not seen since the cutoff is forgotten when another fetches;
+/// one seen since stays.
+#[tokio::test]
+async fn a_postman_not_seen_for_long_is_forgotten() {
+    let db = db().await;
+    let hold = SignedDuration::from_secs(30);
+    let mine = (Some("acme"), "1.4.0");
+    for (postman, at) in [
+        ("old", "2026-11-01T00:00:00Z"),
+        ("recent", "2026-12-02T00:00:00Z"),
+    ] {
+        db.take_postman_lease(postman, "c", mine, ts(at), (hold, jiff::Timestamp::MIN))
+            .await
+            .unwrap();
+    }
+    db.take_postman_lease(
+        "p1",
+        "c",
+        mine,
+        ts("2026-12-03T00:00:00Z"),
+        (hold, ts("2026-11-26T00:00:00Z")),
+    )
+    .await
+    .unwrap();
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT postman FROM postman_leases ORDER BY postman")
+            .fetch_all(sqlite(&db))
+            .await
+            .unwrap();
+    assert_eq!(left, ["p1", "recent"]);
+}

@@ -27,7 +27,8 @@ worktrees left over from finished steps (`git worktree list`).
    holds, commit the fixes apart.
 5. **Records:** every decision recorded the moment it is taken; `records.py affected`, each
    listed summary read against the diff (all of them, never by keyword) before `checked` is set;
-   the step `done` in `plan/`; `status.toml` rewritten; `make records`.
+   the step's statements built (`python3 scripts/spec.py built <step> [<id>...]`, decision note
+   81); the step `done` in `plan/`; `status.toml` rewritten; `make records`.
 6. **Full checks once, on the final state:** `make check` and `make docs`; `make test-ui` too for
    a step touching the UI. Never say something passes without having run it.
 7. **Summary, then push** (a finished plan step, since 2026-12-02; anything else waits for my

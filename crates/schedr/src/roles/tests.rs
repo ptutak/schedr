@@ -1757,16 +1757,16 @@ async fn the_mailbox_port_takes_the_postmans_token_or_the_mesh_and_nothing_else(
     let (api, mailbox, stop, served) = serve(MailboxProof::Token(token)).await;
     assert_eq!(
         status(
-            format!("{mailbox}/outbox"),
+            format!("{mailbox}/outbox?postman=p1&copy=00000000-0000-4000-8000-00000000000a&version=1.4.0"),
             Some("a-postman-token-long-enough")
         )
         .await,
         200
     );
-    assert_eq!(status(format!("{mailbox}/outbox"), None).await, 403);
+    assert_eq!(status(format!("{mailbox}/outbox?postman=p1&copy=00000000-0000-4000-8000-00000000000a&version=1.4.0"), None).await, 403);
     assert_eq!(
         status(
-            format!("{mailbox}/outbox"),
+            format!("{mailbox}/outbox?postman=p1&copy=00000000-0000-4000-8000-00000000000a&version=1.4.0"),
             Some("another-token-of-a-length")
         )
         .await,
@@ -1781,7 +1781,7 @@ async fn the_mailbox_port_takes_the_postmans_token_or_the_mesh_and_nothing_else(
     served.await.unwrap().unwrap();
     // In a mesh with `mailbox_port_in_mesh`: plain HTTP, every request the postman's.
     let (_, mailbox, stop, served) = serve(MailboxProof::Mesh).await;
-    assert_eq!(status(format!("{mailbox}/outbox"), None).await, 200);
+    assert_eq!(status(format!("{mailbox}/outbox?postman=p1&copy=00000000-0000-4000-8000-00000000000a&version=1.4.0"), None).await, 200);
     let _ = stop.send(1);
     served.await.unwrap().unwrap();
 }

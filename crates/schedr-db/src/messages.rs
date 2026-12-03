@@ -86,6 +86,47 @@ fn outbox_message((id, name, key, data, at, sent_at): OutboxRow) -> Result<Outbo
     })
 }
 
+/// The run, task and map index of a task's sender identity
+/// (`task:<dag>/<run>/<task>[<index>]`, as the task API names it); none for anyone else. Read
+/// from the right: a DAG ID may hold `/`, a run ID and a task ID never (Grok's review of M5.4d).
+fn sending_task(sent_by: &str) -> Option<(&str, &str, Option<i32>)> {
+    let rest = sent_by.strip_prefix("task:")?;
+    let (rest, task) = rest.rsplit_once('/')?;
+    let (dag, run) = rest.rsplit_once('/')?;
+    let (task, index) = match task.strip_suffix(']').and_then(|t| t.rsplit_once('[')) {
+        Some((task, index)) => (task, Some(index.parse::<i32>().ok().filter(|i| *i >= 0)?)),
+        None => (task, None),
+    };
+    (!dag.is_empty() && uuid::Uuid::parse_str(run).is_ok() && !task.is_empty())
+        .then_some((run, task, index))
+}
+
+/// Whose a postman's lease on this outbox is (decision note 80).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostmanLease {
+    /// This copy holds it, until then.
+    Taken {
+        /// When it ends unless renewed.
+        until: Timestamp,
+    },
+    /// Another copy holds it.
+    HeldBy {
+        /// That copy's UUID.
+        holder: String,
+        /// When its lease ends.
+        until: Timestamp,
+    },
+}
+
+/// A name or prefix this deployment listens to, with what it takes (decision note 80).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listener {
+    /// A name, or a prefix ending with `.`.
+    pub listened: String,
+    /// Its `messages=`.
+    pub messages: schedr_model::messages::Accepts,
+}
+
 /// What a delivery did (decision note 54: what no DAG takes is dropped, counted).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Received {
@@ -407,20 +448,151 @@ impl Database {
     ///
     /// [`DbError`] if the statement fails.
     pub async fn ack_outbox(&self, ids: &[String]) -> Result<u64, DbError> {
-        const ACK: &str =
-            "DELETE FROM outbox WHERE id IN (SELECT value{uuid} FROM {json_each}($1{json}))";
+        self.ack_outbox_unheard(ids, &[], Timestamp::now()).await
+    }
+
+    /// Acks the messages `ids` as [`Self::ack_outbox`] does; those of them in `unheard` had no
+    /// listener anywhere (decision note 68): each one a task sent gets a line in its run's
+    /// timeline at `now` ("message `orders.paid` had no listener"), so a name nobody listens to
+    /// shows. The lines are best effort, as every timeline line is.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if the ack's statements fail.
+    pub async fn ack_outbox_unheard(
+        &self,
+        ids: &[String],
+        unheard: &[String],
+        now: Timestamp,
+    ) -> Result<u64, DbError> {
+        // One statement: a line only for a row this ack removed, so two acks of one message
+        // at once (two webservers) write one (agy's review of M5.4d).
+        const ACK: &str = "DELETE FROM outbox \
+            WHERE id IN (SELECT value{uuid} FROM {json_each}($1{json})) \
+            RETURNING id{text}, name, sent_by";
         if ids.is_empty() {
             return Ok(0);
         }
+        let unheard: std::collections::HashSet<&str> = unheard.iter().map(String::as_str).collect();
         let ids = to_json(&ids);
-        let acked = in_tx!(self, |tx, backend| {
-            crate::query::query(sql(backend, ACK))
+        let removed: Vec<(String, String, String)> = in_tx!(self, |tx, backend| {
+            crate::query::query_as(sql(backend, ACK))
                 .bind(&ids)
-                .execute(&mut *tx)
+                .fetch_all(&mut *tx)
                 .await?
-                .rows_affected()
         });
+        let acked = u64::try_from(removed.len()).unwrap_or(u64::MAX);
+        let lines: Vec<crate::timeline::TimelineLine> = removed
+            .iter()
+            .filter(|(id, _, _)| unheard.contains(id.as_str()))
+            .filter_map(|(_, name, sent_by)| {
+                let (run_id, task, map_index) = sending_task(sent_by)?;
+                Some(crate::timeline::TimelineLine {
+                    about: crate::timeline::About::Run {
+                        run_id: run_id.to_owned(),
+                        task: Some((task.to_owned(), map_index)),
+                    },
+                    at: now,
+                    level: crate::timeline::Level::Warning,
+                    message: format!(
+                        "message `{name}` had no listener: no deployment's DAGs take it"
+                    ),
+                })
+            })
+            .collect();
+        if !lines.is_empty()
+            && let Err(error) = self.add_timeline(&lines).await
+        {
+            tracing::warn!(%error, "a message with no listener: its timeline line not written");
+        }
         Ok(acked)
+    }
+
+    /// Takes or renews the lease of postman `postman` on this outbox for its copy `copy`, until
+    /// `now + hold`, unless another copy holds it past `now` (decision note 80: copies of one
+    /// postman split their sources, for the work only); either way keeps what the postman says
+    /// of itself, `federation` and `version`, as of `now`. One statement, so two copies asking
+    /// at once see one holder. A postman not seen since `forget_before` is forgotten (agy's
+    /// review of M5.4d: a row per postman id ever used stayed).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if the statement fails or its row doesn't read.
+    pub async fn take_postman_lease(
+        &self,
+        postman: &str,
+        copy: &str,
+        introduction: (Option<&str>, &str),
+        now: Timestamp,
+        (hold, forget_before): (SignedDuration, Timestamp),
+    ) -> Result<PostmanLease, DbError> {
+        const FORGET: &str = "DELETE FROM postman_leases WHERE seen_at < $1{ts}";
+        // The holder changes only when it is this copy or its lease is over.
+        const TAKE: &str = "INSERT INTO postman_leases (postman, holder, held_until, \
+            federation, version, seen_at) VALUES ($1, $2, $3{ts}, $4, $5, $6{ts}) \
+            ON CONFLICT (postman) DO UPDATE SET \
+            holder = CASE WHEN postman_leases.holder = excluded.holder \
+                OR postman_leases.held_until <= excluded.seen_at \
+                THEN excluded.holder ELSE postman_leases.holder END, \
+            held_until = CASE WHEN postman_leases.holder = excluded.holder \
+                OR postman_leases.held_until <= excluded.seen_at \
+                THEN excluded.held_until ELSE postman_leases.held_until END, \
+            federation = excluded.federation, version = excluded.version, \
+            seen_at = excluded.seen_at \
+            RETURNING holder, {ts<}held_until{>ts}";
+        let (federation, version) = introduction;
+        let until = now.checked_add(hold).unwrap_or(Timestamp::MAX);
+        let (holder, held_until): (String, String) = in_tx!(self, |tx, backend| {
+            // Never before 1970: Postgres takes no year -9999 (`Timestamp::MIN`, "forget none").
+            crate::query::query(sql(backend, FORGET))
+                .bind(db_time(forget_before.max(Timestamp::UNIX_EPOCH)))
+                .execute(&mut *tx)
+                .await?;
+            crate::query::query_as(sql(backend, TAKE))
+                .bind(postman)
+                .bind(copy)
+                .bind(db_time(until))
+                .bind(federation)
+                .bind(version)
+                .bind(db_time(now))
+                .fetch_one(&mut *tx)
+                .await?
+        });
+        let held_until = parse_time("postman_leases.held_until", &held_until)?;
+        Ok(if holder == copy {
+            PostmanLease::Taken { until: held_until }
+        } else {
+            PostmanLease::HeldBy {
+                holder,
+                until: held_until,
+            }
+        })
+    }
+
+    /// What this deployment listens to (decision note 80: a postman's destinations): each name
+    /// or prefix of its current DAGs with the `messages=` it was given, once each, in order.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if the query fails or a row doesn't read.
+    pub async fn listening(&self) -> Result<Vec<Listener>, DbError> {
+        const LISTENERS: &str = "SELECT DISTINCT listened, messages{text} FROM event_listeners";
+        let mut rows: Vec<(String, String)> = on_pool!(self, |pool, backend| {
+            crate::query::query_as(sql(backend, LISTENERS))
+                .fetch_all(pool)
+                .await?
+        });
+        rows.sort();
+        rows.dedup();
+        rows.into_iter()
+            .map(|(listened, messages)| {
+                let (_, accepts) = listener(listened.clone(), &messages)?;
+                Ok(Listener {
+                    listened,
+                    messages: accepts,
+                })
+            })
+            .collect()
     }
 
     /// How many messages wait in the outbox.

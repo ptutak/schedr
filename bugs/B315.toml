@@ -1,0 +1,17 @@
+title = "an integration test of a restarted agent's cleanup timed out once under the full suite"
+severity = "low"  # critical, high, medium, low
+probability = "possible"  # likely, possible, rare
+kind = "tests"  # security, data, correctness, reliability, performance, usability, tests
+summary = "`schedr::roles a_restarted_agent_runs_the_cleanup_of_the_task_it_lost` panicked in `make check` (2026-12-03, on a20ccc04): \"waited too long for the run to end\" after 79.7 s; alone it passes in 7.5 to 9.7 s, five times of five. Its logs show the worker's stream failing (an h2 broken pipe), the worker restarted as a new incarnation, the old agent's task process stopped, then nothing ending the run."
+found = 2026-12-03
+suspected = true
+details = '''
+- **Found:** the integration run of `make check` after the upgrade check's fix, a change only to
+  which trigger rows `db migrate` rewrites; the failure stopped that run at 101 of 369 tests.
+  Not reproduced alone (5 of 5 pass against a test Postgres). Unknown yet whether the lost
+  attempt's end or its cleanup's start waits on a timing the loaded suite stretches past the
+  test's limit, or something real stays stuck: the test's whole log is in that run only.
+- **A fix:** first reproduce under load (the suite's parallelism, or the stress build), with the
+  master's log of the lost attempt: when its lease ends, whether the cleanup is assigned, and to
+  which incarnation.
+'''

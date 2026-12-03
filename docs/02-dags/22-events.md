@@ -106,9 +106,8 @@ unit test of one task use [`task_context()`](07-testing.md#one-task-and-its-cont
 
 A deployment can send an event to other deployments as a **message**: `schedr-postman`
 takes it from this deployment's outbox and delivers it to every deployment whose DAGs wait for
-its name, this one included. The postman is still being built for 1.4.0; sending and
-[receiving](#receiving-messages) work now, and a message waits in the outbox until a postman
-takes it.
+its name, this one included (see [Running `schedr-postman`](#running-schedr-postman)). A
+message waits in the outbox until a postman takes it.
 
 ```python
 import schedr
@@ -162,12 +161,12 @@ fills in these fields:
 | Event | `local` | `own` | `federation` | `sender` | `verified` |
 |---|---|---|---|---|---|
 | Posted in this deployment | `True` | `True` | `None` | `None` | `True` |
-| A message from this deployment's federation, this deployment included | `False` | `True` | its postman's ID | the sending deployment | `True` |
+| A message from this deployment's federation, this deployment included | `False` | `True` | its postman's `[postman] federation` | the sending deployment | `True` |
 | A message from another federation, its signature verified | `False` | `False` | that federation | the sending deployment | `True` |
 | A message not verified | `False` | `False` | `None` | `None` | `False` |
 
-A federation is the deployments one postman serves, named by the postman's ID; a sender is a
-deployment's `[messages] sender`. A message whose signature isn't verified carries no sender:
+A federation is the deployments one postman serves, named by its `[postman] federation`; a
+sender is a deployment's `[messages] sender`. A message whose signature isn't verified carries no sender:
 anyone on a bus could write any name. Its claimed sender is kept only in the receiving
 postman's log.
 
@@ -213,6 +212,70 @@ from one sender pushes out only its own. Under a prefix a DAG listens to, the sa
 for one sender's messages of every name under it together, so a sender inventing names gets no
 fresh cap for each. A message is kept for `[messages] inbox_max_age` (7 days) at most, or
 `[retention] events` if shorter.
+
+## Running `schedr-postman`
+
+`schedr-postman` comes in the `schedr` wheel and images beside `schedr`. It keeps no database:
+it reads one configuration file, in schedr's format, and carries messages between the
+deployments it names. They are its federation.
+
+```toml
+[postman]
+id = "acme-postman"          # shared by its copies
+federation = "acme"          # stamped on every message it delivers
+key_file = "/etc/schedr/postman.key"   # optional for now; signs what it publishes on a bus
+
+[[postman.deployments]]
+name = "eu"                                  # in its logs and metrics
+url = "https://schedr-eu-webserver:8084"     # the deployment's mailbox port
+# token_file = "/etc/schedr/eu-postman-token"  # where the port takes a token
+
+[[postman.deployments]]
+name = "us"
+url = "https://schedr-us-webserver:8084"
+```
+
+```sh
+schedr-postman --config postman.toml
+schedr-postman keys new /etc/schedr/postman.key   # prints the public key for peers to list
+```
+
+Over `https://` it presents its certificate from `[tls]` (naming `[tls] postman_name`); in a
+mesh or with a token, plain HTTP. `SCHEDR_CONFIG__POSTMAN__*` overrides the file, as for the
+other roles, and `[ops]` gives it `/healthz`, `/readyz` and `/metrics`. A key file is an
+Ed25519 private key in a PKCS#8 PEM file; one made by `openssl genpkey -algorithm ed25519` works
+too. A key file others can read is refused.
+
+Every second it fetches each outbox, works out where each message goes and delivers it:
+
+- **Where a message goes.** To every deployment whose DAGs take its name and sender, by the
+  same rules the inbox uses (`messages=`, `prefix=`), the sending deployment included. The
+  postman asks each deployment what it listens to (`GET /listening` on the mailbox port).
+- **When it leaves the outbox.** Once every one of those deployments took it. Until then it is
+  fetched again after its next try, and a deployment that took it already is skipped; its inbox
+  would drop the copy anyway, so a message starts one run wherever it arrives, even if the
+  postman dies between delivering and acking.
+- **A name nobody listens to.** The message is acked at once and gone. It is counted in
+  `schedr_postman_unheard{name}`, logged at most once a minute per name, and a message a task
+  sent leaves a warning in its run's timeline ("message `orders.paid` had no listener").
+- **A deployment that keeps refusing.** After `[postman] refusals_before_out` refused
+  deliveries in a row (3; 0 at the first, -1 never) it is left out of destinations, and tried
+  again after 10 s, doubling up to 10 minutes; a delivery it takes ends the streak. Its outbox
+  is still fetched meanwhile. What is gathered meanwhile never reaches it
+  (`schedr_postman_left_out{deployment}` is 1 then).
+- **A deployment that can't be reached.** Its messages wait while it can't say what it listens
+  to. It is called again after 10 s, doubling up to 10 minutes, and after the same number of
+  silences in a row it is left out too, until it answers; any answer ends the streak. With -1
+  nothing is lost to it: every message it takes waits in its sender's outbox until it answers,
+  so outboxes fill meanwhile.
+- **A deployment down.** While the postman can't reach a deployment, its outbox can't be
+  fetched, or its last delivery was refused, a warning says so at most once a minute (with -1,
+  that its messages are held), and `schedr_postman_down_seconds{deployment}` says for how
+  long: alert on it. A refused inbox counts as down until it takes a delivery again.
+
+Run more than one copy of a postman for availability: copies with the same `[postman] id` split
+the deployments by a lease each takes when it fetches (30 s). A copy that finds another holding
+a deployment's lease leaves that outbox to it and still delivers there.
 
 ## Starting a run
 
