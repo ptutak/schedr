@@ -42,7 +42,7 @@ import time
 from collections.abc import Callable
 from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 
 ROOT = Path(__file__).resolve().parents[1]
 CLUSTER = "schedr-chaos"
@@ -655,7 +655,7 @@ def load_and_faults(r: Run, planned: list[Fault], seed: int) -> None:
             executed.append(apply(r, queue.pop(0), rng))
             (record / "faults.json").write_text(json.dumps(executed, indent=2))
         time.sleep(1)
-    wait_for_runs(r, 600)
+    wait_for_runs(r)
 
 
 def setup(r: Run) -> None:
@@ -1018,22 +1018,49 @@ def apply(r: Run, fault: Fault, rng: random.Random) -> dict[str, object]:
     return done
 
 
-def wait_for_runs(r: Run, limit: int) -> None:
-    """Every run ended, or `limit` seconds: a run left over is a check's to say.
+# The wait after the load gives up on no progress, not on a total time (B313: a fixed 600 s failed a
+# healthy tail of four serial 150 s tasks): the longest task, a lease and a move's wait with room.
+STALL = 300
+WAIT_CAP = 1800  # a bound on the whole wait, far past any healthy tail
+PROGRESS = (
+    "SELECT (SELECT count(*) FROM runs WHERE state NOT IN ('success', 'failed')) || ' ' || "
+    "(SELECT count(*) FROM attempts) || ' ' || (SELECT count(ended_at) FROM attempts)"
+)
 
-    A failed read (Postgres restarting) is tried again (agy's review of M5.3f).
+
+class Polled(Protocol):
+    """What the wait reads the database through."""
+
+    def psql(self, sql: str) -> str:
+        """A query's answer."""
+        ...
+
+
+def wait_for_runs(
+    r: Polled,
+    stall: float = STALL,
+    cap: float = WAIT_CAP,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Every run ended (True), or none moved for `stall` seconds, or `cap` passed (False).
+
+    Progress is a run ending or an attempt starting or ending; a run left over is a check's to
+    say. A failed read (Postgres restarting) is tried again (agy's review of M5.3f).
     """
-    started = time.monotonic()
-    while time.monotonic() - started < limit:
+    started = last_move = clock()
+    seen = ""
+    while clock() - last_move < stall and clock() - started < cap:
         try:
-            left = r.psql(
-                "SELECT count(*) FROM runs WHERE state NOT IN ('success', 'failed')"
-            ).strip()
+            state = r.psql(PROGRESS).strip()
         except RuntimeError:
-            left = ""
-        if left == "0":
-            return
-        time.sleep(5)
+            state = seen
+        if state.split(" ", 1)[0] == "0":
+            return True
+        if state != seen:
+            seen, last_move = state, clock()
+        sleep(5)
+    return False
 
 
 def keep(r: Run) -> None:

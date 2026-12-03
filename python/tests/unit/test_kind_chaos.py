@@ -318,3 +318,69 @@ def test_a_statement_still_refused_after_the_wait_fails_with_its_error(tmp_path:
         run.psql_when_up(
             "SELECT 1", "chaos-marks-0", wait=60.0, sleep=lambda _: None, clock=lambda: next(times)
         )
+
+
+class _Clock:
+    """A fake monotonic clock that sleeping moves."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class _Progress:
+    """A database answering the open runs and attempts by fake time: one long task after another."""
+
+    def __init__(self, clock: _Clock, tasks: int, task_seconds: int, stuck_after: int = 0) -> None:
+        self.clock, self.tasks, self.task_seconds, self.stuck_after = (
+            clock,
+            tasks,
+            task_seconds,
+            stuck_after,
+        )
+
+    def psql(self, _sql: str) -> str:
+        done = int(self.clock.now // self.task_seconds)
+        if self.stuck_after:
+            done = min(done, self.stuck_after)
+        done = min(done, self.tasks)
+        return f"{self.tasks - done} {done} {done}"
+
+
+def test_a_slow_healthy_tail_is_waited_for_and_a_stuck_one_fails() -> None:
+    """B313 (chaos seed 77): four serial 150 s sleeps took ~604 s against a fixed 600 s."""
+    tool = chaos()
+    clock = _Clock()
+    slow = _Progress(clock, tasks=4, task_seconds=151)
+    assert tool.wait_for_runs(slow, clock=clock.time, sleep=clock.sleep)
+    assert clock.now >= 604
+    clock = _Clock()
+    stuck = _Progress(clock, tasks=4, task_seconds=151, stuck_after=2)
+    assert not tool.wait_for_runs(stuck, clock=clock.time, sleep=clock.sleep)
+    assert clock.now < tool.WAIT_CAP, "given up for no progress, not at the cap"
+
+
+class _Flaky:
+    """A database failing every other read, the runs moving on each good one, never ending."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def psql(self, _sql: str) -> str:
+        self.reads += 1
+        if self.reads % 2:
+            raise RuntimeError("postgres restarting")
+        return f"1 {self.reads} {self.reads}"
+
+
+def test_the_wait_retries_failed_reads_and_stops_at_its_cap() -> None:
+    """agy's review of M5.4c2: the cap and a failed read untested."""
+    tool = chaos()
+    clock = _Clock()
+    assert not tool.wait_for_runs(_Flaky(), cap=100, clock=clock.time, sleep=clock.sleep)
+    assert 100 <= clock.now < 110, "moving all along, stopped by the cap"
