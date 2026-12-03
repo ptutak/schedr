@@ -52,7 +52,7 @@ import tempfile
 import time
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -153,6 +153,16 @@ NOT_FILLED: dict[str, str] = {}
 NOT_KEPT: dict[str, str] = {
     "master_lease": "`db migrate` holds the master's lease while it migrates: a new holder",
 }
+# Columns a migration may correct in rows it keeps, with the reason: the rest of each row is
+# compared as any other (the user, 2026-12-03: name what is corrected, keep the rest strict).
+CHANGED_COLUMNS: dict[str, dict[str, str]] = {
+    "dag_triggers": {
+        "event_name": "`db migrate` names what a trigger function waits for, from its stored "
+        "version, where a release before B310's fix left it empty",
+        "next_fire_at": "a trigger's stored next look, a cache: cleared when `db migrate` "
+        "corrects its row, so the trigger loop looks again",
+    },
+}
 
 # A table's column names and its rows, each value in a form that compares across reads.
 type Table = tuple[list[str], list[tuple[object, ...]]]
@@ -229,11 +239,15 @@ def missing_tables(counts: dict[str, int], not_filled: dict[str, str]) -> list[s
 
 
 def lost_rows(
-    before: dict[str, Table], after: dict[str, Table], not_kept: dict[str, str]
+    before: dict[str, Table],
+    after: dict[str, Table],
+    not_kept: dict[str, str],
+    changed: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, str]:
     """What each table lost, but those `not_kept` names: itself, old columns, or old rows.
 
-    Every row before must be there after with the same values in the old columns; rows added
+    Every row before must be there after with the same values in the old columns, but the
+    columns `changed` names for its table (still there, their values not compared); rows added
     and new columns are fine (a migration's own bookkeeping, a column with its default).
     """
     lost: dict[str, str] = {}
@@ -247,10 +261,13 @@ def lost_rows(
         if gone := [c for c in columns if c not in new_columns]:
             lost[name] = f"columns gone: {', '.join(gone)}"
             continue
-        at = [new_columns.index(c) for c in columns]
+        corrected = (changed or {}).get(name, {})
+        kept = [i for i, c in enumerate(columns) if c not in corrected]
+        at = [new_columns.index(columns[i]) for i in kept]
         left = Counter(tuple(row[i] for i in at) for row in new_rows)
         missing = 0
-        for row in rows:
+        for whole in rows:
+            row = tuple(whole[i] for i in kept)
             if left[row] > 0:
                 left[row] -= 1
             else:
@@ -560,7 +577,7 @@ def check(binary: Path, python: Path, database: str | None, old: str, work: Path
     # its old columns' values the same, and the schema up to date (the standalone below
     # doesn't migrate, so it can't make up for a migration left undone).
     run([binary, "db", "migrate", "--wait"], env=base)
-    if lost := lost_rows(before, table_rows(url), NOT_KEPT):
+    if lost := lost_rows(before, table_rows(url), NOT_KEPT, CHANGED_COLUMNS):
         raise RuntimeError(f"the migration lost data: {lost}")
     status = run([binary, "db", "status"], env=base).strip()
     if not re.search(r": up to date", status):

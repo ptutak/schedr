@@ -96,6 +96,26 @@ def test_a_changed_value_is_lost_but_added_rows_and_columns_are_not() -> None:
     assert upgrade().lost_rows(before, grown, {}) == {}
 
 
+def test_a_column_named_as_corrected_may_change_and_the_rest_of_the_row_may_not() -> None:
+    """The upgrade check of M5.4c's migration (2026-12-03): `db migrate` names a trigger
+    function's event and clears its stored look; the row's other columns stay compared."""
+    before = {"dag_triggers": (["dag_id", "event_name", "next_fire_at"], [("a", None, "9999")])}
+    corrected = {"dag_triggers": (["dag_id", "event_name", "next_fire_at"], [("a", "paid", None)])}
+    renamed = {"dag_triggers": (["dag_id", "event_name", "next_fire_at"], [("b", "paid", None)])}
+    allowed = {"dag_triggers": {"event_name": "why", "next_fire_at": "why"}}
+    assert upgrade().lost_rows(before, corrected, {}) == {
+        "dag_triggers": "1 of 1 rows gone or changed"
+    }
+    assert upgrade().lost_rows(before, corrected, {}, allowed) == {}
+    assert upgrade().lost_rows(before, renamed, {}, allowed) == {
+        "dag_triggers": "1 of 1 rows gone or changed"
+    }
+    gone = {"dag_triggers": (["dag_id", "next_fire_at"], [("a", None)])}
+    assert upgrade().lost_rows(before, gone, {}, allowed) == {
+        "dag_triggers": "columns gone: event_name"
+    }
+
+
 def test_json_and_bytes_compare_as_values() -> None:
     comparable = upgrade().comparable
     assert comparable({"b": 1, "a": [2]}) == comparable({"a": [2], "b": 1})
@@ -104,7 +124,7 @@ def test_json_and_bytes_compare_as_values() -> None:
 
 
 def test_the_lists_of_excused_tables_say_why() -> None:
-    for excused in (upgrade().NOT_FILLED, upgrade().NOT_KEPT):
+    for excused in (upgrade().NOT_FILLED, upgrade().NOT_KEPT, *upgrade().CHANGED_COLUMNS.values()):
         assert all(reason.strip() for reason in excused.values())
 
 

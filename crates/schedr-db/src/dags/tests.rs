@@ -775,4 +775,22 @@ async fn a_trigger_function_waiting_for_events_is_named_and_the_listening_is_reb
     assert_eq!(listening.added, ["orders."]);
     assert_eq!(named().await, [Some("orders.".to_owned())]);
     assert_eq!(listeners().await, ["orders."]);
+    // A row already naming what it waits for isn't written again, so its stored look stays
+    // (the upgrade check: `db migrate` changing only what it corrects).
+    let looked = "9999-01-01T00:00:00.000000Z";
+    execute(
+        &db,
+        &format!("UPDATE dag_triggers SET next_fire_at = '{looked}'"),
+    )
+    .await;
+    db.rebuild_listening().await.unwrap();
+    let next = sqlx::query_scalar::<_, Option<String>>("SELECT next_fire_at FROM dag_triggers")
+        .fetch_all(pool(&db))
+        .await
+        .unwrap();
+    assert_eq!(
+        next,
+        [Some(looked.to_owned())],
+        "a row already right is left as it is"
+    );
 }

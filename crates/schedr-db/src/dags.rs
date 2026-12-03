@@ -1088,9 +1088,11 @@ impl Database {
         const CLEAR: &str = "DELETE FROM event_listeners";
         const LISTENER: &str =
             "INSERT INTO event_listeners (dag_id, listened, messages) VALUES ($1, $2, $3{json})";
-        // As every write of a trigger row: its stored look cleared, looked at again.
-        const TRIGGER: &str =
-            "UPDATE dag_triggers SET event_name = $2, next_fire_at = NULL WHERE dag_id = $1";
+        // As every write of a trigger row: its stored look cleared, looked at again. Only a row
+        // whose name changes is written (a name is never empty): `db migrate` ends here, and
+        // changes no more than it corrects (the upgrade check, 2026-12-03).
+        const TRIGGER: &str = "UPDATE dag_triggers SET event_name = $2, next_fire_at = NULL \
+            WHERE dag_id = $1 AND COALESCE(event_name, '') <> COALESCE($2, '')";
         let listening = in_tx!(self, BATCH_LIMITS, |tx, backend| {
             let before: std::collections::BTreeSet<String> =
                 crate::query::query_scalar(sql(backend, LISTENING))
