@@ -449,7 +449,8 @@ impl Hub {
                     dags = pass.dags,
                     versions = pass.versions,
                     outbox = pass.outbox,
-                    "retention deleted what [retention] no longer keeps"
+                    inbox = pass.inbox,
+                    "retention deleted what [retention] and [messages] no longer keep"
                 ),
                 Ok(_) => {}
                 Err(error) => {

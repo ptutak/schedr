@@ -671,7 +671,15 @@ impl Discovery {
             })
             .collect();
         if !changes.is_empty() {
-            self.db.apply_dag_changes(&changes, now).await?;
+            let listening = self.db.apply_dag_changes(&changes, now).await?;
+            if !listening.added.is_empty() || !listening.dropped.is_empty() {
+                // Decision 543: what the inbox listens to, logged as it changes.
+                tracing::info!(
+                    added = ?listening.added,
+                    dropped = ?listening.dropped,
+                    "the inbox listens to other names (a prefix ends with `.`)"
+                );
+            }
             for change in &changes {
                 if let DagChange::Define { dag, .. } = change {
                     self.wakes.wake(&dag.id, WakeReason::NewVersion);

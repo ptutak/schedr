@@ -967,7 +967,8 @@ done_when = '''
 unit and integration tests for each `messages=` form, a trusted and an untrusted copy of one key,
 and the caps; refused entries are import errors naming them.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-03
 
 [[steps]]
 id = "M5.4d"
@@ -997,7 +998,8 @@ Decision notes 58 and 59: each behind a cargo feature, on in release builds (lib
 wheels and images); Kafka topics the bus prefix (default `schedr-`) and the name's first dot
 segment, RabbitMQ one exchange with the prefixed name as the routing key; a postman subscribes to
 the topics of the names its deployments accept, drops what it published itself and unaccepted
-names; signatures verified against trusted peers, unverified messages without a federation.
+names; topics starting with `.` after the prefix reserved for system channels, never an event's
+(decision note 73); signatures verified against trusted peers, unverified messages without a federation.
 '''
 done_when = '''
 two federations exchange messages over Kafka and over RabbitMQ (test brokers in podman locally and

@@ -181,6 +181,42 @@ class OutcomeSpec:
         """Whether the outcomes come from a union of classes."""
         return bool(self.classes)
 
+    def member_of(self, value: object) -> object | None:
+        """The member of an outcome union a returned ``value`` stands for, as declared.
+
+        The one of the value's own class (a parameterized member, ``Box[int]``, by its class,
+        B312); a subclass of a member stands for none.
+
+        Args:
+            value: What the task returned.
+
+        Returns:
+            The member, its type parameters kept for writing the value; ``None`` for none.
+        """
+        for member in self.classes:
+            if (get_origin(member) or member) is type(value):
+                return member
+        return None
+
+    def member_named(self, kind: object) -> object | None:
+        """The member of an outcome union ``.on(kind)`` names.
+
+        ``kind`` itself, or a parameterized member of the class ``kind`` (``.on(Box)`` for
+        ``Box[int]``, B312).
+
+        Args:
+            kind: A class given to ``.on(...)``, read as what it stands for, as the union's
+                members were (an alias, ``Annotated``, ``NewType``; ``NoneType`` for ``None``).
+
+        Returns:
+            The member, or ``None`` for none.
+        """
+        for member in self.classes:
+            origin = get_origin(member)
+            if member == kind or (origin is not None and origin is kind):
+                return member
+        return None
+
     def declared(self) -> tuple[tuple[str, int | None], ...]:
         """The outcomes as stored in the DAG JSON: each name and, for a command, its code.
 
@@ -223,7 +259,8 @@ def _is_outcome_member(member: object) -> bool:
     )
 
 
-def _member_name(member: object) -> str:
+def member_name(member: object) -> str:
+    """An outcome union member's outcome name: its class's (``"None"`` for ``NoneType``)."""
     if member is types.NoneType:
         return "None"
     target = get_origin(member) or member
@@ -278,7 +315,7 @@ def from_return_type(annotation: object, where: str) -> OutcomeSpec:
     _check_distinct(members, where)
     _hint_plain_classes(members, where)
     return OutcomeSpec(
-        names=tuple(_member_name(m) for m in members),
+        names=tuple(member_name(m) for m in members),
         classes=tuple(typing.cast("type", m) for m in members),
     )
 
@@ -338,7 +375,7 @@ def _check_distinct(members: Sequence[object], where: str) -> None:
                 continue
             if i < j and a is b:
                 raise TypeError(
-                    f"{where}: `{_member_name(members[i])}` appears with different type "
+                    f"{where}: `{member_name(members[i])}` appears with different type "
                     "parameters; the outcome is its class, so they can't be told apart"
                 )
             assert isinstance(a, type)
@@ -411,49 +448,62 @@ def names_for(spec: OutcomeSpec, kinds: Sequence[Any], where: str) -> tuple[str,
     if not kinds:
         raise TypeError(f"{where}.on(): give at least one outcome")
     names: list[str] = []
-    for kind in kinds:
+    for given in kinds:
+        # Read once as what it stands for (an alias, `Annotated`, `NewType`, `None`), so every
+        # comparison below takes the same type (agy's seventh review of M5.4c).
+        kind = given if isinstance(given, Outcome) else _stands_for(given)
         if spec.is_union:
-            member = types.NoneType if kind is None else kind
-            if member not in spec.classes:
+            member = spec.member_named(kind)
+            if member is None:
                 raise TypeError(
-                    f"{where}.on({_label(kind)}): `{_label(kind)}` isn't one of its outcomes "
+                    f"{where}.on({_label(given)}): `{_label(given)}` isn't one of its outcomes "
                     f"({', '.join(spec.names)})"
                 )
-            names.append(_member_name(member))
+            names.append(member_name(member))
         elif spec.timed_out and kind is TimedOut:
             names.append(TIMED_OUT_NAME)
         elif spec.failed and kind is Failed:
             names.append(FAILED_NAME)
-        elif spec.timed_out and _stands_for(kind) in {
-            _stands_for(spec.value),
-            typing.get_origin(spec.value),
-        } - {None}:
+        elif spec.timed_out and _is_value(kind, spec.value):
             names.append(SUCCESS_NAME)
         elif spec.timed_out and not isinstance(kind, Outcome):
             raise TypeError(
-                f"{where}.on({_label(kind)}): a wait step ends with its value, "
+                f"{where}.on({_label(given)}): a wait step ends with its value, "
                 f"`{_label(spec.value)}`, or `TimedOut`{' or `Failed`' if spec.failed else ''}"
             )
         elif isinstance(kind, Outcome) and type(kind) is spec.enum and kind.name in spec.names:
             names.append(kind.name)
         elif spec.codes:
             raise TypeError(
-                f"{where}.on({_label(kind)}): its `schedr.toml` declares {', '.join(spec.names)}; "
+                f"{where}.on({_label(given)}): its `schedr.toml` declares {', '.join(spec.names)}; "
                 "to route on them, give the task `outcomes=` an `Outcome` enum"
             )
         else:
             raise TypeError(
-                f"{where}.on({_label(kind)}): not one of its outcomes; its outcomes are "
+                f"{where}.on({_label(given)}): not one of its outcomes; its outcomes are "
                 f"{spec.enum.__name__}'s ({', '.join(spec.names)})"
             )
     return tuple(dict.fromkeys(names))
 
 
+def _is_value(kind: object, value: object) -> bool:
+    """Whether ``.on(kind)`` names a wait step's value.
+
+    Its type, or its class unparameterized, each read as what it stands for.
+    """
+    stands = _stands_for(value)
+    return _stands_for(kind) in {stands, typing.get_origin(stands)} - {None}
+
+
 def _stands_for(kind: object) -> object:
-    """The type behind an alias, ``Annotated`` or ``NewType``; ``None`` is ``NoneType``."""
-    if kind is None:
-        return types.NoneType
+    """The type behind an alias, ``Annotated`` or ``NewType``.
+
+    ``None`` is ``NoneType``, one behind an alias too (agy's seventh review of M5.4c: it matched a
+    union's first class).
+    """
     resolved = resolve_alias(kind)
+    if resolved is None:
+        return types.NoneType
     supertype = getattr(resolved, "__supertype__", None)
     return resolved if supertype is None else _stands_for(supertype)
 

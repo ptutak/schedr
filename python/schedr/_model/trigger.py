@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from schedr._model.events import EventSpec
 from schedr._model.tasks import Task
 from schedr._model.timestamps import format_optional_timestamp, format_timestamp
 
@@ -212,18 +213,19 @@ class EventNamedTrigger:
     Decision 354: the events are posted through the API.
 
     Attributes:
-        name: The events' name.
+        event: Which events: a name or a prefix, and which messages.
     """
 
-    name: str
+    event: EventSpec
 
     def to_json(self) -> dict[str, Any]:
         """The trigger as DAG JSON.
 
         Returns:
-            ``{"kind": "event_named", "event": {"name": ...}}``.
+            ``{"kind": "event_named", "event": {"name": ...}}``, or a ``prefix``, with
+            ``messages`` unless the default.
         """
-        return {"kind": "event_named", "event": {"name": self.name}}
+        return {"kind": "event_named", "event": self.event.to_json()}
 
 
 type Trigger = (

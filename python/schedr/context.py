@@ -359,6 +359,49 @@ class EventContext:
             ),
         )
 
+    @property
+    def name(self) -> str | None:
+        """Its name, an ``EventNamed``'s (what a prefix matched); ``None`` for a function's."""
+        return _current(DagCtxField.EVENT_NAME, lambda v: _event_of(v).get("name"))
+
+    @property
+    def federation(self) -> str | None:
+        """A verified message's federation; ``None`` for an event posted here or unverified."""
+        return _current(DagCtxField.EVENT_FEDERATION, lambda v: _origin_of(v).get("federation"))
+
+    @property
+    def sender(self) -> str | None:
+        """A verified message's sender; ``None`` for an event posted here or unverified."""
+        return _current(DagCtxField.EVENT_SENDER, lambda v: _origin_of(v).get("sender"))
+
+    @property
+    def local(self) -> bool:
+        """Posted in this deployment (or found by its trigger function), not a message."""
+        return _current(DagCtxField.EVENT_LOCAL, lambda v: _event_of(v).get("message") is None)
+
+    @property
+    def verified(self) -> bool:
+        """Local, or a message from a sender a postman verified (decision note 75)."""
+        return _current(
+            DagCtxField.EVENT_VERIFIED,
+            lambda v: (
+                _event_of(v).get("message") is None or _origin_of(v).get("sender") is not None
+            ),
+        )
+
+    @property
+    def own(self) -> bool:
+        """From this deployment's side: posted here, or of its postman's own federation."""
+        return _current(
+            DagCtxField.EVENT_OWN,
+            lambda v: _event_of(v).get("message") is None or _origin_of(v).get("own") is True,
+        )
+
+
+def _origin_of(values: RunValues) -> Mapping[str, Any]:
+    message = _event_of(values).get("message")
+    return message if isinstance(message, Mapping) else {}
+
 
 def _event_of(values: RunValues) -> Mapping[str, Any]:
     if values.event is None:

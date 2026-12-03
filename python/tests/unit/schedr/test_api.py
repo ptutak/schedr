@@ -33,6 +33,8 @@ _STORED = {
     "at": "2026-11-08T10:00:00Z",
     "posted_at": "2026-11-08T10:00:01Z",
     "posted_by": "task:shop/r1/pay",
+    "local": True,
+    "own": True,
 }
 
 

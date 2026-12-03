@@ -142,7 +142,7 @@ pub fn check_event_key(key: &str) -> Result<(), String> {
 }
 
 /// What a `@trigger` found, as stored and given to the run it starts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunEvent {
     /// Its key, unique in its DAG.
@@ -153,6 +153,55 @@ pub struct RunEvent {
     /// When it happened, if it said; the run is planned for this moment.
     #[serde(default)]
     pub at: Option<Timestamp>,
+    /// Its name, for an event posted or delivered (`EventNamed`): what a prefix matched. `None`
+    /// for one a trigger function found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Where it came from when it came as a message from another deployment (decision 543);
+    /// `None`: posted here, or found by a trigger function (decision note 65: local).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<MessageOrigin>,
+}
+
+impl RunEvent {
+    /// The value of an origin field of `dag_ctx.event` (its name, a message's federation and
+    /// sender, whether local and verified, decision note 65); `None` for any other field.
+    #[must_use]
+    pub fn origin_field(&self, field: crate::value::DagCtxField) -> Option<serde_json::Value> {
+        use crate::value::DagCtxField;
+        let message = self.message.as_ref();
+        Some(match field {
+            DagCtxField::EventName => serde_json::json!(self.name),
+            DagCtxField::EventFederation => {
+                serde_json::json!(message.and_then(|m| m.federation.as_deref()))
+            }
+            DagCtxField::EventSender => {
+                serde_json::json!(message.and_then(|m| m.sender.as_deref()))
+            }
+            DagCtxField::EventLocal => serde_json::json!(message.is_none()),
+            DagCtxField::EventOwn => serde_json::json!(message.is_none_or(|m| m.own)),
+            DagCtxField::EventVerified => {
+                serde_json::json!(message.is_none_or(|m| m.sender.is_some()))
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// Where a message came from (decision notes 57 and 65): read-only metadata of the event, as a
+/// socket gives its peer's address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MessageOrigin {
+    /// Its federation, when verified (decision note 75).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub federation: Option<String>,
+    /// The deployment that sent it, when verified (decision note 75).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
+    /// Of the delivering postman's own federation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
 }
 
 impl Trigger {

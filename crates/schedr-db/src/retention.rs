@@ -7,7 +7,8 @@
 use jiff::Timestamp;
 
 use crate::database::{Database, DbError};
-use crate::query::{BATCH_LIMITS, db_time, in_tx, on_pool, sql};
+use crate::named_events::NOT_HANDED;
+use crate::query::{BATCH_LIMITS, db_time, in_tx, on_pool, sql, sql_text};
 
 #[cfg(test)]
 mod tests;
@@ -234,6 +235,30 @@ impl Database {
         Ok(deleted)
     }
 
+    /// Deletes at most `batch` messages delivered to the inbox before `before` (`[messages]
+    /// inbox_max_age`, decision note 58), as [`Self::delete_old_events`] deletes posted events:
+    /// not one a waiting step was handed, with what triggers passed of them. Gives how many.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if a statement fails.
+    pub async fn delete_old_messages(&self, before: Timestamp, batch: u32) -> Result<u64, DbError> {
+        let ids = format!(
+            "SELECT id{{text}} FROM named_events n WHERE NOT local AND posted_at < $1{{ts}} \
+             AND {NOT_HANDED} ORDER BY posted_at, id LIMIT $2"
+        );
+        let before = db_time(before);
+        let deleted = in_tx!(self, BATCH_LIMITS, |tx, backend| {
+            let ids: Vec<String> = crate::query::query_scalar(sql_text(backend, &ids))
+                .bind(&before)
+                .bind(i64::from(batch))
+                .fetch_all(&mut *tx)
+                .await?;
+            crate::named_events::forget_named!(tx, backend, &ids)
+        });
+        Ok(deleted)
+    }
+
     /// Deletes at most `batch` events triggers found and at most `batch` events posted through
     /// the API before `before` (decision 434), with what triggers passed of the posted ones.
     /// Gives how many in all.
@@ -242,41 +267,32 @@ impl Database {
     ///
     /// [`DbError`] if a statement fails.
     pub async fn delete_old_events(&self, before: Timestamp, batch: u32) -> Result<u64, DbError> {
-        const FOUND: &str = "DELETE FROM events WHERE (dag_id, key) IN \
-            (SELECT dag_id, key FROM events WHERE received_at < $1{ts} \
-             ORDER BY received_at LIMIT $2)";
-        // Not one a waiting step was handed: its retry gets the same (Codex's review of M4.14).
-        const POSTED: &str = "SELECT id{text} FROM named_events WHERE posted_at < $1{ts} \
-            AND id{text} NOT IN (SELECT t.handed_run FROM task_instances t \
-                WHERE t.handed_run IS NOT NULL AND t.state NOT IN \
-                ('success', 'failed', 'cancelled', 'skipped', 'upstream_failed')) \
-            ORDER BY posted_at, id LIMIT $2";
-        const PASSED: &str = "DELETE FROM trigger_progress_passed WHERE item = $1";
-        const DELETE: &str = "DELETE FROM named_events WHERE id = $1{uuid}";
+        // A mark that a trigger saw a name and key goes once no copy of that event is left
+        // (B311): with one held, the next pass would find it unseen and start a second run.
+        // The copies go first, below them.
+        const FOUND: &str = "DELETE FROM events WHERE (dag_id, name, key) IN \
+            (SELECT e.dag_id, e.name, e.key FROM events e WHERE e.received_at < $1{ts} \
+             AND NOT EXISTS (SELECT 1 FROM named_events n \
+                WHERE n.name = e.name AND n.key = e.key) \
+             ORDER BY e.received_at LIMIT $2)";
+        let posted = format!(
+            "SELECT id{{text}} FROM named_events n WHERE posted_at < $1{{ts}} AND {NOT_HANDED} \
+             ORDER BY posted_at, id LIMIT $2"
+        );
         let before = db_time(before);
         let deleted = in_tx!(self, BATCH_LIMITS, |tx, backend| {
-            let mut deleted = crate::query::query(sql(backend, FOUND))
+            let ids: Vec<String> = crate::query::query_scalar(sql_text(backend, &posted))
+                .bind(&before)
+                .bind(i64::from(batch))
+                .fetch_all(&mut *tx)
+                .await?;
+            let mut deleted = crate::named_events::forget_named!(tx, backend, &ids);
+            deleted += crate::query::query(sql(backend, FOUND))
                 .bind(&before)
                 .bind(i64::from(batch))
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
-            let ids: Vec<String> = crate::query::query_scalar(sql(backend, POSTED))
-                .bind(&before)
-                .bind(i64::from(batch))
-                .fetch_all(&mut *tx)
-                .await?;
-            for id in &ids {
-                crate::query::query(sql(backend, PASSED))
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-                deleted += crate::query::query(sql(backend, DELETE))
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-            }
             deleted
         });
         Ok(deleted)

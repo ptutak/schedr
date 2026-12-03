@@ -169,6 +169,7 @@ async fn store_events(db: &Database, keys: &[&str]) {
             key: (*key).to_owned(),
             data: json!({"n": i}),
             at: None,
+            ..Default::default()
         };
         let new = schedr_db::runs::NewRun {
             dag_id: &active.dag.id,
@@ -253,6 +254,7 @@ async fn runs(
 fn trigger(planned_for: Option<&str>) -> RunsCommand {
     RunsCommand::Trigger {
         event: None,
+        event_name: None,
         event_key: None,
         event_data: None,
         event_at: None,
@@ -524,6 +526,7 @@ async fn bad_arguments_are_errors() {
         (
             RunsCommand::Trigger {
                 event: None,
+                event_name: None,
                 event_key: None,
                 event_data: None,
                 event_at: None,
@@ -537,6 +540,7 @@ async fn bad_arguments_are_errors() {
         (
             RunsCommand::Trigger {
                 event: None,
+                event_name: None,
                 event_key: None,
                 event_data: None,
                 event_at: None,
@@ -1281,6 +1285,7 @@ async fn a_manual_run_brings_a_given_or_a_stored_event() {
     let client = trigger_world(&["seen"]).await;
     let run = |event: Option<&str>, key: Option<&str>, data: Option<&str>| RunsCommand::Trigger {
         event: event.map(str::to_owned),
+        event_name: None,
         event_key: key.map(str::to_owned),
         event_data: data.map(str::to_owned),
         event_at: None,

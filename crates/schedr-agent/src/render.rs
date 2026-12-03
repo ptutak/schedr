@@ -113,6 +113,18 @@ impl RenderContext {
             .insert(DagCtxField::EventData, event.data.clone());
         self.dag_ctx
             .insert(DagCtxField::EventAt, json!({"$datetime": at}));
+        for field in [
+            DagCtxField::EventName,
+            DagCtxField::EventFederation,
+            DagCtxField::EventSender,
+            DagCtxField::EventLocal,
+            DagCtxField::EventVerified,
+            DagCtxField::EventOwn,
+        ] {
+            if let Some(value) = event.origin_field(field) {
+                self.dag_ctx.insert(field, value);
+            }
+        }
         self
     }
 }
@@ -124,9 +136,7 @@ pub fn reference_label(reference: &Reference) -> String {
         Reference::DagCtx {
             field: DagCtxField::DagId,
         } => "dag_ctx.dag_id".to_owned(),
-        Reference::DagCtx {
-            field: field @ (DagCtxField::EventKey | DagCtxField::EventData | DagCtxField::EventAt),
-        } => {
+        Reference::DagCtx { field } if field.is_event() => {
             let name = serde_json::to_value(field).unwrap_or_default();
             let name = name
                 .as_str()

@@ -87,7 +87,13 @@ class PostedEvent:
         data: Its data, JSON (masked where it holds a secret's value).
         at: When it happened.
         posted_at: When it was posted.
-        posted_by: Who posted it: a user, or ``task:<dag>/<run>/<task>``.
+        posted_by: Who posted it: a user, ``task:<dag>/<run>/<task>``, or for a message
+            ``message:<federation>/<sender>`` (``message:unverified``).
+        local: Posted in this deployment, not a message (decision note 65).
+        own: From this deployment's side: posted here, or a message of its postman's own
+            federation (decision note 75).
+        federation: A verified message's federation.
+        sender: A verified message's sender.
     """
 
     id: str
@@ -97,6 +103,11 @@ class PostedEvent:
     at: datetime
     posted_at: datetime
     posted_by: str
+    # No defaults: the API always says where it came from (decision note 77, none made up).
+    local: bool
+    own: bool
+    federation: str | None
+    sender: str | None
 
     @classmethod
     def from_json(cls, value: Mapping[str, Any]) -> PostedEvent:
@@ -116,7 +127,15 @@ class PostedEvent:
             at=datetime.fromisoformat(str(value["at"])),
             posted_at=datetime.fromisoformat(str(value["posted_at"])),
             posted_by=str(value["posted_by"]),
+            local=bool(value["local"]),
+            own=bool(value["own"]),
+            federation=_optional_text(value.get("federation")),
+            sender=_optional_text(value.get("sender")),
         )
+
+
+def _optional_text(value: object) -> str | None:
+    return None if value is None else str(value)
 
 
 @dataclass(frozen=True, slots=True)

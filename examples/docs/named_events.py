@@ -7,12 +7,12 @@ nothing posts it and the wait runs out: `TimedOut`, which `late` handles.
 
 from datetime import timedelta
 
-from schedr import Dag, Event, EventNamed, TimedOut, dag_ctx, task, wait_for
+from schedr import Dag, EventNamed, ReceivedEvent, TimedOut, dag_ctx, task, wait_for
 from schedr.types import Json
 
 
 @task
-def ship(event: Event[Json]) -> str:
+def ship(event: ReceivedEvent[Json]) -> str:
     """Ship the package identified by the packing event."""
     return f"ship {event.key}: {event.data}"
 
@@ -34,5 +34,5 @@ with Dag(
     trigger=EventNamed("paid"),
 ):
     packed = wait_for(EventNamed("packed", key=dag_ctx.event.key), max_wait=timedelta(seconds=3))
-    ship(packed.on(Event[Json]))
+    ship(packed.on(ReceivedEvent[Json]))
     late(packed.on(TimedOut))

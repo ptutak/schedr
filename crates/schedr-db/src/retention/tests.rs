@@ -625,3 +625,79 @@ async fn a_dag_removed_lately_keeps_what_it_needs() {
     assert_eq!(runs_left(&db).await, ["b"]);
     assert_eq!(db.delete_removed_dags(cut).await.unwrap(), 0);
 }
+
+/// Grok's review of M5.4c: an event an `@trigger(wait_for=EventNamed(...))` call still works on
+/// (`trigger_progress.run_of_handed_run`) is held as one a waiting step was handed: neither the
+/// age caps nor retention take it.
+#[tokio::test]
+async fn a_named_event_a_trigger_call_works_on_is_kept() {
+    let (db, _) = with_dag().await;
+    for key in ["handed", "free"] {
+        exec(
+            &db,
+            format!(
+                "INSERT INTO named_events (id, name, key, data, at, posted_at, posted_by, local) \
+                 VALUES ('{key}', 'packed', '{key}', '{{}}', '2026-01-01T00:00:00.000000Z', \
+                 '2026-01-01T00:00:00.000000Z', 'message:unverified', 0)"
+            ),
+        )
+        .await;
+    }
+    exec(
+        &db,
+        "INSERT INTO trigger_progress (dag_id, run_of_handed_run) VALUES ('sync', 'handed')"
+            .to_owned(),
+    )
+    .await;
+    assert_eq!(
+        db.delete_old_messages(ts("2026-01-10T00:00:00Z"), 100)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM named_events WHERE id = 'handed'").await,
+        1
+    );
+}
+
+/// B311 (Grok's review of M5.4c): the mark that a trigger saw a name and key goes only once no
+/// copy of that event is left; while a waiting step still holds one, the next pass would find
+/// it unseen and start a second run.
+#[tokio::test]
+async fn a_seen_mark_stays_while_a_copy_of_its_event_is_held() {
+    let (db, version) = with_dag().await;
+    run(&db, &version, ("w", "manual", "running"), 1, None, None).await;
+    exec(
+        &db,
+        "INSERT INTO named_events (id, name, key, data, at, posted_at, posted_by) VALUES \
+         ('handed', 'paid', 'k1', '{}', '2026-01-01T00:00:00.000000Z', \
+         '2026-01-01T00:00:00.000000Z', 'anna')"
+            .to_owned(),
+    )
+    .await;
+    for (name, key) in [("paid", "k1"), ("paid", "k2"), ("", "k3")] {
+        exec(
+            &db,
+            format!(
+                "INSERT INTO events (dag_id, name, key, data, received_at) VALUES \
+                 ('sync', '{name}', '{key}', 'null', '2026-01-01T00:00:00.000000Z')"
+            ),
+        )
+        .await;
+    }
+    exec(
+        &db,
+        "UPDATE task_instances SET state = 'queued', handed_run = 'handed'".to_owned(),
+    )
+    .await;
+    db.delete_old_events(ts("2026-01-10T00:00:00Z"), 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM events WHERE key = 'k1'").await,
+        1,
+        "its copy is held"
+    );
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM events").await, 1);
+}

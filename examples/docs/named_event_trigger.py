@@ -1,11 +1,11 @@
 """Inspect paid events before starting a run."""
 
-from schedr import Dag, Event, EventNamed, dag_ctx, task, trigger
+from schedr import Dag, Event, EventNamed, ReceivedEvent, dag_ctx, task, trigger
 from schedr.types import Json
 
 
 @trigger(wait_for=EventNamed("paid"))
-async def paid_with_data(event: Event[Json]) -> Event[Json] | None:
+async def paid_with_data(event: ReceivedEvent[Json]) -> Event[Json] | None:
     """Start a run only when the payment has data."""
     if event.data is None:
         return None

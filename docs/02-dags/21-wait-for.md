@@ -17,7 +17,8 @@ forms also accept [`EventNamed`](22-events.md#reading-an-event-in-a-sensor).
 Without `task`, the whole run counts. `lag` says how long before this run's `planned_for` that run was
 planned for: `timedelta(0)` is the run for the same moment, so a rerun or a backfill of `report` for
 2026-11-01 waits for the `orders` of 2026-11-01. Without `lag`, the step waits for the next run of
-`orders` to end after it started.
+`orders` to end after it started. `schedr.RunSelector` is another name for `RunOf`: it selects
+another DAG's runs.
 `lag` must be whole milliseconds and cannot exceed 3,650 days in either direction.
 
 ## How it ends

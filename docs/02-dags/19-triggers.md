@@ -122,7 +122,7 @@ aren't stored either, and are found again the same way.
 ## The run
 
 A new event creates a run of kind `event`. Tasks read `dag_ctx.event.key`, `.data` and
-`.at`; the example passes the key and data to `load`. `planned_for` is the event's `at`,
+`.at` (and an `EventNamed`'s [origin](22-events.md#receiving-messages)); the example passes the key and data to `load`. `planned_for` is the event's `at`,
 or the time `schedr` received it if absent. `since` is the previous event's `planned_for`,
 or `planned_for` for the first event. An event
 older than that boundary gets an empty window rather than an inverted one.
@@ -196,7 +196,10 @@ schedr runs trigger event_triggers --event-key file-2 --event-data '{"path":"/tm
 
 The latter accepts JSON or `@file.json` for data; without `--event-at` it uses the run's
 moment. Either form creates a `manual` run and writes no event, so an actual event with a
-new key can still start its own run.
+new key can still start its own run. A stored event run again keeps where it came from: a
+message stays one, with its sender. An `EventNamed(prefix=...)` DAG may have stored a key under
+several names (`orders.paid` and `orders.refunded` for one order): `--event-name` says which,
+and without it such a key is refused, naming them.
 
 `schedr triggers list` lists triggers, `schedr triggers show <dag>` shows one, and
 `schedr triggers events <dag>` lists its events. A trigger's own log (what its function prints

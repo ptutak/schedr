@@ -29,8 +29,16 @@ const LOG_PROXY_ERRORS: MetricDoc = MetricDoc {
     help: "Logs the webserver couldn't read from a worker, by why",
 };
 
+const INBOX_DROPPED: MetricDoc = MetricDoc {
+    name: "inbox_dropped",
+    kind: MetricKind::Counter,
+    labels: &["reason"],
+    help: "Messages the inbox didn't keep, by why: refused (not an event this deployment \
+           takes), unaccepted (no DAG takes it), pushed_out (past [messages] inbox_per_sender)",
+};
+
 /// The webserver's metrics, as registered (under `schedr_`).
-pub const METRICS: &[MetricDoc] = &[HTTP_REQUESTS, LOG_PROXY_ERRORS];
+pub const METRICS: &[MetricDoc] = &[HTTP_REQUESTS, LOG_PROXY_ERRORS, INBOX_DROPPED];
 
 /// A request's route template and its answer's status.
 #[derive(Debug, Clone, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -48,6 +56,13 @@ pub struct LogErrorLabels {
     pub kind: String,
 }
 
+/// Why the inbox didn't keep a message.
+#[derive(Debug, Clone, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct DroppedLabels {
+    /// `refused`, `unaccepted` or `pushed_out`.
+    pub reason: String,
+}
+
 /// The webserver's metrics (cheap to clone; clones share them).
 #[derive(Debug, Clone, Default)]
 pub struct ApiMetrics {
@@ -55,6 +70,11 @@ pub struct ApiMetrics {
     pub requests: Family<RequestLabels, Counter>,
     /// Logs the proxy couldn't serve, by why.
     pub log_errors: Family<LogErrorLabels, Counter>,
+    /// Messages the inbox didn't keep, by why (decision notes 54 and 58).
+    pub inbox_dropped: Family<DroppedLabels, Counter>,
+    /// When the inbox last warned of messages pushed out, in seconds since the epoch: once a
+    /// minute at most (decision note 58).
+    pub pushed_out_warned: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl ApiMetrics {
@@ -72,6 +92,35 @@ impl ApiMetrics {
             LOG_PROXY_ERRORS.help,
             self.log_errors.clone(),
         );
+        r.register(
+            INBOX_DROPPED.name,
+            INBOX_DROPPED.help,
+            self.inbox_dropped.clone(),
+        );
+    }
+
+    /// Counts `count` messages the inbox didn't keep for `reason`.
+    pub fn inbox_dropped(&self, reason: &str, count: u64) {
+        if count > 0 {
+            self.inbox_dropped
+                .get_or_create(&DroppedLabels {
+                    reason: reason.to_owned(),
+                })
+                .inc_by(count);
+        }
+    }
+
+    /// Whether to warn now, at `now` (seconds since the epoch), of messages pushed out: once a
+    /// minute at most.
+    #[must_use]
+    pub fn warn_pushed_out(&self, now: i64) -> bool {
+        use std::sync::atomic::Ordering;
+        let last = self.pushed_out_warned.load(Ordering::Relaxed);
+        now - last >= 60
+            && self
+                .pushed_out_warned
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
     }
 
     /// Counts a log the proxy couldn't serve.

@@ -63,6 +63,7 @@ fn event(key: &str) -> RunEvent {
         key: key.to_owned(),
         data: json!({"path": key}),
         at: None,
+        ..Default::default()
     }
 }
 
@@ -200,11 +201,21 @@ async fn only_the_run_of_a_trigger_it_names_is_ended() {
 async fn events_are_listed_newest_first_a_page_at_a_time_ties_included() {
     let (db, dag, version) = with_dag().await;
     let at = ts("2026-10-14T03:00:00Z");
-    for (i, key) in ["a", "b", "c"].iter().enumerate() {
+    // A prefix trigger's two names of key `b` (agy's review of M5.4c: a page ending between
+    // them lost the second).
+    let found = [
+        ("a", None),
+        ("b", Some("orders.paid")),
+        ("b", Some("orders.shipped")),
+        ("c", None),
+    ];
+    for (i, (key, name)) in found.iter().enumerate() {
         let event = RunEvent {
             key: (*key).to_owned(),
             data: json!(1),
             at: None,
+            name: name.map(str::to_owned),
+            ..Default::default()
         };
         let params = serde_json::Value::Object(serde_json::Map::new());
         let run = NewRun {
@@ -224,19 +235,57 @@ async fn events_are_listed_newest_first_a_page_at_a_time_ties_included() {
         let id = format!("01a00000-0000-7000-8000-00000000000{i}");
         db.store_event(&id, &run, &event).await.unwrap();
     }
+    let listed = |page: &[crate::triggers::StoredEvent]| {
+        page.iter()
+            .map(|e| (e.event.key.clone(), e.event.name.clone()))
+            .collect::<Vec<_>>()
+    };
     let first = db.events(dag.as_str(), 2, None).await.unwrap();
-    let keys: Vec<&str> = first.iter().map(|e| e.event.key.as_str()).collect();
-    assert_eq!(keys, ["a", "b"]);
+    assert_eq!(
+        listed(&first),
+        [
+            ("a".to_owned(), None),
+            ("b".to_owned(), Some("orders.paid".to_owned()))
+        ]
+    );
     let rest = db
-        .events(dag.as_str(), 2, Some((first[1].received_at, "b")))
+        .events(
+            dag.as_str(),
+            2,
+            Some((first[1].received_at, "b", Some("orders.paid"))),
+        )
         .await
         .unwrap();
-    let keys: Vec<&str> = rest.iter().map(|e| e.event.key.as_str()).collect();
-    assert_eq!(keys, ["c"]);
-    let one = db.stored_event(dag.as_str(), "b").await.unwrap().unwrap();
-    assert_eq!(one.key, "b");
-    assert_eq!(db.stored_event(dag.as_str(), "z").await.unwrap(), None);
-    assert_eq!(db.queued_event_runs_of(dag.as_str()).await.unwrap(), 3);
+    assert_eq!(
+        listed(&rest),
+        [
+            ("b".to_owned(), Some("orders.shipped".to_owned())),
+            ("c".to_owned(), None)
+        ]
+    );
+    // Without the name, after every name of that key (Grok's second review of M5.4c: an empty
+    // name repeated the row the page ended on).
+    let by_key = db
+        .events(dag.as_str(), 2, Some((first[1].received_at, "b", None)))
+        .await
+        .unwrap();
+    assert_eq!(by_key[0].event.key, "c", "past both names of `b`");
+    // Key `b` has two names; by name, one.
+    let both = db.stored_events_of(dag.as_str(), "b", None).await.unwrap();
+    assert_eq!(both.len(), 2);
+    let one = db
+        .stored_events_of(dag.as_str(), "b", Some("orders.shipped"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (one.len(), one[0].name.as_deref()),
+        (1, Some("orders.shipped"))
+    );
+    assert_eq!(
+        db.stored_events_of(dag.as_str(), "z", None).await.unwrap(),
+        []
+    );
+    assert_eq!(db.queued_event_runs_of(dag.as_str()).await.unwrap(), 4);
 }
 
 #[tokio::test]

@@ -11,7 +11,6 @@ use std::path::{Component, Path};
 
 use schedr_model::runner::{ErrorSummary, ParsedFile};
 use schedr_model::task::{CleanupRun, Task, WaitSource};
-use schedr_model::value::DagCtxField;
 use schedr_model::{
     CommandLine, Dag, DagId, EdgeKind, Expand, Reference, ResourceRole, SchedrVersion, SecretDecl,
     SensorMode, TaskId, TaskKind, Template, TemplatePart, TypeDesc, Value,
@@ -219,16 +218,9 @@ fn event_problems(dag: &Dag, problems: &mut Vec<String>) {
             return;
         }
         for task in &dag.tasks {
-            let reads = task.references().into_iter().any(|reference| {
-                matches!(
-                    reference,
-                    Reference::DagCtx {
-                        field: DagCtxField::EventKey
-                            | DagCtxField::EventData
-                            | DagCtxField::EventAt
-                    }
-                )
-            });
+            let reads = task.references().into_iter().any(
+                |reference| matches!(reference, Reference::DagCtx { field } if field.is_event()),
+            );
             if reads {
                 problems.push(format!(
                     "task `{}` uses dag_ctx.event, but no event trigger starts the DAG's runs",

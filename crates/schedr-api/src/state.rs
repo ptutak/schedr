@@ -65,6 +65,8 @@ pub struct Messages {
     pub sender: Option<String>,
     /// `[messages] outbox_max`: past it a send is refused.
     pub outbox_max: u64,
+    /// `[messages] inbox_per_sender`: past it the oldest of a name and sender go.
+    pub inbox_per_sender: std::num::NonZeroU64,
     /// The most messages the outbox gives a postman at once, and a delivery takes
     /// (`WEBSERVER__MAILBOX_BATCH`).
     pub batch: usize,
@@ -80,6 +82,8 @@ impl Default for Messages {
         Self {
             sender: None,
             outbox_max: 100_000,
+            inbox_per_sender: std::num::NonZeroU64::new(10_000)
+                .unwrap_or(std::num::NonZeroU64::MIN),
             batch: 500,
             retry: schedr_db::messages::Retry {
                 first: jiff::SignedDuration::from_secs(10),

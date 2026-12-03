@@ -443,9 +443,14 @@ impl MasterCore {
             .as_ref()
             .and_then(|seen| seen.at.checked_sub(lookback).ok())
             .map_or(live, |from| from.max(live));
+        let wanted = schedr_db::named_events::Wanted {
+            of: &named.of,
+            messages: &named.messages,
+        };
+        // One copy per name and key, a verified one first, chosen by the read (decision note 65).
         let found = self
             .db
-            .named_events_unseen(named.name.as_str(), id, since, room)
+            .named_events_unseen(&wanted, id, since, room)
             .await?;
         let mut last_planned_for = self.db.trigger(id).await?.and_then(|r| r.last_planned_for);
         let mut last = seen.filter(|seen| seen.at >= live);
@@ -457,6 +462,8 @@ impl MasterCore {
                 // review), as the waiting node's value is.
                 data: schedr_model::params::escape_tags(&posted.data),
                 at: Some(posted.at),
+                name: Some(posted.name.clone()),
+                message: posted.origin.message(),
             };
             let started = self
                 .scheduler
@@ -535,6 +542,7 @@ impl MasterCore {
                     "planned_for": planned_for.to_string(),
                 }),
                 at,
+                ..Default::default()
             };
             let started = self
                 .scheduler
@@ -911,15 +919,14 @@ impl MasterCore {
             .and_then(|seen| seen.at.checked_sub(lookback).ok())
             .map_or(live, |from| from.max(live))
             .max(floor.unwrap_or(live));
-        let found = self
-            .db
-            .named_event_unpassed(event.name.as_str(), id, since)
-            .await?;
+        let wanted = schedr_db::named_events::Wanted {
+            of: &event.of,
+            messages: &event.messages,
+        };
+        let found = self.db.named_event_unpassed(&wanted, id, since).await?;
         if found.is_some() {
             // Once an event, not each round: what is behind the window is never read again.
-            self.db
-                .forget_passed_before(id, event.name.as_str(), since)
-                .await?;
+            self.db.forget_passed_before(id, &event.of, since).await?;
         }
         Ok(found.map(|found| {
             let value = crate::dispatch::event_value(&found);
@@ -2526,6 +2533,7 @@ fn event_of(event: &pb::TriggerEvent, dag: &ActiveDag) -> Result<RunEvent, Strin
         key: key.clone(),
         data,
         at: event.at.as_ref().and_then(crate::dispatch::time_of),
+        ..Default::default()
     })
 }
 
@@ -2572,6 +2580,7 @@ fn batch_items(
                     key: key.to_owned(),
                     data: raw.get("data").cloned().unwrap_or(serde_json::Value::Null),
                     at,
+                    ..Default::default()
                 };
                 Ok((event, raw.clone()))
             })

@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from schedr import Dag, Event, Every, dag_ctx, task, trigger
+from schedr import Dag, Event, Every, ReceivedEvent, dag_ctx, task, trigger
 from schedr.runner import waiting
 from schedr.runner.task import _tell_event  # pyright: ignore[reportPrivateUsage]
 from schedr.runner.waiting import run_trigger
@@ -414,3 +414,52 @@ def test_in_flight_is_in_the_trigger_s_task_and_is_checked() -> None:
             @trigger(in_flight=wrong)  # type: ignore[arg-type]
             async def wrongly(after: str | None) -> AsyncIterator[Event[int]]:
                 yield Event("a", 1)
+
+
+def _unverified() -> ReceivedEvent[dict[str, int]]:
+    return ReceivedEvent(
+        "o-1",
+        {"n": 1},
+        None,
+        name="orders.paid",
+        federation=None,
+        sender=None,
+        local=False,
+        own=False,
+    )
+
+
+def test_task_context_gives_a_received_events_origin_and_run_dag_refuses_one() -> None:
+    """agy's seventh review of M5.4c: the origin was dropped and `dag_ctx.event` said local."""
+    from schedr.testing import run_dag  # noqa: PLC0415 (this test's only)
+
+    with task_context(event=_unverified()):
+        assert dag_ctx.event.key == "o-1"
+        assert dag_ctx.event.name == "orders.paid"
+        assert (dag_ctx.event.local, dag_ctx.event.own, dag_ctx.event.verified) == (
+            False,
+            False,
+            False,
+        )
+    with task_context(event=Event("k")):
+        assert dag_ctx.event.local, "an `Event` is posted here"
+    with pytest.raises(TypeError, match="task_context"):
+        run_dag("unread.py", "refused", event=_unverified())  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
+
+
+def test_a_trigger_giving_a_received_event_is_refused_pointing_to_its_event() -> None:
+    """agy's seventh review of M5.4c: only a waiting trigger refused one; one yielded went on."""
+    from schedr.event_triggers import made_event  # noqa: PLC0415 (this test's only)
+
+    with pytest.raises(TypeError, match=r"`\.event` is a received event's plain `Event`"):
+        made_event(_unverified(), "@trigger `t`")
+    assert made_event(Event("k"), "@trigger `t`") == Event("k")
+
+    async def told(_message: object, _in_flight: int) -> None:
+        pytest.fail("a received event was told as the trigger's own")
+
+    class _Channel:
+        tell_event = staticmethod(told)
+
+    with pytest.raises(TypeError, match="ReceivedEvent"):
+        asyncio.run(_tell_event(_Channel(), _unverified(), None, 1_000))  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]

@@ -226,13 +226,13 @@ pub enum Listens {
 }
 
 /// The event an `@sensor`/`@trigger(wait_for=EventNamed(...))` task waits for, if any.
-fn sensor_event(task: &Task) -> Option<&str> {
+fn sensor_event(task: &Task) -> Option<&crate::task::EventNamed> {
     match &task.kind {
         crate::task::TaskKind::Sensor {
             wait_for: Some(wait_for),
             ..
         } => match wait_for.source() {
-            Some(crate::task::WaitSource::Event(event)) => Some(event.name.as_str()),
+            Some(crate::task::WaitSource::Event(event)) => Some(event),
             _ => None,
         },
         _ => None,
@@ -240,26 +240,35 @@ fn sensor_event(task: &Task) -> Option<&str> {
 }
 
 impl Dag {
-    /// Whether, and how, its code listens for events named `name` (DN18): its trigger first,
-    /// then any wait step; whatever its runs are doing now.
+    /// Every `EventNamed` its code listens with (decision 543): its trigger's first, then its
+    /// wait steps', in the graph's order.
     #[must_use]
-    pub fn listens_for(&self, name: &str) -> Option<Listens> {
+    pub fn listened(&self) -> Vec<(&crate::task::EventNamed, Listens)> {
         let trigger = match &self.trigger {
-            Trigger::EventNamed { event } => event.name.as_str() == name,
-            Trigger::Event { task, .. } => sensor_event(task) == Some(name),
-            _ => false,
+            Trigger::EventNamed { event } => Some(event),
+            Trigger::Event { task, .. } => sensor_event(task),
+            _ => None,
         };
-        if trigger {
-            return Some(Listens::Trigger);
-        }
-        self.tasks
-            .iter()
-            .any(|task| {
-                sensor_event(task) == Some(name)
-                    || matches!(&task.kind, crate::task::TaskKind::WaitForEvent { event, .. }
-                        if event.name.as_str() == name)
-            })
-            .then_some(Listens::WaitStep)
+        let steps = self.tasks.iter().filter_map(|task| match &task.kind {
+            crate::task::TaskKind::WaitForEvent { event, .. } => Some(event),
+            _ => sensor_event(task),
+        });
+        trigger
+            .map(|event| (event, Listens::Trigger))
+            .into_iter()
+            .chain(steps.map(|event| (event, Listens::WaitStep)))
+            .collect()
+    }
+
+    /// Whether, and how, its code takes an event named `name` from `origin` (DN18): its trigger
+    /// first, then any wait step, by a name or a prefix and by its `messages=` (decision note
+    /// 54: acceptance the one rule; agy's review of M5.4c); whatever its runs are doing now.
+    #[must_use]
+    pub fn listens_for(&self, name: &str, origin: &crate::messages::Origin<'_>) -> Option<Listens> {
+        self.listened()
+            .into_iter()
+            .find(|(event, _)| event.of.matches(name) && event.messages.takes(origin))
+            .map(|(_, listens)| listens)
     }
 
     /// The task with the given ID.

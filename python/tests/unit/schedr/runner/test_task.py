@@ -629,3 +629,80 @@ def test_the_run_handed_to_a_sensor_keeps_its_tasks_outcome_class() -> None:
     }
     run = build({"literal": handed}, RunResult[_Primary | _Mirror], {}, {})
     assert isinstance(run.output, _Mirror), run
+
+
+def test_a_worker_reads_an_event_argument_with_its_origin_and_a_json_one_as_it_is() -> None:
+    """Decision note 77, the worker's side (agy's third review of M5.4c): a wait step's stored
+    value given to a parameter declared `ReceivedEvent[Json]` arrives as one with its
+    origin; one declared `Json` arrives as the JSON it is."""
+    from schedr import ReceivedEvent  # noqa: PLC0415 (this test's names only)
+    from schedr.types import Json  # noqa: PLC0415 (this test's names only)
+
+    waited = {
+        "key": "o-1",
+        "data": {"amount": 4},
+        "at": {"$datetime": "2026-12-02T10:00:00Z"},
+        "name": "orders.paid",
+        "federation": "globex",
+        "sender": "prod-us",
+        "local": False,
+        "own": False,
+    }
+    inputs = {"wait": waited, "made": {"n": [1, 2]}}
+    from_wait = {"ref": {"kind": "output", "task": "wait"}}
+    event = build(from_wait, ReceivedEvent[Json], inputs, RUN)
+    assert isinstance(event, ReceivedEvent)
+    assert (event.sender, event.federation, event.verified, event.own) == (
+        "prod-us",
+        "globex",
+        True,
+        False,
+    )
+    made = {"ref": {"kind": "output", "task": "made"}}
+    assert build(made, Json, inputs, RUN) == {"n": [1, 2]}
+
+
+@dataclass
+class _Held[T]:
+    value: T
+
+
+def test_an_outcome_union_takes_a_generic_member_as_declared() -> None:
+    """B312: a parameterized member (`_Held[int]`) is a generic alias, never `type(result)`."""
+    assert outcome_of(_Held(1), _Held[int] | None) == ("_Held", _Held(1), _Held[int])
+    assert outcome_of(None, _Held[int] | None)[0] == "None"
+
+
+def test_an_outcome_union_takes_a_received_event_as_its_own_member_only() -> None:
+    """Decision note 77: a `ReceivedEvent` is the `ReceivedEvent` outcome, written with its
+    stamp; under `-> Event | None` it is refused (two classes), as a member's subclass is."""
+    from schedr import Event, ReceivedEvent  # noqa: PLC0415 (this test's names only)
+    from schedr._serialization import encode  # noqa: PLC0415 (this test's names only)
+    from schedr.types import Json  # noqa: PLC0415 (this test's names only)
+
+    given = ReceivedEvent(
+        "o-1", None, None, name="paid", federation=None, sender=None, local=False, own=False
+    )
+    outcome, value, member = outcome_of(given, ReceivedEvent[Json] | None)
+    assert outcome == "ReceivedEvent"
+    assert encode(value, member)["local"] is False
+    with pytest.raises(CodecError, match="isn't one of its outcomes"):
+        outcome_of(given, Event[Json] | None)
+
+    @dataclass
+    class _Wider(_Held[int]):
+        more: int = 0
+
+    with pytest.raises(CodecError, match="isn't one of its outcomes"):
+        outcome_of(_Wider(1), _Held[int] | None)
+
+
+def test_a_waiting_triggers_message_names_the_event_it_was_called_for() -> None:
+    """agy's seventh review of M5.4c: a `ReceivedEvent` was shown as `run ?`."""
+    from schedr import ReceivedEvent  # noqa: PLC0415 (this test's names only)
+    from schedr.runner.task import _called_for  # noqa: PLC0415  # pyright: ignore[reportPrivateUsage]
+
+    given = ReceivedEvent(
+        "o-42", None, None, name="paid", federation=None, sender=None, local=True, own=True
+    )
+    assert _called_for(given) == "event `o-42`"

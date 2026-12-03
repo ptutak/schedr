@@ -21,6 +21,17 @@ class DagCtxField(StrEnum):
     EVENT_KEY = "event_key"
     EVENT_DATA = "event_data"
     EVENT_AT = "event_at"
+    EVENT_NAME = "event_name"
+    EVENT_FEDERATION = "event_federation"
+    EVENT_SENDER = "event_sender"
+    EVENT_LOCAL = "event_local"
+    EVENT_VERIFIED = "event_verified"
+    EVENT_OWN = "event_own"
+
+    @property
+    def is_event(self) -> bool:
+        """Whether it is a field of ``dag_ctx.event``, known only in a run an event started."""
+        return self.value.startswith("event_")
 
 
 @dataclass(frozen=True, slots=True)

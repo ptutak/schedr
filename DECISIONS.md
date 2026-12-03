@@ -33,6 +33,11 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN77 | 2026-12-02 | user | adds to D543 | Event names compare as bytes in the database (Postgres COLLATE "C"); ReceivedEvent a class of its own, not an Event |
+| DN76 | 2026-12-02 | user | adds to D543 | The inbox caps a sender under each prefix listened to too, beside each name |
+| DN75 | 2026-12-02 | user | adds to D543 | A message's origin: the postman stamps every message's federation and sender, and whether it is of its own federation; neither on an unverified one |
+| DN74 | 2026-12-02 | user | adds to D354 | EventSelector and RunSelector are other names for EventNamed and RunOf; the event a selector hands over is a ReceivedEvent |
+| DN73 | 2026-12-02 | user | adds to D543 | Bus topics whose name after the prefix starts with . are reserved for schedr's own system channels |
 | DN72 | 2026-12-02 | user | adds to D543 | messages= takes Messages.TRUSTED, ANYONE and OWN beside sender names; a prefix is whole segments, ending with . |
 | DN71 | 2026-12-02 | claude | adds to D493 | A hidden limit that is a size in bytes is bounded as one, up to 1 GiB; every hidden limit takes its own default |
 | DN70 | 2026-12-02 | user | adds to D543 | The postman leaves out a deployment refusing three deliveries in a row, retrying it with a backoff; what is gathered meanwhile never reaches it |
@@ -110,7 +115,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
-| D543 | 2026-11-30 | user | planned (M5.4) | runs | schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond |
+| D543 | 2026-11-30 | user | planned (M5.4) | messages | schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond |
 | D542 | 2026-11-30 | user | built M5.3k | observability | A run's and a DAG's timeline: what the master did and why, cheap and lossy, written off the round |
 | D541 | 2026-11-30 | user | built M5.3j | task-processes | The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension |
 | D540 | 2026-11-29 | user | built M5.3j | task-processes | Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration |
@@ -914,6 +919,10 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 - D284: Approval and question answers have typed outputs
 - D283: The master holds approval and question steps
 
+### messages
+
+- D543: schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond
+
 ### observability
 
 - D542: A run's and a DAG's timeline: what the master did and why, cheap and lossy, written off the round
@@ -989,7 +998,6 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### runs
 
-- D543: schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond
 - D405: The scheduler skips fire times another run covers
 - D404: A backfill works on any trigger with fire times
 - D403: A backfill's progress shows on its runs and on the DAG page

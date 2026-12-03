@@ -990,6 +990,20 @@
             "description": "Its key.",
             "type": "string"
           },
+          "message": {
+            "description": "Where a message came from (decision note 75); none for an event posted here or one a\ntrigger function found.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Its name, for an `EventNamed`'s (what a prefix matched); none for a trigger function's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "received_at": {
             "description": "When the master got it.",
             "format": "date-time",
@@ -1777,6 +1791,13 @@
           "data": {
             "description": "Its data, masked as an output is."
           },
+          "federation": {
+            "description": "A verified message's federation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "description": "Its ID.",
             "type": "string"
@@ -1785,9 +1806,17 @@
             "description": "Its key.",
             "type": "string"
           },
+          "local": {
+            "description": "Posted in this deployment, not a message (decision note 65).",
+            "type": "boolean"
+          },
           "name": {
             "description": "Its name.",
             "type": "string"
+          },
+          "own": {
+            "description": "From this deployment's side: posted here, or a message of its postman's own federation\n(decision note 75).",
+            "type": "boolean"
           },
           "posted_at": {
             "description": "When it was posted.",
@@ -1797,6 +1826,13 @@
           "posted_by": {
             "description": "Who posted it.",
             "type": "string"
+          },
+          "sender": {
+            "description": "A verified message's sender.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1806,7 +1842,9 @@
           "data",
           "at",
           "posted_at",
-          "posted_by"
+          "posted_by",
+          "local",
+          "own"
         ],
         "type": "object"
       },
@@ -3067,6 +3105,13 @@
           },
           "event_key": {
             "description": "Or an event given here: its key. It is never stored as an event.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "event_name": {
+            "description": "And its name, when the key has events of several names (a prefix's).",
             "type": [
               "string",
               "null"
@@ -4773,6 +4818,15 @@
             "description": "And its `key`, for those received at the same moment.",
             "in": "query",
             "name": "before_key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "And its `name`, for those of one key received at the same moment (a prefix's names).",
+            "in": "query",
+            "name": "before_name",
             "required": false,
             "schema": {
               "type": "string"

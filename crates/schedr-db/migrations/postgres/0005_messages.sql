@@ -32,3 +32,51 @@ ALTER TABLE named_events ADD COLUMN sender TEXT;
 ALTER TABLE named_events ADD COLUMN envelope_id UUID;
 CREATE UNIQUE INDEX named_events_by_envelope ON named_events (envelope_id)
     WHERE envelope_id IS NOT NULL;
+
+-- Event names are ASCII (decision note 60): compared as bytes, whatever the database's locale,
+-- so a prefix's range is exact and its index serves it (decision note 77; a locale ignoring
+-- punctuation read `orders.paid` as past `orders/`). "C" is built into every Postgres. Set before
+-- the indexes on it are made, and on the new columns where they are created.
+ALTER TABLE named_events ALTER COLUMN name TYPE TEXT COLLATE "C";
+
+-- From this deployment's side (decision note 75): posted here, or a message of the delivering
+-- postman's own federation (`messages=OWN`). The inbox sets it for each message.
+ALTER TABLE named_events ADD COLUMN own BOOLEAN NOT NULL DEFAULT TRUE;
+-- A verified message (with a federation and a sender, decision note 75) stored once per name,
+-- federation, sender and key (decision note 57): a sender's repeats dropped, two senders' copies
+-- each kept. Local events and unverified messages are kept as today, the inbox's copies dropped
+-- by envelope ID.
+CREATE UNIQUE INDEX named_events_one_per_sender ON named_events (name, federation, sender, key)
+    WHERE sender IS NOT NULL;
+-- The inbox's caps per name and sender (decision note 58): its oldest first.
+CREATE INDEX named_events_by_sender
+    ON named_events (name, federation, sender, posted_at, id) WHERE NOT local;
+
+-- What a trigger found, by name too (decision 354, decision note 57: one run per name and key):
+-- a prefix trigger's `orders.paid` and `orders.refunded` of one key are two events; a generator
+-- trigger's events have no name ('').
+ALTER TABLE events ADD COLUMN name TEXT COLLATE "C" NOT NULL DEFAULT '';
+-- Where it came from, a message's federation, sender and own (decision note 75), as its run got
+-- it: a run of it again keeps it (Grok's review of M5.4c). None for one posted here, or found.
+ALTER TABLE events ADD COLUMN message JSONB;
+ALTER TABLE events DROP CONSTRAINT events_pkey;
+ALTER TABLE events ADD PRIMARY KEY (dag_id, name, key);
+-- Listed newest first, then by key and name (a prefix trigger's names of one key).
+DROP INDEX events_newest;
+CREATE INDEX events_newest ON events (dag_id, received_at DESC, key, name);
+-- The events an `EventNamed` trigger stored before this migration are named by its trigger's
+-- name (stored with it since 0002); a trigger function's have none.
+UPDATE events SET name = COALESCE((SELECT t.event_name FROM dag_triggers t
+    WHERE t.dag_id = events.dag_id), '') WHERE name = '';
+
+-- What each DAG listens to and which messages it takes (decision notes 54 and 72): a row per
+-- `EventNamed` of its current version, its trigger's and its wait steps', written when it is
+-- parsed; a removed DAG has none. The inbox stores a message only when some row takes it.
+CREATE TABLE event_listeners (
+    dag_id       TEXT NOT NULL REFERENCES dags (dag_id) ON DELETE CASCADE,
+    -- A name, or a prefix ending with `.`.
+    listened     TEXT COLLATE "C" NOT NULL,
+    -- `messages=` as DAG JSON (`["trusted"]`, `[]`, ...).
+    messages     JSONB NOT NULL
+);
+CREATE INDEX event_listeners_of_dag ON event_listeners (dag_id);

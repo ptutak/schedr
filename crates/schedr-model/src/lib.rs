@@ -14,6 +14,7 @@ pub mod hold;
 pub mod ids;
 pub mod log_line;
 pub mod logs;
+pub mod messages;
 pub mod metric_doc;
 pub mod notify;
 pub mod params;
@@ -31,7 +32,7 @@ pub mod version;
 
 pub use connection::ConnectionDef;
 pub use dag::{Dag, DagLocation, Edge, EdgeKind, Group, Params, Resource, ResourceState};
-pub use ids::{DagId, EventName, IdError, TaskId};
+pub use ids::{DagId, EventName, EventPrefix, IdError, TaskId};
 pub use notify::{
     Body, ChannelRef, NotifyEntry, NotifyEvent, Part, PathKey, Placeholder, Ref, WebhookChannel,
 };
@@ -43,7 +44,7 @@ pub use task::{
     CommandLine, DEFAULT_OUTCOME, Expand, Mapped, OutcomeDecl, ResourceRole, RunIf, SensorMode,
     Task, TaskKind, TaskSettings, default_outcomes,
 };
-pub use trigger::{RunEvent, Trigger};
+pub use trigger::{MessageOrigin, RunEvent, Trigger};
 pub use types::{Field, TypeDesc};
 pub use value::{
     DagCtxField, Encoding, PathElem, Reference, Template, TemplatePart, TemplateRef, Value,

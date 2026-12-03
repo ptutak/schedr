@@ -17,4 +17,4 @@ history = "JOURNAL.md#D524"
 step = "B297"
 also = ["protocol"]
 code = ["crates/schedr-agent/src/agent.rs::unregistered_at", "crates/schedr-tls/src/connect.rs::first_answering", "crates/schedr-master/src/service.rs::open_stream"]
-checked = 2026-12-02
+checked = 2026-12-03

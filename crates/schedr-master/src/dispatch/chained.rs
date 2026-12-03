@@ -478,6 +478,10 @@ impl Context {
                     let event = self.event.as_ref().ok_or_else(no_event)?;
                     event.at.map_or(Json::Null, at)
                 }
+                origin => {
+                    let event = self.event.as_ref().ok_or_else(no_event)?;
+                    event.origin_field(*origin).unwrap_or(Json::Null)
+                }
             }),
             Value::Ref(Reference::Param { path }) => Value::Literal(mapping::follow(
                 &self.params,

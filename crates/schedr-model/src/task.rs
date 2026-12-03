@@ -228,18 +228,134 @@ pub struct RunOf {
     pub lag_ms: Option<i64>,
 }
 
-/// An event posted through the API (decision 354), by name and, for a step waiting in a run,
-/// key: `EventNamed("payment-completed", key=dag_ctx.params.order_id)`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+/// An event posted (decision 354) or delivered as a message (decision 543), by name or by
+/// prefix and, for a step waiting in a run, key:
+/// `EventNamed("payment-completed", key=dag_ctx.params.order_id)`. Read only through its JSON
+/// form's check: exactly one of a name and a prefix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "EventNamedJson", into = "EventNamedJson")]
 pub struct EventNamed {
-    /// Its name.
-    pub name: crate::EventName,
+    /// The name, or the names starting with a prefix.
+    pub of: EventOf,
     /// Its key, a literal or resolved for the run (its params, its own event's key or ID, an
     /// upstream output): only an event with this key matches. `None`: any of the name; a
     /// trigger takes none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<crate::value::Value>,
+    /// Which messages from other deployments it takes (decision notes 57 and 72); an event
+    /// posted in its own deployment always.
+    pub messages: crate::messages::Accepts,
+}
+
+/// Which names an [`EventNamed`] waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventOf {
+    /// One name.
+    Name(crate::EventName),
+    /// Every name starting with a prefix (decision note 72).
+    Prefix(crate::EventPrefix),
+}
+
+impl EventOf {
+    /// The name or the prefix, as written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Name(name) => name.as_str(),
+            Self::Prefix(prefix) => prefix.as_str(),
+        }
+    }
+
+    /// Whether it is a prefix.
+    #[must_use]
+    pub const fn is_prefix(&self) -> bool {
+        matches!(self, Self::Prefix(_))
+    }
+
+    /// Whether an event named `name` is one of them.
+    #[must_use]
+    pub fn matches(&self, name: &str) -> bool {
+        match self {
+            Self::Name(own) => own.as_str() == name,
+            Self::Prefix(prefix) => prefix.matches(name),
+        }
+    }
+}
+
+impl std::fmt::Display for EventOf {
+    /// A name as it is, a prefix followed by `*` (`orders.*`), for messages and pages.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Name(name) => f.write_str(name.as_str()),
+            Self::Prefix(prefix) => write!(f, "{}*", prefix.as_str()),
+        }
+    }
+}
+
+/// [`EventNamed`] as DAG JSON: a name or a prefix, its key, and `messages` unless the default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "EventNamed")]
+struct EventNamedJson {
+    /// Its name; or `prefix`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<crate::EventName>,
+    /// The start of the names it waits for, ending with `.`; or `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prefix: Option<crate::EventPrefix>,
+    /// Its key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<crate::value::Value>,
+    /// Which messages it takes; `["trusted"]` when left out.
+    #[serde(default, skip_serializing_if = "crate::messages::Accepts::is_default")]
+    messages: crate::messages::Accepts,
+}
+
+impl TryFrom<EventNamedJson> for EventNamed {
+    type Error = String;
+
+    fn try_from(json: EventNamedJson) -> Result<Self, Self::Error> {
+        let of = match (json.name, json.prefix) {
+            (Some(name), None) => EventOf::Name(name),
+            (None, Some(prefix)) => EventOf::Prefix(prefix),
+            (Some(name), Some(prefix)) => {
+                return Err(format!(
+                    "an EventNamed has a name or a prefix, not both: `{name}` and `{}`",
+                    prefix.as_str()
+                ));
+            }
+            (None, None) => return Err("an EventNamed needs a name or a prefix".to_owned()),
+        };
+        Ok(Self {
+            of,
+            key: json.key,
+            messages: json.messages,
+        })
+    }
+}
+
+impl From<EventNamed> for EventNamedJson {
+    fn from(event: EventNamed) -> Self {
+        let (name, prefix) = match event.of {
+            EventOf::Name(name) => (Some(name), None),
+            EventOf::Prefix(prefix) => (None, Some(prefix)),
+        };
+        Self {
+            name,
+            prefix,
+            key: event.key,
+            messages: event.messages,
+        }
+    }
+}
+
+impl JsonSchema for EventNamed {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "EventNamed".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        EventNamedJson::json_schema(generator)
+    }
 }
 
 /// What an `@sensor(wait_for=...)` / `@trigger(wait_for=...)` waits for, and the parameter its

@@ -86,6 +86,45 @@ fn outbox_message((id, name, key, data, at, sent_at): OutboxRow) -> Result<Outbo
     })
 }
 
+/// What a delivery did (decision note 54: what no DAG takes is dropped, counted).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Received {
+    /// Stored as events.
+    pub stored: u64,
+    /// Stored before: the postman's copies (decision 543), or a sender's repeat of a key.
+    pub repeated: u64,
+    /// No current DAG takes it: its name not listened to, or its stamp not in their
+    /// `messages=` (decision note 54).
+    pub unaccepted: u64,
+    /// Stored before, pushed out by these past `[messages] inbox_per_sender` of their name and
+    /// sender, the oldest first (decision note 58).
+    pub pushed_out: u64,
+}
+
+/// A listener stored at parse (`event_listeners`): the name or prefix and the `messages=`.
+fn listener(
+    listened: String,
+    messages: &str,
+) -> Result<(schedr_model::task::EventOf, schedr_model::messages::Accepts), DbError> {
+    let bad = |reason: String| DbError::InvalidData {
+        what: "event_listeners.listened",
+        reason,
+    };
+    let of = if listened.ends_with('.') {
+        schedr_model::task::EventOf::Prefix(
+            schedr_model::EventPrefix::new(listened).map_err(|e| bad(e.to_string()))?,
+        )
+    } else {
+        schedr_model::task::EventOf::Name(
+            schedr_model::EventName::new(listened).map_err(|e| bad(e.to_string()))?,
+        )
+    };
+    Ok((
+        of,
+        crate::query::from_json("event_listeners.messages", messages)?,
+    ))
+}
+
 /// A message a postman delivers here (decision 543): an event in its envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboxMessage<'a> {
@@ -93,21 +132,97 @@ pub struct InboxMessage<'a> {
     pub id: &'a str,
     /// Its event.
     pub event: NewNamedEvent<'a>,
-    /// Its federation: set only when its signature verified, or by its own federation's
-    /// postman (decision note 57); none for an unverified message.
-    pub federation: Option<&'a str>,
-    /// The deployment that sent it, as it names itself (`[messages] sender`).
-    pub sender: Option<&'a str>,
+    /// Who sent it, as the postman stamped it (decision note 75).
+    pub from: Sender<'a>,
 }
 
-/// Who an event delivered as a message was posted by, as the events list shows it.
-#[must_use]
-pub fn delivered_by(federation: Option<&str>, sender: Option<&str>) -> String {
-    match (federation, sender) {
-        (Some(federation), Some(sender)) => format!("message:{federation}/{sender}"),
-        (Some(federation), None) => format!("message:{federation}"),
-        (None, _) => "message:unverified".to_owned(),
+/// Who sent a message, as the delivering postman stamps it (decision note 75).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sender<'a> {
+    /// Its signature unverified: no federation, no sender.
+    Unverified,
+    /// A verified sender.
+    Verified {
+        /// Its federation.
+        federation: &'a str,
+        /// The deployment, by its `[messages] sender`.
+        sender: &'a str,
+        /// Of the delivering postman's own federation.
+        own: bool,
+    },
+}
+
+impl Sender<'_> {
+    /// Who an event delivered as a message was posted by, as the events list shows it.
+    #[must_use]
+    pub fn posted_by(&self) -> String {
+        match self {
+            Self::Verified {
+                federation, sender, ..
+            } => format!("message:{federation}/{sender}"),
+            Self::Unverified => "message:unverified".to_owned(),
+        }
     }
+
+    /// Its federation, sender and whether of the postman's own, as stored.
+    #[must_use]
+    pub const fn columns(&self) -> (Option<&str>, Option<&str>, bool) {
+        match *self {
+            Self::Verified {
+                federation,
+                sender,
+                own,
+            } => (Some(federation), Some(sender), own),
+            Self::Unverified => (None, None, false),
+        }
+    }
+}
+
+/// The most messages of one name (or prefix) and sender a delivery pushes out: a cap lowered
+/// on a full inbox drains over deliveries, never one transaction of thousands (agy's review of
+/// M5.4c).
+const PUSHED_OUT_A_DELIVERY: i64 = 1000;
+
+/// The query for a sender's messages past the cap, oldest first: of a name, or of every name
+/// under a prefix (`prefix`, decision note 76); of a verified sender (`verified`: its federation
+/// and sender bound as `$4` and `$5`) or every unverified one. Plain equalities on the index
+/// `named_events_by_sender`, its predicate written as the backend's index has it.
+fn past_cap(backend: crate::Backend, prefix: bool, verified: bool) -> String {
+    // The group's condition on the table named `t`.
+    let group = |t: &str| {
+        let not_local = if backend == crate::Backend::Postgres {
+            format!("NOT {t}.local")
+        } else {
+            format!("{t}.local = 0")
+        };
+        let of = if prefix {
+            format!(
+                "{t}.name >= $1 AND {t}.name < {} AND substr({t}.name, 1, length($1)) = $1",
+                crate::named_events::prefix_end("$1")
+            )
+        } else {
+            format!("{t}.name = $1")
+        };
+        let from = if verified {
+            format!("{t}.federation = $4 AND {t}.sender = $5")
+        } else {
+            format!("{t}.federation IS NULL AND {t}.sender IS NULL")
+        };
+        format!("{not_local} AND {of} AND {from}")
+    };
+    // The oldest past the cap, at most `$3`: below the cap's newest `$2` (the cutoff, its
+    // `posted_at` and `id`), oldest first (agy's second review of M5.4c: an offset from the
+    // newest took the newest of those past it).
+    format!(
+        "SELECT n.id{{text}} FROM named_events n JOIN (SELECT c.posted_at, c.id \
+         FROM named_events c WHERE {} ORDER BY c.posted_at DESC, c.id DESC LIMIT 1 \
+         OFFSET $2 - 1) cut ON n.posted_at < cut.posted_at \
+         OR (n.posted_at = cut.posted_at AND n.id < cut.id) \
+         WHERE {} AND {} ORDER BY n.posted_at, n.id LIMIT $3",
+        group("c"),
+        group("n"),
+        crate::named_events::NOT_HANDED
+    )
 }
 
 impl Database {
@@ -345,31 +460,65 @@ impl Database {
     }
 
     /// Stores what a postman delivers (decision 543), in one transaction, at `now`: each
-    /// message an event of this deployment, never `local` (decision note 65), with its
-    /// federation and sender, and each envelope once (the postman's copies dropped, decision
-    /// 543). What waits for their names is woken as for a posted event. Gives how many were new.
+    /// message some current DAG takes (decision note 54: its name or a prefix listened to, and
+    /// its stamp taken by that `EventNamed`'s `messages=`) an event of this deployment, never
+    /// `local` (decision note 65), with its federation, sender and `own` (decision note 75),
+    /// each envelope once (the postman's copies dropped, decision 543); the others dropped,
+    /// counted. Past `per_sender` of one name from one sender (every unverified one counted as
+    /// one), the oldest go (decision note 58), but one a waiting step works on. What waits for
+    /// their names is woken as for a posted event.
     ///
     /// # Errors
     ///
-    /// [`DbError`] if a statement fails.
+    /// [`DbError`] if a statement fails, or a listener stored doesn't read.
     pub async fn receive_messages(
         &self,
         messages: &[InboxMessage<'_>],
         now: Timestamp,
-    ) -> Result<u64, DbError> {
+        per_sender: std::num::NonZeroU64,
+    ) -> Result<Received, DbError> {
+        const LISTENERS: &str = "SELECT listened, messages{text} FROM event_listeners";
         const INSERT: &str = "INSERT INTO named_events (id, name, key, data, at, posted_at, \
-            posted_by, request_key, announced, local, federation, sender, envelope_id) \
-            VALUES ($1{uuid}, $2, $3, $4{json}, $5{ts}, $6{ts}, $7, NULL, $8, $9, $10, $11, \
-            $12{uuid}) ON CONFLICT (envelope_id) WHERE envelope_id IS NOT NULL DO NOTHING";
+            posted_by, request_key, announced, local, federation, sender, own, envelope_id) \
+            VALUES ($1{uuid}, $2, $3, $4{json}, $5{ts}, $6{ts}, $7, NULL, $8, $9, $10, $11, $12, \
+            $13{uuid}) ON CONFLICT DO NOTHING";
+        // Never 0, so the cutoff is a row (agy's third review of M5.4c: `OFFSET -1`).
+        let cap = i64::try_from(per_sender.get()).unwrap_or(i64::MAX);
         if messages.is_empty() {
-            return Ok(0);
+            return Ok(Received::default());
         }
         let mut woke = (false, false);
-        let stored = in_tx!(self, crate::query::BATCH_LIMITS, |tx, backend| {
-            let mut stored = 0;
+        let received = in_tx!(self, crate::query::BATCH_LIMITS, |tx, backend| {
+            let rows: Vec<(String, String)> = crate::query::query_as(sql(backend, LISTENERS))
+                .fetch_all(&mut *tx)
+                .await?;
+            let listeners = rows
+                .into_iter()
+                .map(|(listened, messages)| listener(listened, &messages))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut received = Received::default();
             // Each name woken once, after its events are in (agy's review of M5.4b).
             let mut names = std::collections::BTreeSet::new();
+            // Each name and sender's cap, and each listened prefix and sender's (decision note 76).
+            let mut groups = std::collections::BTreeSet::new();
             for message in messages {
+                let (federation, sender, own) = message.from.columns();
+                let origin = schedr_model::messages::Origin {
+                    local: false,
+                    federation,
+                    sender,
+                    own,
+                };
+                let name = message.event.name;
+                let taking: Vec<&schedr_model::task::EventOf> = listeners
+                    .iter()
+                    .filter(|(of, accepts)| of.matches(name) && accepts.takes(&origin))
+                    .map(|(of, _)| of)
+                    .collect();
+                if taking.is_empty() {
+                    received.unaccepted += 1;
+                    continue;
+                }
                 let inserted = crate::query::query(sql(backend, INSERT))
                     .bind(Uuid::now_v7().to_string())
                     .bind(message.event.name)
@@ -377,28 +526,50 @@ impl Database {
                     .bind(to_json(message.event.data))
                     .bind(db_time(message.event.at))
                     .bind(db_time(now))
-                    .bind(delivered_by(message.federation, message.sender))
+                    .bind(message.from.posted_by())
                     // Announced by the master's round (EVENT_POSTED, M5.2i8), as a posted one.
                     .bind(false)
                     .bind(false)
-                    .bind(message.federation)
-                    .bind(message.sender)
+                    .bind(federation)
+                    .bind(sender)
+                    .bind(own)
                     .bind(message.id)
                     .execute(&mut *tx)
                     .await?
                     .rows_affected();
                 if inserted == 1 {
-                    stored += 1;
+                    received.stored += 1;
                     names.insert(message.event.name);
+                    groups.insert(((name, false), federation, sender));
+                    for of in taking {
+                        if let schedr_model::task::EventOf::Prefix(prefix) = of {
+                            groups.insert(((prefix.as_str(), true), federation, sender));
+                        }
+                    }
+                } else {
+                    received.repeated += 1;
                 }
+            }
+            for ((of, prefix), federation, sender) in groups {
+                let past = past_cap(backend, prefix, federation.is_some());
+                let query = crate::query::query_scalar(sql_text(backend, &past))
+                    .bind(of)
+                    .bind(cap)
+                    .bind(PUSHED_OUT_A_DELIVERY);
+                let query = match (federation, sender) {
+                    (Some(federation), Some(sender)) => query.bind(federation).bind(sender),
+                    _ => query,
+                };
+                let ids: Vec<String> = query.fetch_all(&mut *tx).await?;
+                received.pushed_out += crate::named_events::forget_named!(tx, backend, &ids);
             }
             for name in names {
                 let (listeners, waiters) = wake!(tx, backend, name);
                 woke = (woke.0 || listeners, woke.1 || waiters);
             }
-            stored
+            received
         });
         self.tell_woken(woke).await;
-        Ok(stored)
+        Ok(received)
     }
 }

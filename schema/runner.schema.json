@@ -1,5 +1,45 @@
 {
   "$defs": {
+    "Accept": {
+      "description": "One form `messages=` takes.",
+      "oneOf": [
+        {
+          "const": "trusted",
+          "description": "`Messages.TRUSTED`: any verified sender (decision note 75).",
+          "type": "string"
+        },
+        {
+          "const": "anyone",
+          "description": "`Messages.ANYONE`: unverified ones too.",
+          "type": "string"
+        },
+        {
+          "const": "own",
+          "description": "`Messages.OWN`: every sender of the delivering postman's own federation.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A sender, by its name (`\"prod-eu\"`, of the own federation), with its federation\n(`\"acme-eu/prod-eu\"`), every sender of a federation (`\"acme-eu/*\"`), or a sender of that\nname in any federation, verified only (`\"*/prod-eu\"`).",
+          "properties": {
+            "sender": {
+              "$ref": "#/$defs/SenderForm"
+            }
+          },
+          "required": [
+            "sender"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Accepts": {
+      "description": "An `EventNamed`'s `messages=`: the forms it takes, any of them enough; none (`False`, `[]`):\nonly events posted in its own deployment.",
+      "items": {
+        "$ref": "#/$defs/Accept"
+      },
+      "type": "array"
+    },
     "AgentMessage": {
       "description": "A message from the agent to the runner.",
       "oneOf": [
@@ -1569,6 +1609,36 @@
           "const": "event_at",
           "description": "`dag_ctx.event.at`.",
           "type": "string"
+        },
+        {
+          "const": "event_name",
+          "description": "`dag_ctx.event.name`: an `EventNamed`'s, what a prefix matched; `None` for a trigger\nfunction's.",
+          "type": "string"
+        },
+        {
+          "const": "event_federation",
+          "description": "`dag_ctx.event.federation`: a verified message's federation (decision note 57).",
+          "type": "string"
+        },
+        {
+          "const": "event_sender",
+          "description": "`dag_ctx.event.sender`: a message's sender.",
+          "type": "string"
+        },
+        {
+          "const": "event_local",
+          "description": "`dag_ctx.event.local`: posted in this deployment, or found by its trigger function\n(decision note 65).",
+          "type": "string"
+        },
+        {
+          "const": "event_verified",
+          "description": "`dag_ctx.event.verified`: local, or a message with a sender (decision note 75).",
+          "type": "string"
+        },
+        {
+          "const": "event_own",
+          "description": "`dag_ctx.event.own`: posted here, or a message of the delivering postman's own federation\n(decision note 75).",
+          "type": "string"
         }
       ]
     },
@@ -1719,7 +1789,7 @@
     },
     "EventNamed": {
       "additionalProperties": false,
-      "description": "An event posted through the API (decision 354), by name and, for a step waiting in a run,\nkey: `EventNamed(\"payment-completed\", key=dag_ctx.params.order_id)`.",
+      "description": "[`EventNamed`] as DAG JSON: a name or a prefix, its key, and `messages` unless the default.",
       "properties": {
         "key": {
           "anyOf": [
@@ -1730,17 +1800,42 @@
               "type": "null"
             }
           ],
-          "description": "Its key, a literal or resolved for the run (its params, its own event's key or ID, an\nupstream output): only an event with this key matches. `None`: any of the name; a\ntrigger takes none."
+          "description": "Its key."
+        },
+        "messages": {
+          "$ref": "#/$defs/Accepts",
+          "description": "Which messages it takes; `[\"trusted\"]` when left out."
         },
         "name": {
-          "$ref": "#/$defs/EventName",
-          "description": "Its name."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EventName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its name; or `prefix`."
+        },
+        "prefix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EventPrefix"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The start of the names it waits for, ending with `.`; or `name`."
         }
       },
-      "required": [
-        "name"
-      ],
       "type": "object"
+    },
+    "EventPrefix": {
+      "maxLength": 201,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*\\.$",
+      "type": "string"
     },
     "Expand": {
       "description": "What a mapped task's instances vary over (decision 69): one instance per element.",
@@ -1883,6 +1978,31 @@
         "name",
         "value"
       ],
+      "type": "object"
+    },
+    "MessageOrigin": {
+      "additionalProperties": false,
+      "description": "Where a message came from (decision notes 57 and 65): read-only metadata of the event, as a\nsocket gives its peer's address.",
+      "properties": {
+        "federation": {
+          "description": "Its federation, when verified (decision note 75).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "own": {
+          "description": "Of the delivering postman's own federation.",
+          "type": "boolean"
+        },
+        "sender": {
+          "description": "The deployment that sent it, when verified (decision note 75).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "MetricDeclaration": {
@@ -2760,6 +2880,24 @@
         "key": {
           "description": "Its key, unique in its DAG.",
           "type": "string"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where it came from when it came as a message from another deployment (decision 543);\n`None`: posted here, or found by a trigger function (decision note 65: local)."
+        },
+        "name": {
+          "description": "Its name, for an event posted or delivered (`EventNamed`): what a prefix matched. `None`\nfor one a trigger function found.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -4001,6 +4139,10 @@
         "value"
       ],
       "type": "object"
+    },
+    "SenderForm": {
+      "description": "A sender form of `messages=`, as written: `prod-eu`, `acme-eu/prod-eu`, `acme-eu/*` or\n`*/prod-eu`. Read only through [`SenderForm::new`], so a value is always one of them.",
+      "type": "string"
     },
     "SensorMode": {
       "description": "How a wait step waits.",

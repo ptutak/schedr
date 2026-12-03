@@ -1,0 +1,33 @@
+title = "Event names compare as bytes in the database (Postgres COLLATE \"C\"); ReceivedEvent a class of its own, not an Event"
+date = 2026-12-02
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+After three review rounds of M5.4c whose worst findings came from the previous round's fixes,
+Claude stepped back to the shape (the rule of 2026-11-26). Event names are ASCII (decision note
+60), so their natural order is byte order: on Postgres the columns holding names
+(`named_events.name`, `events.name`, `event_listeners.listened`) collate as `"C"`, built into
+every Postgres, so a prefix's range (`name >= 'orders.' AND name < 'orders/'`) is exact at any
+depth under any database locale and served by the name's index (agy's third review: under a
+locale ignoring punctuation it missed events); SQLite already compares bytes (the user, A).
+`ReceivedEvent` is a class of its own, not a subclass of `Event`, its fields overlapping (the
+user, 2026-12-03, way 1 of three the user named): what schedr hands over (a wait's value, what a
+function waiting for events is given) is a `ReceivedEvent` with its whole stamp, no field
+defaulted; what code makes (a trigger function's result, a task's output) is an `Event`. The codec,
+type descriptions, schemas and outcome unions see two unrelated classes, matched exactly, so
+nothing can drop or make up an origin; `.event` gives the plain `Event`; a task taking either
+annotates the union. This replaced, after six review rounds whose worst findings came from it, a
+subclass the codec read `Event` as (`__read_as__`), which every component matching types had to
+learn (the codec made up a trusted stamp from defaults, outcome unions, schemas, descriptions,
+params and plugins missed it in turn); no code of schedr's rewrites annotations (a rewrite
+expanding every alias broke `Json` parameters). Not chosen: the origin as a field of `Event` (`event.origin`, one shape; an `"origin": null` per
+batch item); `ReceivedEvent` composing an `Event` (`received.event.data`, nested on the common
+path); an `EventProtocol` both match (the codec can't decode into a protocol); keeping the subclass
+with `Event` written in one shape (the subtype rule left in four components); a generated
+first-segment column (`family`: a deep prefix reads its whole first segment); a table of each name's prefixes
+(a row per segment written with each event, kept in step by every delete); a segments array (no
+array type in SQLite, no index serving "starts with" on Postgres); `COLLATE "C"` written in each
+query (a rule every query must remember).
+'''
+history = "JOURNAL.md#DN77"

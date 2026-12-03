@@ -14,11 +14,12 @@ from schedr._model import RunOfTrigger, ScalarType, WaitForKind, validate_dag_id
 from schedr._serialization.describe import describe
 from schedr.tasks import Output
 from schedr.triggers import Trigger
+from schedr_codec.annotations import unwrap
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from schedr.event_triggers import Event
+    from schedr.event_triggers import ReceivedEvent
     from schedr.named_events import EventNamed
     from schedr.outcomes import Waited
     from schedr.types import Json
@@ -81,6 +82,10 @@ class RunOf(Trigger):
         return RunOfTrigger(self.dag, self.task, self.lag_ms)
 
 
+RunSelector = RunOf
+"""Another name for :class:`RunOf` (decision note 74): it selects another DAG's runs."""
+
+
 @dataclass(frozen=True, slots=True)
 class RunResult[T = None]:
     """The run of another DAG an ``@sensor(wait_for=RunOf(...))`` is called for (decision 353).
@@ -121,7 +126,7 @@ def run_parameter(fn: Callable[..., object], where: str, given: type = RunResult
     Args:
         fn: An ``@sensor(wait_for=...)``'s or ``@trigger(wait_for=...)``'s function.
         where: Who it is, for messages.
-        given: What it is given: ``RunResult`` for a ``RunOf``, ``Event`` for an
+        given: What it is given: ``RunResult`` for a ``RunOf``, ``ReceivedEvent`` for an
             ``EventNamed`` (decision 354).
 
     Returns:
@@ -141,8 +146,10 @@ def run_parameter(fn: Callable[..., object], where: str, given: type = RunResult
             f"`{what}: {given.__name__}[...]`"
         )
     first = parameters[0]
-    annotation = typing.get_type_hints(fn).get(first.name)
-    if annotation is not given and typing.get_origin(annotation) is not given:
+    annotation = unwrap(typing.get_type_hints(fn).get(first.name))
+    # The class given (`ReceivedEvent`, decision note 77), parameterized or not.
+    named = typing.get_origin(annotation) or annotation
+    if named is not given:
         raise TypeError(
             f"{where}: with `wait_for=`, its first parameter `{first.name}` is the {what} it "
             f"waits for: annotate it `{given.__name__}[...]`, got `{annotation}`"
@@ -170,12 +177,12 @@ def wait_for(
 @overload
 def wait_for(
     run_of: EventNamed, *, max_wait: timedelta | None = None, task_id: str | None = None
-) -> Waited[Event[Json]]: ...
+) -> Waited[ReceivedEvent[Json]]: ...
 
 
 def wait_for(
     run_of: RunOf | EventNamed, *, max_wait: timedelta | None = None, task_id: str | None = None
-) -> Waited[str] | Waited[Event[Json]]:
+) -> Waited[str] | Waited[ReceivedEvent[Json]]:
     """A step the master ends when that run, or its task, has ended: no process, no slot.
 
     Its value is that run's ID: ``build(wait_for(RunOf("orders")).on(str))``. It ends ``Failed``
@@ -183,8 +190,8 @@ def wait_for(
     run too. After ``max_wait`` with no such run it ends ``TimedOut``, as any wait step.
 
     Given an ``EventNamed`` (decision 354), it waits for the first event of that name (and key)
-    posted since its run was created, and its value is that event: ``Event[Json]``, read as
-    ``ship(wait_for(EventNamed("paid", key=dag_ctx.params.order)).on(Event))``.
+    posted since its run was created, and its value is that event: ``ReceivedEvent[Json]``, read
+    as ``ship(wait_for(EventNamed("paid", key=dag_ctx.params.order)).on(ReceivedEvent))``.
 
     Args:
         run_of: Which run, and which task of it; or which event.

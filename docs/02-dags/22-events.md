@@ -1,12 +1,18 @@
 # Events posted by outside systems
 
-An outside system can post a named event to start a DAG or wake a step already in a run.
-In this example a payment starts a run, which waits for the same order to be packed:
+An outside system can post a named event to start a DAG or wake a step already in a run, and
+another deployment can send one as a message. In this example a payment starts a run, which
+waits for the same order to be packed:
 
 ```{literalinclude} ../../examples/docs/named_events.py
 :language: python
 :caption: examples/docs/named_events.py
 ```
+
+`EventNamed` selects events: by a name, or by a prefix, and which messages from other
+deployments it takes. It isn't an event itself; the event it hands over is a `ReceivedEvent`.
+`schedr.EventSelector` is another name for it, for type hints and readers who prefer the
+technical term (as `schedr.RunSelector` is for `RunOf`).
 
 ## Posting
 
@@ -41,7 +47,7 @@ key is separate from the event's key.
 A task or trigger can post and list events in its own deployment without settings:
 
 ```python
-from schedr import Dag, Event, EventNamed, api, task, trigger
+from schedr import Dag, Event, EventNamed, ReceivedEvent, api, task, trigger
 from schedr.types import Json
 
 @task
@@ -54,7 +60,7 @@ with Dag("payment"):
     pay()
 
 @trigger(wait_for=EventNamed("paid"))
-async def audit(event: Event[Json]) -> Event | None:
+async def audit(event: ReceivedEvent[Json]) -> Event | None:
     await api.apost_event("audited", key=event.key)
     return None
 
@@ -100,8 +106,9 @@ unit test of one task use [`task_context()`](07-testing.md#one-task-and-its-cont
 
 A deployment can send an event to other deployments as a **message**: `schedr postman`
 takes it from this deployment's outbox and delivers it to every deployment whose DAGs wait for
-its name, this one included. The receiving side and the postman are still being built for
-1.4.0; sending works now, and a message waits in the outbox until a postman takes it.
+its name, this one included. The postman is still being built for 1.4.0; sending and
+[receiving](#receiving-messages) work now, and a message waits in the outbox until a postman
+takes it.
 
 ```python
 import schedr
@@ -132,13 +139,91 @@ at most `[messages] outbox_max` messages (100,000): past it a send is refused (`
 how many wait, and nothing queued is dropped. A message no postman takes within
 `[messages] outbox_max_age` (7 days) is deleted.
 
+## Receiving messages
+
+An `EventNamed` matches an event by its name (or prefix) and key. An event posted in its own
+deployment is taken on that alone. A message from another deployment is taken only when the
+`EventNamed`'s `messages=` also takes who sent it:
+
+```python
+from schedr import Dag, EventNamed, Messages, dag_ctx
+
+with Dag("ship", trigger=EventNamed("orders.paid")):                    # TRUSTED
+    ...
+with Dag("audit", trigger=EventNamed(prefix="orders.", messages=Messages.ANYONE)):
+    ...
+with Dag("bill", trigger=EventNamed("orders.paid", messages=[Messages.OWN, "globex/*"])):
+    ...
+```
+
+The postman stamps each message it delivers with where it came from. Each kind of event
+fills in these fields:
+
+| Event | `local` | `own` | `federation` | `sender` | `verified` |
+|---|---|---|---|---|---|
+| Posted in this deployment | `True` | `True` | `None` | `None` | `True` |
+| A message from this deployment's federation, this deployment included | `False` | `True` | its postman's ID | the sending deployment | `True` |
+| A message from another federation, its signature verified | `False` | `False` | that federation | the sending deployment | `True` |
+| A message not verified | `False` | `False` | `None` | `None` | `False` |
+
+A federation is the deployments one postman serves, named by the postman's ID; a sender is a
+deployment's `[messages] sender`. A message whose signature isn't verified carries no sender:
+anyone on a bus could write any name. Its claimed sender is kept only in the receiving
+postman's log.
+
+`messages=` takes one of these, or a list of them (any one is enough):
+
+| `messages=` | Takes messages |
+|---|---|
+| `Messages.TRUSTED` (the default) | with a sender: verified |
+| `Messages.ANYONE` | all, unverified ones too |
+| `Messages.OWN` | from this deployment's federation (`own`) |
+| `"prod-eu"` | from that sender in this deployment's federation |
+| `"acme-eu/prod-eu"` | from that sender of that federation, whichever federation it is |
+| `"acme-eu/*"` | from every sender of that federation |
+| `"*/prod-eu"` | from a sender of that name in any federation |
+| `False` or `[]` | none: only events posted here |
+
+So, for each kind of event:
+
+| `messages=` | Posted here | Own federation | Another federation | Unverified |
+|---|---|---|---|---|
+| `TRUSTED` | yes | yes | yes | no |
+| `ANYONE` | yes | yes | yes | yes |
+| `OWN` | yes | yes | no | no |
+| `"prod-eu"` | yes | from `prod-eu` | no | no |
+| `"globex/*"` | yes | no | from `globex` | no |
+| `False` | yes | no | no | no |
+
+A sender's name takes ASCII letters, digits, `-` and `_`; `"*/*"` is refused, pointing to
+`Messages.TRUSTED`, as is any other form, when the DAG file loads. `True` is refused: it
+doesn't say which.
+
+`prefix=` takes every name starting with whole segments: `EventNamed(prefix="orders.")`
+matches `orders.paid` and `orders.eu.paid`, never `ordersx`. A prefix ends with `.`, and an
+`EventNamed` takes a name or a prefix, not both. A run gets the matched name as
+`dag_ctx.event.name`.
+
+The deployment keeps a message only where some DAG takes it, and drops the rest, counted in
+`schedr_inbox_dropped{reason}` (`unaccepted`; `refused` for one that isn't a valid event). A
+DAG starting to take a sender sees its messages from then on. Of one name from one sender
+(every unverified one counting as one sender), it keeps at most `[messages] inbox_per_sender`
+(10,000): past it the oldest go (`pushed_out`, a warning at most once a minute), so a flood
+from one sender pushes out only its own. Under a prefix a DAG listens to, the same cap holds
+for one sender's messages of every name under it together, so a sender inventing names gets no
+fresh cap for each. A message is kept for `[messages] inbox_max_age` (7 days) at most, or
+`[retention] events` if shorter.
+
 ## Starting a run
 
-`Dag("ship_paid", trigger=EventNamed("paid"))` starts one run per event key posted while
-the DAG is live. A key already seen by that DAG starts no second run. The run is planned for
-the event's `at`, and its tasks can read `dag_ctx.event.key`, `.data` and `.at`. Events posted
-while the DAG is paused or absent are not caught up; a held DAG waits until the hold clears.
-Queued event runs count against `[triggers] max_queued_events`.
+`Dag("ship_paid", trigger=EventNamed("paid"))` starts one run per event name and key while
+the DAG is live, whichever copy it takes first: posted here or a message, from any sender it
+accepts. A name and key already seen by that DAG start no second run. Among copies seen
+together, a verified one goes first. The run is planned for the event's `at`, and its tasks
+can read `dag_ctx.event.key`, `.data`, `.at`, `.name`, and its origin: `.local`, `.own`,
+`.federation`, `.sender` and `.verified`. Events posted while the DAG is paused or absent are
+not caught up; a held DAG waits until the hold clears. Queued event runs count against
+`[triggers] max_queued_events`.
 
 ## Waiting in a run
 
@@ -149,8 +234,15 @@ matching event can receive it. Without `key=`, any key matches.
 
 The key may be a literal string, a run parameter, `dag_ctx.run.id`, `dag_ctx.dag_id`,
 `dag_ctx.event.key`, or an upstream task's output. A reference must resolve to a valid event
-key; a missing or invalid value fails the step. The event is an `Event[Json]`, with `key`,
-`data` and `at`, read through `.on(Event[Json])` as above. If no matching event is posted
+key; a missing or invalid value fails the step. The event is a `ReceivedEvent[Json]`, read
+through `.on(ReceivedEvent[Json])` as above: its `key`, `data` and `at`, and its origin
+(`name`, `local`, `own`, `federation`, `sender`, `verified`), which a DAG can pass on by field
+(`waited.sender`). It is a class of its own, not an `Event`: what schedr hands over is a
+`ReceivedEvent`, what your code makes (a trigger function's result, a task's output) an
+`Event`, so nothing your code holds can drop or make up an origin. A task taking a wait's
+value annotates it `ReceivedEvent[Json]`; one taking either kind, `Event[Json] |
+ReceivedEvent[Json]`; `.event` gives a received one's plain `Event`, without its origin. If no
+matching event is posted
 within `max_wait`, the step ends with `TimedOut`; without `max_wait`, the master's
 `[sensors] default_max_wait` applies.
 
@@ -166,7 +258,7 @@ references there, as are upstream outputs.
 ```
 
 The master gives the first matching event posted since the run was created and no later than
-its `max_wait` to the function's first parameter. `NOT_YET` means “not this event”: it waits
+its `max_wait` to the function's first parameter, annotated `ReceivedEvent[...]`. `NOT_YET` means “not this event”: it waits
 for a later match until `max_wait`. A retry gets the same event. An event whose time was
 taken before the one it said `NOT_YET` to but stored after it is still given, if it is no more
 than a minute older (`SCHEDR_HIDDEN__MASTER__EVENT_LOOKBACK`); none is given twice. Without
@@ -182,8 +274,10 @@ A trigger can inspect each posted event before starting a run:
 ```
 
 `@trigger(wait_for=EventNamed("paid"))` takes no `key=`: it is called for each event of
-that name posted while the DAG is live, with the `Event` as its first parameter. Each event
-is passed once. The returned `Event` starts a run, with the input event's key and `at` unless
-the return gives its own; `None` starts none. A repeated key still starts no second run.
+that name posted while the DAG is live, with the `ReceivedEvent` as its first parameter.
+Each event is passed once. The returned `Event` starts a run, with the input event's key and `at` unless
+the return gives its own; `None` starts none. A repeated key still starts no second run. A trigger function returns a
+plain `Event`: what it returns is this deployment's own, whatever it was called for (`return
+event.event` starts a run with the event it was given, without its origin).
 A failed call is retried with the same event, subject to `run_retries=` and the trigger's
 [other call rules](21-wait-for.md#deciding-per-run-triggerwait_for).

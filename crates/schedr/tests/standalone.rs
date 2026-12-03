@@ -2793,15 +2793,15 @@ fn a_trigger_waiting_for_another_dags_runs_is_called_for_each_and_starts_runs() 
 /// `ship` starts once per order paid, and waits in its run for that order to be packed
 /// (decision 354): both events posted with `schedr events post`.
 const NAMED_EVENTS: &str = r#"
-from schedr import Dag, Event, EventNamed, dag_ctx, task, wait_for
+from schedr import Dag, EventNamed, ReceivedEvent, dag_ctx, task, wait_for
 from schedr.types import Json
 
 @task
-def ship(order: str, packed: Event[Json]) -> None:
+def ship(order: str, packed: ReceivedEvent[Json]) -> None:
     print("shipped", order, packed.key, packed.data["box"])
 
 with Dag("ship", trigger=EventNamed("paid")):
-    ship(dag_ctx.event.key, wait_for(EventNamed("packed", key=dag_ctx.event.key)).on(Event))
+    ship(dag_ctx.event.key, wait_for(EventNamed("packed", key=dag_ctx.event.key)).on(ReceivedEvent))
 "#;
 
 /// M4.11e: an event posted starts a run of the DAG its name triggers, once per key; a step in
@@ -2844,7 +2844,7 @@ fn posted_events_start_runs_and_end_the_waits_for_them() {
 /// posts `audited` from its loop.
 const API_EVENTS: &str = r#"
 import sys
-from schedr import CommandOperator, Dag, Event, EventNamed, api, task, task_ctx, trigger
+from schedr import CommandOperator, Dag, Event, EventNamed, ReceivedEvent, api, task, task_ctx, trigger
 from schedr.types import Json
 
 SCHEDR = @SCHEDR@
@@ -2871,7 +2871,7 @@ with Dag("order"):
         "note", [sys.executable, "-c", SCRIPT])
 
 @trigger(wait_for=EventNamed("paid"))
-async def on_paid(event: Event[Json]) -> Event | None:
+async def on_paid(event: ReceivedEvent[Json]) -> Event | None:
     await api.apost_event("audited", key=event.key)
     return None
 
@@ -2935,7 +2935,7 @@ fn tasks_commands_and_triggers_post_events_through_their_agent() {
 
 /// `keyed` waits for an event whose key a mapped task made (Codex's review of M4.11e).
 const MAPPED_KEY: &str = r#"
-from schedr import Dag, Event, EventNamed, task, wait_for
+from schedr import Dag, EventNamed, ReceivedEvent, task, wait_for
 from schedr.types import Json
 
 @task
@@ -2943,12 +2943,12 @@ def key_of(x: int) -> str:
     return f"order-{x}"
 
 @task
-def done(packed: Event[Json]) -> None:
+def done(packed: ReceivedEvent[Json]) -> None:
     print("packed", packed.key)
 
 with Dag("keyed"):
     keys = key_of.expand(x=[1])
-    done(wait_for(EventNamed("packed", key=keys[0])).on(Event[Json]))
+    done(wait_for(EventNamed("packed", key=keys[0])).on(ReceivedEvent[Json]))
 "#;
 
 #[test]
@@ -2967,12 +2967,12 @@ fn a_wait_s_key_can_come_from_a_mapped_task() {
 /// and its `@sensor(wait_for=EventNamed("signed", key=...))` waits for that order's signature,
 /// saying `NOT_YET` to one that isn't final (decision 354).
 const EVENT_FUNCTIONS: &str = r#"
-from schedr import Dag, Event, EventNamed, dag_ctx, sensor, task, trigger
+from schedr import Dag, Event, EventNamed, ReceivedEvent, dag_ctx, sensor, task, trigger
 from schedr.sensors import NOT_YET, NotYet
 from schedr.types import Json
 
 @trigger(wait_for=EventNamed("paid"))
-async def on_paid(event: Event[Json], least: int) -> Event[int] | None:
+async def on_paid(event: ReceivedEvent[Json], least: int) -> Event[int] | None:
     print("called for", event.key)
     amount = event.data["amount"]
     return Event(data=amount) if amount >= least else None
@@ -2983,7 +2983,7 @@ def bill(order: str, amount: int, signer: str) -> None:
 
 with Dag("bill", trigger=on_paid(least=10)):
     @sensor(wait_for=EventNamed("signed", key=dag_ctx.event.key))
-    async def signed(event: Event[Json]) -> str | NotYet:
+    async def signed(event: ReceivedEvent[Json]) -> str | NotYet:
         return event.data["by"] if event.data["final"] else NOT_YET
 
     bill(dag_ctx.event.key, dag_ctx.event.data, signed().on(str))
@@ -5200,11 +5200,11 @@ with Dag("order"):
         f"{SCHEDR} task-ctx messages send orders.packed --key o-1 --data '{{\"box\": 3}}'"])
 
 @task
-def ship(order: str) -> None:
-    print("shipped", order)
+def ship(order: str, sender: str | None, own: bool, verified: bool) -> None:
+    print("shipped", order, "from", sender, "own", own, "verified", verified)
 
 with Dag("ship", trigger=EventNamed("orders.shipped")):
-    ship(dag_ctx.event.key)
+    ship(dag_ctx.event.key, dag_ctx.event.sender, dag_ctx.event.own, dag_ctx.event.verified)
 "#;
 
 /// The mailbox's address, from standalone's log line about it.
@@ -5326,26 +5326,63 @@ fn messages_sent_wait_for_the_postman_and_one_delivered_starts_a_run() {
         Some(&json!({"ids": ids})),
     );
     assert_eq!((status, acked["acked"].as_u64()), (200, Some(3)), "{acked}");
-    // A message delivered starts a run of `ship`; its copy (the same envelope) doesn't.
+    a_delivery_starts_one_run_from_its_trusted_copy(&standalone, &mailbox, token);
+}
+
+/// A message delivered starts a run of `ship`; its copy (the same envelope) doesn't; an
+/// unverified copy of its key isn't kept: `ship` takes `Messages.TRUSTED` (decision note 54).
+fn a_delivery_starts_one_run_from_its_trusted_copy(
+    standalone: &Standalone,
+    mailbox: &str,
+    token: &str,
+) {
     let (code, _, err) = standalone.cli(&["dags", "unpause", "ship"]);
     assert_eq!(code, 0, "{err}");
-    let delivery = json!({"messages": [{
-        "id": "0193a4f0-0000-7000-8000-000000000001", "name": "orders.shipped", "key": "o-9",
-        "data": {"carrier": "x"}, "at": "2026-12-02T10:00:00Z",
-        "federation": "acme-eu", "sender": "prod-us"}]});
+    let delivery = json!({"messages": [
+        {"id": "0193a4f0-0000-7000-8000-000000000002", "name": "orders.shipped", "key": "o-9",
+         "data": {"carrier": "forged"}, "at": "2026-12-02T10:00:00Z"},
+        {"id": "0193a4f0-0000-7000-8000-000000000001", "name": "orders.shipped", "key": "o-9",
+         "data": {"carrier": "x"}, "at": "2026-12-02T10:00:00Z",
+         "federation": "globex", "sender": "prod-us"}]});
     let inbox = format!("{mailbox}/inbox");
     let (status, delivered) = mailbox_call(&inbox, Some(token), Some(&delivery));
     assert_eq!(status, 200, "{delivered}");
-    assert_eq!(delivered, json!({"stored": 1, "repeated": 0, "dropped": 0}));
+    assert_eq!(
+        delivered,
+        json!({"stored": 1, "repeated": 0, "dropped": 0, "unaccepted": 1, "pushed_out": 0})
+    );
     let (_, again) = mailbox_call(&inbox, Some(token), Some(&delivery));
-    assert_eq!(again["repeated"], 1);
+    assert_eq!(
+        (again["repeated"].as_u64(), again["unaccepted"].as_u64()),
+        (Some(1), Some(1))
+    );
     standalone.wait("a run of ship", || standalone.runs("ship").len() == 1);
     let run = standalone.runs("ship")[0]["run_id"]
         .as_str()
         .unwrap()
         .to_owned();
     standalone.wait_for_state(&run, "success");
-    assert!(logs(standalone.dir.path()).contains("shipped o-9"));
+    let ran = logs(standalone.dir.path());
+    assert!(
+        ran.contains("shipped o-9 from prod-us own False verified True"),
+        "{ran}"
+    );
     let listed = standalone.cli_json(&["events", "list", "--name", "orders.shipped"]);
-    assert_eq!(listed["events"][0]["posted_by"], "message:acme-eu/prod-us");
+    let events = listed["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{listed}");
+    assert_eq!(events[0]["posted_by"], "message:globex/prod-us");
+    assert_eq!(
+        (
+            &events[0]["federation"],
+            &events[0]["sender"],
+            &events[0]["own"],
+            &events[0]["local"]
+        ),
+        (
+            &json!("globex"),
+            &json!("prod-us"),
+            &json!(false),
+            &json!(false)
+        )
+    );
 }

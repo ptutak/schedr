@@ -15,10 +15,15 @@ use crate::query::{db_time, from_json, in_tx, on_pool, parse_time, sql, sql_text
 /// woke: (listeners, waiters). A macro: a transaction's connection is each backend's own type.
 macro_rules! wake {
     ($tx:ident, $backend:ident, $name:expr) => {{
+        // A name, or a prefix (ending with `.`, decision note 72) the name starts with.
         const LISTENERS: &str = "UPDATE dag_triggers SET next_fire_at = NULL \
-            WHERE event_name = $1 AND next_fire_at IS NOT NULL";
+            WHERE (event_name = $1 OR (event_name LIKE '%.' \
+                AND substr($1, 1, length(event_name)) = event_name)) \
+            AND next_fire_at IS NOT NULL";
         const WAITERS: &str = "UPDATE task_instances SET look_at = NULL \
-            WHERE waits_event = $1 AND look_at IS NOT NULL";
+            WHERE (waits_event = $1 OR (waits_event LIKE '%.' \
+                AND substr($1, 1, length(waits_event)) = waits_event)) \
+            AND look_at IS NOT NULL";
         let listeners = crate::query::query(crate::query::sql($backend, LISTENERS))
             .bind($name)
             .execute(&mut *$tx)
@@ -33,6 +38,45 @@ macro_rules! wake {
     }};
 }
 pub(crate) use wake;
+
+/// A named event (`n`) nothing still works on: no waiting step it was handed to (deleting it
+/// would give that step's retry another, Codex's review of M4.14), no `@trigger(wait_for=...)`
+/// call it is out with (Grok's review of M5.4c, as runs retention keeps one). The one rule of
+/// what retention and the inbox's caps may delete.
+pub(crate) const NOT_HANDED: &str = "n.id{text} NOT IN (SELECT t.handed_run FROM task_instances t \
+    WHERE t.handed_run IS NOT NULL AND t.state NOT IN \
+    ('success', 'failed', 'cancelled', 'skipped', 'upstream_failed')) \
+    AND n.id{text} NOT IN (SELECT g.run_of_handed_run FROM trigger_progress g \
+    WHERE g.run_of_handed_run IS NOT NULL)";
+
+/// Deletes the named events of `ids` in transaction `$tx`, with what triggers passed of them,
+/// a statement each for a chunk of IDs (agy's review of M5.4c: one each made a lowered cap a
+/// transaction of thousands): the one way an event goes (retention, the inbox's caps). Gives
+/// how many.
+macro_rules! forget_named {
+    ($tx:expr, $backend:expr, $ids:expr) => {{
+        const PASSED: &str = "DELETE FROM trigger_progress_passed \
+            WHERE item IN (SELECT value FROM {json_each}($1{json}))";
+        const DELETE: &str = "DELETE FROM named_events \
+            WHERE id IN (SELECT value{uuid} FROM {json_each}($1{json}))";
+        let ids: &[String] = $ids;
+        let mut deleted: u64 = 0;
+        for chunk in ids.chunks(500) {
+            let list = crate::query::to_json(&chunk);
+            crate::query::query(crate::query::sql($backend, PASSED))
+                .bind(&list)
+                .execute(&mut *$tx)
+                .await?;
+            deleted += crate::query::query(crate::query::sql($backend, DELETE))
+                .bind(&list)
+                .execute(&mut *$tx)
+                .await?
+                .rows_affected();
+        }
+        deleted
+    }};
+}
+pub(crate) use forget_named;
 
 /// An event to post.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +108,164 @@ pub struct NamedEvent {
     pub posted_at: Timestamp,
     /// Who posted it.
     pub posted_by: String,
+    /// Where it came from: posted here, or a message's federation and sender (decision note 65).
+    pub origin: Origin,
+}
+
+/// Where a stored event came from (decision notes 57 and 65).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Origin {
+    /// Posted in this deployment.
+    pub local: bool,
+    /// A verified message's federation (decision note 75).
+    pub federation: Option<String>,
+    /// A verified message's sender.
+    pub sender: Option<String>,
+    /// From this deployment's side: posted here, or a message of the delivering postman's own
+    /// federation (decision note 75).
+    pub own: bool,
+}
+
+impl Origin {
+    /// As `schedr-model` checks it.
+    #[must_use]
+    pub fn as_model(&self) -> schedr_model::messages::Origin<'_> {
+        schedr_model::messages::Origin {
+            local: self.local,
+            federation: self.federation.as_deref(),
+            sender: self.sender.as_deref(),
+            own: self.own,
+        }
+    }
+
+    /// As a run gets it with its event: none for an event posted here.
+    #[must_use]
+    pub fn message(&self) -> Option<schedr_model::MessageOrigin> {
+        (!self.local).then(|| schedr_model::MessageOrigin {
+            federation: self.federation.clone(),
+            sender: self.sender.clone(),
+            own: self.own,
+        })
+    }
+}
+
+/// Which events a reader wants (decisions 354 and 543): a name or a prefix, and only those
+/// `messages=` takes; an event posted here always.
+#[derive(Debug, Clone, Copy)]
+pub struct Wanted<'a> {
+    /// The name or the prefix.
+    pub of: &'a schedr_model::task::EventOf,
+    /// Which messages.
+    pub messages: &'a schedr_model::messages::Accepts,
+}
+
+/// [`Wanted`]'s binds, in [`wanted_sql`]'s order.
+pub(crate) struct WantedBinds {
+    pub(crate) of: String,
+    pub(crate) prefix: bool,
+    /// The named forms taken (`anyone`, `trusted`, `own`), as a JSON list.
+    pub(crate) named: String,
+    pub(crate) exact: String,
+    pub(crate) federations: String,
+    pub(crate) senders: String,
+    pub(crate) own_senders: String,
+}
+
+impl Wanted<'_> {
+    pub(crate) fn binds(&self) -> WantedBinds {
+        use schedr_model::messages::{Accept, SenderMatch};
+        let mut named: Vec<&str> = Vec::new();
+        let (mut exact, mut federations, mut senders, mut own_senders) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for accept in &self.messages.0 {
+            match accept {
+                Accept::Anyone => named.push("anyone"),
+                Accept::Trusted => named.push("trusted"),
+                Accept::Own => named.push("own"),
+                Accept::Sender(form) => match form.matches() {
+                    SenderMatch::Exact(federation, sender) => {
+                        exact.push(format!("{federation}/{sender}"));
+                    }
+                    SenderMatch::Federation(federation) => federations.push(federation.to_owned()),
+                    SenderMatch::AnyFederation(sender) => senders.push(sender.to_owned()),
+                    SenderMatch::OwnFederation(sender) => own_senders.push(sender.to_owned()),
+                },
+            }
+        }
+        WantedBinds {
+            of: self.of.as_str().to_owned(),
+            prefix: self.of.is_prefix(),
+            named: to_json(&named),
+            exact: to_json(&exact),
+            federations: to_json(&federations),
+            senders: to_json(&senders),
+            own_senders: to_json(&own_senders),
+        }
+    }
+}
+
+/// The first name past every name under the prefix bound as `param`: the prefix with its last
+/// `.` replaced by `/`, the next character (agy's second review of M5.4c: a range without it
+/// read every later name). A prefix always ends with `.`.
+pub(crate) fn prefix_end(param: &str) -> String {
+    format!("(substr({param}, 1, length({param}) - 1) || '/')")
+}
+
+/// The condition an event row `n` meets when a [`Wanted`] wants it, its seven binds from `$first`
+/// on ([`bind_wanted!`]): the name, or a prefix it starts with (decision note 72); and a local
+/// event, or a message `messages=` takes (decision notes 57 and 75: a verified one has a
+/// federation and a sender, `own` when the delivering postman's; an unverified one neither).
+pub(crate) fn wanted_sql(first: usize, prefix: bool) -> String {
+    let n = |i: usize| format!("${}", first + i);
+    let form = |name: &str, named: &str| {
+        format!("'{name}' IN (SELECT value FROM {{json_each}}({named}{{json}}))")
+    };
+    // An exact name a plain equality the name's index serves; a prefix a range (agy's review of
+    // M5.4c). `$prefix` is read either way, so each backend knows its type.
+    let named = if prefix {
+        format!(
+            "({p} AND n.name >= {of} AND n.name < {below} \
+             AND substr(n.name, 1, length({of})) = {of})",
+            below = prefix_end(&n(0)),
+            p = n(1),
+            of = n(0)
+        )
+    } else {
+        format!("(n.name = {of} AND NOT {p})", p = n(1), of = n(0))
+    };
+    format!(
+        "{named} \
+         AND (n.local OR {anyone} OR ({trusted} AND n.sender IS NOT NULL) \
+         OR ({own_all} AND n.own) \
+         OR (n.federation || '/' || n.sender) IN \
+            (SELECT value FROM {{json_each}}({exact}{{json}})) \
+         OR n.federation IN (SELECT value FROM {{json_each}}({federations}{{json}})) \
+         OR n.sender IN (SELECT value FROM {{json_each}}({senders}{{json}})) \
+         OR (n.own AND n.sender IN \
+            (SELECT value FROM {{json_each}}({own_senders}{{json}}))))",
+        anyone = form("anyone", &n(2)),
+        trusted = form("trusted", &n(2)),
+        own_all = form("own", &n(2)),
+        exact = n(3),
+        federations = n(4),
+        senders = n(5),
+        own_senders = n(6),
+    )
+}
+
+/// Binds a [`WantedBinds`] to `$query` in [`wanted_sql`]'s order.
+macro_rules! bind_wanted {
+    ($query:expr, $binds:expr) => {{
+        let binds: &crate::named_events::WantedBinds = $binds;
+        $query
+            .bind(binds.of.clone())
+            .bind(binds.prefix)
+            .bind(binds.named.clone())
+            .bind(binds.exact.clone())
+            .bind(binds.federations.clone())
+            .bind(binds.senders.clone())
+            .bind(binds.own_senders.clone())
+    }};
 }
 
 /// What a post did.
@@ -78,12 +280,43 @@ pub enum Posted {
 }
 
 /// The columns read, in [`row`]'s order.
-const COLUMNS: &str =
-    "id{text}, name, key, data{text}, {ts<}at{>ts}, {ts<}posted_at{>ts}, posted_by";
+const COLUMNS: &str = "n.id{text}, n.name, n.key, n.data{text}, {ts<}n.at{>ts}, \
+    {ts<}n.posted_at{>ts}, n.posted_by, n.local, n.federation, n.sender, n.own";
 
-type Row = (String, String, String, String, String, String, String);
+type Row = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    bool,
+    Option<String>,
+    Option<String>,
+    bool,
+);
 
-fn row((id, name, key, data, at, posted_at, posted_by): Row) -> Result<NamedEvent, DbError> {
+/// The events `filtered` selects (a `WHERE` over `named_events n`), one copy per name and key
+/// (decision note 65): a verified one first (posted here, or a message with a sender), then the
+/// first posted; the copies chosen in the order they were posted (each its own time: a reader's
+/// cursor moves to the last it read, never past another key's copy before it, agy's second
+/// review of M5.4c), then `rest` (a `LIMIT`).
+/// Chosen before any limit, so a flood of one key's copies hides no verified one (agy's review
+/// of M5.4c). The one rule of which copy a trigger or a waiting step gets.
+fn one_per_key(filtered: &str, rest: &str) -> String {
+    format!(
+        "SELECT {COLUMNS} FROM named_events n JOIN (SELECT c.id FROM \
+         (SELECT n.id, ROW_NUMBER() OVER (PARTITION BY n.name, n.key ORDER BY \
+         CASE WHEN n.local OR n.sender IS NOT NULL THEN 0 ELSE 1 END, n.posted_at, n.id) \
+         AS copy FROM named_events n WHERE {filtered}) c WHERE c.copy = 1) chosen \
+         ON chosen.id = n.id ORDER BY n.posted_at, n.id {rest}"
+    )
+}
+
+fn row(
+    (id, name, key, data, at, posted_at, posted_by, local, federation, sender, own): Row,
+) -> Result<NamedEvent, DbError> {
     Ok(NamedEvent {
         id,
         name,
@@ -92,6 +325,12 @@ fn row((id, name, key, data, at, posted_at, posted_by): Row) -> Result<NamedEven
         at: parse_time("named_events.at", &at)?,
         posted_at: parse_time("named_events.posted_at", &posted_at)?,
         posted_by,
+        origin: Origin {
+            local,
+            federation,
+            sender,
+            own,
+        },
     })
 }
 
@@ -162,8 +401,9 @@ impl Database {
         )
     }
 
-    /// The events named `name` posted from `since` on whose key `dag_id`'s events don't have,
-    /// oldest first, at most `limit`: what an `EventNamed` trigger starts runs for (decision 354).
+    /// The events `wanted` posted from `since` on whose name and key `dag_id`'s events don't
+    /// have, oldest first, at most `limit`: what an `EventNamed` trigger starts runs for (decision
+    /// 354, decision note 57: one run per name and key).
     /// Read by the keys a DAG has, not strictly after the last one seen, so one stored late
     /// (its time taken before its commit) is still found; `since` bounds the look back.
     ///
@@ -172,29 +412,31 @@ impl Database {
     /// [`DbError`] if the query fails or a row doesn't read.
     pub async fn named_events_unseen(
         &self,
-        name: &str,
+        wanted: &Wanted<'_>,
         dag_id: &str,
         since: Timestamp,
         limit: u32,
     ) -> Result<Vec<NamedEvent>, DbError> {
-        let query = format!(
-            "SELECT {COLUMNS} FROM named_events n WHERE n.name = $1 AND n.posted_at >= $2{{ts}} \
-             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.dag_id = $3 AND e.key = n.key) \
-             ORDER BY n.posted_at, n.id LIMIT $4"
+        let query = one_per_key(
+            &format!(
+                "n.posted_at >= $1{{ts}} AND NOT EXISTS (SELECT 1 FROM events e \
+                 WHERE e.dag_id = $2 AND e.name = n.name AND e.key = n.key) AND {}",
+                wanted_sql(4, wanted.of.is_prefix())
+            ),
+            "LIMIT $3",
         );
+        let binds = wanted.binds();
         let rows: Vec<Row> = on_pool!(self, |pool, backend| {
-            crate::query::query_as(sql_text(backend, &query))
-                .bind(name)
+            let query = crate::query::query_as(sql_text(backend, &query))
                 .bind(db_time(since))
                 .bind(dag_id)
-                .bind(i64::from(limit))
-                .fetch_all(pool)
-                .await?
+                .bind(i64::from(limit));
+            bind_wanted!(query, &binds).fetch_all(pool).await?
         });
         rows.into_iter().map(row).collect()
     }
 
-    /// The first event named `name` posted from `since` on that `dag_id`'s `@trigger(wait_for=
+    /// The first event `wanted` posted from `since` on that `dag_id`'s `@trigger(wait_for=
     /// EventNamed(...))` hasn't passed (decision 354): read by what it passed, not strictly after
     /// the last one, so one stored late is still called for, once.
     ///
@@ -203,27 +445,30 @@ impl Database {
     /// [`DbError`] if the query fails or the row doesn't read.
     pub async fn named_event_unpassed(
         &self,
-        name: &str,
+        wanted: &Wanted<'_>,
         dag_id: &str,
         since: Timestamp,
     ) -> Result<Option<NamedEvent>, DbError> {
-        let query = format!(
-            "SELECT {COLUMNS} FROM named_events n WHERE n.name = $1 AND n.posted_at >= $2{{ts}} \
-             AND NOT EXISTS (SELECT 1 FROM trigger_progress_passed p WHERE p.dag_id = $3 \
-             AND p.item = n.id{{text}}) ORDER BY n.posted_at, n.id LIMIT 1"
+        let query = one_per_key(
+            &format!(
+                "n.posted_at >= $1{{ts}} AND NOT EXISTS (SELECT 1 FROM trigger_progress_passed p \
+                 WHERE p.dag_id = $2 AND p.item = n.id{{text}}) AND {}",
+                wanted_sql(3, wanted.of.is_prefix())
+            ),
+            "LIMIT 1",
         );
+        let binds = wanted.binds();
         let found: Option<Row> = on_pool!(self, |pool, backend| {
-            crate::query::query_as(sql_text(backend, &query))
-                .bind(name)
+            let query = crate::query::query_as(sql_text(backend, &query))
                 .bind(db_time(since))
-                .bind(dag_id)
-                .fetch_optional(pool)
-                .await?
+                .bind(dag_id);
+            bind_wanted!(query, &binds).fetch_optional(pool).await?
         });
         found.map(row).transpose()
     }
 
-    /// Forgets what `dag_id`'s trigger passed of the events named `name` posted before `before`:
+    /// Forgets what `dag_id`'s trigger passed of the events of `of` (a name, or a prefix ending
+    /// with `.`) posted before `before`:
     /// read back only from a lookback behind its last (B186). Gives how many.
     ///
     /// # Errors
@@ -232,13 +477,14 @@ impl Database {
     pub async fn forget_passed_before(
         &self,
         dag_id: &str,
-        name: &str,
+        of: &schedr_model::task::EventOf,
         before: Timestamp,
     ) -> Result<u64, DbError> {
         // Its own few rows, each looked up by ID, not the name's whole history (Codex's review).
         const FORGET: &str = "DELETE FROM trigger_progress_passed WHERE dag_id = $1 AND EXISTS \
             (SELECT 1 FROM named_events e WHERE e.id = trigger_progress_passed.item{uuid} \
-            AND e.name = $2 AND e.posted_at < $3{ts})";
+            AND (e.name = $2 OR ($4 AND substr(e.name, 1, length($2)) = $2)) \
+            AND e.posted_at < $3{ts})";
         // Never read below again, however the lookback changes (Grok's review).
         const FLOOR: &str = "UPDATE trigger_progress SET passed_floor = $2{ts} WHERE dag_id = $1 \
             AND (passed_floor IS NULL OR passed_floor < $2{ts})";
@@ -250,8 +496,9 @@ impl Database {
                 .await?;
             crate::query::query(sql(backend, FORGET))
                 .bind(dag_id)
-                .bind(name)
+                .bind(of.as_str())
                 .bind(db_time(before))
+                .bind(of.is_prefix())
                 .execute(&mut *tx)
                 .await?
                 .rows_affected()
@@ -278,41 +525,48 @@ impl Database {
             .transpose()
     }
 
-    /// The first event named `name` with `key` (any, if `None`) posted from `since` on, and
-    /// strictly after `after` (a `(posted_at, id)` cursor: one a sensor's function said
-    /// `NOT_YET` to) when given: what a step waiting in a run started at `since` gets (decision
-    /// 354: one posted before the step began waiting, but after its run started, counts).
+    /// The first event `wanted` with `key` (any, if `None`) posted from `since` to `until` (its
+    /// deadline: a copy posted after it is never chosen over one in time), and strictly after
+    /// `after` (a `(posted_at, id)` cursor: one a sensor's function said `NOT_YET` to) when
+    /// given, one copy per name and key (`one_per_key`): what a step waiting in a run started
+    /// at `since` gets (decision 354: one posted before the step began waiting, but after its run
+    /// started, counts).
     ///
     /// # Errors
     ///
     /// [`DbError`] if the query fails or the row doesn't read.
     pub async fn first_named_event(
         &self,
-        name: &str,
+        wanted: &Wanted<'_>,
         key: Option<&str>,
-        since: Timestamp,
+        (since, until): (Timestamp, Timestamp),
         after: Option<(Timestamp, &str)>,
     ) -> Result<Option<NamedEvent>, DbError> {
-        let query = format!(
-            "SELECT {COLUMNS} FROM named_events WHERE name = $1 AND ($2 IS NULL OR key = $2) \
-             AND posted_at >= $3{{ts}} AND ($4{{ts}} IS NULL OR posted_at > $4{{ts}} \
-             OR (posted_at = $4{{ts}} AND id > $5{{uuid}})) ORDER BY posted_at, id LIMIT 1"
+        let query = one_per_key(
+            &format!(
+                "($1{{text}} IS NULL OR n.key = $1) AND n.posted_at >= $2{{ts}} \
+                 AND n.posted_at <= $5{{ts}} AND ($3{{ts}} IS NULL OR n.posted_at > $3{{ts}} \
+                 OR (n.posted_at = $3{{ts}} AND n.id > $4{{uuid}})) AND {}",
+                wanted_sql(6, wanted.of.is_prefix())
+            ),
+            "LIMIT 1",
         );
         let (after_at, after_id) = after.map_or((None, None), |(at, id)| (Some(at), Some(id)));
+        let binds = wanted.binds();
         let found: Option<Row> = on_pool!(self, |pool, backend| {
-            crate::query::query_as(sql_text(backend, &query))
-                .bind(name)
+            let query = crate::query::query_as(sql_text(backend, &query))
                 .bind(key)
                 .bind(db_time(since))
                 .bind(after_at.map(db_time))
                 .bind(after_id)
-                .fetch_optional(pool)
-                .await?
+                .bind(db_time(until));
+            bind_wanted!(query, &binds).fetch_optional(pool).await?
         });
         found.map(row).transpose()
     }
 
-    /// The first event of `name` (and `key`) posted since `since` that the sensor of
+    /// The first event `wanted` (and of `key`) posted from `since` to `until` (its deadline),
+    /// one copy per name and key (`one_per_key`), that the sensor of
     /// `instance_id` wasn't handed and said `NOT_YET` to, posted no earlier than `back` before
     /// its cursor `after` (B185): one committed late, its time taken before its commit, sits
     /// behind the cursor, and is found still within that lookback.
@@ -322,27 +576,31 @@ impl Database {
     /// [`DbError`] if the query fails or the row doesn't read.
     pub async fn next_named_event_for(
         &self,
-        (name, key): (&str, Option<&str>),
-        since: Timestamp,
+        (wanted, key): (&Wanted<'_>, Option<&str>),
+        (since, until): (Timestamp, Timestamp),
         after: Timestamp,
         (back, instance_id): (SignedDuration, &str),
     ) -> Result<Option<NamedEvent>, DbError> {
-        let query = format!(
-            "SELECT {COLUMNS} FROM named_events WHERE name = $1 AND ($2 IS NULL OR key = $2) \
-             AND posted_at >= $3{{ts}} AND posted_at >= $4{{ts}} AND NOT EXISTS \
-             (SELECT 1 FROM sensor_passed p WHERE p.instance_id = $5{{uuid}} \
-             AND p.item = named_events.id) ORDER BY posted_at, id LIMIT 1"
+        let query = one_per_key(
+            &format!(
+                "($1{{text}} IS NULL OR n.key = $1) AND n.posted_at >= $2{{ts}} \
+                 AND n.posted_at >= $3{{ts}} AND n.posted_at <= $5{{ts}} AND NOT EXISTS \
+                 (SELECT 1 FROM sensor_passed p WHERE p.instance_id = $4{{uuid}} \
+                 AND p.item = n.id) AND {}",
+                wanted_sql(6, wanted.of.is_prefix())
+            ),
+            "LIMIT 1",
         );
         let from = after.checked_sub(back).unwrap_or(Timestamp::MIN);
+        let binds = wanted.binds();
         let found: Option<Row> = on_pool!(self, |pool, backend| {
-            crate::query::query_as(sql_text(backend, &query))
-                .bind(name)
+            let query = crate::query::query_as(sql_text(backend, &query))
                 .bind(key)
                 .bind(db_time(since))
                 .bind(db_time(from))
                 .bind(instance_id)
-                .fetch_optional(pool)
-                .await?
+                .bind(db_time(until));
+            bind_wanted!(query, &binds).fetch_optional(pool).await?
         });
         found.map(row).transpose()
     }
@@ -353,7 +611,7 @@ impl Database {
     ///
     /// [`DbError`] if the query fails or the row doesn't read.
     pub async fn named_events_by_id(&self, id: &str) -> Result<Option<NamedEvent>, DbError> {
-        let query = format!("SELECT {COLUMNS} FROM named_events WHERE id = $1{{uuid}}");
+        let query = format!("SELECT {COLUMNS} FROM named_events n WHERE n.id = $1{{uuid}}");
         let found: Option<Row> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql_text(backend, &query))
                 .bind(id)
@@ -374,8 +632,8 @@ impl Database {
         limit: u32,
     ) -> Result<Vec<NamedEvent>, DbError> {
         let query = format!(
-            "SELECT {COLUMNS} FROM named_events WHERE ($1 IS NULL OR name = $1) \
-             ORDER BY posted_at DESC, id DESC LIMIT $2"
+            "SELECT {COLUMNS} FROM named_events n WHERE ($1 IS NULL OR n.name = $1) \
+             ORDER BY n.posted_at DESC, n.id DESC LIMIT $2"
         );
         let rows: Vec<Row> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql_text(backend, &query))
@@ -399,19 +657,21 @@ impl Database {
     /// [`DbError`] if the query fails or a row doesn't read.
     pub async fn unannounced_named_events(&self, limit: u32) -> Result<Vec<NamedEvent>, DbError> {
         // Each backend's literal, so its partial index (`named_events_unannounced`) applies.
-        const SQLITE: &str = "SELECT id{text}, name, key, data{text}, {ts<}at{>ts}, \
-            {ts<}posted_at{>ts}, posted_by FROM named_events WHERE announced = 0 \
-            ORDER BY posted_at, id LIMIT $1";
-        const POSTGRES: &str = "SELECT id{text}, name, key, data{text}, {ts<}at{>ts}, \
-            {ts<}posted_at{>ts}, posted_by FROM named_events WHERE NOT announced \
-            ORDER BY posted_at, id LIMIT $1";
+        let sqlite = format!(
+            "SELECT {COLUMNS} FROM named_events n WHERE n.announced = 0 \
+             ORDER BY n.posted_at, n.id LIMIT $1"
+        );
+        let postgres = format!(
+            "SELECT {COLUMNS} FROM named_events n WHERE NOT n.announced \
+             ORDER BY n.posted_at, n.id LIMIT $1"
+        );
         let rows: Vec<Row> = on_pool!(self, |pool, backend| {
             let text = if backend == crate::Backend::Postgres {
-                POSTGRES
+                &postgres
             } else {
-                SQLITE
+                &sqlite
             };
-            crate::query::query_as(sql(backend, text))
+            crate::query::query_as(sql_text(backend, text))
                 .bind(i64::from(limit))
                 .fetch_all(pool)
                 .await?

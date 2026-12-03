@@ -353,6 +353,13 @@ fn check_messages(section: &crate::config::MessagesSection) -> Result<(), Config
                 .to_owned(),
         ));
     }
+    if section.inbox_per_sender == 0 {
+        return Err(ConfigError::Invalid(
+            "[messages] inbox_per_sender is 0: the inbox would keep no message; give DAGs \
+             `messages=False` to take none"
+                .to_owned(),
+        ));
+    }
     Ok(())
 }
 
@@ -383,6 +390,7 @@ fn check_not_zero(config: &Config) -> Result<(), ConfigError> {
         ),
         ("[worker] cleanup_timeout", config.cleanup_timeout()),
         ("[messages] outbox_max_age", config.messages.outbox_max_age),
+        ("[messages] inbox_max_age", config.messages.inbox_max_age),
         (
             "[sensors] default_max_wait",
             config.sensors.default_max_wait,

@@ -47,6 +47,10 @@ impl From<&NamedEvent> for NamedEventView {
             at: event.at,
             posted_at: event.posted_at,
             posted_by: event.posted_by.clone(),
+            local: event.origin.local,
+            own: event.origin.own,
+            federation: event.origin.federation.clone(),
+            sender: event.origin.sender.clone(),
         }
     }
 }

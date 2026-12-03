@@ -19,10 +19,10 @@ from schedr.connections import (
 )
 from schedr.context import SecretError, acleanup_handle, cleanup_handle, dag_ctx, task_ctx
 from schedr.dag import Dag, StepDefaults
-from schedr.event_triggers import Event, EventTrigger, TriggerFunction, trigger
+from schedr.event_triggers import Event, EventTrigger, ReceivedEvent, TriggerFunction, trigger
 from schedr.first_of import at_least, first_of
 from schedr.groups import Group, group
-from schedr.named_events import EventNamed
+from schedr.named_events import EventNamed, EventSelector, Messages
 from schedr.notify import Notify, WebhookChannel
 from schedr.operators import CommandOperator, EmptyOperator, ExtensionTask, ScriptOperator
 from schedr.outcomes import (
@@ -38,7 +38,7 @@ from schedr.outcomes import (
     Waited,
 )
 from schedr.resources import CommandResource, Resource, ScriptResource, resource
-from schedr.run_of import RunOf, RunResult, wait_for
+from schedr.run_of import RunOf, RunResult, RunSelector, wait_for
 from schedr.sensors import NOT_YET, NotYet, SensorFunction, sensor
 from schedr.tasks import Chosen, Mapped, Output, Task, branch, chain, on, task
 from schedr.triggers import DAILY, HOURLY, MONTHLY, WEEKLY, YEARLY, Cron, Every, Once, Trigger
@@ -68,6 +68,7 @@ __all__ = [
     "EmptyOperator",
     "Event",
     "EventNamed",
+    "EventSelector",
     "EventTrigger",
     "Every",
     "ExtensionTask",
@@ -76,16 +77,19 @@ __all__ = [
     "Group",
     "KiB",
     "Mapped",
+    "Messages",
     "MiB",
     "NotYet",
     "Notify",
     "Once",
     "Outcome",
     "Output",
+    "ReceivedEvent",
     "Resource",
     "RunIf",
     "RunOf",
     "RunResult",
+    "RunSelector",
     "ScriptOperator",
     "ScriptResource",
     "SecretError",

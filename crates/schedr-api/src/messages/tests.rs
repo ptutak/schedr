@@ -13,6 +13,24 @@ use crate::state::Messages;
 async fn state(sender: Option<&str>, outbox_max: u64) -> ApiState {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     db.migrate().await.unwrap();
+    // A DAG taking any message of the names these tests deliver (decision note 54), as a parse
+    // stores it.
+    let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
+        unreachable!()
+    };
+    sqlx::query("INSERT INTO dags (dag_id, first_seen_at) VALUES ('ship', '2026-12-02')")
+        .execute(pool)
+        .await
+        .unwrap();
+    for listened in ["orders.", "paid"] {
+        sqlx::query(
+            "INSERT INTO event_listeners (dag_id, listened, messages) VALUES ('ship', $1, '[\"anyone\"]')",
+        )
+        .bind(listened)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
     ApiState::new(db, Some("x-forwarded-user".to_owned()))
         .with_max_event_size(64)
         .with_messages(Messages {
@@ -212,9 +230,15 @@ async fn a_delivery_stores_each_envelope_once_and_drops_what_isnt_an_event_here(
     ]});
     let (status, delivered) = call(&postman, (Method::POST, "/inbox"), Some(&delivery), None).await;
     assert_eq!(status, StatusCode::OK, "{delivered}");
-    assert_eq!(delivered, json!({"stored": 1, "repeated": 0, "dropped": 3}));
+    assert_eq!(
+        delivered,
+        json!({"stored": 1, "repeated": 0, "dropped": 3, "unaccepted": 0, "pushed_out": 0})
+    );
     let (_, again) = call(&postman, (Method::POST, "/inbox"), Some(&delivery), None).await;
-    assert_eq!(again, json!({"stored": 0, "repeated": 1, "dropped": 3}));
+    assert_eq!(
+        again,
+        json!({"stored": 0, "repeated": 1, "dropped": 3, "unaccepted": 0, "pushed_out": 0})
+    );
     let (_, listed) = call(
         &api,
         (Method::GET, "/api/v1/events?name=orders.paid"),
@@ -312,7 +336,10 @@ async fn a_message_delivered_with_a_time_an_event_cant_have_is_dropped() {
     ]});
     let (status, delivered) = call(&postman, (Method::POST, "/inbox"), Some(&delivery), None).await;
     assert_eq!(status, StatusCode::OK, "{delivered}");
-    assert_eq!(delivered, json!({"stored": 1, "repeated": 0, "dropped": 2}));
+    assert_eq!(
+        delivered,
+        json!({"stored": 1, "repeated": 0, "dropped": 2, "unaccepted": 0, "pushed_out": 0})
+    );
 }
 
 /// agy's review of M5.4b: a retry with the same key and the same `at`, given to the nanosecond,
@@ -413,4 +440,23 @@ async fn a_dropped_message_is_logged_masked() {
     let logged = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     assert_eq!(logged.matches("dropped").count(), 2, "{logged}");
     assert!(!logged.contains("hunter2"), "{logged}");
+}
+
+/// Decision note 54: a message no DAG here takes is dropped, still taken, and counted apart.
+#[tokio::test]
+async fn a_message_no_dag_here_takes_is_counted_as_unaccepted() {
+    let postman = mailbox(state(None, 10).await);
+    let delivery = json!({"messages": [
+        {"id": uuid::Uuid::now_v7().to_string(), "name": "nobody.listens", "key": "o-1",
+         "at": "2026-12-02T10:00:00Z", "federation": "acme-eu", "sender": "prod-eu", "own": true},
+        {"id": uuid::Uuid::now_v7().to_string(), "name": "orders.paid", "key": "o-1",
+         "at": "2026-12-02T10:00:00Z", "sender": "prod-eu"},
+    ]});
+    let (status, delivered) = call(&postman, (Method::POST, "/inbox"), Some(&delivery), None).await;
+    assert_eq!(status, StatusCode::OK, "{delivered}");
+    // The second names a sender without its federation: half a stamp, refused (decision note 75).
+    assert_eq!(
+        delivered,
+        json!({"stored": 0, "repeated": 0, "dropped": 1, "unaccepted": 1, "pushed_out": 0})
+    );
 }

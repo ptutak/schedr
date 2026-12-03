@@ -3,30 +3,30 @@
 
 Start here, then read only what the step needs: `PLAN.md` (the step's row), `DECISIONS.md` and `design/<topic>.md`, `BUGS.md`. Reasons are in `JOURNAL.md` (`archive/PROJECT.md` before D367). The notes below come from `status.toml`: edit that, then `make records`.
 
-## Now (2026-12-02)
+## Now (2026-12-03)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
-- **Next step:** M5.4c, The receiving side: `EventNamed(messages=, prefix=)`, acceptance, storage and caps. Done when: unit and integration tests for each `messages=` form, a trusted and an untrusted copy of one key,
-and the caps; refused entries are import errors naming them.
-- **Then:** M5.4d, M5.4e, M5.4f, M5.4g, M5.4h.
+- **Next step:** M5.4d, `schedr postman` between deployments: stateless, signed, a lease per source. Done when: two deployments exchange messages through a postman in an integration test, a crash between delivery
+and ack delivering again without a second run, two copies of one postman without a second run.
+- **Then:** M5.4e, M5.4f, M5.4g, M5.4h, R1.4.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 3; first: B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
 
 ## Recent
 
-- DN72 (2026-12-02): messages= takes Messages.TRUSTED, ANYONE and OWN; a prefix ends with . (adds to D543)
-- DN71 (2026-12-02): A hidden limit that is a size in bytes is bounded as one, up to 1 GiB (adds to D493)
-- DN70 (2026-12-02): The postman leaves out a deployment refusing three deliveries in a row (adds to D543)
-- DN69 (2026-12-02): Tasks and API users send messages alike (adds to D543)
-- DN68 (2026-12-02): A message reaches its own deployment's inbox as any other; one nobody listens to is acked, counted and shown (adds to D543)
+- DN77 (2026-12-02): Event names compare as bytes; an Event read as a ReceivedEvent by the codec (adds to D543)
+- DN76 (2026-12-02): The inbox caps a sender under each prefix listened to too (adds to D543)
+- DN75 (2026-12-02): A message's origin: the postman stamps federation, sender and whether it is its own (adds to D543)
+- DN74 (2026-12-02): ReceivedEvent, and EventSelector as another name for EventNamed (adds to D354)
+- DN73 (2026-12-02): Bus topics starting with . after the prefix are reserved for system channels (adds to D543)
+- M5.4c (2026-12-03): The receiving side: `EventNamed(messages=, prefix=)`, acceptance, storage and caps
 - R1.3 (2026-12-02): Release 1.3.0
 - M5.4b (2026-12-02): The sending side: `[messages] sender`, `schedr.send`, the outbox and the mailbox port
-- M5.4a (2026-12-02): Event names: ASCII letters, digits, `-`, `.` and `_`, at most 200 bytes
 
 ## In progress
 
-- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a and M5.4b done (event names; the sending side: the outbox, POST /api/v1/messages, the mailbox port; agy's two reviews of M5.4b fixed, the second's findings scoring 4 at most). Next: M5.4c, the receiving side (messages=, acceptance, the inbox's caps). 1.3.0 released 2026-12-02.
+- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a, M5.4b and M5.4c done (event names; the sending side; the receiving side: messages=, prefixes, the inbox's caps, ReceivedEvent a class of its own, decision notes 72 to 77; agy's seven reviews and Grok's three of M5.4c, the last round's findings scoring 4 at most, all fixed). Next: M5.4d, the `schedr postman` binary.
 - To measure on CI, paired against v1.3.0rc1 (-f base=v1.3.0rc1 -f pairs=3): scenario 24 (rc2 was 16 % slower; fewer trigger reads, decision note 64's writer and the looks claimed only when needed were measured locally by profiling only), and 14 and 15b.
 - Scenario 14 (quiet DAGs) fails now and then in the quick profile only: the 2026-11-24 nightly 45394831223 (round ratio 6.2) and the 2026-12-01 nightly 46726358719 (4.4); every full run passes (about 1.25). Not logged as a bug (the user, 2026-12-01).
 - Older backup branches left from earlier steps (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5.
@@ -40,12 +40,13 @@ Nothing.
 - Each plan step is pushed by Claude once done and checked (review ended, make check, records, squash, undone gate); anything else waits for the user's word (the user, 2026-12-02).
 - Before a release, every bug found is fixed, none logged, but B306, B38 and B39 (the user, 2026-12-02).
 - Profiling runs locally (stress scenarios with timers or statement counts on one build); a comparison of versions is a paired run on CI, never local (the user, 2026-12-01).
+- Reading a review (the user, 2026-12-03, in AI_INSTRUCTIONS.md): each finding's problem first, my own solution, then the reviewer's; every option says whose it is.
 - Review rules (the user, 2026-11-26 and 2026-11-30, in AI_INSTRUCTIONS.md): before fixing a finding, find the similar places and fix the rule they keep in one place; after three rounds, findings less severe or fewer, else propose a better design and wait; a series ends on a round whose findings all score 4 or less, fixed.
 - Compatibility with older versions mostly ignorable (the user, 2026-11-24: no one uses schedr yet): no fallbacks, redirects or old fields kept; released migrations and the protocol rules still hold. From 1.3.0 on, migration 0004 and protocol 2.3 are released: never edited.
 
 ## Colleagues
 
-agy (2026-12-02): rc2's fixes in two rounds (6 findings, then 4 scoring 4 at most, all fixed; the series ended). Usage logged in its skill's USAGE.md.
+agy (2026-12-03): M5.4c in seven rounds, the worst findings from the previous round's fixes until the event classes were reshaped (decision note 77); the seventh's six findings scoring 4 at most, fixed. Grok: three security reviews, the last with no findings. Usage logged in the skills' USAGE.md.
 
 Resume this session with:
 

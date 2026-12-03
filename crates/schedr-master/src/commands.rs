@@ -363,16 +363,37 @@ impl Commander {
     ) -> Result<Result<Option<schedr_model::RunEvent>, String>, CommandError> {
         let (key, data, at) = match asked {
             None => return Ok(Ok(None)),
-            Some(AskedEvent::Stored { key }) => {
-                let found = self.db.stored_event(dag_id.as_str(), key).await?;
+            Some(AskedEvent::Stored { key, name }) => {
+                let mut found = self
+                    .db
+                    .stored_events_of(dag_id.as_str(), key, name.as_deref())
+                    .await?;
                 let batches = self.db.stored_dag(dag_id).await?.is_some_and(|dag| {
                     dag.current
                         .is_some_and(|current| batches(&current.dag.trigger))
                 });
-                return Ok(found.map_or_else(
-                    || Err(format!("no event `{key}` of DAG `{dag_id}`")),
-                    |event| Ok(Some(if batches { one_batch(event) } else { event })),
-                ));
+                // One event of that key, or the key of several names refused naming them
+                // (Grok's review of M5.4c: a prefix's names are events of their own).
+                return Ok(match found.len() {
+                    0 => Err(match name {
+                        Some(name) => format!("no event `{name}` `{key}` of DAG `{dag_id}`"),
+                        None => format!("no event `{key}` of DAG `{dag_id}`"),
+                    }),
+                    1 => {
+                        let event = found.remove(0);
+                        Ok(Some(if batches { one_batch(event) } else { event }))
+                    }
+                    _ => Err(format!(
+                        "DAG `{dag_id}` has events of key `{key}` under {} names ({}): give \
+                         the one to run again (`--event-name`)",
+                        found.len(),
+                        found
+                            .iter()
+                            .map(|e| e.name.as_deref().unwrap_or_default())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                });
             }
             Some(AskedEvent::Given { key, data, at }) => (key, data, *at),
         };
@@ -412,6 +433,7 @@ impl Commander {
                 data.clone()
             },
             at,
+            ..Default::default()
         })))
     }
 
@@ -1159,6 +1181,7 @@ fn one_batch(item: schedr_model::RunEvent) -> schedr_model::RunEvent {
         data: serde_json::json!([{"key": item.key, "data": item.data, "at": at}]),
         key: item.key,
         at: None,
+        ..Default::default()
     }
 }
 

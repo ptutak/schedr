@@ -1877,15 +1877,29 @@ pub struct MessagesSection {
     )]
     #[schemars(with = "DurationText")]
     pub outbox_max_age: Duration,
+    /// The most messages the inbox keeps of one event name from one sender (decision note 58;
+    /// every unverified sender counted as one): past it the oldest go, counted and warned about.
+    pub inbox_per_sender: u64,
+    /// How long the inbox keeps a message delivered at most; older ones are deleted, as events
+    /// posted here are by `[retention] events`, whichever comes first.
+    #[serde(
+        deserialize_with = "deserialize_duration",
+        serialize_with = "serialize_duration"
+    )]
+    #[schemars(with = "DurationText")]
+    pub inbox_max_age: Duration,
 }
 
 impl Default for MessagesSection {
-    /// No sender name (nothing sent), 100,000 messages waiting at most, for 7 days at most.
+    /// No sender name (nothing sent), 100,000 messages waiting at most, for 7 days at most;
+    /// 10,000 messages of a name from one sender kept, for 7 days at most.
     fn default() -> Self {
         Self {
             sender: None,
             outbox_max: 100_000,
             outbox_max_age: Duration::from_hours(7 * 24),
+            inbox_per_sender: 10_000,
+            inbox_max_age: Duration::from_hours(7 * 24),
         }
     }
 }

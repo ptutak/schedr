@@ -27,6 +27,8 @@ pub struct RetentionSettings {
     pub commands: Option<Duration>,
     /// Messages no postman took from the outbox (`[messages] outbox_max_age`, decision note 67).
     pub outbox: Option<Duration>,
+    /// Messages delivered to the inbox (`[messages] inbox_max_age`, decision note 58).
+    pub inbox: Option<Duration>,
     /// How often a pass runs.
     pub interval: Duration,
     /// The most runs (events, commands) one transaction deletes.
@@ -42,6 +44,7 @@ impl Default for RetentionSettings {
             events: None,
             commands: None,
             outbox: None,
+            inbox: None,
             interval: Duration::from_hours(1),
             batch: 100,
         }
@@ -68,6 +71,7 @@ impl RetentionSettings {
             events: kept(section.events()),
             commands: kept(section.commands),
             outbox: None,
+            inbox: None,
             interval,
             batch: u32::try_from(batch).unwrap_or(u32::MAX).max(1),
         }
@@ -79,6 +83,16 @@ impl RetentionSettings {
     pub const fn with_outbox(self, age: Duration) -> Self {
         Self {
             outbox: Some(age),
+            ..self
+        }
+    }
+
+    /// These settings, deleting messages delivered longer than `age` ago
+    /// (`[messages] inbox_max_age`).
+    #[must_use]
+    pub const fn with_inbox(self, age: Duration) -> Self {
+        Self {
+            inbox: Some(age),
             ..self
         }
     }
@@ -101,6 +115,8 @@ pub struct Pass {
     pub versions: u64,
     /// Messages past the outbox's age cap.
     pub outbox: u64,
+    /// Messages past the inbox's age cap.
+    pub inbox: u64,
 }
 
 impl Pass {
@@ -114,6 +130,7 @@ impl Pass {
             + self.dags
             + self.versions
             + self.outbox
+            + self.inbox
             > 0
     }
 }
@@ -189,6 +206,11 @@ pub async fn pass(
         let before = cut(now, age);
         pass.outbox = batches(&leading, || db.delete_old_outbox(before, batch)).await?;
         metrics.retention_deleted("outbox", pass.outbox);
+    }
+    if let Some(age) = settings.inbox {
+        let before = cut(now, age);
+        pass.inbox = batches(&leading, || db.delete_old_messages(before, batch)).await?;
+        metrics.retention_deleted("inbox", pass.inbox);
     }
     Ok(pass)
 }

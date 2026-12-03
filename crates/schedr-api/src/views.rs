@@ -766,6 +766,9 @@ pub struct TriggerRequest {
     /// For a DAG a trigger starts: the key of an event it found, to run again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,
+    /// And its name, when the key has events of several names (a prefix's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_name: Option<String>,
     /// Or an event given here: its key. It is never stored as an event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_key: Option<String>,
@@ -935,6 +938,9 @@ pub struct TriggerList {
 /// An event a trigger found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct EventView {
+    /// Its name, for an `EventNamed`'s (what a prefix matched); none for a trigger function's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Its key.
     pub key: String,
     /// Its data, JSON of any kind.
@@ -943,6 +949,11 @@ pub struct EventView {
     pub at: Option<Timestamp>,
     /// When the master got it.
     pub received_at: Timestamp,
+    /// Where a message came from (decision note 75); none for an event posted here or one a
+    /// trigger function found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub message: Option<schedr_model::MessageOrigin>,
 }
 
 /// An event to post (`POST /api/v1/events`, decision 354).
@@ -979,6 +990,17 @@ pub struct NamedEventView {
     pub posted_at: Timestamp,
     /// Who posted it.
     pub posted_by: String,
+    /// Posted in this deployment, not a message (decision note 65).
+    pub local: bool,
+    /// From this deployment's side: posted here, or a message of its postman's own federation
+    /// (decision note 75).
+    pub own: bool,
+    /// A verified message's federation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub federation: Option<String>,
+    /// A verified message's sender.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
 }
 
 /// A message sent to other deployments, as the outbox holds it (decision 543).

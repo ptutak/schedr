@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from schedr._model.events import EventSpec
 from schedr._model.ids import validate_task_id
 from schedr._model.types import TypeDesc
 from schedr._model.values import Reference, SecretDecl, Template, Value
@@ -319,7 +320,7 @@ class SensorWaitFor:
         lag_ms: The run planned this long before the waiting run's; ``None``: the next to end.
         param: The function's parameter given the run or the event (its first).
         timeout_ms: ``wait_for=..., timeout=...``: how long one call may take.
-        event_name: The event's name, for an ``EventNamed``.
+        event: Which events, for an ``EventNamed``: a name or a prefix, and which messages.
         event_key: Its key; ``None``: any.
     """
 
@@ -328,7 +329,7 @@ class SensorWaitFor:
     lag_ms: int | None
     param: str
     timeout_ms: int | None = None
-    event_name: str | None = None
+    event: EventSpec | None = None
     event_key: Value | None = None
 
     def references(self) -> list[Reference]:
@@ -347,8 +348,8 @@ class SensorWaitFor:
             ``{"event": {"name": ...}, "param": ...}``, with what is set.
         """
         shown: dict[str, Any]
-        if self.event_name is not None:
-            event: dict[str, Any] = {"name": self.event_name}
+        if self.event is not None:
+            event = self.event.to_json()
             if self.event_key is not None:
                 event["key"] = self.event_key.to_json()
             shown = {"event": event, "param": self.param}
@@ -526,13 +527,13 @@ class WaitForEventKind:
     Decision 354: the event is posted through the API.
 
     Attributes:
-        name: The event's name.
+        event: Which events: a name or a prefix, and which messages.
         key: The key it matches (a literal string, the run's params, ``dag_ctx.run.id``,
             ``dag_ctx.dag_id``, ``dag_ctx.event.key`` or an upstream output); ``None``: any.
         max_wait_ms: How long it waits; ``None``: the master's ``[sensors] default_max_wait``.
     """
 
-    name: str
+    event: EventSpec
     key: Value | None = None
     max_wait_ms: int | None = None
 
@@ -550,7 +551,7 @@ class WaitForEventKind:
         Returns:
             ``{"kind": "wait_for_event", "event": {"name": ...}}``, with what is set.
         """
-        event: dict[str, Any] = {"name": self.name}
+        event = self.event.to_json()
         if self.key is not None:
             event["key"] = self.key.to_json()
         result: dict[str, Any] = {"kind": "wait_for_event", "event": event}

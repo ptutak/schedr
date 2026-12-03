@@ -10,7 +10,14 @@ user API: names and signatures may change between versions.
 """
 
 from schedr._model.dag import Dag, DagLocation, DagParams, Edge, EdgeKind, Group, Resource
-from schedr._model.ids import IdError, validate_dag_id, validate_event_name, validate_task_id
+from schedr._model.events import EventSpec, validate_sender_form
+from schedr._model.ids import (
+    IdError,
+    validate_dag_id,
+    validate_event_name,
+    validate_event_prefix,
+    validate_task_id,
+)
 from schedr._model.tasks import (
     ArgvCommand,
     CleanupScript,
@@ -104,6 +111,7 @@ __all__ = [
     "EdgeKind",
     "EmptyKind",
     "EventNamedTrigger",
+    "EventSpec",
     "EveryTrigger",
     "Expand",
     "ExpandKwargs",
@@ -162,5 +170,7 @@ __all__ = [
     "parse_moment",
     "validate_dag_id",
     "validate_event_name",
+    "validate_event_prefix",
+    "validate_sender_form",
     "validate_task_id",
 ]

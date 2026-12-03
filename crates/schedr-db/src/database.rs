@@ -880,7 +880,7 @@ impl Database {
                 finish_migration(&mut whole, ran).await?;
             }
         }
-        Ok(())
+        Box::pin(self.listening_rebuilt()).await
     }
 
     /// As [`Self::migrate`], without the migrator's own lock (a session advisory lock on
@@ -915,6 +915,23 @@ impl Database {
                 let ran = migrator.run_direct(None, whole.conn(), false).await;
                 finish_migration(&mut whole, ran).await?;
             }
+        }
+        Box::pin(self.listening_rebuilt()).await
+    }
+
+    /// After migrating: what each current DAG listens to written again from its stored
+    /// version (a database migrated to 0005 had none, one stored before B310's fix no trigger
+    /// function's name), and said when it changed.
+    async fn listening_rebuilt(&self) -> Result<(), DbError> {
+        // Part of migrating, not a change for a loop to wake for.
+        let listening = Box::pin(self.quietly(self.rebuild_listening())).await?;
+        if !listening.added.is_empty() || !listening.dropped.is_empty() {
+            tracing::info!(
+                added = ?listening.added,
+                dropped = ?listening.dropped,
+                "the inbox listens to other names (a prefix ends with `.`), rebuilt from the \
+                 current DAGs"
+            );
         }
         Ok(())
     }

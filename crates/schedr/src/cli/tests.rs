@@ -67,6 +67,7 @@ fn runs_trigger_takes_for_and_repeated_params() {
             event_data: None,
             event_at: None,
             event: None,
+            event_name: None,
             dag: "report".into(),
             planned_for: Some("2026-10-15T03:00".into()),
             params: vec!["region=us".into(), "full:=true".into()],

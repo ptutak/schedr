@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router, body::Bytes};
-use schedr_db::messages::{InboxMessage, OutboxMessage, Sent};
+use schedr_db::messages::{InboxMessage, OutboxMessage, Sender, Sent};
 use schedr_db::named_events::NewNamedEvent;
 use serde::{Deserialize, Serialize};
 
@@ -163,13 +163,15 @@ pub struct DeliveredMessage {
     pub data: serde_json::Value,
     /// When its event happened.
     pub at: jiff::Timestamp,
-    /// Its federation: only when its signature verified, or from the postman's own federation
-    /// (decision note 57).
+    /// Its federation, when verified; none for an unverified message (decision note 75).
     #[serde(default)]
     pub federation: Option<String>,
-    /// The deployment that sent it, as it names itself.
+    /// The deployment that sent it, when verified, with `federation`.
     #[serde(default)]
     pub sender: Option<String>,
+    /// Of the delivering postman's own federation (only a verified message).
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// A delivery to the inbox.
@@ -190,6 +192,11 @@ pub struct Delivered {
     /// Dropped: not an event this deployment takes (a name breaking the rule, data over
     /// `[events] max_size`, ...), logged.
     pub dropped: u64,
+    /// Dropped: no DAG here takes it, its name not listened to or its sender not in their
+    /// `messages=` (decision note 54).
+    pub unaccepted: u64,
+    /// Stored before, deleted to keep `[messages] inbox_per_sender` (decision note 58).
+    pub pushed_out: u64,
 }
 
 /// The mailbox's routes over `state`, for `schedr postman` alone: a request not proven
@@ -311,12 +318,23 @@ fn delivered<'a>(
             return Err(why);
         }
     }
-    Ok(InboxMessage {
-        id,
-        event,
-        federation: message.federation.as_deref(),
-        sender: message.sender.as_deref(),
-    })
+    // Decision note 75: verified, both named; unverified, neither and not the postman's own.
+    let from = match (&message.federation, &message.sender, message.own) {
+        (Some(federation), Some(sender), own) => Sender::Verified {
+            federation,
+            sender,
+            own,
+        },
+        (None, None, false) => Sender::Unverified,
+        _ => {
+            return Err(
+                "a verified message names its federation and its sender, an unverified one \
+                 neither (and isn't the postman's own)"
+                    .to_owned(),
+            );
+        }
+    };
+    Ok(InboxMessage { id, event, from })
 }
 
 /// `POST /inbox`: what the postman delivers, each message stored as an event never local
@@ -357,11 +375,33 @@ async fn inbox(State(state): State<ApiState>, body: Bytes) -> Result<Json<Delive
             schedr_config::masked::mask_text(&refused)
         );
     }
-    let stored = state.db.receive_messages(&taken, now).await?;
-    let taken = u64::try_from(taken.len()).unwrap_or(u64::MAX);
+    let received = state
+        .db
+        .receive_messages(&taken, now, state.messages.inbox_per_sender)
+        .await?;
+    let metrics = &state.metrics;
+    metrics.inbox_dropped("refused", dropped);
+    metrics.inbox_dropped("unaccepted", received.unaccepted);
+    metrics.inbox_dropped("pushed_out", received.pushed_out);
+    if received.unaccepted > 0 {
+        tracing::debug!(
+            count = received.unaccepted,
+            "messages delivered that no DAG here takes, dropped"
+        );
+    }
+    if received.pushed_out > 0 && metrics.warn_pushed_out(now.as_second()) {
+        tracing::warn!(
+            count = received.pushed_out,
+            per_sender = state.messages.inbox_per_sender,
+            "the inbox holds [messages] inbox_per_sender messages of a name from one sender: \
+             the oldest went (counted in schedr_inbox_dropped; said once a minute at most)"
+        );
+    }
     Ok(Json(Delivered {
-        stored,
-        repeated: taken.saturating_sub(stored),
+        stored: received.stored,
+        repeated: received.repeated,
         dropped,
+        unaccepted: received.unaccepted,
+        pushed_out: received.pushed_out,
     }))
 }

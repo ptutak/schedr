@@ -60,14 +60,28 @@ pub struct StoredEvent {
     pub received_at: Timestamp,
 }
 
-type EventRow = (String, String, Option<String>, String);
+type EventRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+);
 
-fn stored_event((key, data, at, received_at): EventRow) -> Result<StoredEvent, DbError> {
+fn stored_event(
+    (name, key, data, at, received_at, message): EventRow,
+) -> Result<StoredEvent, DbError> {
     Ok(StoredEvent {
         event: RunEvent {
             key,
             data: crate::query::from_json("events.data", &data)?,
             at: optional_time("events.at", at)?,
+            // A trigger function's events have none ('').
+            name: (!name.is_empty()).then_some(name),
+            message: message
+                .map(|m| crate::query::from_json("events.message", &m))
+                .transpose()?,
         },
         received_at: crate::query::parse_time("events.received_at", &received_at)?,
     })
@@ -833,8 +847,9 @@ impl Database {
         run: &NewRun<'_>,
         event: &RunEvent,
     ) -> Result<Option<String>, DbError> {
-        const EVENT: &str = "INSERT INTO events (dag_id, key, data, at, received_at) \
-            VALUES ($1, $2, $3{json}, $4{ts}, $5{ts}) ON CONFLICT (dag_id, key) DO NOTHING";
+        const EVENT: &str = "INSERT INTO events (dag_id, key, data, at, received_at, name, message) \
+            VALUES ($1, $2, $3{json}, $4{ts}, $5{ts}, $6, $7{json}) \
+            ON CONFLICT (dag_id, name, key) DO NOTHING";
         let dag_id = run.dag_id.as_str();
         Box::pin(self.atomically(async {
             let new = in_tx!(self, |tx, backend| {
@@ -844,6 +859,8 @@ impl Database {
                     .bind(to_json(&event.data))
                     .bind(event.at.map(db_time))
                     .bind(db_time(run.triggered_at))
+                    .bind(event.name.as_deref().unwrap_or_default())
+                    .bind(event.message.as_ref().map(to_json))
                     .execute(&mut *tx)
                     .await?
                     .rows_affected()
@@ -880,7 +897,8 @@ impl Database {
         for chunk in keys.chunks(KEYS_PER_STATEMENT) {
             let list: Vec<String> = (2..chunk.len() + 2).map(|n| format!("${n}")).collect();
             let text = format!(
-                "SELECT key FROM events WHERE dag_id = $1 AND key IN ({})",
+                // A trigger function's: no name.
+                "SELECT key FROM events WHERE dag_id = $1 AND name = '' AND key IN ({})",
                 list.join(", ")
             );
             let found: Vec<String> = on_pool!(self, |pool, backend| {
@@ -923,20 +941,23 @@ impl Database {
             for chunk in events.chunks(EVENTS_PER_STATEMENT) {
                 let values: Vec<String> = (0..chunk.len())
                     .map(|i| {
-                        let n = i * 5;
+                        let n = i * 7;
                         format!(
-                            "(${}, ${}, ${}{{json}}, ${}{{ts}}, ${}{{ts}})",
+                            "(${}, ${}, ${}{{json}}, ${}{{ts}}, ${}{{ts}}, ${}, ${}{{json}})",
                             n + 1,
                             n + 2,
                             n + 3,
                             n + 4,
-                            n + 5
+                            n + 5,
+                            n + 6,
+                            n + 7
                         )
                     })
                     .collect();
                 let text = format!(
-                    "INSERT INTO events (dag_id, key, data, at, received_at) VALUES {} \
-                     ON CONFLICT (dag_id, key) DO NOTHING",
+                    "INSERT INTO events (dag_id, key, data, at, received_at, name, message) \
+                     VALUES {} \
+                     ON CONFLICT (dag_id, name, key) DO NOTHING",
                     values.join(", ")
                 );
                 new += in_tx!(self, |tx, backend| {
@@ -947,7 +968,9 @@ impl Database {
                             .bind(&event.key)
                             .bind(to_json(&event.data))
                             .bind(event.at.map(db_time))
-                            .bind(&received_at);
+                            .bind(&received_at)
+                            .bind(event.name.as_deref().unwrap_or_default())
+                            .bind(event.message.as_ref().map(to_json));
                     }
                     insert.execute(&mut *tx).await?.rows_affected()
                 });
@@ -993,8 +1016,9 @@ impl Database {
         key: &str,
         items: &[(RunEvent, serde_json::Value)],
     ) -> Result<Option<String>, DbError> {
-        const EVENT: &str = "INSERT INTO events (dag_id, key, data, at, received_at) \
-            VALUES ($1, $2, $3{json}, $4{ts}, $5{ts}) ON CONFLICT (dag_id, key) DO NOTHING";
+        const EVENT: &str = "INSERT INTO events (dag_id, key, data, at, received_at, name, message) \
+            VALUES ($1, $2, $3{json}, $4{ts}, $5{ts}, $6, $7{json}) \
+            ON CONFLICT (dag_id, name, key) DO NOTHING";
         const BOOKMARK: &str = "INSERT INTO trigger_progress \
             (dag_id, bookmark, last_planned_for, failures, last_event_at) \
             VALUES ($1, $2, $3{ts}, 0, $4{ts}) ON CONFLICT (dag_id) DO UPDATE SET \
@@ -1012,6 +1036,8 @@ impl Database {
                         .bind(to_json(&item.data))
                         .bind(item.at.map(db_time))
                         .bind(db_time(run.triggered_at))
+                        .bind(item.name.as_deref().unwrap_or_default())
+                        .bind(item.message.as_ref().map(to_json))
                         .execute(&mut *tx)
                         .await?
                         .rows_affected()
@@ -1024,6 +1050,8 @@ impl Database {
                 key: last.key.clone(),
                 data: serde_json::Value::Array(new.iter().map(|(_, raw)| (*raw).clone()).collect()),
                 at: None,
+                name: None,
+                message: None,
             });
             if let Some(event) = &started {
                 let run = NewRun {
@@ -1207,26 +1235,38 @@ impl Database {
         Ok(())
     }
 
-    /// An event of a DAG by its key, as stored.
+    /// A DAG's events of `key` as stored, with their origin (Grok's review of M5.4c), by
+    /// name; of that name only, if given (none: a trigger function's). Several names for one
+    /// key are a prefix's.
     ///
     /// # Errors
     ///
     /// [`DbError`] if the query fails or stored data doesn't read.
-    pub async fn stored_event(&self, dag_id: &str, key: &str) -> Result<Option<RunEvent>, DbError> {
-        const ONE: &str = "SELECT key, data{text}, {ts<}at{>ts}, {ts<}received_at{>ts} FROM events \
-            WHERE dag_id = $1 AND key = $2";
-        let row: Option<EventRow> = on_pool!(self, |pool, backend| {
-            crate::query::query_as(sql(backend, ONE))
+    pub async fn stored_events_of(
+        &self,
+        dag_id: &str,
+        key: &str,
+        name: Option<&str>,
+    ) -> Result<Vec<RunEvent>, DbError> {
+        const OF: &str = "SELECT name, key, data{text}, {ts<}at{>ts}, {ts<}received_at{>ts}, \
+            message{text} FROM events WHERE dag_id = $1 AND key = $2 \
+            AND ($3{text} IS NULL OR name = $3) ORDER BY name";
+        let rows: Vec<EventRow> = on_pool!(self, |pool, backend| {
+            crate::query::query_as(sql(backend, OF))
                 .bind(dag_id)
                 .bind(key)
-                .fetch_optional(pool)
+                .bind(name)
+                .fetch_all(pool)
                 .await?
         });
-        Ok(row.map(stored_event).transpose()?.map(|found| found.event))
+        rows.into_iter()
+            .map(|row| stored_event(row).map(|found| found.event))
+            .collect()
     }
 
-    /// A DAG's events, newest received first (then by key), to `limit`; those after the one at
-    /// `after`, its time and key.
+    /// A DAG's events, newest received first (then by key and name: one key has a name each of
+    /// a prefix's), to `limit`; those after the one at `after`, its time, key and name (none:
+    /// after every name of that key, Grok's second review of M5.4c).
     ///
     /// # Errors
     ///
@@ -1235,18 +1275,20 @@ impl Database {
         &self,
         dag_id: &str,
         limit: u32,
-        after: Option<(Timestamp, &str)>,
+        after: Option<(Timestamp, &str, Option<&str>)>,
     ) -> Result<Vec<StoredEvent>, DbError> {
-        const ALL: &str = "SELECT key, data{text}, {ts<}at{>ts}, {ts<}received_at{>ts} FROM events \
-            WHERE dag_id = $1 AND ($2{ts} IS NULL OR received_at < $2{ts} \
-                OR (received_at = $2{ts} AND key > $3{text})) \
-            ORDER BY received_at DESC, key LIMIT $4";
+        const ALL: &str = "SELECT name, key, data{text}, {ts<}at{>ts}, {ts<}received_at{>ts}, \
+            message{text} FROM events WHERE dag_id = $1 AND ($2{ts} IS NULL OR received_at < $2{ts} \
+                OR (received_at = $2{ts} AND (key > $3{text} \
+                    OR (key = $3{text} AND $5{text} IS NOT NULL AND name > $5)))) \
+            ORDER BY received_at DESC, key, name LIMIT $4";
         let rows: Vec<EventRow> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, ALL))
                 .bind(dag_id)
-                .bind(after.map(|(at, _)| db_time(at)))
-                .bind(after.map(|(_, key)| key))
+                .bind(after.map(|(at, _, _)| db_time(at)))
+                .bind(after.map(|(_, key, _)| key))
                 .bind(i64::from(limit))
+                .bind(after.map(|(_, _, name)| name))
                 .fetch_all(pool)
                 .await?
         });

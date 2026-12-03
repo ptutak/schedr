@@ -21,4 +21,4 @@ import". Not chosen: into `schedr_extension` (the codec isn't the extension API'
 history = "JOURNAL.md#D541"  # <a id="D541"></a> starts its JOURNAL.md entry
 step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
 code = ["python/schedr_codec/codec.py", "python/schedr_codec/outcome.py::Data"]
-checked = 2026-11-30
+checked = 2026-12-03

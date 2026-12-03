@@ -229,17 +229,22 @@ fn a_dag_listens_for_an_event_by_its_trigger_or_any_wait_step() {
         value["edges"] = json!([]);
         serde_json::from_value(value).unwrap()
     };
+    // Posted here: taken by every `EventNamed` of its name.
+    let [local, ..] = crate::messages::cases::ORIGINS;
     let named = with(
         json!({"kind": "event_named", "event": {"name": "paid"}}),
         json!([]),
     );
-    assert_eq!(named.listens_for("paid"), Some(Listens::Trigger));
-    assert_eq!(named.listens_for("packed"), None);
+    assert_eq!(named.listens_for("paid", &local), Some(Listens::Trigger));
+    assert_eq!(named.listens_for("packed", &local), None);
     let trigger_waits = with(
         json!({"kind": "event", "task": sensor("on_paid", "paid")}),
         json!([]),
     );
-    assert_eq!(trigger_waits.listens_for("paid"), Some(Listens::Trigger));
+    assert_eq!(
+        trigger_waits.listens_for("paid", &local),
+        Some(Listens::Trigger)
+    );
     let waits = with(
         json!({"kind": "none"}),
         json!([{
@@ -247,9 +252,12 @@ fn a_dag_listens_for_an_event_by_its_trigger_or_any_wait_step() {
             "settings": settings, "output_type": {"type": "any"}
         }, sensor("sensed", "shipped")]),
     );
-    assert_eq!(waits.listens_for("packed"), Some(Listens::WaitStep));
-    assert_eq!(waits.listens_for("shipped"), Some(Listens::WaitStep));
-    assert_eq!(waits.listens_for("paid"), None);
+    assert_eq!(waits.listens_for("packed", &local), Some(Listens::WaitStep));
+    assert_eq!(
+        waits.listens_for("shipped", &local),
+        Some(Listens::WaitStep)
+    );
+    assert_eq!(waits.listens_for("paid", &local), None);
 }
 
 /// Decision note 60 (agy's review of M5.4a): a DAG read by the master refuses a name breaking
@@ -304,4 +312,23 @@ fn a_dag_naming_an_event_the_rule_refuses_isnt_read_wherever_the_name_stands() {
             );
         }
     }
+}
+
+/// agy's review of M5.4c: a DAG takes a message only as its `messages=` does (decision note 54),
+/// so one it refuses isn't announced to it either.
+#[test]
+fn a_dag_listens_for_a_message_only_as_its_messages_take_it() {
+    let [local, own, other, unverified] = crate::messages::cases::ORIGINS;
+    let mut value = serde_json::to_value(dag()).unwrap();
+    value["trigger"] = json!({"kind": "event_named",
+        "event": {"prefix": "orders.", "messages": ["own"]}});
+    let dag: Dag = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        dag.listens_for("orders.paid", &local),
+        Some(Listens::Trigger)
+    );
+    assert_eq!(dag.listens_for("orders.paid", &own), Some(Listens::Trigger));
+    assert_eq!(dag.listens_for("orders.paid", &other), None);
+    assert_eq!(dag.listens_for("orders.paid", &unverified), None);
+    assert_eq!(dag.listens_for("ordersx", &local), None);
 }

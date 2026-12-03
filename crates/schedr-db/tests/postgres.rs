@@ -25,6 +25,22 @@ use schedr_model::{
 use serde_json::json;
 use sqlx::{AssertSqlSafe, Connection as _};
 
+/// `EventNamed("paid")`, taking messages as by default, as the reads want it.
+static PAID: std::sync::LazyLock<(schedr_model::task::EventOf, schedr_model::messages::Accepts)> =
+    std::sync::LazyLock::new(|| {
+        (
+            schedr_model::task::EventOf::Name(schedr_model::EventName::new("paid").unwrap()),
+            schedr_model::messages::Accepts::default(),
+        )
+    });
+
+fn paid() -> schedr_db::named_events::Wanted<'static> {
+    schedr_db::named_events::Wanted {
+        of: &PAID.0,
+        messages: &PAID.1,
+    }
+}
+
 fn ts(text: &str) -> Timestamp {
     text.parse().unwrap()
 }
@@ -41,13 +57,18 @@ async fn fresh() -> Database {
 
 /// A new, empty database of this test's own on the test server: its URL.
 async fn fresh_url() -> String {
+    fresh_url_as("").await
+}
+
+/// [`fresh_url`] created with `options` (`CREATE DATABASE`'s own, e.g. a locale).
+async fn fresh_url_as(options: &str) -> String {
     let admin = std::env::var("SCHEDR_TEST_POSTGRES_URL").expect(
         "SCHEDR_TEST_POSTGRES_URL: an administrative Postgres URL (`make test-integration` starts \
          a server and sets it)",
     );
     let name = format!("t_{}", uuid::Uuid::now_v7().simple());
     let pool = sqlx::PgPool::connect(&admin).await.unwrap();
-    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {name}")))
+    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {name} {options}")))
         .execute(&pool)
         .await
         .unwrap();
@@ -2725,6 +2746,7 @@ async fn a_trigger_s_events_are_stored_together_with_the_new_keys_runs() {
         key: key.to_owned(),
         data: serde_json::json!({"key": key}),
         at: Some(ts(NOW)),
+        ..Default::default()
     };
     let (a, b, c) = (event("a"), event("b"), event("c"));
     let mut first = run(&version, RunKind::Event, RunState::Queued, NOW);
@@ -2794,6 +2816,7 @@ async fn a_trigger_s_events_and_bookmark_are_stored() {
         key: "a".to_owned(),
         data: serde_json::json!({"n": 1}),
         at: Some(ts(NOW)),
+        ..Default::default()
     };
     let mut first = run(&version, RunKind::Event, RunState::Queued, NOW);
     first.event = Some(&event);
@@ -2978,22 +3001,22 @@ async fn posted_events_are_stored_once_per_request_key_and_read_in_order_on_post
         .await
         .unwrap();
     let all = db
-        .named_events_unseen("paid", "sync", now, 10)
+        .named_events_unseen(&paid(), "sync", now, 10)
         .await
         .unwrap();
     assert_eq!(
         all.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
         ["o-1", "o-2"]
     );
-    let first_unpassed = db.named_event_unpassed("paid", "sync", now).await.unwrap();
+    let first_unpassed = db.named_event_unpassed(&paid(), "sync", now).await.unwrap();
     assert_eq!(first_unpassed.map(|e| e.id), Some(first.clone()));
     let found = db
-        .first_named_event("paid", Some("o-2"), now, None)
+        .first_named_event(&paid(), Some("o-2"), (now, Timestamp::MAX), None)
         .await
         .unwrap();
     assert_eq!(found.map(|e| e.key), Some("o-2".to_owned()));
     let any = db
-        .first_named_event("paid", None, later, None)
+        .first_named_event(&paid(), None, (later, Timestamp::MAX), None)
         .await
         .unwrap();
     assert_eq!(any.map(|e| e.posted_at), Some(later));
@@ -4226,14 +4249,206 @@ mod messages {
         let delivered = [InboxMessage {
             id: &envelope,
             event: event("o1", &data),
-            federation: Some("acme-eu"),
-            sender: Some("prod-eu"),
+            from: schedr_db::messages::Sender::Verified {
+                federation: "acme-eu",
+                sender: "prod-eu",
+                own: false,
+            },
         }];
         let now = ts("2026-12-02T10:00:09Z");
-        assert_eq!(db.receive_messages(&delivered, now).await.unwrap(), 1);
-        assert_eq!(db.receive_messages(&delivered, now).await.unwrap(), 0);
+        let pool = super::admin_pool(&db);
+        sqlx::query("INSERT INTO dags (dag_id, first_seen_at) VALUES ('ship', now())")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO event_listeners (dag_id, listened, messages) \
+             VALUES ('ship', 'orders.', '[\"trusted\"]')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            db.receive_messages(&delivered, now, std::num::NonZeroU64::new(10_000).unwrap())
+                .await
+                .unwrap()
+                .stored,
+            1
+        );
+        assert_eq!(
+            db.receive_messages(&delivered, now, std::num::NonZeroU64::new(10_000).unwrap())
+                .await
+                .unwrap()
+                .repeated,
+            1
+        );
         let stored = db.named_events(Some("orders.paid"), 10).await.unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].posted_by, "message:acme-eu/prod-eu");
+    }
+
+    /// The one table of `messages=` forms holds for the SQL reads on Postgres too.
+    #[tokio::test]
+    async fn the_reads_of_events_take_what_the_table_says_on_postgres() {
+        use schedr_db::messages::Sender;
+        use schedr_model::messages::cases::{CASES, accepts};
+        let db = fresh().await;
+        let pool = super::admin_pool(&db);
+        sqlx::query("INSERT INTO dags (dag_id, first_seen_at) VALUES ('store', now())")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO event_listeners (dag_id, listened, messages) \
+             VALUES ('store', 'orders.paid', '[\"anyone\"]')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let data = serde_json::json!(null);
+        let now = ts("2026-12-02T10:00:00Z");
+        db.post_named_event(&event("k0", &data), "anna", None, now)
+            .await
+            .unwrap();
+        let delivered = [
+            Sender::Verified {
+                federation: "acme-eu",
+                sender: "prod-eu",
+                own: true,
+            },
+            Sender::Verified {
+                federation: "globex",
+                sender: "prod-eu",
+                own: false,
+            },
+            Sender::Unverified,
+        ];
+        for (n, from) in delivered.into_iter().enumerate() {
+            let id = uuid::Uuid::now_v7().to_string();
+            let key = format!("k{}", n + 1);
+            let message = InboxMessage {
+                id: &id,
+                event: event(&key, &data),
+                from,
+            };
+            assert_eq!(
+                db.receive_messages(&[message], now, std::num::NonZeroU64::new(10_000).unwrap())
+                    .await
+                    .unwrap()
+                    .stored,
+                1
+            );
+        }
+        let of =
+            schedr_model::task::EventOf::Name(schedr_model::EventName::new("orders.paid").unwrap());
+        for (forms, want) in CASES {
+            let messages = accepts(forms);
+            let wanted = schedr_db::named_events::Wanted {
+                of: &of,
+                messages: &messages,
+            };
+            let found = db
+                .named_events_unseen(&wanted, "ship", ts("2026-12-02T09:00:00Z"), 10)
+                .await
+                .unwrap();
+            let taken = ["k0", "k1", "k2", "k3"].map(|key| found.iter().any(|e| e.key == key));
+            assert_eq!(taken, *want, "{forms:?}");
+        }
+    }
+
+    /// Decision note 77 (agy's third review of M5.4c): in a database whose locale ignores
+    /// punctuation when comparing text (as glibc's `en_US.utf8` does), a prefix still reads
+    /// every name under it and the inbox's cap under it counts them: names compare as bytes.
+    #[tokio::test]
+    async fn a_prefix_reads_its_names_whatever_the_databases_locale() {
+        let url = super::fresh_url_as(
+            "TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'und-u-ka-shifted' \
+             LOCALE 'C.UTF-8'",
+        )
+        .await;
+        let db = Database::connect(&url).await.unwrap();
+        db.migrate().await.unwrap();
+        let pool = super::admin_pool(&db);
+        let ignoring: bool = sqlx::query_scalar("SELECT 'orders.paid' < 'orders/'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert!(
+            !ignoring,
+            "the database's own order ignores the punctuation"
+        );
+        sqlx::query("INSERT INTO dags (dag_id, first_seen_at) VALUES ('ship', now())")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO event_listeners (dag_id, listened, messages) \
+             VALUES ('ship', 'orders.', '[\"anyone\"]')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let data = serde_json::json!(null);
+        let now = ts("2026-12-02T10:00:00Z");
+        for name in ["orders.paid", "orders.eu.paid", "ordersx"] {
+            let mut posted = event("o-1", &data);
+            posted.name = name;
+            db.post_named_event(&posted, "anna", None, now)
+                .await
+                .unwrap();
+        }
+        let of =
+            schedr_model::task::EventOf::Prefix(schedr_model::EventPrefix::new("orders.").unwrap());
+        let messages = schedr_model::messages::Accepts::default();
+        let wanted = schedr_db::named_events::Wanted {
+            of: &of,
+            messages: &messages,
+        };
+        let mut found: Vec<String> = db
+            .named_events_unseen(&wanted, "ship", ts("2026-12-02T09:00:00Z"), 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        found.sort();
+        assert_eq!(found, ["orders.eu.paid", "orders.paid"]);
+        // The inbox's cap under the prefix (decision note 76) counts that sender's names under
+        // it, and only those (agy's fourth review of M5.4c): `ordersx` isn't under `orders.`.
+        sqlx::query(
+            "INSERT INTO event_listeners (dag_id, listened, messages) \
+             VALUES ('ship', 'ordersx', '[\"anyone\"]')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut pushed = 0;
+        for (n, name) in ["orders.a", "orders.b", "ordersx", "orders.c"]
+            .iter()
+            .enumerate()
+        {
+            let id = uuid::Uuid::now_v7().to_string();
+            let mut delivered = event("m-1", &data);
+            delivered.name = name;
+            let message = InboxMessage {
+                id: &id,
+                event: delivered,
+                from: schedr_db::messages::Sender::Unverified,
+            };
+            let at = now + jiff::SignedDuration::from_secs(i64::try_from(n).unwrap());
+            pushed += db
+                .receive_messages(&[message], at, std::num::NonZeroU64::new(2).unwrap())
+                .await
+                .unwrap()
+                .pushed_out;
+        }
+        assert_eq!(pushed, 1, "orders.a, the oldest under the prefix");
+        let mut kept: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM named_events WHERE NOT local ORDER BY name")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        kept.sort();
+        assert_eq!(kept, ["orders.b", "orders.c", "ordersx"]);
     }
 }

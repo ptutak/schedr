@@ -45,13 +45,20 @@ from schedr.context import (
     handle_classes,
     running,
 )
-from schedr.event_triggers import Event, event_data_hint, event_for_run
+from schedr.event_triggers import (
+    Event,
+    ReceivedEvent,
+    event_data_hint,
+    event_for_run,
+    made_event,
+)
 from schedr.log import install as install_structured_logging
 from schedr.outcomes import (
     FIRST_OF_VALUE,
     TIMED_OUT_NAME,
     TimedOut,
     from_return_type,
+    member_name,
     outcome_enum,
 )
 from schedr.runner.parse import extend_sys_path, import_dag_entries, import_error, module_name
@@ -185,6 +192,15 @@ def _run_field(field: str, run: Stored) -> Wire:
         values["event_key"] = told.get("key")
         values["event_data"] = told.get("data")
         values["event_at"] = {"$datetime": told.get("at") or planned_for}
+        # Its origin (decision note 65): a message's federation and sender; none, local.
+        message = told.get("message")
+        origin = obj(message, "the run event's `message`") if message is not None else {}
+        values["event_name"] = told.get("name")
+        values["event_federation"] = origin.get("federation")
+        values["event_sender"] = origin.get("sender")
+        values["event_local"] = message is None
+        values["event_verified"] = message is None or origin.get("sender") is not None
+        values["event_own"] = message is None or origin.get("own") is True
     if field not in values:
         raise TaskInputError("`dag_ctx.event`: this run wasn't started by an event")
     return values[field]
@@ -990,12 +1006,11 @@ async def _called_for_run(request: Stored, begun: _Begun, channel: Telling, limi
                 f"{where}: its call for {_called_for(run)} took over its timeout, {took}",
             )
         if found is not None:
-            if not isinstance(found, Event):
-                raise TypeError(f"{where} returns an `Event` or `None`, got {type(found).__name__}")
+            found = made_event(found, where)
             lag = optional_whole(obj(wait_for.get("run_of") or {}, "`run_of`"), "lag_ms")
             from schedr.run_of import RunResult  # noqa: PLC0415 (only a wait_for needs it)
 
-            if not isinstance(run, RunResult | Event):
+            if not isinstance(run, RunResult | ReceivedEvent):
                 raise TypeError(f"{where} was given {type(run).__name__}, not a run or an event")
             event = event_for_run(found, run, None if lag is None else timedelta(milliseconds=lag))
             returned = begun.hints.get("return")
@@ -1012,7 +1027,7 @@ async def _called_for_run(request: Stored, begun: _Begun, channel: Telling, limi
 
 def _called_for(run: object) -> str:
     """What an ``@trigger(wait_for=...)``'s call was for, in a message: a run or an event."""
-    if isinstance(run, Event):
+    if isinstance(run, ReceivedEvent):
         return f"event `{run.key}`"
     return f"run {getattr(run, 'run_id', '?')}"
 
@@ -1058,6 +1073,7 @@ async def _tell_event[T](
         CodecError: For data that can't be stored, or is over ``limit`` bytes.
         TypeError: For an event with no key.
     """
+    made_event(event, "a trigger")  # what the trigger gave, checked before it is read
     if not event.key:
         raise TypeError("an event's key must be a non-empty string, got ''")
     data = encode(event.data, hint)
@@ -1397,10 +1413,10 @@ def outcome_of(result: object, annotation: object) -> tuple[str, object, object]
         # The member's name is what is stored: checked as `encode` checks it (B129).
         return encode(result, spec.enum), None, None
     if spec.is_union:
-        member = type(result)
-        if member not in spec.classes:
-            raise CodecError("", f"`{member.__name__}` isn't one of its outcomes")
-        return ("None" if result is None else member.__name__), result, member
+        member = spec.member_of(result)
+        if member is None:
+            raise CodecError("", f"`{type(result).__name__}` isn't one of its outcomes")
+        return member_name(member), result, member
     return SUCCESS, result, annotation
 
 

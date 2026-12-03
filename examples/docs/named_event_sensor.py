@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-from schedr import Dag, Event, EventNamed, TimedOut, dag_ctx, sensor, task
+from schedr import Dag, EventNamed, ReceivedEvent, TimedOut, dag_ctx, sensor, task
 from schedr.sensors import NOT_YET, NotYet
 from schedr.types import Json
 
@@ -31,7 +31,7 @@ with Dag(
 ):
 
     @sensor(wait_for=EventNamed("packed", key=dag_ctx.event.key), max_wait=timedelta(seconds=3))
-    async def packed(event: Event[Json]) -> str | NotYet:
+    async def packed(event: ReceivedEvent[Json]) -> str | NotYet:
         """Wait for a packed event with data."""
         if event.data is None:
             return NOT_YET

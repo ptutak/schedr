@@ -97,3 +97,24 @@ def validate_event_name(value: str) -> str:
             f"start or end with `.` or hold `..`; allowed are {_EVENT_NAME_ALLOWED}"
         )
     return value
+
+
+def validate_event_prefix(value: str) -> str:
+    """Validates an event prefix (decision note 72): whole segments of a name, ending with ``.``.
+
+    Args:
+        value: The prefix, ``orders.`` or ``orders.eu.``.
+
+    Returns:
+        The same string, so the call can be used inline.
+
+    Raises:
+        IdError: If it doesn't end with ``.``, or what is before the ``.`` isn't an event name.
+    """
+    if not value.endswith("."):
+        raise IdError(
+            f"event prefix `{value}` doesn't end with `.`: a prefix is whole segments of a name "
+            "(`orders.` for `orders.paid`)"
+        )
+    validate_event_name(value[:-1])
+    return value

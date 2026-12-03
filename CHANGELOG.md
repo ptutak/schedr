@@ -22,6 +22,30 @@ schema and protocol changed in place (decision 156).
   alone on `[webserver] mailbox_port` (8084): over mTLS naming `[tls] postman_name`, through
   the mesh (`mailbox_port_in_mesh`) or with `mailbox_token_file`. A migration (0005).
 
+- **Messages to other deployments, the receiving side** (M5.4c, decision notes 54, 57, 58, 65
+  and 72 to 75): `EventNamed(..., messages=...)` says which messages a DAG takes, beside events
+  posted in its own deployment, always taken: `schedr.Messages.TRUSTED` (the default),
+  `ANYONE`, `OWN`, a sender (`"prod-eu"`, `"acme-eu/prod-eu"`, `"acme-eu/*"`, `"*/prod-eu"`),
+  a list, or `False`. `EventNamed(prefix="orders.")` takes every name starting with whole
+  segments. The inbox keeps a message only where some DAG takes it, at most
+  `[messages] inbox_per_sender` (10,000) of a name from one sender for
+  `[messages] inbox_max_age` (7 days); what it drops is counted in `schedr_inbox_dropped`. A run
+  reads where its event came from: `dag_ctx.event.name`, `.local`, `.own`, `.federation`,
+  `.sender` and `.verified`; a wait step's value, and what a function waiting for events is
+  given, is a `ReceivedEvent` with them, a class of its own (`.event` its plain `Event`).
+  One run per event name and key (a prefix's names each), a verified copy first among those
+  seen together. `schedr.EventSelector` and `schedr.RunSelector` are other names for
+  `EventNamed` and `RunOf`. The events API shows each event's origin. Past the cap of one
+  sender under a listened prefix, its oldest there go too (decision note 76). A stored event run
+  again keeps its origin; a key a prefix stored under several names needs `--event-name`.
+  A database upgraded to 0005 has what its DAGs listen to rebuilt when migrating.
+
+- **An `@trigger(wait_for=EventNamed(...))` is woken by a post of its name** (B310): it waited for
+  the next tick's look.
+
+- **Retention keeps a trigger's mark of a key while a copy of the event is held** (B311): a
+  held copy started a second run once the mark went.
+
 ## 1.3.0
 
 Workers, their connections and moved cleanups made sound under faults found by a chaos run on

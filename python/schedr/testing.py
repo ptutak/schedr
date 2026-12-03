@@ -57,9 +57,11 @@ from schedr.event_triggers import (
     MAX_KEY_BYTES,
     Event,
     EventTrigger,
+    ReceivedEvent,
     TriggerFunction,
     acts_on_display,
     event_for_run,
+    made_event,
 )
 from schedr.outcomes import FAILED_NAME, TIMED_OUT_NAME, Failed, TimedOut
 from schedr.runner.parse import extend_sys_path, import_dag_entries
@@ -117,6 +119,28 @@ class TestRunValues(RunValues):
     sent_messages: list[dict[str, object]] = field(default_factory=list)
 
 
+def _run_event(event: Event[Any] | ReceivedEvent[Any]) -> dict[str, object]:
+    """The event a run is started by, as the master tells it.
+
+    A ``ReceivedEvent`` with its name and origin; a plain ``Event`` as posted here (decision
+    note 77).
+    """
+    told: dict[str, object] = {
+        "key": event.key,
+        "data": encode_any(event.data),
+        "at": None if event.at is None else event.at.isoformat(),
+    }
+    if isinstance(event, ReceivedEvent):
+        told["name"] = event.name
+        if not event.local:
+            told["message"] = {
+                "federation": event.federation,
+                "sender": event.sender,
+                "own": event.own,
+            }
+    return told
+
+
 @contextlib.contextmanager
 def task_context(
     *,
@@ -131,7 +155,7 @@ def task_context(
     task_id: str = "test",
     try_number: int = 1,
     map_index: int | None = None,
-    event: Event[Any] | None = None,
+    event: Event[Any] | ReceivedEvent[Any] | None = None,
     first_started: datetime | None = None,
 ) -> Iterator[TestRunValues]:
     """Gives ``dag_ctx`` values inside the block, as while the runner calls a task.
@@ -157,7 +181,8 @@ def task_context(
         task_id: ``task_ctx.task_id``.
         try_number: ``task_ctx.try_number``.
         map_index: ``task_ctx.map_index`` (``None``: an unmapped task).
-        event: ``dag_ctx.event``: the event the run was started by.
+        event: ``dag_ctx.event``: the event the run was started by, a ``ReceivedEvent`` with its
+            origin, or an ``Event`` as posted here.
         first_started: When the step's first try started, for a wait step tried again
             (``delay`` counts from it); ``None``: this is its first try.
 
@@ -184,13 +209,7 @@ def task_context(
         start,
         stored,
         params_class,
-        event=None
-        if event is None
-        else {
-            "key": event.key,
-            "data": encode_any(event.data),
-            "at": None if event.at is None else event.at.isoformat(),
-        },
+        event=None if event is None else _run_event(event),
     )
     opener = _doubles(connections) if connections is not None else None
 
@@ -268,7 +287,7 @@ def _fake_api(values: TestRunValues, caller: str) -> ApiCaller:
             "at": body.get("at") or now,
         }
         if kind == "event":
-            stored |= {"posted_at": now, "posted_by": caller}
+            stored |= {"posted_at": now, "posted_by": caller, "local": True, "own": True}
             values.posted_events.append(stored)
         else:
             stored["sent_at"] = now
@@ -605,7 +624,7 @@ class _OutputTypes:
         entry: registry.DefinedDag, task_id: str, kind: object, outcome: str | None
     ) -> object:
         if isinstance(kind, WaitForKind | WaitForEventKind | TriggerDagKind):
-            value = Event[Json] if isinstance(kind, WaitForEventKind) else str
+            value = ReceivedEvent[Json] if isinstance(kind, WaitForEventKind) else str
             named = {TIMED_OUT_NAME: TimedOut, FAILED_NAME: Failed}
             return named.get(outcome or "", value)
         if isinstance(kind, SensorKind):
@@ -680,7 +699,7 @@ def run_trigger(
     after: str | None = None,
     take: int = 1,
     timeout: timedelta = timedelta(seconds=30),
-    run: run_of.RunResult[Any] | Event[Any] | None = None,
+    run: run_of.RunResult[Any] | ReceivedEvent[Any] | Event[Any] | None = None,
 ) -> list[Event[Any]]:
     """Runs a trigger in this process until it has found ``take`` events, and gives them.
 
@@ -697,7 +716,7 @@ def run_trigger(
         take: How many events to wait for.
         timeout: How long to wait for them.
         run: For an ``@trigger(wait_for=...)``, the run it is called for; for one waiting for an
-            ``EventNamed``, the ``Event``.
+            ``EventNamed``, the ``ReceivedEvent``, or an ``Event`` taken as posted here.
 
     Returns:
         The events it found, in order, fewer than ``take`` only when a generator returned.
@@ -720,10 +739,28 @@ def run_trigger(
                     f"`{wait_for.dag}`: give it as run=schedr.RunResult(...)"
                 )
             return _called_for_run(called, run, wait_for.lag, timeout)
-        if not isinstance(run, Event):
+        if isinstance(run, Event) and wait_for.spec.name is None:
+            # Which name a prefix matched isn't the plain event's to say (agy's seventh review).
+            raise ValueError(
+                f"@trigger `{called.function.task_id}` waits for `{wait_for.spec.shown}`: give "
+                "the event it matched as run=schedr.ReceivedEvent(..., name=...)"
+            )
+        if isinstance(run, Event):
+            # Posted here, as the master would stamp it (decision note 75).
+            run = ReceivedEvent(
+                run.key,
+                run.data,
+                run.at,
+                name=wait_for.spec.name,
+                federation=None,
+                sender=None,
+                local=True,
+                own=True,
+            )
+        if not isinstance(run, ReceivedEvent):
             raise ValueError(
                 f"@trigger `{called.function.task_id}` is called for an event "
-                f"`{wait_for.name}`: give it as run=schedr.Event(...)"
+                f"`{wait_for.spec.shown}`: give it as run=schedr.Event(...) or a ReceivedEvent"
             )
         return _called_for_run(called, run, None, timeout)
     if run is not None:
@@ -734,7 +771,7 @@ def run_trigger(
         pass
 
     async def tell(event: Event[Any]) -> None:
-        found.append(event)
+        found.append(made_event(event, f"@trigger `{called.function.task_id}`"))
         if len(found) >= take:
             raise _EnoughError
 
@@ -759,7 +796,7 @@ def run_trigger(
 
 def _called_for_run(
     called: EventTrigger,
-    run: run_of.RunResult[Any] | Event[Any],
+    run: run_of.RunResult[Any] | ReceivedEvent[Any],
     lag: timedelta | None,
     timeout: timedelta,
 ) -> list[Event[Any]]:
@@ -781,12 +818,7 @@ def _called_for_run(
     found = asyncio.run(call())
     if found is None:
         return []
-    if not isinstance(found, Event):
-        raise TypeError(
-            f"@trigger `{called.function.task_id}` returns an `Event` or `None`, got "
-            f"{type(found).__name__}"
-        )
-    event: Event[Any] = found
+    event = made_event(found, f"@trigger `{called.function.task_id}`")
     return [event_for_run(event, run, lag)]
 
 
@@ -839,6 +871,14 @@ def run_dag(
     ):
         if given:
             raise _milestone_m4(f"run_dag({what}=...)", feature)
+    if event is not None and not isinstance(event, Event):
+        # Its origin can't be told to the run on the command line: none made up or dropped
+        # (agy's seventh review of M5.4c).
+        raise TypeError(
+            f"run_dag(event=...) starts the run from an `Event`, as posted here, got "
+            f"{type(event).__name__}; test a task reading an origin with "
+            "task_context(event=ReceivedEvent(...))"
+        )
     root = Path(path).resolve()
     command = [schedr_binary(), "dags", "test", dag_id, "--path", str(root), "--json"]
     if for_ is not None:

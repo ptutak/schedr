@@ -77,6 +77,15 @@ pub enum IdError {
         /// The rejected identifier.
         id: String,
     },
+    /// An event prefix not ending with `.` (decision note 72): it is whole segments of a name.
+    #[error(
+        "event prefix `{prefix}` doesn't end with `.`: a prefix is whole segments of a name \
+         (`orders.` for `orders.paid`)"
+    )]
+    PrefixEnd {
+        /// The rejected prefix.
+        prefix: String,
+    },
     /// An event name starting or ending with `.`, or with `..` in it: `.` separates its
     /// segments, none of which may be empty (decision note 60).
     #[error(
@@ -184,6 +193,42 @@ impl EventName {
     }
 }
 
+/// The start of event names an `EventNamed(prefix=...)` waits for (decision notes 59 and 72):
+/// one or more whole segments of a name, ending with `.` (`orders.`, `orders.eu.`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct EventPrefix(String);
+
+impl EventPrefix {
+    /// Validates `prefix` and wraps it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`IdError`] if it doesn't end with `.`, or what is before the `.` isn't an
+    /// event name (decision note 60).
+    pub fn new(prefix: impl Into<String>) -> Result<Self, IdError> {
+        let prefix = prefix.into();
+        let Some(segments) = prefix.strip_suffix('.') else {
+            return Err(IdError::PrefixEnd { prefix });
+        };
+        EventName::new(segments)?;
+        Ok(Self(prefix))
+    }
+
+    /// The prefix as a string slice, its `.` included.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether `name` starts with it (whole segments: `orders.` matches `orders.paid`, never
+    /// `ordersx`).
+    #[must_use]
+    pub fn matches(&self, name: &str) -> bool {
+        name.starts_with(&self.0)
+    }
+}
+
 /// The ID of a task within its DAG, `group.task` for tasks in groups.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -267,5 +312,10 @@ id_conversions!(
     EventName,
     r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$",
     MAX_EVENT_NAME_LEN
+);
+id_conversions!(
+    EventPrefix,
+    r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.$",
+    MAX_EVENT_NAME_LEN + 1
 );
 id_conversions!(TaskId, r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$", MAX_ID_LEN);

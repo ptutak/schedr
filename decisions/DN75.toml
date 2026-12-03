@@ -1,0 +1,30 @@
+title = "A message's origin: the postman stamps every message's federation and sender, and whether it is of its own federation; neither on an unverified one"
+date = 2026-12-02
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Settles decision notes 57 and 65's origin fields (the user). The postman stamps every message it
+delivers with its `federation` and `sender`, and `own` when that federation is its own (it
+knows its ID; another copy of it shares the ID and key), its own federation's messages included;
+an unverified message carries none of them, its claimed sender kept only in the receiving
+postman's log and metrics with the reason (unsigned, unknown key, key and name disagreeing), for
+M5.4f's page (the user, on Claude's view: a name anyone on the bus can write gives an `ANYONE`
+DAG nothing it may trust; caps already count the unverified as one sender; their copies are
+dropped by envelope ID). So an event is: posted here (`local` and `own`, no federation or
+sender: `own` reads "from our side", the user), from the own federation (`federation`, `sender`,
+`own`), from another (`federation`, `sender`), or unverified (none of them). An `EventNamed`
+matches by name or prefix and key; a local event is taken on that alone, a message only when a
+`messages=` form matches its stamp too. `messages=`: `OWN` takes those `own` (and, as every DAG, those
+posted here), `"prod-eu"` that sender among them, `"acme-eu/prod-eu"` and `"acme-eu/*"` by
+federation and sender whoever's federation it is (the user's case: a DAG of `me` in `acme-eu`
+taking `"acme-eu/me"` gets its own deployment's messages, one DAG file meaning the same in every
+federation), `"*/prod-eu"` that sender anywhere, `TRUSTED` any with a sender, `ANYONE` all;
+`verified` is local or a sender. The deployment never stores its federation's ID; `own` is a fact
+of the delivery, kept when a postman is renamed. A verified copy is stored once per name,
+federation, sender and key. Not chosen: the federation left empty inside it (the user's first
+form: `"acme-eu/me"` on `me` could match nothing); the postman rewriting the DAGs' forms into its
+own federation's; the deployment told its federation's ID on each mailbox call, or configured
+with it (`[messages] federation`); an unverified message keeping its claimed sender.
+'''
+history = "JOURNAL.md#DN75"

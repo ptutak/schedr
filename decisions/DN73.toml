@@ -1,0 +1,15 @@
+title = "Bus topics whose name after the prefix starts with . are reserved for schedr's own system channels"
+date = 2026-12-02
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+On a bus, every topic (Kafka) or routing key (RabbitMQ) whose part after the bus prefix starts
+with `.` is reserved for schedr's own system communication (the user): `schedr-.system`,
+`schedr-.postmen`, any `schedr-.<name>`. No protocol over them yet (the user: a system-wide one
+may come later; a topology broadcast has no purpose beside the UI, decision note 54). An event's
+topic can never be one: a name's first segment never starts with `.` (decision note 60). The
+postman never publishes an event to such a topic nor takes one from it as an event (M5.4e). Not
+chosen: reserving only `schedr-.system` and `schedr-.postmen`, named one by one.
+'''
+history = "JOURNAL.md#DN73"

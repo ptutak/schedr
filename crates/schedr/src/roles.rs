@@ -301,7 +301,8 @@ pub fn master_settings(config: &Config) -> Settings {
             config.timings.retention_interval,
             config.limits.retention_batch,
         )
-        .with_outbox(config.messages.outbox_max_age),
+        .with_outbox(config.messages.outbox_max_age)
+        .with_inbox(config.messages.inbox_max_age),
         samples: schedr_master::samples::SampleSettings {
             interval: config.timings.sample_interval,
             minutes_kept: config.timings.samples_kept,
@@ -1298,6 +1299,9 @@ impl ApiTimings {
             messages: schedr_api::state::Messages {
                 sender: config.messages.sender.clone(),
                 outbox_max: config.messages.outbox_max,
+                // 0 is refused when the configuration loads.
+                inbox_per_sender: std::num::NonZeroU64::new(config.messages.inbox_per_sender)
+                    .unwrap_or(std::num::NonZeroU64::MIN),
                 batch: config.limits.mailbox_batch,
                 retry: schedr_db::messages::Retry {
                     first: signed(config.timings.mailbox_retry_first),

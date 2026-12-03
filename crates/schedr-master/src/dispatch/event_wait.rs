@@ -41,7 +41,7 @@ impl Dispatcher {
             .park_wait(
                 &waiting.instance_id,
                 deadline,
-                (None, Some(event.name.as_str())),
+                (None, Some(event.of.as_str())),
             )
             .await?;
         let ended = match self.event_key(waiting, event).await? {
@@ -49,9 +49,10 @@ impl Dispatcher {
                 reason: format!("its event's key: {reason}"),
             },
             Ok(key) => {
+                let wanted = wanted(event);
                 let found = self
                     .db
-                    .first_named_event(event.name.as_str(), key.as_deref(), run.triggered_at, None)
+                    .first_named_event(&wanted, key.as_deref(), (run.triggered_at, deadline), None)
                     .await?;
                 // One posted after its time ran out doesn't count, though seen late (a round
                 // late, a master restarting; Codex's review), as for a run waited for.
@@ -100,7 +101,7 @@ impl Dispatcher {
             .park_wait(
                 &waiting.instance_id,
                 deadline,
-                (None, Some(event.name.as_str())),
+                (None, Some(event.of.as_str())),
             )
             .await?;
         let key = match self.event_key(waiting, event).await? {
@@ -131,19 +132,20 @@ impl Dispatcher {
             let Some(run) = self.db.run_record(&waiting.run_id).await? else {
                 return Ok(false);
             };
-            let named = (event.name.as_str(), key.as_deref());
+            let wanted = wanted(event);
+            let named = (&wanted, key.as_deref());
             match &wait.waited {
                 // After one it said `NOT_YET` to: read back a lookback, those passed left out
                 // (B185).
                 Some((_, at)) => {
                     let back = (self.event_lookback, waiting.instance_id.as_str());
                     self.db
-                        .next_named_event_for(named, run.triggered_at, *at, back)
+                        .next_named_event_for(named, (run.triggered_at, deadline), *at, back)
                         .await?
                 }
                 None => {
                     self.db
-                        .first_named_event(named.0, named.1, run.triggered_at, None)
+                        .first_named_event(named.0, named.1, (run.triggered_at, deadline), None)
                         .await?
                 }
             }
@@ -241,22 +243,37 @@ fn waiting_reason(event: &EventNamed, key: Option<&str>) -> String {
             ))
     );
     match key {
-        Some(_) if secret => format!("waiting for event `{}` with key `****`", event.name),
+        Some(_) if secret => format!("waiting for event `{}` with key `****`", event.of),
         Some(key) => format!(
             "waiting for event `{}` with key `{}`",
-            event.name,
+            event.of,
             schedr_config::masked::mask_text(key)
         ),
-        None => format!("waiting for event `{}`", event.name),
+        None => format!("waiting for event `{}`", event.of),
     }
 }
 
-/// An event as the node's output, an `Event[Json]` (a dataclass, stored as its fields): its
+/// An event as the node's output, a `ReceivedEvent[Json]` (a dataclass, stored as its fields): its
 /// data's dicts shaped like a tag escaped (B66), its `at` a tagged `datetime`.
 pub(crate) fn event_value(event: &NamedEvent) -> Json {
-    json!({
+    let value = json!({
         "key": event.key,
         "data": schedr_model::params::escape_tags(&event.data),
         "at": {"$datetime": event.at.to_string()},
-    })
+        "name": event.name,
+        "local": event.origin.local,
+        "own": event.origin.own,
+        // The whole stamp, always (decision note 77: none of it is ever made up when read).
+        "federation": event.origin.federation,
+        "sender": event.origin.sender,
+    });
+    value
+}
+
+/// What an `EventNamed` wants, as the database reads it.
+fn wanted(event: &EventNamed) -> schedr_db::named_events::Wanted<'_> {
+    schedr_db::named_events::Wanted {
+        of: &event.of,
+        messages: &event.messages,
+    }
 }

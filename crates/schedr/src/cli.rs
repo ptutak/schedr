@@ -396,6 +396,9 @@ pub enum RunsCommand {
         /// For a DAG a trigger starts: run again an event it found, by key.
         #[arg(long, value_name = "KEY", conflicts_with_all = ["event_key", "event_data", "event_at"])]
         event: Option<String>,
+        /// And by its name, when the key has events of several names (a prefix's).
+        #[arg(long, value_name = "NAME", requires = "event")]
+        event_name: Option<String>,
         /// Or give an event: its key. It is never stored as an event.
         #[arg(long, value_name = "KEY")]
         event_key: Option<String>,

@@ -35,7 +35,7 @@ from schedr._secrets import SecretsArg
 from schedr._wait_rules import refused_in
 from schedr.connections import ConnectionsArg
 from schedr.context import current_task, dag_ctx
-from schedr.event_triggers import Event
+from schedr.event_triggers import ReceivedEvent
 from schedr.named_events import EventNamed
 from schedr.run_of import RunOf, RunResult, call_limit_ms, run_parameter
 from schedr.tasks import AsyncTaskFunction, Output, TaskFunction, is_async, task
@@ -149,7 +149,7 @@ class SensorFunction[**P, R, A = R](AsyncTaskFunction[P, R, A]):
         self._event_key: Value | None = None
         self._key_upstream: list[_build.Upstream] = []
         if wait_for is not None:
-            given = Event if isinstance(wait_for, EventNamed) else RunResult
+            given = ReceivedEvent if isinstance(wait_for, EventNamed) else RunResult
             self._run_param = run_parameter(fn, where, given)
             # The DAG never gives it: the master does, with the run (see `_kind`).
             rest = list(self._signature.parameters.values())[1:]
@@ -269,7 +269,7 @@ class SensorFunction[**P, R, A = R](AsyncTaskFunction[P, R, A]):
                 None,
                 self._run_param,
                 self._call_timeout_ms,
-                event_name=wait_for.name,
+                event=wait_for.spec,
                 event_key=self._event_key,
             )
             if isinstance(wait_for, EventNamed)
@@ -373,7 +373,9 @@ class _WaitForEventDecorator(typing.Protocol):
     """What ``@sensor(wait_for=EventNamed(...))`` gives: the event is its first parameter."""
 
     def __call__[**P, T, R](
-        self, fn: Callable[Concatenate[Event[T], P], Coroutine[object, object, R | NotYet]], /
+        self,
+        fn: Callable[Concatenate[ReceivedEvent[T], P], Coroutine[object, object, R | NotYet]],
+        /,
     ) -> SensorFunction[P, _outcomes.Waited[R], R | NotYet]: ...
 
 
@@ -442,8 +444,8 @@ class _Sensor:
         again), until ``max_wait`` (decision 353).
 
         With ``wait_for=EventNamed(...)`` it is called the same way once an event of that name
-        (and key) is posted since its run was created, ``event: Event[T]``; ``NOT_YET`` waits for
-        a later one (decision 354).
+        (and key) is posted since its run was created, ``event: ReceivedEvent[T]``; ``NOT_YET``
+        waits for a later one (decision 354).
 
         Args:
             fn: The function (``@sensor`` without arguments).

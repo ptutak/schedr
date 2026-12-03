@@ -4648,7 +4648,12 @@ async fn a_dag_started_by_named_events_starts_once_per_key_posted_while_live() {
         [ts("2026-10-21T00:00:00Z"), ts("2026-10-22T00:00:00Z")],
         "one per key, planned for when it happened"
     );
-    let event = core.db.stored_event("sync", "o-1").await.unwrap().unwrap();
+    let event = core
+        .db
+        .stored_events_of("sync", "o-1", None)
+        .await
+        .unwrap()
+        .remove(0);
     assert_eq!(event.data, json!({"amount": 40}));
     // Paused, what is posted meanwhile is never caught up.
     core.db.set_paused_at(&sync, true, later(6)).await.unwrap();
@@ -4705,7 +4710,10 @@ async fn a_run_of_a_dag_started_by_another_can_be_run_again_by_hand_with_its_eve
     core.tick(later(3)).await.unwrap();
     assert_eq!(sync_runs(&core).await.len(), 1);
     let command = schedr_model::commands::Command::TriggerRun {
-        event: Some(schedr_model::commands::AskedEvent::Stored { key: other }),
+        event: Some(schedr_model::commands::AskedEvent::Stored {
+            key: other,
+            name: None,
+        }),
         params: None,
         dag_id: DagId::new("sync").unwrap(),
         planned_for: Some(ts("2026-10-20T00:00:00Z")),
@@ -5560,7 +5568,12 @@ async fn an_event_s_data_shaped_like_a_tag_reaches_its_run_as_posted() {
         .await
         .unwrap();
     core.tick(later(3)).await.unwrap();
-    let stored = core.db.stored_event("sync", "o-1").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .stored_events_of("sync", "o-1", None)
+        .await
+        .unwrap()
+        .remove(0);
     assert_eq!(
         stored.data,
         json!({"$dict": {"$dict": {"amount": 40}}}),

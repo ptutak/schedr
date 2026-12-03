@@ -6123,6 +6123,11 @@ async fn a_wait_for_an_event_ends_with_the_first_of_its_key_posted_since_its_run
             "key": "o-1",
             "data": {"amount": 40, "$date": "kept as written"},
             "at": {"$datetime": "2026-10-21T08:00:00Z"},
+            "name": "paid",
+            "local": true,
+            "own": true,
+            "federation": null,
+            "sender": null,
         })
     );
 }

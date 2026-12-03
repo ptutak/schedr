@@ -1845,6 +1845,12 @@ _DAG_CTX_TYPES: dict[DagCtxField, TypeDesc] = {
     DagCtxField.DAG_ID: ScalarType("str"),
     DagCtxField.EVENT_KEY: ScalarType("str"),
     DagCtxField.EVENT_AT: ScalarType("datetime"),
+    DagCtxField.EVENT_NAME: UnionType((ScalarType("str"), ScalarType("none"))),
+    DagCtxField.EVENT_FEDERATION: UnionType((ScalarType("str"), ScalarType("none"))),
+    DagCtxField.EVENT_SENDER: UnionType((ScalarType("str"), ScalarType("none"))),
+    DagCtxField.EVENT_LOCAL: ScalarType("bool"),
+    DagCtxField.EVENT_VERIFIED: ScalarType("bool"),
+    DagCtxField.EVENT_OWN: ScalarType("bool"),
 }
 
 

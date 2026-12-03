@@ -15,10 +15,14 @@ mod tests;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AskedEvent {
-    /// One the trigger found, by its key.
+    /// One the trigger found, by its key, and by its name when the key has several (a prefix's
+    /// names).
     Stored {
         /// Its key.
         key: String,
+        /// Its name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// One given here.
     Given {

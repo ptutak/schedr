@@ -323,7 +323,7 @@ class Dag:
             self.trigger.to_model(), RunOfTrigger | EventNamedTrigger
         ):
             return  # its runs bring the run, or the event posted, that started them
-        fields = {DagCtxField.EVENT_KEY, DagCtxField.EVENT_DATA, DagCtxField.EVENT_AT}
+        fields = {field for field in DagCtxField if field.is_event}
         for task in builder.tasks.values():
             if {DagCtxRef(field) for field in fields} & set(task.references()):
                 raise ValueError(

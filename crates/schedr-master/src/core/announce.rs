@@ -116,7 +116,8 @@ impl MasterCore {
         let mut queued = Vec::new();
         for posted in &events {
             for active in &dags {
-                let Some(listens) = active.dag.listens_for(&posted.name) else {
+                let origin = posted.origin.as_model();
+                let Some(listens) = active.dag.listens_for(&posted.name, &origin) else {
                     continue;
                 };
                 if active.dag.notify.is_empty() {

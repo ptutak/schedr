@@ -3,6 +3,22 @@ use serde_json::json;
 
 use super::*;
 
+/// `EventNamed("paid")`, taking messages as by default, as the reads want it.
+static PAID: std::sync::LazyLock<(schedr_model::task::EventOf, schedr_model::messages::Accepts)> =
+    std::sync::LazyLock::new(|| {
+        (
+            schedr_model::task::EventOf::Name(schedr_model::EventName::new("paid").unwrap()),
+            schedr_model::messages::Accepts::default(),
+        )
+    });
+
+fn paid() -> crate::named_events::Wanted<'static> {
+    crate::named_events::Wanted {
+        of: &PAID.0,
+        messages: &PAID.1,
+    }
+}
+
 fn ts(text: &str) -> Timestamp {
     text.parse().unwrap()
 }
@@ -92,7 +108,7 @@ async fn a_waiting_step_gets_the_first_since_its_run_started_and_a_trigger_reads
     }
     let since = ts("2026-11-08T10:00:00Z");
     let found = db
-        .first_named_event("paid", Some("o1"), since, None)
+        .first_named_event(&paid(), Some("o1"), (since, Timestamp::MAX), None)
         .await
         .unwrap();
     assert_eq!(
@@ -101,25 +117,25 @@ async fn a_waiting_step_gets_the_first_since_its_run_started_and_a_trigger_reads
         "not the one before"
     );
     assert!(
-        db.first_named_event("paid", Some("o3"), since, None)
+        db.first_named_event(&paid(), Some("o3"), (since, Timestamp::MAX), None)
             .await
             .unwrap()
             .is_none()
     );
     let any = db
-        .first_named_event("paid", None, since, None)
+        .first_named_event(&paid(), None, (since, Timestamp::MAX), None)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(any.key, "o1");
     // No DAG has seen a key, nor passed an event, yet: both read all from `since`.
     let unseen = db
-        .named_events_unseen("paid", "sync", since, 10)
+        .named_events_unseen(&paid(), "sync", since, 10)
         .await
         .unwrap();
     assert_eq!(unseen.len(), 2);
     let unpassed = db
-        .named_event_unpassed("paid", "sync", since)
+        .named_event_unpassed(&paid(), "sync", since)
         .await
         .unwrap();
     assert_eq!(unpassed.map(|e| e.key), Some("o1".to_owned()));
@@ -155,7 +171,7 @@ async fn what_a_trigger_passed_behind_its_window_is_forgotten() {
             .unwrap();
     }
     let forgotten = db
-        .forget_passed_before("sync", "paid", ts("2026-11-08T09:30:00Z"))
+        .forget_passed_before("sync", &PAID.0, ts("2026-11-08T09:30:00Z"))
         .await
         .unwrap();
     assert_eq!(forgotten, 1, "the one behind it only");

@@ -847,7 +847,9 @@ impl Database {
         Ok(changed == 1)
     }
 
-    /// Stores changes to the DAG list, all or none.
+    /// Stores changes to the DAG list, all or none, with what each current DAG listens to
+    /// (decision notes 54 and 72: a row per `EventNamed` taking messages, none for a DAG
+    /// removed or in conflict). Gives how the names and prefixes the inbox listens to changed.
     ///
     /// # Errors
     ///
@@ -860,7 +862,7 @@ impl Database {
         &self,
         changes: &[DagChange],
         now: Timestamp,
-    ) -> Result<(), DbError> {
+    ) -> Result<Listening, DbError> {
         const ENSURE: &str = "INSERT INTO dags (dag_id, first_seen_at) \
             VALUES ($1, $2{ts}) ON CONFLICT (dag_id) DO NOTHING";
         const VERSION: &str = "INSERT INTO dag_versions \
@@ -898,11 +900,32 @@ impl Database {
         const REMOVE_SWITCH: &str =
             "UPDATE dag_triggers SET live_since = NULL, next_fire_at = NULL WHERE dag_id = $1";
         const FORGET_PASSED: &str = "DELETE FROM trigger_progress_passed WHERE dag_id = $1";
+        const LISTENING: &str = "SELECT DISTINCT listened FROM event_listeners";
+        const NO_LISTENERS: &str = "DELETE FROM event_listeners WHERE dag_id = $1";
+        const LISTENER: &str =
+            "INSERT INTO event_listeners (dag_id, listened, messages) VALUES ($1, $2, $3{json})";
         // As retention's: not one a new run's foreign key waits for.
         const LOCK: &str = "SELECT dag_id FROM dags WHERE dag_id = $1 FOR NO KEY UPDATE";
         let now = db_time(now);
-        in_tx!(self, BATCH_LIMITS, |tx, backend| {
+        let listening = in_tx!(self, BATCH_LIMITS, |tx, backend| {
+            let before: std::collections::BTreeSet<String> =
+                crate::query::query_scalar(sql(backend, LISTENING))
+                    .fetch_all(&mut *tx)
+                    .await?
+                    .into_iter()
+                    .collect();
             for change in changes {
+                // What it listens to, written again from its current code below.
+                let dag_id = match change {
+                    DagChange::Define { dag, .. } => dag.id.as_str(),
+                    DagChange::Conflict { dag_id, .. } | DagChange::Remove { dag_id } => {
+                        dag_id.as_str()
+                    }
+                };
+                crate::query::query(sql(backend, NO_LISTENERS))
+                    .bind(dag_id)
+                    .execute(&mut *tx)
+                    .await?;
                 match change {
                     DagChange::Define {
                         dag,
@@ -951,12 +974,7 @@ impl Database {
                                 .bind(*pause)
                                 .bind(new_trigger)
                                 .bind(&now)
-                                .bind(match &dag.trigger {
-                                    schedr_model::Trigger::EventNamed { event } => {
-                                        Some(event.name.as_str())
-                                    }
-                                    _ => None,
-                                })
+                                .bind(trigger_listens(dag))
                                 .execute(&mut *tx)
                                 .await?;
                         } else {
@@ -970,6 +988,14 @@ impl Database {
                             .bind(parse_id)
                             .execute(&mut *tx)
                             .await?;
+                        for (listened, messages) in listeners(dag) {
+                            crate::query::query(sql(backend, LISTENER))
+                                .bind(dag.id.as_str())
+                                .bind(listened)
+                                .bind(messages)
+                                .execute(&mut *tx)
+                                .await?;
+                        }
                     }
                     DagChange::Conflict {
                         dag_id,
@@ -1010,9 +1036,120 @@ impl Database {
                     }
                 }
             }
+            let after: std::collections::BTreeSet<String> =
+                crate::query::query_scalar(sql(backend, LISTENING))
+                    .fetch_all(&mut *tx)
+                    .await?
+                    .into_iter()
+                    .collect();
+            Listening {
+                added: after.difference(&before).cloned().collect(),
+                dropped: before.difference(&after).cloned().collect(),
+            }
         });
-        Ok(())
+        Ok(listening)
     }
+}
+
+/// What a DAG's trigger waits for, a name or a prefix (decision 486: a post of it clears that
+/// trigger's stored look): `EventNamed`'s, or an `@trigger(wait_for=EventNamed(...))`'s (B310);
+/// from [`Dag::listened`], the one rule of what a DAG listens to.
+fn trigger_listens(dag: &Dag) -> Option<&str> {
+    dag.listened()
+        .into_iter()
+        .find(|(_, how)| *how == schedr_model::dag::Listens::Trigger)
+        .map(|(event, _)| event.of.as_str())
+}
+
+/// A DAG's `event_listeners` rows: each `EventNamed` taking messages (decision note 54: one
+/// taking none adds nothing), its name or prefix and its `messages=` as DAG JSON.
+fn listeners(dag: &Dag) -> Vec<(&str, String)> {
+    dag.listened()
+        .into_iter()
+        .filter(|(event, _)| event.messages.takes_messages())
+        .map(|(event, _)| (event.of.as_str(), to_json(&event.messages)))
+        .collect()
+}
+
+impl Database {
+    /// What each current DAG (not removed, not in conflict) listens to, written again from
+    /// its stored version, in one transaction: its `event_listeners` rows and its trigger's
+    /// name. A version that no longer reads is left out, warned about. Gives how the inbox's
+    /// names and prefixes changed.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if a statement fails.
+    pub async fn rebuild_listening(&self) -> Result<Listening, DbError> {
+        const CURRENT: &str = "SELECT d.dag_id, v.dag_json{text} FROM dags d \
+            JOIN dag_versions v ON v.id = d.current_version_id \
+            WHERE d.removed_at IS NULL AND d.conflict IS NULL";
+        const LISTENING: &str = "SELECT DISTINCT listened FROM event_listeners";
+        const CLEAR: &str = "DELETE FROM event_listeners";
+        const LISTENER: &str =
+            "INSERT INTO event_listeners (dag_id, listened, messages) VALUES ($1, $2, $3{json})";
+        // As every write of a trigger row: its stored look cleared, looked at again.
+        const TRIGGER: &str =
+            "UPDATE dag_triggers SET event_name = $2, next_fire_at = NULL WHERE dag_id = $1";
+        let listening = in_tx!(self, BATCH_LIMITS, |tx, backend| {
+            let before: std::collections::BTreeSet<String> =
+                crate::query::query_scalar(sql(backend, LISTENING))
+                    .fetch_all(&mut *tx)
+                    .await?
+                    .into_iter()
+                    .collect();
+            let rows: Vec<(String, String)> = crate::query::query_as(sql(backend, CURRENT))
+                .fetch_all(&mut *tx)
+                .await?;
+            crate::query::query(sql(backend, CLEAR))
+                .execute(&mut *tx)
+                .await?;
+            for (dag_id, json) in rows {
+                let dag: Dag = match from_json("dag_versions.dag_json", &json) {
+                    Ok(dag) => dag,
+                    Err(error) => {
+                        tracing::warn!(%dag_id, %error, "a DAG's version doesn't read: what it \
+                            listens to is written at its next parse");
+                        continue;
+                    }
+                };
+                for (listened, messages) in listeners(&dag) {
+                    crate::query::query(sql(backend, LISTENER))
+                        .bind(&dag_id)
+                        .bind(listened)
+                        .bind(messages)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                crate::query::query(sql(backend, TRIGGER))
+                    .bind(&dag_id)
+                    .bind(trigger_listens(&dag))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            let after: std::collections::BTreeSet<String> =
+                crate::query::query_scalar(sql(backend, LISTENING))
+                    .fetch_all(&mut *tx)
+                    .await?
+                    .into_iter()
+                    .collect();
+            Listening {
+                added: after.difference(&before).cloned().collect(),
+                dropped: before.difference(&after).cloned().collect(),
+            }
+        });
+        Ok(listening)
+    }
+}
+
+/// How the names and prefixes the inbox listens to changed (decision 543: logged as they
+/// change).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listening {
+    /// Listened to now, not before.
+    pub added: Vec<String>,
+    /// No longer listened to.
+    pub dropped: Vec<String>,
 }
 
 fn stored_dag(row: DagRow) -> Result<StoredDag, DbError> {

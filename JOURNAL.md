@@ -4543,3 +4543,54 @@ Before M5.4c Claude asked how decision note 57's named forms of `messages=` are 
 (A), three top-level constants (B) or marker strings (C), and gave three defaults: a name and a
 prefix exclusive, every DAG not removed counting for acceptance, each DAG's listened names stored
 at parse. The user chose A, and added that a prefix ends with `.`.
+
+### <a id="DN73"></a>2026-12-02: Bus topics starting with . after the prefix are reserved for system channels (decision note 73; adds to D543)
+
+Thinking aloud about a postman-to-postman channel on the broker, the user found no use for one
+yet, and no purpose for a broadcast topology beside the UI; Claude noted that an event's topic
+can never start with `.` after the prefix. The user reserved such topics for schedr's own
+system communication, `schedr-.system` and `schedr-.postmen` among them, the whole family.
+
+### <a id="DN74"></a>2026-12-02: ReceivedEvent, and EventSelector as another name for EventNamed (decision note 74; adds to D354)
+
+Building M5.4c, the origin fields on `Event` grew every stored batch item from 36 to 93 bytes;
+the user chose a subclass, `ReceivedEvent`, for what schedr hands over (A). Asking whether
+`EventNamed` is an event at all, the user found `EventSelector` a better name; Claude assessed
+`EventNamed` as reading better at call sites and `EventSelector` in types and docs; the user chose
+both names for one class (B), then `RunSelector` for `RunOf` the same way, named only in the docs.
+
+### <a id="DN75"></a>2026-12-02: A message's origin: the postman stamps federation, sender and whether it is its own (decision note 75; adds to D543)
+
+Building M5.4c's `Messages.OWN`, Claude asked how a deployment learns its federation's ID. The
+user: the postman fills in only the sender inside its federation. Claude pointed out that an
+unverified message keeping its claimed sender would then pass as `OWN`; asked whether the sender
+brings an `ANYONE` DAG any value, Claude found none it could trust, and the user agreed. Then the
+user raised a DAG of `me` in `acme-eu` taking `"acme-eu/me"`, which could match nothing; Claude
+offered a stamped `own` beside the federation, the postman rewriting forms, or a warning; the
+user settled it: the postman stamps every message, its own federation's resolved by it; and a
+local event is `own` too.
+
+### <a id="DN76"></a>2026-12-02: The inbox caps a sender under each prefix listened to too (decision note 76; adds to D543)
+
+Grok's security review of M5.4c found that a prefix listener gave one sender a fresh
+`inbox_per_sender` for every name it invented. Claude offered a cap per listened prefix and sender
+beside the cap per name (A), one cap per sender across names (B), or the age cap alone (C); the
+user chose A.
+
+### <a id="DN77"></a>2026-12-02: Event names compare as bytes; an Event read as a ReceivedEvent by the codec (decision note 77; adds to D543)
+
+agy's third review of M5.4c found a prefix range wrong under a Postgres locale that ignores
+punctuation, and `Json` parameters refused by the annotation rewrite added in the first round:
+both from earlier fixes. Claude stopped fixing spots and proposed shapes: the name columns
+collating as `"C"`, a generated first-segment column, a prefixes table, or a segments array (the
+user's idea, which SQLite can't hold); asked whether `"C"` exists on every Postgres (it is built
+in), the user chose the collation (A). The codec hook replacing the rewrite is Claude's default.
+agy's fourth review found the hook's defaults (`local`, `own` true) laundering a forwarded
+unverified message into a trusted one; asked whether the old rewrite had prevented it (only by
+refusing every forward at build, its decoding the same), the user chose no defaults: a stamp is
+all of it or none, kept when written, an unstamped event a plain `Event`.
+agy's fifth and sixth reviews found the two shapes of data declared `Event` missed in turn by
+outcome unions, schemas, descriptions, params and plugins; Claude proposed the origin as a field
+of `Event`, or the subclass with `Event` in one shape; the user named three right ways (separate
+classes with overlapping fields, composition, a protocol) and chose separate classes, with
+`.event` giving the plain `Event`.

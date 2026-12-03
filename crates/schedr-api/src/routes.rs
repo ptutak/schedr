@@ -611,9 +611,15 @@ fn asked_event(request: &TriggerRequest) -> Result<Option<AskedEvent>, ApiError>
     if request.event_at.is_some() && request.event_key.is_none() {
         return bad("event_at needs an event_key");
     }
+    if request.event_name.is_some() && request.event.is_none() {
+        return bad("event_name needs an event (the key of one found)");
+    }
     match (&request.event, &request.event_key, &request.event_data) {
         (None, None, None) => Ok(None),
-        (Some(key), None, None) => Ok(Some(AskedEvent::Stored { key: key.clone() })),
+        (Some(key), None, None) => Ok(Some(AskedEvent::Stored {
+            key: key.clone(),
+            name: request.event_name.clone(),
+        })),
         (None, Some(key), data) => {
             let data = data.clone().unwrap_or(serde_json::Value::Null);
             if schedr_model::params::nul_at(&data).is_some() {
@@ -824,6 +830,8 @@ pub struct EventsQuery {
     pub before: Option<Timestamp>,
     /// And its `key`, for those received at the same moment.
     pub before_key: Option<String>,
+    /// And its `name`, for those of one key received at the same moment (a prefix's names).
+    pub before_name: Option<String>,
 }
 
 /// What a DAG's trigger found, newest received first.
@@ -837,14 +845,24 @@ pub async fn trigger_events(
 ) -> ApiResult<EventList> {
     let Query(query) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     let limit = query.limit.unwrap_or(DEFAULT_EVENTS).min(MAX_EVENTS);
-    if query.before_key.is_some() && query.before.is_none() {
+    if (query.before_key.is_some() || query.before_name.is_some()) && query.before.is_none() {
         return Err(ApiError::BadRequest(
-            "`before_key` needs `before` (the event's `received_at`)".to_owned(),
+            "`before_key` and `before_name` need `before` (the event's `received_at`)".to_owned(),
         ));
     }
-    let after = query
-        .before
-        .map(|at| (at, query.before_key.as_deref().unwrap_or_default()));
+    if query.before_name.is_some() && query.before_key.is_none() {
+        // A name breaks a tie between one key's names (agy's third review of M5.4c).
+        return Err(ApiError::BadRequest(
+            "`before_name` needs `before_key` (the event's key)".to_owned(),
+        ));
+    }
+    let after = query.before.map(|at| {
+        (
+            at,
+            query.before_key.as_deref().unwrap_or_default(),
+            query.before_name.as_deref(),
+        )
+    });
     let events = state
         .db
         .events(&dag_id, limit, after)
@@ -854,10 +872,12 @@ pub async fn trigger_events(
             // Masked when read, as an output is: what a run reads is the stored one.
             schedr_config::masked::mask_data(&mut stored.event.data);
             EventView {
+                name: stored.event.name,
                 key: schedr_config::masked::mask_text(&stored.event.key),
                 data: stored.event.data,
                 at: stored.event.at,
                 received_at: stored.received_at,
+                message: stored.event.message,
             }
         })
         .collect();

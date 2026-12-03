@@ -49,6 +49,40 @@ pub enum DagCtxField {
     EventData,
     /// `dag_ctx.event.at`.
     EventAt,
+    /// `dag_ctx.event.name`: an `EventNamed`'s, what a prefix matched; `None` for a trigger
+    /// function's.
+    EventName,
+    /// `dag_ctx.event.federation`: a verified message's federation (decision note 57).
+    EventFederation,
+    /// `dag_ctx.event.sender`: a message's sender.
+    EventSender,
+    /// `dag_ctx.event.local`: posted in this deployment, or found by its trigger function
+    /// (decision note 65).
+    EventLocal,
+    /// `dag_ctx.event.verified`: local, or a message with a sender (decision note 75).
+    EventVerified,
+    /// `dag_ctx.event.own`: posted here, or a message of the delivering postman's own federation
+    /// (decision note 75).
+    EventOwn,
+}
+
+impl DagCtxField {
+    /// Whether it is a field of `dag_ctx.event`, known only in a run an event started.
+    #[must_use]
+    pub const fn is_event(self) -> bool {
+        matches!(
+            self,
+            Self::EventKey
+                | Self::EventData
+                | Self::EventAt
+                | Self::EventName
+                | Self::EventFederation
+                | Self::EventSender
+                | Self::EventLocal
+                | Self::EventVerified
+                | Self::EventOwn
+        )
+    }
 }
 
 /// A reference to data known only at run time.

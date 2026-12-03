@@ -1020,6 +1020,7 @@ async fn a_manual_run_of_a_dag_with_a_trigger_needs_an_event_it_could_have_found
     assert!(why.contains("event"), "{why}");
     let unknown = Some(AskedEvent::Stored {
         key: "gone".to_owned(),
+        name: None,
     });
     let why = decided(&mut world, &run_with(unknown)).await.unwrap_err();
     assert_eq!(why, "no event `gone` of DAG `sync`");
@@ -1115,6 +1116,7 @@ async fn an_item_of_a_batch_run_again_is_a_batch_of_it_alone() {
         key: "a".to_owned(),
         data: Json::from(1),
         at: Some(ts("2026-10-14T02:00:00Z")),
+        ..Default::default()
     };
     let raw =
         serde_json::json!({"key": "a", "data": 1, "at": {"$datetime": "2026-10-14T02:00:00Z"}});
@@ -1130,6 +1132,7 @@ async fn an_item_of_a_batch_run_again_is_a_batch_of_it_alone() {
         .unwrap();
     let again = Some(AskedEvent::Stored {
         key: "a".to_owned(),
+        name: None,
     });
     assert_eq!(decided(&mut world, &run_with(again)).await, Ok(()));
     let runs = world.db.dag_runs(&sync(), None, 5).await.unwrap();
@@ -1474,4 +1477,70 @@ async fn a_run_a_command_finishes_is_counted_only_once_stored() {
         let state = world.db.run_tasks(&queued).await.unwrap().unwrap().state;
         assert_eq!(state == RunState::Queued, !landed);
     }
+}
+
+/// Grok's review of M5.4c: an event run again keeps where it came from (a message stays one),
+/// and a key a prefix stored under several names is refused, naming them, unless the name is
+/// given.
+#[tokio::test]
+async fn an_event_run_again_keeps_its_origin_and_a_key_of_several_names_needs_one() {
+    let mut world = world_of(event_dag()).await;
+    let pool = match world.db.pool() {
+        schedr_db::database::Pool::Sqlite(pool) => pool.clone(),
+        schedr_db::database::Pool::Postgres(_) => unreachable!("SQLite"),
+    };
+    for (name, message) in [
+        (
+            "orders.paid",
+            r#"{"federation":"globex","sender":"prod-us"}"#,
+        ),
+        ("orders.refunded", "{}"),
+    ] {
+        sqlx::query(
+            "INSERT INTO events (dag_id, name, key, data, received_at, message) \
+             VALUES ('sync', $1, 'o-17', 'null', '2026-10-14T03:00:00.000000Z', $2)",
+        )
+        .bind(name)
+        .bind(message)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let stored = |name: Option<&str>| {
+        Some(AskedEvent::Stored {
+            key: "o-17".to_owned(),
+            name: name.map(str::to_owned),
+        })
+    };
+    let why = decided(&mut world, &run_with(stored(None)))
+        .await
+        .unwrap_err();
+    assert!(
+        why.contains("under 2 names (orders.paid, orders.refunded)"),
+        "{why}"
+    );
+    assert_eq!(
+        decided(&mut world, &run_with(stored(Some("orders.paid")))).await,
+        Ok(())
+    );
+    let event = world
+        .db
+        .stored_events_of("sync", "o-17", Some("orders.paid"))
+        .await
+        .unwrap()
+        .remove(0);
+    let origin = event.message.unwrap();
+    assert_eq!(
+        (
+            origin.federation.as_deref(),
+            origin.sender.as_deref(),
+            origin.own
+        ),
+        (Some("globex"), Some("prod-us"), false)
+    );
+    let runs: Vec<(String,)> = sqlx::query_as("SELECT event FROM runs WHERE kind = 'manual'")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(runs[0].0.contains("prod-us"), "{runs:?}");
 }

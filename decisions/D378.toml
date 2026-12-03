@@ -12,4 +12,4 @@ hint that its DAG file must be in the path tested. There is no stub.
 history = "JOURNAL.md#D378"
 step = "M4.12a"
 code = ["crates/schedr-master/src/dispatch/chained.rs::TARGET_MISSING", "python/tests/integration/test_testing.py::test_a_trigger_dag_runs_its_target_from_the_path_tested"]
-checked = 2026-11-09
+checked = 2026-12-03

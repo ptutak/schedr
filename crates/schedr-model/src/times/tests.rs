@@ -193,4 +193,10 @@ fn a_trigger_on_posted_events_is_named_by_their_name() {
         trigger_text(&trigger, &jiff::tz::TimeZone::UTC),
         "event paid"
     );
+    // A prefix as it reads elsewhere (agy's review of M5.4c: it showed "event ").
+    let prefix = json!({"kind": "event_named", "event": {"prefix": "orders."}});
+    assert_eq!(
+        trigger_text(&prefix, &jiff::tz::TimeZone::UTC),
+        "event orders.*"
+    );
 }

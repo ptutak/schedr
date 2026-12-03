@@ -756,6 +756,7 @@ pub async fn run_runs<T: Transport>(
             params,
             params_json,
             event,
+            event_name,
             event_key,
             event_data,
             event_at,
@@ -767,6 +768,7 @@ pub async fn run_runs<T: Transport>(
                 planned_for: at,
                 params,
                 event: event.clone(),
+                event_name: event_name.clone(),
                 event_key: event_key.clone(),
                 event_data: given_event_data(event_data.as_deref())
                     .map_err(AppError::BadArgument)?,

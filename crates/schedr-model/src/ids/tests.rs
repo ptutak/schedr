@@ -284,3 +284,30 @@ fn deserializing_an_invalid_event_name_fails_with_the_rule() {
         "{error}"
     );
 }
+
+/// Decision note 72: a prefix is whole segments of a name, ending with `.`.
+#[rstest]
+#[case("orders.", true)]
+#[case("orders.eu.", true)]
+#[case("orders", false)]
+#[case(".", false)]
+#[case("orders..", false)]
+#[case(".orders.", false)]
+#[case("orders:x.", false)]
+fn an_event_prefix_is_whole_segments_ending_with_a_dot(#[case] prefix: &str, #[case] ok: bool) {
+    assert_eq!(EventPrefix::new(prefix).is_ok(), ok, "{prefix}");
+}
+
+#[test]
+fn an_event_prefix_matches_names_starting_with_its_segments() {
+    let prefix = EventPrefix::new("orders.").unwrap();
+    assert!(prefix.matches("orders.paid"));
+    assert!(prefix.matches("orders.eu.paid"));
+    assert!(!prefix.matches("ordersx"));
+    assert!(!prefix.matches("orders"));
+    assert_eq!(
+        EventPrefix::new("orders").unwrap_err().to_string(),
+        "event prefix `orders` doesn't end with `.`: a prefix is whole segments of a name \
+         (`orders.` for `orders.paid`)"
+    );
+}

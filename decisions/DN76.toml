@@ -1,0 +1,16 @@
+title = "The inbox caps a sender under each prefix listened to too, beside each name"
+date = 2026-12-02
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Decision note 58 caps what the inbox keeps per event name and sender (`[messages]
+inbox_per_sender`); decision note 72's prefixes let one sender invent names without end, each with
+a fresh cap (Grok's review of M5.4c). So a message a prefix listener takes also counts toward that
+sender's messages under that prefix: past `inbox_per_sender` of one sender (every unverified one
+counted as one) under one listened prefix, its oldest under it go, as past the cap of a name; an
+exact name keeps its own cap, and the smaller bound wins (the user, A). Not chosen: one cap per
+sender across all names (a busy sender's legitimate names sharing one budget, changing decision
+note 58 for every DAG); the cap per name alone, the age cap bounding a prefix flood only in time.
+'''
+history = "JOURNAL.md#DN76"

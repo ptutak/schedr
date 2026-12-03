@@ -30,6 +30,9 @@ the reference. `examples/docs/context.py` also passes the window into a task.
 | `dag_ctx.run.planned_for` | The moment the run is for. A scheduled run's is its fire time. |
 | `dag_ctx.run.since` | The start of the window `(since, planned_for]`. |
 | `dag_ctx.params` | The run's parameters. A field is a reference in the DAG body and the value inside a task. [Run parameters](12-params.md). |
+| `dag_ctx.event.key`, `.data`, `.at` | The event that started the run, in a DAG an event trigger starts. [Event triggers](19-triggers.md), [events](22-events.md). |
+| `dag_ctx.event.name` | An `EventNamed`'s event name, what a prefix matched; `None` for a trigger function's. |
+| `dag_ctx.event.local`, `.own`, `.federation`, `.sender`, `.verified` | Where the event came from: posted here, or a message from another deployment. [Receiving messages](22-events.md#receiving-messages). |
 
 `t"{dag_ctx.run.planned_for:%Y-%m-%d}"` in a command argument or an `env` value
 formats that moment when the command runs. A shell command string cannot contain

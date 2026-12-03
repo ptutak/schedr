@@ -1,4 +1,5 @@
 import dataclasses
+import typing
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from schedr import (
     Outcome,
     RunIf,
     StepDefaults,
+    TimedOut,
     TypingHint,
     on,
     task,
@@ -594,3 +596,47 @@ def test_an_edge_on_every_outcome_is_always_taken() -> None:
         whole = both(fetch().on(Rows, Unavailable))
         count() >> whole
     registry.take_defined()
+
+
+@dataclass
+class _Parcel[T](Data):
+    item: T
+
+
+def test_on_names_a_parameterized_member_by_its_class() -> None:
+    """B312: `.on(_Parcel)` and `.on(_Parcel[int])` name a `-> _Parcel[int] | None` member."""
+
+    @task
+    def maybe() -> _Parcel[int] | None:
+        return _Parcel(1)
+
+    @task
+    def use(item: int) -> None:
+        del item
+
+    with Dag("parcels"):
+        made = maybe()
+        use(made.on(_Parcel).item)
+        use.override(task_id="use_too")(made.on(_Parcel[int]).item)
+    registry.take_defined()
+
+
+type _Nothing = None
+type _Expired = TimedOut
+
+
+def test_on_reads_an_alias_as_what_it_stands_for_in_every_comparison() -> None:
+    """agy's seventh review of M5.4c: an alias of `None` matched a union's first class, and a
+    wait's own aliased value, `TimedOut` and `Failed` were compared unresolved."""
+    from schedr import ReceivedEvent  # noqa: PLC0415 (this test's names only)
+    from schedr.outcomes import OutcomeSpec, names_for  # noqa: PLC0415 (this test's only)
+    from schedr.types import Json  # noqa: PLC0415 (this test's names only)
+
+    union = from_return_type(Rows | None, "t")
+    assert names_for(union, [_Nothing], "t") == ("None",)
+    assert names_for(union, [None], "t") == ("None",)
+    paid = typing.TypeAliasType("Paid", ReceivedEvent[Json])
+    waited = OutcomeSpec(names=("SUCCESS", "TimedOut"), timed_out=True, value=paid)
+    assert names_for(waited, [ReceivedEvent], "w") == ("SUCCESS",)
+    assert names_for(waited, [ReceivedEvent[Json]], "w") == ("SUCCESS",)
+    assert names_for(waited, [_Expired], "w") == ("TimedOut",)

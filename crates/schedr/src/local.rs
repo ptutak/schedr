@@ -1338,6 +1338,7 @@ async fn drive(
         event_data: test.event.as_ref().and_then(|(_, data)| data.clone()),
         event_at: test.event_at,
         event: None,
+        event_name: None,
     };
     let command = client
         .wait(

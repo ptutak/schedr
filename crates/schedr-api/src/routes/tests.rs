@@ -2055,6 +2055,7 @@ async fn a_triggers_events_are_masked_as_outputs_are_and_paged() {
             key: (*key).to_owned(),
             data: json!({"password": "hunter2", "n": i}),
             at: None,
+            ..Default::default()
         };
         let params = json!({});
         let new = schedr_db::runs::NewRun {
@@ -2088,6 +2089,12 @@ async fn a_triggers_events_are_masked_as_outputs_are_and_paged() {
     assert_eq!(rest["events"][0]["key"], "b", "{rest}");
     let (status, _) = get(&app, &format!("{path}?before_key=a")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get(
+        &app,
+        &format!("{path}?before=2026-10-14T03:00:00Z&before_name=orders.paid"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a name needs its key");
     let (status, _) = get(&app, &format!("/api/v1/dags/{dag}/trigger")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "it has no trigger");
     let (status, list) = get(&app, "/api/v1/triggers").await;

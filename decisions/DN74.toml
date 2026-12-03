@@ -1,0 +1,21 @@
+title = "EventSelector and RunSelector are other names for EventNamed and RunOf; the event a selector hands over is a ReceivedEvent"
+date = 2026-12-02
+by = "user"  # user, claude
+on = "D354"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+`EventNamed` selects events, it isn't one; the event schedr hands over for it (a wait step's
+value, an `@sensor`'s or `@trigger(wait_for=...)`'s first parameter) is a `ReceivedEvent[T]`, a
+subclass of `Event[T]` adding its origin, read-only: `name` (what a prefix matched),
+`federation`, `sender`, `local` and `verified` (decision notes 57 and 65; the user, A). A trigger
+function still yields plain `Event`s, so what it stores is unchanged and it can't set an origin; a
+parameter annotated `Event[T]` given a stored event reads it as a `ReceivedEvent[T]`, and
+`.on(Event)` names a wait step's value as before. `schedr.EventSelector` is the same class as
+`EventNamed` (the user, B), and `schedr.RunSelector` as `RunOf` (the user), for type hints and
+readers who prefer the technical term; only the docs name them (the user), examples and messages
+keep `EventNamed` and `RunOf`, which read better at a call site; tables, routes and DAG JSON
+kinds keep their names. Not chosen: the origin fields on `Event` itself, left out of what a trigger
+sends (fields that do nothing when set) or stored (every batch item grown); renaming
+`EventNamed` to `EventSelector` with no alias; keeping one name only.
+'''
+history = "JOURNAL.md#DN74"

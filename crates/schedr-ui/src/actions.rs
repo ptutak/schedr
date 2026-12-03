@@ -189,6 +189,7 @@ pub async fn trigger<T: Transport>(
         event_key,
         event_data,
         event: None,
+        event_name: None,
         event_at: None,
     };
     act(

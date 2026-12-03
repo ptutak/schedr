@@ -98,6 +98,97 @@ class Event[T = None]:
             raise TypeError(f"event `{self.key}`: `at` must be time-zone aware, got {self.at}")
 
 
+@dataclass(frozen=True, slots=True)
+class ReceivedEvent[T = None]:
+    r"""An event schedr hands over to an ``EventNamed``: posted here or delivered as a message.
+
+    What a ``wait_for(EventNamed(...))`` step gives, and an ``@sensor``'s or ``@trigger``'s
+    function waiting for one gets: its key, data and time, as an :class:`Event`'s, and its
+    origin, read-only metadata as a socket gives its peer's address (decision notes 57 and 65).
+    A class of its own, not an ``Event`` (decision note 77): a value is one or the other, never
+    both, so nothing can drop or make up an origin; ``.event`` is the plain ``Event``.
+
+    Attributes:
+        key: Its key.
+        data: Its data.
+        at: When it happened (when schedr received it, unless the poster said).
+        name: Its name: what an ``EventNamed(prefix=...)`` matched.
+        federation: A verified message's federation; ``None`` for one posted here or
+            unverified.
+        sender: A verified message's sender; ``None`` for one posted here or unverified.
+        local: Posted in this deployment, not a message.
+        own: From this deployment's side: posted here, or a message of its postman's own
+            federation (decision note 75).
+    """
+
+    # No defaults: schedr writes every field (decision note 77).
+    key: str
+    data: T
+    at: datetime | None
+    name: str | None
+    federation: str | None
+    sender: str | None
+    local: bool
+    own: bool
+
+    def __post_init__(self) -> None:
+        """Checks its origin is one schedr stamps (decision note 75).
+
+        Raises:
+            ValueError: For an origin no delivery gives: local but not own or with a sender,
+                or a federation without a sender or the other way round.
+        """
+        if self.local and (not self.own or self.federation or self.sender):
+            raise ValueError(
+                f"event `{self.key}`: posted here (local) is own, with no federation or sender"
+            )
+        if (self.federation is None) != (self.sender is None):
+            raise ValueError(
+                f"event `{self.key}`: a verified message has a federation and a sender, an "
+                "unverified one neither"
+            )
+
+    @property
+    def verified(self) -> bool:
+        """Local, or a message from a sender a postman verified (decision note 75)."""
+        return self.local or self.sender is not None
+
+    @property
+    def event(self) -> Event[T]:
+        """The plain :class:`Event`: its key, data and time, without the origin.
+
+        What a trigger function returns to start a run with it.
+        """
+        return Event(self.key, self.data, self.at)
+
+
+def made_event(value: object, where: str) -> Event[object]:
+    """``value``, an event a trigger gave to start a run, checked to be an :class:`Event`.
+
+    Every event user code hands schedr goes through here (agy's seventh review of M5.4c): a
+    ``ReceivedEvent`` is refused, not read as the plain one, so its origin is neither carried
+    into a run as the trigger's own nor dropped unseen (decision note 77).
+
+    Args:
+        value: What the trigger gave.
+        where: The trigger, for the message.
+
+    Returns:
+        The event.
+
+    Raises:
+        TypeError: For anything but an ``Event``, pointing a ``ReceivedEvent`` to ``.event``.
+    """
+    if isinstance(value, Event):
+        return value
+    hint = (
+        " (`.event` is a received event's plain `Event`, without its origin)"
+        if isinstance(value, ReceivedEvent)
+        else ""
+    )
+    raise TypeError(f"{where} gives `Event`s, got {type(value).__name__}{hint}")
+
+
 MAX_IN_FLIGHT = 100
 """The most ``in_flight`` takes (the master's validation says the same)."""
 
@@ -236,7 +327,7 @@ class EventTrigger(Trigger):
 
 
 def event_for_run[T](
-    event: Event[T], run: RunResult[Any] | Event[Any], lag: timedelta | None
+    event: Event[T], run: RunResult[Any] | ReceivedEvent[Any], lag: timedelta | None
 ) -> Event[T]:
     """What an ``@trigger(wait_for=...)``'s event is, as its function returned it for ``run``.
 
@@ -247,7 +338,7 @@ def event_for_run[T](
     Returns:
         The event, filled in.
     """
-    if isinstance(run, Event):
+    if isinstance(run, ReceivedEvent):
         return dataclasses.replace(event, key=event.key or run.key, at=event.at or run.at)
     at = event.at
     if at is None and lag is not None:
@@ -386,7 +477,7 @@ class TriggerFunction[**P, R]:
                 f"{where}: its RunOf's `lag` can't be negative: a run can't be planned before "
                 "the one starting it"
             )
-        given = Event if isinstance(wait_for, EventNamed) else RunResult
+        given = ReceivedEvent if isinstance(wait_for, EventNamed) else RunResult
         self.run_param = run_parameter(fn, where, given)
         signature = inspect.signature(fn)
         self._signature = signature.replace(parameters=list(signature.parameters.values())[1:])
@@ -485,7 +576,7 @@ class TriggerFunction[**P, R]:
             )
             if isinstance(wait_for, RunOf)
             else SensorWaitFor(
-                None, None, None, self.run_param, self.timeout_ms, event_name=wait_for.name
+                None, None, None, self.run_param, self.timeout_ms, event=wait_for.spec
             ),
             batch_ms=self.batch_ms,
             in_flight=self.in_flight,
@@ -532,7 +623,7 @@ class _WaitForEventDecorator(typing.Protocol):
 
     def __call__[T, D, **P](
         self,
-        fn: Callable[Concatenate[Event[T], P], Coroutine[object, object, Event[D] | None]],
+        fn: Callable[Concatenate[ReceivedEvent[T], P], Coroutine[object, object, Event[D] | None]],
         /,
     ) -> TriggerFunction[P, D]: ...
 
@@ -619,8 +710,8 @@ class _Trigger:
         triggers skip <dag>`` passes it by hand (decision 353).
 
         With ``wait_for=EventNamed(...)`` it is called the same way once for each event of that
-        name posted while this DAG is live, ``event: Event[T]``; the event it returns has that
-        event's key and moment unless it gives them (decision 354).
+        name posted while this DAG is live, ``event: ReceivedEvent[T]``; the event it returns has
+        that event's key and moment unless it gives them (decision 354).
 
         Args:
             fn: The function (``@trigger`` without arguments).

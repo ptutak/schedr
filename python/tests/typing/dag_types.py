@@ -23,8 +23,13 @@ from schedr import (
     EmptyOperator,
     Event,
     EventNamed,
+    EventSelector,
+    Messages,
     NotYet,
     Outcome,
+    ReceivedEvent,
+    RunOf,
+    RunSelector,
     Task,
     TimedOut,
     at_least,
@@ -524,28 +529,63 @@ def sync_rows() -> int:
 sync_rows.fn()  # type: ignore[attr-defined]  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType]
 
 
-# Events posted through the API (decision 354): the node's value is the `Event[Json]`, a
+# Events posted through the API (decision 354): the node's value is the `ReceivedEvent[Json]`, a
 # waiting sensor's and trigger's function takes the event first.
 @task
-def shipped(order: str, packed: Event[Json]) -> str:
+def shipped(order: str, packed: ReceivedEvent[Json]) -> str:
     return order + packed.key
 
 
 @trigger(wait_for=EventNamed("paid"))
-async def on_paid(event: Event[Json], least: int) -> Event[int] | None:
+async def on_paid(event: ReceivedEvent[Json], least: int) -> Event[int] | None:
     return None
 
 
 with Dag("events_typed", trigger=on_paid(least=5)):
     packed = wait_for(EventNamed("packed", key=dag_ctx.event.key))
-    shipped(dag_ctx.event.key, packed.on(Event[Json]))
+    shipped(dag_ctx.event.key, packed.on(ReceivedEvent[Json]))
 
     @sensor(wait_for=EventNamed("labelled", key=dag_ctx.event.key))
-    async def labelled(event: Event[Json], copies: int) -> int | NotYet:
+    async def labelled(event: ReceivedEvent[Json], copies: int) -> int | NotYet:
         return copies
 
     printed: int = labelled(copies=2).on(int)
     shipped(dag_ctx.event.key, packed)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
+
+
+# Decision notes 74 and 77: what a selector hands over is a `ReceivedEvent`, a class of its own; a
+# function may say so to read its origin; `EventSelector` and `RunSelector` are the same classes.
+@task
+def from_peer(paid: ReceivedEvent[Json]) -> str | None:
+    return paid.sender if paid.verified and not paid.own else paid.federation
+
+
+@trigger(wait_for=EventSelector(prefix="orders.", messages=[Messages.OWN, "globex/*"]))
+async def on_orders(event: ReceivedEvent[Json]) -> Event[Json] | None:
+    return Event(data=event.name) if event.verified else None
+
+
+# Decision note 77: two classes; `.event` is the plain one, a `ReceivedEvent` isn't an `Event`.
+@trigger(wait_for=EventNamed("paid"))
+async def passed_on(event: ReceivedEvent[Json]) -> Event[Json] | None:
+    plain: Event[Json] = event.event
+    return plain if event.local else event  # type: ignore[return-value]  # pyright: ignore[reportReturnType]
+
+
+with Dag("origins_typed", trigger=on_orders()):
+    received: ReceivedEvent[Json] = wait_for(EventNamed("paid", messages=Messages.ANYONE)).on(
+        ReceivedEvent[Json]
+    )
+    from_peer(received)
+
+    @sensor(wait_for=EventNamed("labelled"))
+    async def checked(event: ReceivedEvent[Json]) -> bool | NotYet:
+        return event.local
+
+    checked().on(bool)
+    origin: str | None = dag_ctx.event.sender
+    selected: type[RunOf] = RunSelector
+    del origin, selected
 
 
 # `@trigger.poke(batch=...)` (decision 352): a run reads the items gathered, `list[Event[T]]`.

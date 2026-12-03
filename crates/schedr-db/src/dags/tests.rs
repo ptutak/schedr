@@ -645,8 +645,134 @@ fn every_write_of_a_trigger_row_sets_its_next_fire_time() {
         }
     }
     assert_eq!(
-        writes, 8,
+        writes, 9,
         "the writes known: SET, the trigger loop's CLAIM and SET if unchanged, PAUSE, SWITCH, \
-         CONFLICT_SWITCH, REMOVE_SWITCH, and a posted event's LISTENERS (decision 486)"
+         CONFLICT_SWITCH, REMOVE_SWITCH, a posted event's LISTENERS (decision 486), and the \
+         listening rebuilt after migrating (B310)"
     );
+}
+
+/// Decision notes 54 and 72: a parse stores what the DAG listens to, a row per `EventNamed`
+/// taking messages (its trigger's and its wait steps'), none for one taking none; written again
+/// on each version, gone with the DAG; the inbox's names and prefixes said as they change.
+#[tokio::test]
+async fn a_parse_stores_what_a_dag_listens_to_and_says_how_the_inbox_changed() {
+    let db = migrated().await;
+    let parse_id = store_parse(&db, "sha256:a", &files()).await;
+    let settings = json!({
+        "retries": 0, "retry_delay_ms": 0, "timeout_ms": null,
+        "queue": "default", "max_output_size": 1_048_576
+    });
+    let listening: Dag = serde_json::from_value(json!({
+        "produced_by": "1.0", "id": "ship", "location": {"root": "etl", "path": "ship.py"},
+        "trigger": {"kind": "event_named", "event": {"prefix": "orders.", "messages": ["own"]}},
+        "initial_since": null, "max_active_runs": 1,
+        "tasks": [
+            {"id": "paid", "kind": "wait_for_event", "event": {"name": "payments.paid"},
+             "settings": settings, "output_type": {"type": "any"}},
+            {"id": "quiet", "kind": "wait_for_event",
+             "event": {"name": "only.here", "messages": []},
+             "settings": settings, "output_type": {"type": "any"}}
+        ],
+        "edges": []
+    }))
+    .unwrap();
+    let define = |dag: &Dag| DagChange::Define {
+        dag: Box::new(dag.clone()),
+        parse_id: parse_id.clone(),
+        pause: false,
+    };
+    let first = db
+        .apply_dag_changes(&[define(&listening)], now())
+        .await
+        .unwrap();
+    assert_eq!(
+        first,
+        Listening {
+            added: vec!["orders.".to_owned(), "payments.paid".to_owned()],
+            dropped: Vec::new(),
+        }
+    );
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT listened, messages FROM event_listeners ORDER BY listened")
+            .fetch_all(pool(&db))
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("orders.".to_owned(), r#"["own"]"#.to_owned()),
+            ("payments.paid".to_owned(), r#"["trusted"]"#.to_owned()),
+        ]
+    );
+    // The same again: nothing changed.
+    let again = db
+        .apply_dag_changes(&[define(&listening)], now())
+        .await
+        .unwrap();
+    assert_eq!(again, Listening::default());
+    let gone = db
+        .apply_dag_changes(&[DagChange::Remove { dag_id: id("ship") }], now())
+        .await
+        .unwrap();
+    assert_eq!(
+        gone,
+        Listening {
+            added: Vec::new(),
+            dropped: vec!["orders.".to_owned(), "payments.paid".to_owned()],
+        }
+    );
+}
+
+/// B310 (agy's review of M5.4c) and its finding 2: an `@trigger(wait_for=EventNamed(...))`'s
+/// row names what it waits for, so a post or a message wakes it; and the master's start
+/// writes what each current DAG listens to again, from its stored version (a database migrated
+/// to 0005 has no listeners, and one stored before B310's fix no trigger name).
+#[tokio::test]
+async fn a_trigger_function_waiting_for_events_is_named_and_the_listening_is_rebuilt() {
+    let db = migrated().await;
+    let parse_id = store_parse(&db, "sha256:a", &files()).await;
+    let settings = json!({
+        "retries": 0, "retry_delay_ms": 0, "timeout_ms": null,
+        "queue": "default", "max_output_size": 1_048_576
+    });
+    let waiting: Dag = serde_json::from_value(json!({
+        "produced_by": "1.0", "id": "audit", "location": {"root": "etl", "path": "audit.py"},
+        "trigger": {"kind": "event", "task": {
+            "id": "audit", "kind": "sensor", "mode": "loop", "arguments": {},
+            "wait_for": {"event": {"prefix": "orders."}, "param": "event"},
+            "settings": settings, "output_type": {"type": "none"}}},
+        "initial_since": null, "max_active_runs": 1, "tasks": [], "edges": []
+    }))
+    .unwrap();
+    db.apply_dag_changes(
+        &[DagChange::Define {
+            dag: Box::new(waiting),
+            parse_id,
+            pause: false,
+        }],
+        now(),
+    )
+    .await
+    .unwrap();
+    let named = || async {
+        sqlx::query_scalar::<_, Option<String>>("SELECT event_name FROM dag_triggers")
+            .fetch_all(pool(&db))
+            .await
+            .unwrap()
+    };
+    let listeners = || async {
+        sqlx::query_scalar::<_, String>("SELECT listened FROM event_listeners")
+            .fetch_all(pool(&db))
+            .await
+            .unwrap()
+    };
+    assert_eq!(named().await, [Some("orders.".to_owned())]);
+    assert_eq!(listeners().await, ["orders."]);
+    execute(&db, "UPDATE dag_triggers SET event_name = NULL").await;
+    execute(&db, "DELETE FROM event_listeners").await;
+    let listening = db.rebuild_listening().await.unwrap();
+    assert_eq!(listening.added, ["orders."]);
+    assert_eq!(named().await, [Some("orders.".to_owned())]);
+    assert_eq!(listeners().await, ["orders."]);
 }

@@ -15,10 +15,10 @@ from greenhouse import pager, wait
 
 from schedr import (
     Dag,
-    Event,
     EventNamed,
     Failed,
     Notify,
+    ReceivedEvent,
     RunIf,
     TimedOut,
     TriggerDagOperator,
@@ -71,7 +71,7 @@ def diagnose(finding: str, winner: str, anomaly: Json) -> str:
 
 
 @task
-def requested(ack: Event[Json]) -> str:
+def requested(ack: ReceivedEvent[Json]) -> str:
     """What the operator asked for: a recalibration unless they said otherwise."""
     said = ack.data if isinstance(ack.data, dict) else {}
     print(f"acknowledged by {said.get('by', 'someone')}")
@@ -121,7 +121,7 @@ with Dag(
     started = TriggerDagOperator(
         "start_maintenance",
         dag="device_maintenance",
-        params={"device": device, "action": requested(ack.on(Event[Json]))},
+        params={"device": device, "action": requested(ack.on(ReceivedEvent[Json]))},
         max_wait=timedelta(minutes=5),
         # Skipped when no one acknowledged: `requested` was, though `device_of` ran.
         run_if=RunIf.ALL_SUCCEEDED,
