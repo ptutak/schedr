@@ -56,6 +56,8 @@ me.
 - **Options in a short table:** the recommended one first with why, a concrete example and the
   cost of each, and a **Who** column: who does the work (`Claude`, `Grok`, ...; `you` only for
   something I must run myself). Pros and cons as markdown bullets below it.
+- **Each option says whose it is** (the user, 2026-12-03): mark it `agy`, `Codex`, `Grok`,
+  `Claude` or `yours` (an idea of the user's), so a reviewer's fix and one's own are told apart.
 - When I ask to elaborate: what exactly happens, edge cases, a table of common situations.
 - When I reject or question a proposal, rework it; don't defend it. A question in the middle of a
   choice: answer it, then ask again.
@@ -82,6 +84,9 @@ I talk only to you. You design, write all code, docs and records, and decide wha
   throwaway proof tests, in a worktree of their own. They don't commit, push or read outside it.
 - **Ask for independent analysis, never confirmation:** hand over the diff or the symptom, not
   your hypothesis, nor another colleague's findings.
+- **Read a finding's problem before its fix** (the user, 2026-12-03): read each finding up to its
+  proposed fix and stop; work out your own solution to the problem; then read the reviewer's,
+  compare every solution you have (yours, theirs, others), and judge which is best.
 - **Findings are claims.** Reproduce or read each before acting; report confirmed, rejected and
   why. A confirmed one outside the step becomes a bug.
 - **You are the judge, and you keep the design** (the user, 2026-11-30). A reviewer sees a diff
