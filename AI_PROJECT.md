@@ -28,6 +28,9 @@ Where something has one home, this file points there: pins and versions in `Carg
 - **CI runs more:** docs (`make docs`, warnings fail), browser tests (`make test-ui`), the upgrade
   check (`make upgrade-check`), wheels and their smoke tests (`make smoke`, `make smoke-musl`;
   aarch64 and macOS on CI only), the sdist. Run the ones a step touches.
+- **`make upgrade-check` before the push** of any change to `crates/schedr-db/migrations/` or to
+  the code `schedr db migrate` runs (the user, 2026-12-03: M5.4c's listening rebuild passed
+  `make check` and turned CI's upgrade job red), as UI steps run `make test-ui`.
 - **While working:** `cargo clippy --keep-going --workspace --all-targets -- -D warnings`,
   `cargo nextest run -p <crate> --no-fail-fast`, the touched Python tests. The stress suite runs
   only with `--ignore-default-filter` (`.config/nextest.toml`); integration tests without their
