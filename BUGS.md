@@ -53,9 +53,22 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 2 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-| 3 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+| 1 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
+| 2 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 3 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 4 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+
+## B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected)
+
+- **Rating:** severity **low**, probability **possible**, tests (score 2): In `make check`'s coverage run, `a_slow_database_drops_reports_and_never_holds_up_whoever_hands_them_over` (tests.rs:126, 0 written, 1 expected) and `a_failed_minutes_write_spends_none_of_the_series_cap` (tests.rs:432, no series, ["b"] expected) failed together; alone they pass in 0.75 s. Suspected: after `ROLLBACK` each offers one report and expects it written, but the tests' `write_timeout` is 200 ms, and under the suite's load the one SQLite write can take longer and is dropped as slow.
+- **Found:** M5.4c2's `make check` (2026-12-03), a step changing no Rust code but comments; both
+  failed at 1.8 s and 2.3 s, against 0.75 s alone. Not reproduced: 0 failures in 10 runs of the
+  seven tests alone and 10 under a CPU burner on all 12 cores, so the load that matters is
+  likely the disk (the coverage build, the suite's many SQLite and Postgres tests at once).
+- **A fix:** the "database back" half shouldn't rest on one write within 200 ms: offer and flush
+  until the report is written, under a deadline of seconds (the held half keeps its 200 ms,
+  which is what it tests). Check first that the dropped write is the slow one: count
+  `dropped(&metrics, "slow")` before and after the second offer.
 
 ## B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected)
 

@@ -567,7 +567,7 @@ pub struct Config {
     pub grpc: GrpcSection,
     /// `[events]`: events posted through the API (decision 354).
     pub events: EventsSection,
-    /// `[messages]`: this deployment's messages to others, through `schedr postman` (decision
+    /// `[messages]`: this deployment's messages to others, through `schedr-postman` (decision
     /// 543).
     pub messages: MessagesSection,
     /// `[notifications]`: what the master sends when runs and tasks end (decisions 408-429).
@@ -1471,17 +1471,17 @@ pub struct WebserverSection {
     /// Secret. None: no caller is trusted that way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_token_file: Option<PathBuf>,
-    /// The port serving this deployment's outbox and inbox to `schedr postman` alone (decision
+    /// The port serving this deployment's outbox and inbox to `schedr-postman` alone (decision
     /// note 58), built as `ui_port` is: in `[tls] mode = "app"` over mTLS (its certificate must
     /// name `[tls] postman_name`); in `mesh` mode only with `mailbox_port_in_mesh`. Elsewhere
     /// the postman proves itself by `mailbox_token_file`, on this port.
     pub mailbox_port: u16,
     /// In `[tls] mode = "mesh"`: serve `mailbox_port` in plain HTTP, trusting the mesh to let
-    /// only `schedr postman` reach it (an `AuthorizationPolicy` admitting only its account).
+    /// only `schedr-postman` reach it (an `AuthorizationPolicy` admitting only its account).
     /// Nothing in schedr guards that port then: whoever reaches it could send and take this
     /// deployment's messages.
     pub mailbox_port_in_mesh: bool,
-    /// A file holding the token `schedr postman` presents (`X-Schedr-Postman-Token`) on
+    /// A file holding the token `schedr-postman` presents (`X-Schedr-Postman-Token`) on
     /// `mailbox_port` where there is no mTLS: `mesh` mode without `mailbox_port_in_mesh`, and
     /// standalone; mounted from a Secret. None there: the port isn't served.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1980,7 +1980,7 @@ pub struct TlsSection {
     /// The name a webserver expects in `schedr ui`'s certificate on its `[webserver] ui_port`
     /// (decision 36: only a caller so proven may pass a user's name on).
     pub ui_name: String,
-    /// The name a webserver expects in `schedr postman`'s certificate on its
+    /// The name a webserver expects in `schedr-postman`'s certificate on its
     /// `[webserver] mailbox_port` (decision note 58): only a caller so proven sends and takes
     /// the deployment's messages there.
     pub postman_name: String,

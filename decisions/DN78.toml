@@ -1,0 +1,20 @@
+title = "The postman a separate binary, schedr-postman: decision note 58's 'same binary' was a slip in its summary, never agreed"
+date = 2026-12-03
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The postman is a separate binary, `schedr-postman`, as D543 decided: the buses' client libraries
+(rdkafka, lapin) live only there, never in `schedr`, so no master, worker or webserver carries them.
+Decision note 58's summary said "the same binary, `schedr postman`", a sentence nobody agreed to
+(its journal entry records only statelessness, the mailbox port, the cap and the bus clients), and
+M5.4d's title and the guide followed it; found by the user on 2026-12-03. How it ships (in `schedr`'s
+wheel and image beside it, or apart) is M5.4d's first design question. The first change made
+through decision 544's spec.
+'''
+history = "JOURNAL.md#DN78"
+changes = ["messages/postman/binary"]
+diff = [
+  "-- `messages/postman/binary` [decided M5.4d] (D543, DN58): The postman is `schedr postman`, a subcommand of the same binary; the buses' client libraries (rdkafka, lapin) in it behind cargo features.",
+  "+- `messages/postman/binary` [decided M5.4d] (D543, DN78): The postman is a separate binary, `schedr-postman`; the buses' client libraries (rdkafka, lapin) live only there, never in `schedr`.",
+]

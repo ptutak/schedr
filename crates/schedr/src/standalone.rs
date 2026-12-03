@@ -146,7 +146,7 @@ pub struct Standalone {
     /// The token a UI elsewhere presents to pass users' names on (`[webserver] ui_token_file`:
     /// a federation of standalones, decision 36).
     pub ui_token_file: Option<PathBuf>,
-    /// The mailbox port for `schedr postman` (decision note 58) and the token it presents
+    /// The mailbox port for `schedr-postman` (decision note 58) and the token it presents
     /// (`[webserver] mailbox_port`, `mailbox_token_file`): served only with a token, standalone's
     /// certificate being in memory.
     pub mailbox: Option<(SocketAddr, PathBuf)>,
@@ -505,7 +505,7 @@ async fn standalone_mailbox(setup: &Standalone) -> Result<Option<crate::roles::M
         .map_err(|e| AppError::BadArgument(format!("[webserver] mailbox_token_file: {e}")))?;
     let listener = listen(*address).await?;
     tracing::info!(
-        "schedr standalone: the mailbox for `schedr postman` on http://{} (its token, \
+        "schedr standalone: the mailbox for `schedr-postman` on http://{} (its token, \
          `[webserver] mailbox_token_file`)",
         listener.local_addr().unwrap_or(*address)
     );

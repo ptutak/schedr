@@ -5213,7 +5213,7 @@ fn mailbox_from_log(standalone: &Standalone) -> String {
     standalone.wait("the mailbox's address", || {
         address = standalone
             .log()
-            .split("the mailbox for `schedr postman` on http://")
+            .split("the mailbox for `schedr-postman` on http://")
             .nth(1)
             .and_then(|rest| rest.split_whitespace().next())
             .map(|address| format!("http://{address}"));

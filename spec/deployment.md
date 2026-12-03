@@ -1,0 +1,22 @@
+# deployment
+
+## chart
+
+- `deployment/chart/ui` [built] (D37): The distributed chart deploys one UI replica and a Service on port 8082, its default deployment the release's webserver; no Ingress.
+- `deployment/chart/standby-masters` [built] (D523): The chart's masters are `master.replicas` (1 by default), the Deployment `Recreate`; each extra master waits as a standby and migrates once it leads (`master --migrate`); a standby isn't ready, so the Service reaches the leader alone; refused outside mode distributed.
+
+## images
+
+- `deployment/images/kinds` [built] (D164, D383): The images are `schedr` (Python, schedr, every connection type), `schedr-slim` (without the database and SSH clients) and `schedr-server` (the server roles).
+- `deployment/images/glibc-and-alpine` [built] (D454): Each image is built for x86_64 on glibc (`python:3.14.8-slim`, the plain tag) and on Alpine (tagged `-alpine`); the glibc images take PostgreSQL 18's client from PostgreSQL's apt source.
+
+## upgrades
+
+- `deployment/upgrades/unparsable-held` [built] (D441, D72): A DAG that no longer parses after an upgrade is held as any failing file's DAGs are, the reason naming the schedr version it failed with.
+
+## trust
+
+- `deployment/trust/nodes-trusted` [built] (D520): schedr trusts its nodes: a compromised node is out of scope (a plugin's local link unencrypted, no in-memory database, no plugin as its own OS user).
+- `deployment/trust/worker-certificate` [built] (D520): The master requires a worker's client certificate to name `[tls] worker_name`; with `[tls] worker_identity = "certificate"` also its ID, as `<id>.<worker_name>`, checked at registration; in mesh mode an AuthorizationPolicy lets only the workers' service account reach the master's gRPC port.
+- `deployment/trust/attempt-messages` [built] (D520): A worker message about an attempt is taken only from the attempt's worker; a parse upload only of the code the worker reported or a job it was given.
+- `deployment/trust/standalone-private` [built] (D520): Standalone's gRPC port and log endpoint use mTLS made in memory at each start (24 h certificates, renewed after 12 h); its data directory is 0700 and its SQLite file 0600, readable existing ones warned of; its REST API with auth `none` is every local user's, warned of at start.

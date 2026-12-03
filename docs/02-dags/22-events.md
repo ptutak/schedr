@@ -104,7 +104,7 @@ unit test of one task use [`task_context()`](07-testing.md#one-task-and-its-cont
 
 ## Sending to other deployments
 
-A deployment can send an event to other deployments as a **message**: `schedr postman`
+A deployment can send an event to other deployments as a **message**: `schedr-postman`
 takes it from this deployment's outbox and delivers it to every deployment whose DAGs wait for
 its name, this one included. The postman is still being built for 1.4.0; sending and
 [receiving](#receiving-messages) work now, and a message waits in the outbox until a postman

@@ -170,9 +170,9 @@ The UI port follows `[tls] mode` as the links between the master and the workers
 does. So `ui_port_in_mesh` is off by default, is refused in `app` mode, and logs a warning
 when it is on.
 
-### How `schedr postman` proves itself to a webserver
+### How `schedr-postman` proves itself to a webserver
 
-A webserver serves its deployment's outbox and inbox to `schedr postman` alone, on a port of
+A webserver serves its deployment's outbox and inbox to `schedr-postman` alone, on a port of
 their own, `[webserver] mailbox_port` (8084): the postman takes the messages this deployment
 sends and delivers the ones sent to it. The API's port has no mailbox, and the mailbox's port
 has no API. A request the port can't prove to be the postman's gets `403`.
@@ -180,7 +180,7 @@ has no API. A request the port can't prove to be the postman's gets `403`.
 | Proof | Webserver | Used |
 |---|---|---|
 | mTLS on the mailbox port | `[tls] mode = "app"`: the client certificate must name `[tls] postman_name` (`schedr-postman`). | Distributed, `app` mode. |
-| The mesh on the mailbox port | Plain HTTP with `mailbox_port_in_mesh = true` in `[tls] mode = "mesh"`: a mesh policy lets only `schedr postman` reach it. | Distributed, `mesh` mode with Istio's AuthorizationPolicy. |
+| The mesh on the mailbox port | Plain HTTP with `mailbox_port_in_mesh = true` in `[tls] mode = "mesh"`: a mesh policy lets only `schedr-postman` reach it. | Distributed, `mesh` mode with Istio's AuthorizationPolicy. |
 | A shared token | `[webserver] mailbox_token_file`: at least 16 UTF-8 bytes after trimming, read again when it changes; the postman sends it in `X-Schedr-Postman-Token`. | Standalone (on 127.0.0.1); `mesh` mode without Istio's policy. |
 
 With none of them (`mesh` mode without `mailbox_port_in_mesh` or a token, a standalone without

@@ -4594,3 +4594,26 @@ outcome unions, schemas, descriptions, params and plugins; Claude proposed the o
 of `Event`, or the subclass with `Event` in one shape; the user named three right ways (separate
 classes with overlapping fields, composition, a protocol) and chose separate classes, with
 `.event` giving the plain `Event`.
+
+### <a id="D544"></a>2026-12-03: The spec: what is true now; a decision is a declared change of it (decision 544)
+
+Found when the postman's binary was planned: decision note 58's summary said "the same binary",
+never discussed, against D543's separate binary; the user: "that's scary, we can agree on something
+we write it down and something else slips in completely unattended". Claude proposed showing each
+recorded text, marking whose each clause is, and an audit; the user pointed out the slip was in
+another decision's text, and asked for a fact map that is current and read every time, referencing
+the decisions behind each fact. Over the design: facts in `facts/`, one per file (the user), design
+pages generated (the user), facts mutable (the user), a minimal map of edges only (the user), reading
+mandatory before any claim (the user); Claude added a state per fact, one-way edges (a test found 6
+of 19 two-way links drifting), then proposed decisions as diffs to numbered statements, tested on
+DN78's case (an edit not naming its decision refused), and, the user noting a diff still has to be
+read, a declared scope the tool enforces. The user accepted it and left the layout's details to
+Claude ("if your recommendations work, they work").
+
+### <a id="DN78"></a>2026-12-03: The postman a separate binary, schedr-postman: decision note 58's 'same binary' was a slip in its summary, never agreed (decision note 78; adds to D543)
+
+
+The user, planning M5.4d, said the postman should be a separate binary; Claude found D543 already
+decided so and decision note 58's summary had changed it without anyone agreeing. Recorded through
+decision 544's spec as its first declared change (`messages/postman/binary`); M5.4d's title, the
+guide, the design index and the code's comments and messages follow.

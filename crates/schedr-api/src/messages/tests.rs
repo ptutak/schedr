@@ -278,7 +278,7 @@ async fn the_mailbox_refuses_a_caller_not_proven_the_postman() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
         assert_eq!(
             body["error"],
-            "the mailbox is for `schedr postman` alone, proven by its certificate or token"
+            "the mailbox is for `schedr-postman` alone, proven by its certificate or token"
         );
     }
 }

@@ -1701,7 +1701,7 @@ fn tasks_get_the_workers_folder_first_on_their_path() {
     );
 }
 
-/// Decision note 58: the mailbox port serves the outbox and inbox to `schedr postman` alone,
+/// Decision note 58: the mailbox port serves the outbox and inbox to `schedr-postman` alone,
 /// proven by its token where there is no mTLS (standalone, a mesh without
 /// `mailbox_port_in_mesh`), or by the mesh's policy; the API's port has no mailbox.
 #[tokio::test]

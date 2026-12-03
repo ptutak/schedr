@@ -895,7 +895,7 @@ title = "schedr-postman: messages between deployments (outbox, inbox, a postman 
 scope = '''
 (the user, 2026-11-30, for 1.4.0) decision 543, as corrected by decision notes 54 and 57 to 61 and 63:
 a task sends a message, an ordinary event under its own name (`schedr.send(name, data, key=)`, no
-channels), into its deployment's outbox; a postman, `schedr postman`, stateless, pulls outboxes,
+channels), into its deployment's outbox; a postman, `schedr-postman`, stateless, pulls outboxes,
 signs and delivers to the inboxes of the deployments whose DAGs accept the name, and bridges Kafka
 and RabbitMQ; the inbox stores only what some DAG accepts (`EventNamed(messages=...)`), capped per
 sender and by age; the Deployments page per federation and a federated postman UI show it. Split
@@ -971,9 +971,26 @@ status = "done"
 done = 2026-12-03
 
 [[steps]]
+id = "M5.4c2"
+part_of = "M5.4"
+title = "The spec: what is true now, statements a decision changes by a declared edit (decision 544)"
+scope = '''
+Decision 544: `spec/<area>.md` written from every active decision (newest winning) for each design
+topic with decisions, concrete claims checked against the code where named, the rest `unchecked`;
+`spec/_map.toml`'s edges; `scripts/spec.py` (check, decide, mv, show) with tests; `records.py`
+checking the spec and generating the design pages from it; decision note 78 made through it; the
+rule in AI_INSTRUCTIONS.md and the project-docs skill. B313's harness fix rides along.
+'''
+done_when = '''
+`records.py check` passes on the spec; DN78 recorded by `spec.py decide`; the tool's tests pass.
+'''
+status = "done"
+done = 2026-12-03
+
+[[steps]]
 id = "M5.4d"
 part_of = "M5.4"
-title = "`schedr postman` between deployments: stateless, signed, a lease per source"
+title = "`schedr-postman` between deployments: stateless, signed, a lease per source"
 scope = '''
 Decision notes 57, 58, 63 and 70: the postman's config (its id, the deployments' addresses and
 credentials, its Ed25519 key pair, trusted peers with one or more public keys); pulls each

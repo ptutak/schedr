@@ -16,7 +16,7 @@ schema and protocol changed in place (decision 156).
 
 - **Messages to other deployments, the sending side** (M5.4b, decision 543, decision notes 66 to
   69): `schedr.send(name, data, key=...)` in a task, `schedr messages send` and `schedr-ctx
-  messages send` queue an event in this deployment's outbox for `schedr postman`, under
+  messages send` queue an event in this deployment's outbox for `schedr-postman`, under
   `[messages] sender`; the outbox holds at most `[messages] outbox_max` (`429` past it) for
   `[messages] outbox_max_age`. The webserver serves the outbox and the inbox to the postman
   alone on `[webserver] mailbox_port` (8084): over mTLS naming `[tls] postman_name`, through

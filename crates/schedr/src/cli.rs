@@ -144,7 +144,7 @@ pub enum Command {
         #[command(subcommand)]
         command: EventsCommand,
     },
-    /// Messages to other deployments, through `schedr postman` (decision 543).
+    /// Messages to other deployments, through `schedr-postman` (decision 543).
     Messages {
         /// How to reach the server.
         #[command(flatten)]

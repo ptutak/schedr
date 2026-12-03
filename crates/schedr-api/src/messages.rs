@@ -1,6 +1,6 @@
 //! Messages between deployments (decision 543). `POST /api/v1/messages` sends one, to tasks and
 //! API users alike (decision note 69); the mailbox's routes, served on the webserver's mailbox
-//! port to `schedr postman` alone (decision note 58), give it the outbox, take its acks
+//! port to `schedr-postman` alone (decision note 58), give it the outbox, take its acks
 //! (decision note 66) and take what it delivers into the inbox.
 #![expect(
     clippy::missing_errors_doc,
@@ -199,7 +199,7 @@ pub struct Delivered {
     pub pushed_out: u64,
 }
 
-/// The mailbox's routes over `state`, for `schedr postman` alone: a request not proven
+/// The mailbox's routes over `state`, for `schedr-postman` alone: a request not proven
 /// [`ProvenPostman`] by the port it came through is refused (`403`).
 pub fn mailbox_router(state: ApiState) -> Router {
     let body = state.messages.body;
@@ -219,7 +219,7 @@ async fn require_postman(
 ) -> Response {
     if request.extensions().get::<ProvenPostman>().is_none() {
         return ApiError::Forbidden(
-            "the mailbox is for `schedr postman` alone, proven by its certificate or token"
+            "the mailbox is for `schedr-postman` alone, proven by its certificate or token"
                 .to_owned(),
         )
         .into_response();

@@ -9,9 +9,10 @@ one disagrees with the code, say so and propose the fix.
 
 ## Start of a session
 
-Read `STATUS.md`, then only what the step needs: its row in `PLAN.md`, the decisions it names
-(`decisions/D<n>.toml`, then the full text its `history` points to), `design/<topic>.md`,
-`BUGS.md`. Don't ask again what is decided there. "What's next" is `PLAN.md`'s order. Remove
+Read `STATUS.md`, then only what the step needs: its row in `PLAN.md`, the spec of the areas it
+touches (`spec/<area>.md`, or its generated `design/<area>.md`), the decisions it names
+(`decisions/D<n>.toml`, then the full text its `history` points to), `BUGS.md`. Don't ask again
+what is decided there. "What's next" is `PLAN.md`'s order. Remove
 worktrees left over from finished steps (`git worktree list`).
 
 ## How a step goes
@@ -62,6 +63,12 @@ me.
 - When I reject or question a proposal, rework it; don't defend it. A question in the middle of a
   choice: answer it, then ask again.
 - Record what was seriously considered as "Not chosen: …".
+- **The spec says what is true now** (decision 544, the user, 2026-12-03): read the statements
+  of the area before claiming anything about the project, and cite them by id. A decision is a
+  change of the spec: name the statements it adds, changes or removes and agree them with me
+  first, then edit them and run `python3 scripts/spec.py decide D<n> <id>...`, which refuses an
+  edit outside them, and re-read the statements it lists as linked. Never rewrite a statement
+  outside a decision, except to fix a slip, said so.
 - **Before saying how something behaves, or building options on it, read the code or run it, and
   say which.** A summary is an index, not the decision. A cut-off output is not a whole one.
 - **Before adding state to an intricate component,** list the invariants it keeps (rollback,

@@ -33,6 +33,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN78 | 2026-12-03 | user | adds to D543 | The postman a separate binary, schedr-postman: decision note 58's 'same binary' was a slip in its summary, never agreed |
 | DN77 | 2026-12-02 | user | adds to D543 | Event names compare as bytes in the database (Postgres COLLATE "C"); ReceivedEvent a class of its own, not an Event |
 | DN76 | 2026-12-02 | user | adds to D543 | The inbox caps a sender under each prefix listened to too, beside each name |
 | DN75 | 2026-12-02 | user | adds to D543 | A message's origin: the postman stamps every message's federation and sender, and whether it is of its own federation; neither on an unverified one |
@@ -115,6 +116,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D544 | 2026-12-03 | user | built M5.4c2 | development | The spec: what is true now as statements with ids, sources and a map of edges; a decision is a declared change of it |
 | D543 | 2026-11-30 | user | planned (M5.4) | messages | schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond |
 | D542 | 2026-11-30 | user | built M5.3k | observability | A run's and a DAG's timeline: what the master did and why, cheap and lossy, written off the round |
 | D541 | 2026-11-30 | user | built M5.3j | task-processes | The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension |
@@ -874,6 +876,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### development
 
+- D544: The spec: what is true now as statements with ids, sources and a map of edges; a decision is a declared change of it
 - D508: Journal entries: decisions, decision notes, the user's notes, plain entries
 - D498: A release with a new migration goes through an rc first
 - D479: The Python integration tests run on several processes (pytest-xdist)

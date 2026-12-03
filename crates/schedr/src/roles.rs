@@ -1406,7 +1406,7 @@ pub async fn serve_api(
         }
         None => None,
     };
-    // The mailbox port (decision note 58): the outbox and inbox for `schedr postman` alone.
+    // The mailbox port (decision note 58): the outbox and inbox for `schedr-postman` alone.
     let mailbox_server = mailbox.map(|mailbox| {
         serve_mailbox(
             mailbox,
@@ -1468,7 +1468,7 @@ async fn serve_mailbox(
     .await
 }
 
-/// How a webserver's mailbox port proves its caller is `schedr postman` (decision note 58).
+/// How a webserver's mailbox port proves its caller is `schedr-postman` (decision note 58).
 #[derive(Debug, Clone)]
 pub enum MailboxProof {
     /// mTLS (`[tls] mode = "app"`) with this material: only a certificate naming
@@ -2525,7 +2525,7 @@ pub async fn mailbox_port(config: &Config, tls: Option<&Tls>) -> Result<Option<M
         MailboxProof::Token(token)
     } else {
         tracing::info!(
-            "schedr webserver: no mailbox port for `schedr postman` (in [tls] mode = \"mesh\" set \
+            "schedr webserver: no mailbox port for `schedr-postman` (in [tls] mode = \"mesh\" set \
              [webserver] mailbox_port_in_mesh or mailbox_token_file to serve it)"
         );
         return Ok(None);
@@ -2534,17 +2534,17 @@ pub async fn mailbox_port(config: &Config, tls: Option<&Tls>) -> Result<Option<M
     let bound = listener.local_addr().unwrap_or(address);
     match &proof {
         MailboxProof::Certificate(_) => tracing::info!(
-            "schedr webserver: the mailbox for `schedr postman` on https://{bound} (mTLS, its \
+            "schedr webserver: the mailbox for `schedr-postman` on https://{bound} (mTLS, its \
              certificate naming `{}`)",
             config.tls.postman_name
         ),
         MailboxProof::Mesh => tracing::warn!(
-            "schedr webserver: the mailbox for `schedr postman` on http://{bound} trusting the mesh \
+            "schedr webserver: the mailbox for `schedr-postman` on http://{bound} trusting the mesh \
              (`[webserver] mailbox_port_in_mesh`): only a mesh policy keeps others from sending \
              and taking this deployment's messages there"
         ),
         MailboxProof::Token(_) => tracing::info!(
-            "schedr webserver: the mailbox for `schedr postman` on http://{bound} (its token, \
+            "schedr webserver: the mailbox for `schedr-postman` on http://{bound} (its token, \
              `[webserver] mailbox_token_file`)"
         ),
     }
@@ -2555,7 +2555,7 @@ pub async fn mailbox_port(config: &Config, tls: Option<&Tls>) -> Result<Option<M
 ///
 /// # Errors
 ///
-/// [`AppError::BadArgument`] in `app` mode, where the mailbox port proves `schedr postman` by its
+/// [`AppError::BadArgument`] in `app` mode, where the mailbox port proves `schedr-postman` by its
 /// certificate, or with `mailbox_token_file` too.
 pub fn check_mailbox_port(config: &Config) -> Result<(), AppError> {
     // One proof for the port (agy's review of M5.4b): with both, the token would be ignored.
@@ -2569,14 +2569,14 @@ pub fn check_mailbox_port(config: &Config) -> Result<(), AppError> {
     if config.webserver.mailbox_token_file.is_some() && config.tls.mode == TlsMode::App {
         return Err(AppError::BadArgument(
             "[webserver] mailbox_token_file is for [tls] mode = \"mesh\" (or standalone): in \
-             \"app\" mode the mailbox port proves `schedr postman` by its certificate"
+             \"app\" mode the mailbox port proves `schedr-postman` by its certificate"
                 .to_owned(),
         ));
     }
     if config.webserver.mailbox_port_in_mesh && config.tls.mode == TlsMode::App {
         return Err(AppError::BadArgument(
             "[webserver] mailbox_port_in_mesh is for [tls] mode = \"mesh\": in \"app\" mode the \
-             mailbox port proves `schedr postman` by its certificate"
+             mailbox port proves `schedr-postman` by its certificate"
                 .to_owned(),
         ));
     }

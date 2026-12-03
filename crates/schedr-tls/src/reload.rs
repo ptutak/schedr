@@ -55,7 +55,7 @@ pub enum Reload {
 
 impl Tls {
     /// Reads `files`; other roles' certificates must carry `names` (workers', `schedr ui`'s on
-    /// a webserver's UI port, `schedr postman`'s on its mailbox port).
+    /// a webserver's UI port, `schedr-postman`'s on its mailbox port).
     ///
     /// # Errors
     ///
@@ -198,7 +198,7 @@ impl Tls {
         self.configs().ui_server
     }
 
-    /// The webserver's mailbox port's server configuration: `schedr postman` alone.
+    /// The webserver's mailbox port's server configuration: `schedr-postman` alone.
     #[must_use]
     pub fn postman_server(&self) -> Arc<ServerConfig> {
         self.configs().postman_server

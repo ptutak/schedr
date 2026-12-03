@@ -157,7 +157,7 @@ pub struct RoleNames {
     pub worker: String,
     /// `schedr ui`'s, on a webserver's UI port.
     pub ui: String,
-    /// `schedr postman`'s, on a webserver's mailbox port.
+    /// `schedr-postman`'s, on a webserver's mailbox port.
     pub postman: String,
 }
 

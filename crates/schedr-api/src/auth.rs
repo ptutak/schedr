@@ -32,7 +32,7 @@ pub const USER_HEADER: &str = "x-schedr-user";
 /// The header `schedr ui` presents its token in, where there is no mTLS.
 pub const UI_TOKEN_HEADER: &str = "x-schedr-ui-token";
 
-/// The header `schedr postman` presents its token in on a mailbox port without mTLS
+/// The header `schedr-postman` presents its token in on a mailbox port without mTLS
 /// (`[webserver] mailbox_token_file`, decision note 58).
 pub const POSTMAN_TOKEN_HEADER: &str = "x-schedr-postman-token";
 
@@ -50,7 +50,7 @@ pub const MAX_NAME: usize = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProvenUi;
 
-/// A request from `schedr postman`, proven by how it arrived on the mailbox port (its mTLS, the
+/// A request from `schedr-postman`, proven by how it arrived on the mailbox port (its mTLS, the
 /// mesh's policy, or its token): a request extension, which no client can set. The mailbox's
 /// routes take nothing else (decision note 58).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

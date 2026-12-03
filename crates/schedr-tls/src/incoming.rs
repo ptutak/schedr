@@ -48,7 +48,7 @@ pub enum Protocol {
     /// HTTP/1.1 for `schedr ui` alone (a webserver's UI port: the client's certificate must
     /// name `[tls] ui_name`).
     Ui,
-    /// HTTP/1.1 for `schedr postman` alone (a webserver's mailbox port: the client's
+    /// HTTP/1.1 for `schedr-postman` alone (a webserver's mailbox port: the client's
     /// certificate must name `[tls] postman_name`, decision note 58).
     Postman,
 }

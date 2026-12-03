@@ -4,7 +4,7 @@
 updated = 2026-12-03
 
 in_progress = [
-    "1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a, M5.4b and M5.4c done (event names; the sending side; the receiving side: messages=, prefixes, the inbox's caps, ReceivedEvent a class of its own, decision notes 72 to 77; agy's seven reviews and Grok's three of M5.4c, the last round's findings scoring 4 at most, all fixed). Next: M5.4d, the `schedr postman` binary.",
+    "1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4c done; M5.4c2 done (the spec, decision 544: 359 statements over 32 areas, `scripts/spec.py`, decision note 78 made through it: `schedr-postman` a separate binary; B313's harness fix with it). Next: M5.4d, `schedr-postman`, starting with how it ships (its first decision).",
     "To measure on CI, paired against v1.3.0rc1 (-f base=v1.3.0rc1 -f pairs=3): scenario 24 (rc2 was 16 % slower; fewer trigger reads, decision note 64's writer and the looks claimed only when needed were measured locally by profiling only), and 14 and 15b.",
     "Scenario 14 (quiet DAGs) fails now and then in the quick profile only: the 2026-11-24 nightly 45394831223 (round ratio 6.2) and the 2026-12-01 nightly 46726358719 (4.4); every full run passes (about 1.25). Not logged as a bug (the user, 2026-12-01).",
     "Older backup branches left from earlier steps (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5.",
@@ -16,12 +16,13 @@ rules = [
     "Each plan step is pushed by Claude once done and checked (review ended, make check, records, squash, undone gate); anything else waits for the user's word (the user, 2026-12-02).",
     "Before a release, every bug found is fixed, none logged, but B306, B38 and B39 (the user, 2026-12-02).",
     "Profiling runs locally (stress scenarios with timers or statement counts on one build); a comparison of versions is a paired run on CI, never local (the user, 2026-12-01).",
+    "The spec says what is true now (decision 544, the user, 2026-12-03, in AI_INSTRUCTIONS.md): read the area's statements before claiming anything; a decision names the statements it changes, agreed first, then `spec.py decide`; the map's edges are added as steps touch an area (option A: shared decisions stand in meanwhile).",
     "Reading a review (the user, 2026-12-03, in AI_INSTRUCTIONS.md): each finding's problem first, my own solution, then the reviewer's; every option says whose it is.",
     "Review rules (the user, 2026-11-26 and 2026-11-30, in AI_INSTRUCTIONS.md): before fixing a finding, find the similar places and fix the rule they keep in one place; after three rounds, findings less severe or fewer, else propose a better design and wait; a series ends on a round whose findings all score 4 or less, fixed.",
     "Compatibility with older versions mostly ignorable (the user, 2026-11-24: no one uses schedr yet): no fallbacks, redirects or old fields kept; released migrations and the protocol rules still hold. From 1.3.0 on, migration 0004 and protocol 2.3 are released: never edited.",
 ]
 
 colleagues = """
-agy (2026-12-03): M5.4c in seven rounds, the worst findings from the previous round's fixes until the event classes were reshaped (decision note 77); the seventh's six findings scoring 4 at most, fixed. Grok: three security reviews, the last with no findings. Usage logged in the skills' USAGE.md."""
+agy (2026-12-03): M5.4c2 in five rounds (14, 9, 5, 4, 2 findings; the fifth's two low, fixed); M5.4c in seven before it. Grok: B313's hunt (the harness, not schedr). Usage logged in the skills' USAGE.md."""
 
 resume = "claude --resume d9e526b0-15b2-46f6-a593-f483ae56ad60"

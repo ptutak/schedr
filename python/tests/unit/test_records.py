@@ -713,3 +713,68 @@ def test_a_step_named_like_a_milestone_is_refused(tmp_path: Path) -> None:
     module = project(tmp_path, {1: decision()}, plan=PLAN.replace('id = "S3"', 'id = "M1"'))
     with pytest.raises(module.RecordError, match="M1 names both a milestone and a step"):
         load(tmp_path)
+
+
+def test_a_decisions_recorded_spec_change_is_two_lists_of_strings_or_none() -> None:
+    """agy's review of M5.4c2: `changes` and `diff` were taken with any type."""
+    rec = records()
+    rec.spec_change("D1.toml", {})
+    rec.spec_change("D1.toml", {"changes": ["a/b"], "diff": ["-x", "+y"]})
+    for data in (
+        {"changes": ["a/b"]},
+        {"changes": "a/b", "diff": []},
+        {"changes": [], "diff": "x"},
+    ):
+        with pytest.raises(rec.RecordError):
+            rec.spec_change("D1.toml", data)
+
+
+def test_the_spec_is_documentation_not_code_for_the_names_check() -> None:
+    """agy's review of M5.4c2: words in spec/ counted as code names, hiding invented ones."""
+    assert "spec/" in records().DOCUMENTS
+
+
+def test_a_broken_spec_stops_render_and_check_with_its_reason(tmp_path: Path) -> None:
+    """agy's second review of M5.4c2: `make records` fell back to the decisions silently."""
+    rec = records()
+    paths = rec.Paths(ROOT)
+    loaded = rec.load(paths)
+    spec_dir = ROOT / "spec"
+    assert spec_dir.is_dir(), "this repository keeps a spec (decision 544)"
+    tool = rec.spec_module(ROOT)
+    assert tool is not None
+    broken = tmp_path / "spec"
+    broken.mkdir()
+    for f in spec_dir.iterdir():
+        (broken / f.name).write_text(f.read_text())
+    (broken / "runs.md").write_text((broken / "runs.md").read_text() + "a stray line\n")
+    copy = rec.Paths(tmp_path)
+    for name in ("design", "scripts", "decisions", "plan"):
+        (tmp_path / name).symlink_to(ROOT / name)
+    with pytest.raises(rec.RecordError, match="the spec"):
+        rec.views(loaded, copy)
+    assert any("a spec file holds" in p for p in rec.spec_problems(loaded, copy, tool))
+
+
+def test_affected_takes_no_option_for_its_revision() -> None:
+    """agy's second review of M5.4c2: `--output=...` reached git diff as an option."""
+    with pytest.raises(records().RecordError, match="isn't a commit or range"):
+        records().changed_files(ROOT, "--output=/tmp/x")
+
+
+def test_affected_refuses_a_path_or_an_unknown_revision() -> None:
+    """agy's third review of M5.4c2: a path was read as a pathspec, an unknown one a traceback."""
+    for since in ("not-a-commit", "scripts/records.py"):
+        with pytest.raises(records().RecordError, match="isn't a commit or range"):
+            records().changed_files(ROOT, since)
+
+
+def test_a_spec_that_isnt_a_folder_is_reported_not_ignored(tmp_path: Path) -> None:
+    """agy's fourth review of M5.4c2: a file named `spec` had to count as a spec, untested."""
+    rec = records()
+    for name in ("scripts", "design", "decisions", "plan"):
+        (tmp_path / name).symlink_to(ROOT / name)
+    (tmp_path / "spec").write_text("not a folder")
+    assert rec.spec_module(tmp_path) is not None
+    found = rec.spec_problems(rec.load(rec.Paths(ROOT)), rec.Paths(tmp_path))
+    assert any("isn't a folder" in p for p in found)
