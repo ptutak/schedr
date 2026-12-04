@@ -31,10 +31,10 @@ app.kubernetes.io/instance: {{ $ctx.Release.Name }}
 app.kubernetes.io/component: {{ index . 1 }}
 {{- end -}}
 
-{{/* standalone, distributed or ui; distributed needs Postgres, ui its deployments. */}}
+{{/* standalone, distributed, ui or postman; distributed needs Postgres, ui and postman their deployments. */}}
 {{- define "schedr.checkMode" -}}
-{{- if not (has .Values.mode (list "standalone" "distributed" "ui")) -}}
-{{- fail (printf "mode %q isn't one of \"standalone\", \"distributed\", \"ui\"" .Values.mode) -}}
+{{- if not (has .Values.mode (list "standalone" "distributed" "ui" "postman")) -}}
+{{- fail (printf "mode %q isn't one of \"standalone\", \"distributed\", \"ui\", \"postman\"" .Values.mode) -}}
 {{- end -}}
 {{- if and (eq .Values.mode "ui") (not .Values.ui.deployments) -}}
 {{- fail "mode ui shows deployments: list them in ui.deployments (name, url, and tokenSecret where there is no mTLS)" -}}
@@ -50,10 +50,12 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- end -}}
 {{- /*
 The objects' names fit Kubernetes' 63 characters (B222): distributed's longest is the full
-name and `-webserver-ui-port` (18); a StatefulSet's name leaves 11 for its pods' revision label.
+name and `-webserver-ui-port` or `-webserver-mailbox` (18); postman's, `-postman-tls` (12); a
+StatefulSet's name leaves 11 for its pods' revision label.
 */ -}}
 {{- $fullname := include "schedr.fullname" . -}}
-{{- $room := ternary 45 52 (eq .Values.mode "distributed") -}}
+{{- $room := 52 -}}
+{{- if eq .Values.mode "distributed" }}{{ $room = 45 }}{{ else if eq .Values.mode "postman" }}{{ $room = 51 }}{{ end -}}
 {{- if gt (len $fullname) $room -}}
 {{- fail (printf "the release's objects are named after %q (%d characters): mode %s needs %d at most, so that every name fits Kubernetes' 63; install it under a shorter release name" $fullname (len $fullname) .Values.mode $room) -}}
 {{- end -}}
@@ -167,6 +169,8 @@ anything is bound to), or one per role without a name; else the existing one eve
 {{- .Values.vault.auth.serviceAccount -}}
 {{- else if eq .Values.mode "distributed" -}}
 {{- include "schedr.roleServiceAccount" (list . "master") -}}
+{{- else if and (eq .Values.mode "postman") .Values.postman.serviceAccountName -}}
+{{- .Values.postman.serviceAccountName -}}
 {{- else -}}
 {{- include "schedr.serviceAccountName" . -}}
 {{- end -}}
@@ -259,10 +263,15 @@ parse as gRPC or HTTP.
   value: /etc/schedr/tls/tls.key
 - name: SCHEDR_CONFIG__TLS__WORKER_NAME
   value: {{ $ctx.Values.tls.workerName | quote }}
+{{- /* Not the postman's: it runs no workers (agy's third review of M5.4d2). */}}
+{{- if ne (index . 1) "postman" }}
 - name: SCHEDR_CONFIG__TLS__WORKER_IDENTITY
   value: {{ include "schedr.workerIdentity" $ctx | quote }}
+{{- end }}
 - name: SCHEDR_CONFIG__TLS__UI_NAME
   value: {{ $ctx.Values.tls.uiName | quote }}
+- name: SCHEDR_CONFIG__TLS__POSTMAN_NAME
+  value: {{ $ctx.Values.tls.postmanName | quote }}
 {{- end }}
 {{- end -}}
 
@@ -445,12 +454,18 @@ mode, the UI proves itself by the token.
 */}}
 {{- define "schedr.meshUiPort" -}}
 {{- $istio := .Values.istio -}}
+{{- /* No UI deployed here: the port for other releases' UIs (ui.principals), no account of
+its own asked for (agy's third and fourth reviews of M5.4d2). */ -}}
+{{- if not (include "schedr.uiDeployed" .) -}}
+{{- if and (eq .Values.mode "distributed") (eq .Values.tls.mode "mesh") $istio.enabled $istio.authorizationPolicy.enabled $istio.authorizationPolicy.ui.principals -}}true{{- end -}}
+{{- else -}}
 {{- $others := list -}}
 {{- range $role := list "master" "webserver" "worker" -}}
 {{- $others = append $others (include "schedr.roleServiceAccount" (list $ $role)) -}}
 {{- end -}}
 {{- $uiAccount := include "schedr.roleServiceAccount" (list . "ui") -}}
 {{- if and (eq .Values.mode "distributed") (eq .Values.tls.mode "mesh") $istio.enabled $istio.authorizationPolicy.enabled (not (has $uiAccount $others)) -}}true{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -468,4 +483,141 @@ webserver's, or any with the webserver's none (its API kept internal).
 {{- end -}}
 {{- end -}}
 {{- toJson $auth -}}
+{{- end -}}
+
+{{/* Whether the release is a deployment of its own (standalone or distributed): not mode ui or
+postman, which only reach other releases. */}}
+{{- define "schedr.isDeployment" -}}
+{{- if has .Values.mode (list "standalone" "distributed") }}true{{ end -}}
+{{- end -}}
+
+{{/*
+How the mailbox port proves a postman (decision note 85), with mailbox.enabled: certificate
+(distributed, tls.mode app: naming tls.postmanName); mesh (distributed, tls.mode mesh, Istio's
+policy on and the postmen's accounts in istio.authorizationPolicy.mailbox.principals: the port
+trusts the mesh); token (everywhere else, a standalone always: mailbox.tokenSecret). Empty: no
+mailbox port.
+*/}}
+{{/*
+The names each role's certificate carries in mode distributed, tls.mode app (tls.yaml issues
+them): the master's its Service's, the webserver's also the release's Service where the UI and
+the postman reach it, the workers' tls.workerName (with tls.workerIdentity certificate each
+worker's own `<pod>.<workerName>` too), the UI's tls.uiName. A JSON object, role to names.
+*/}}
+{{- define "schedr.certificateNames" -}}
+{{- $fullname := include "schedr.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- toJson (dict
+  "master" (fromJsonArray (include "schedr.masterHosts" .))
+  "webserver" (list (printf "%s-webserver" $fullname) $fullname (printf "%s.%s" $fullname $ns) (printf "%s.%s.svc" $fullname $ns) (printf "%s.%s.svc.%s" $fullname $ns .Values.clusterDomain))
+  "worker" (list .Values.tls.workerName)
+  "ui" (list .Values.tls.uiName)) -}}
+{{- end -}}
+
+{{/*
+tls.postmanName is no name another certificate of the release carries, as TLS matches names
+(ASCII case aside), nor a worker's own `<pod>.<workerName>` (Grok's second and agy's third
+reviews of M5.4d2): its holder would pass as the postman on the mailbox port, which a webserver
+in tls.mode app serves whether or not mailbox.enabled puts it on the Service.
+*/}}
+{{- define "schedr.checkPostmanName" -}}
+{{- if and (eq .Values.mode "distributed") (eq .Values.tls.mode "app") -}}
+{{- $postman := lower .Values.tls.postmanName -}}
+{{- range $role, $names := include "schedr.certificateNames" . | fromJson -}}
+{{- range $name := $names -}}
+{{- if eq (lower $name) $postman -}}
+{{- fail (printf "tls.postmanName %q is a name the %s's certificate carries (%s; case aside): it would pass as the postman on the mailbox port; give the postman a name of its own" $.Values.tls.postmanName $role $name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if hasSuffix (printf ".%s" (lower .Values.tls.workerName)) $postman -}}
+{{- fail (printf "tls.postmanName %q is a worker's own certificate name (<pod>.%s): give the postman a name of its own" .Values.tls.postmanName .Values.tls.workerName) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "schedr.mailboxProof" -}}
+{{- if and .Values.mailbox.enabled (include "schedr.isDeployment" .) -}}
+{{- $istio := .Values.istio -}}
+{{- /* Rendered into Istio's rules whatever the proof: checked whatever it is. */ -}}
+{{- if $istio.authorizationPolicy.mailbox.principals }}{{ include "schedr.checkMailboxPrincipals" . }}{{ end -}}
+{{- if and (eq .Values.mode "distributed") (eq .Values.tls.mode "app") -}}
+{{- if .Values.mailbox.tokenSecret.name -}}
+{{- fail "mailbox.tokenSecret.name: in tls.mode app the postman's certificate proves it on the mailbox port, and a port takes one proof: leave the token's Secret out" -}}
+{{- end -}}
+{{- if not (or .Values.tls.existingSecrets.master .Values.tls.certManager.issuerRef.name) -}}
+{{- fail "mailbox.enabled with tls.mode app: this release's certificates are generated, under a CA whose key isn't kept, so no postman can get a certificate it trusts (Grok's review of M5.4d2). Give certificates from a CA the postman shares (tls.existingSecrets, or tls.certManager.issuerRef an issuer the releases share), or use tls.mode mesh" -}}
+{{- end -}}
+certificate
+{{- else if and (eq .Values.mode "distributed") (eq .Values.tls.mode "mesh") $istio.enabled $istio.authorizationPolicy.enabled $istio.authorizationPolicy.mailbox.principals -}}
+{{- if .Values.mailbox.tokenSecret.name -}}
+{{- fail "mailbox.tokenSecret.name: the mesh proves the postman here (istio.authorizationPolicy.mailbox.principals), and a port takes one proof: leave the token's Secret out, or the principals" -}}
+{{- end -}}
+mesh
+{{- else -}}
+{{- if not .Values.mailbox.tokenSecret.name -}}
+{{- fail (printf "mailbox.enabled: the mailbox port takes the postman's token here (%s): set mailbox.tokenSecret.name, a Secret holding it (the postman's release holds the same value)%s" (ternary "a standalone has no mTLS" "tls.mode mesh without Istio's policy and istio.authorizationPolicy.mailbox.principals" (eq .Values.mode "standalone")) (ternary "" ", or list the postmen's accounts in istio.authorizationPolicy.mailbox.principals with Istio's policy on" (eq .Values.mode "standalone"))) -}}
+{{- end -}}
+token
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The mailbox port's callers in the mesh (decision note 85, as D40 asks of the UI port): a list of
+the postmen's accounts, `<trust domain>/ns/<namespace>/sa/<account>` (the trust domain may be
+`*`), never `*` nor a wildcard namespace or account, and none of this release's own roles'
+accounts, which would let its workers' tasks reach a port nothing in schedr guards.
+*/}}
+{{- define "schedr.checkMailboxPrincipals" -}}
+{{- $principals := .Values.istio.authorizationPolicy.mailbox.principals -}}
+{{- if not (kindIs "slice" $principals) -}}
+{{- fail "istio.authorizationPolicy.mailbox.principals is a list of the postmen's accounts, e.g. [cluster.local/ns/msg/sa/acme-postman]" -}}
+{{- end -}}
+{{- /* The accounts its pods run as: each deployed role's (a role without one of its own falls
+back to the shared), or standalone's one (agy's third review of M5.4d2). */ -}}
+{{- $own := list -}}
+{{- if eq .Values.mode "distributed" -}}
+{{- $roles := list "master" "webserver" "worker" -}}
+{{- if include "schedr.uiDeployed" . }}{{ $roles = append $roles "ui" }}{{ end -}}
+{{- range $role := $roles -}}
+{{- $own = append $own (include "schedr.roleServiceAccount" (list $ $role)) -}}
+{{- end -}}
+{{- else -}}
+{{- $own = list (include "schedr.serviceAccountName" .) -}}
+{{- end -}}
+{{- range $p := $principals -}}
+{{- if not (and (kindIs "string" $p) (regexMatch "^(\\*|[^*/\\s]+)/ns/[^*/\\s]+/sa/[^*/\\s]+$" $p)) -}}
+{{- fail (printf "istio.authorizationPolicy.mailbox.principals: %q isn't one postman's account, <trust domain>/ns/<namespace>/sa/<account> (no other wildcard than the trust domain's *)" (printf "%v" $p)) -}}
+{{- end -}}
+{{- range $account := uniq $own -}}
+{{- if hasSuffix (printf "/ns/%s/sa/%s" $.Release.Namespace $account) $p -}}
+{{- fail (printf "istio.authorizationPolicy.mailbox.principals: %q is this release's own account (%s): its pods would reach the mailbox port, which nothing in schedr guards in the mesh; give the postman an account of its own" $p $account) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* A token file's key in its Secret: the key given, or `token`. */}}
+{{- define "schedr.tokenKey" -}}
+{{- /* Empty or missing only: a key 0 is the key "0" (Grok's third review of M5.4d2); a whole
+number from a values file written out, not as 1e+06 (agy's fourth). */ -}}
+{{- $key := "" -}}
+{{- if kindIs "float64" . }}{{ $key = ternary (printf "%d" (int64 .)) (toString .) (eq (floor .) .) }}
+{{- else if not (kindIs "invalid" .) }}{{ $key = toString . }}{{ end -}}
+{{- $key | default "token" -}}
+{{- end -}}
+
+{{/*
+A Secret's token as a volume (the argument: the volume's name, the Secret, the key): only that
+key mounted, so a Secret holding several deployments' tokens gives each pod its own alone.
+*/}}
+{{- define "schedr.tokenVolume" -}}
+{{- $key := include "schedr.tokenKey" (index . 2) -}}
+- name: {{ index . 0 }}
+  secret:
+    secretName: {{ index . 1 | quote }}
+    items:
+      - key: {{ $key | quote }}
+        path: {{ $key | quote }}
 {{- end -}}

@@ -256,6 +256,7 @@ pub fn load(
     check_not_zero(&config)?;
     check_messages(&config.messages)?;
     check_postman(&config.postman)?;
+    check_role_names(&config.tls)?;
     check_secret_storage(&config.secret_storage)?;
     check_extensions(&config.extensions)?;
     for name in config.secret_storage.storages.keys() {
@@ -367,6 +368,90 @@ fn check_messages(section: &crate::config::MessagesSection) -> Result<(), Config
 /// `[postman]`: names as decision note 57 has them, each deployment and peer named once, URLs
 /// over HTTP(S), each peer with a key, `refusals_before_out` -1 or more. What only
 /// `schedr-postman` needs (an id, a federation, deployments) it checks at its start.
+/// Whether `url` is an origin, `http(s)://host[:port]`, a trailing `/` at most: no user, path,
+/// query or fragment (Grok's second review of M5.4d2).
+fn is_origin(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    // A host name, or an IPv6 address in brackets, and a port 1 to 65535 written plainly at
+    // most (Grok's third and agy's fourth reviews of M5.4d2).
+    let (host_ok, port) = if let Some(inner) = authority.strip_prefix('[') {
+        inner
+            .split_once(']')
+            .map_or((false, ""), |(address, after)| {
+                (address.parse::<std::net::Ipv6Addr>().is_ok(), after)
+            })
+    } else {
+        let (host, port) = authority
+            .find(':')
+            .map_or((authority, ""), |at| authority.split_at(at));
+        let name = !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+        (name, port)
+    };
+    let port_ok = port.is_empty()
+        || port.strip_prefix(':').is_some_and(|p| {
+            !p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok()
+        });
+    host_ok && port_ok
+}
+
+/// The names the roles' certificates carry differ (`[tls] worker_name`, `ui_name`,
+/// `postman_name`), so one role's certificate never passes as another's: a worker's, say, as
+/// the postman's on the mailbox port (Grok's second and agy's third reviews of M5.4d2). Names
+/// match as TLS matches them, ignoring ASCII case, and a worker's own certificate names
+/// `<id>.<worker_name>` (decision 520), so no other role's name ends in `.<worker_name>`. Each is
+/// a DNS name: an address's spellings would match each other.
+fn check_role_names(tls: &crate::config::TlsSection) -> Result<(), ConfigError> {
+    let names = [
+        ("worker_name", tls.worker_name.to_ascii_lowercase()),
+        ("ui_name", tls.ui_name.to_ascii_lowercase()),
+        ("postman_name", tls.postman_name.to_ascii_lowercase()),
+    ];
+    for (key, name) in &names {
+        let dns = !name.is_empty()
+            && name.len() <= 253
+            && name.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            && !name
+                .split('.')
+                .all(|label| label.bytes().all(|b| b.is_ascii_digit()));
+        if !dns {
+            return Err(ConfigError::Invalid(format!(
+                "[tls] {key} is {name:?}: a DNS name, letters, digits, - and dots (never an address)"
+            )));
+        }
+    }
+    let worker = &names[0].1;
+    for (at, (key, name)) in names.iter().enumerate() {
+        if let Some((other, _)) = names[..at].iter().find(|(_, earlier)| earlier == name) {
+            return Err(ConfigError::Invalid(format!(
+                "[tls] {key} is {name:?}, as {other} is (case aside): the roles' certificate names \
+                 differ, or one role's certificate passes as the other's; give each its own"
+            )));
+        }
+        if at > 0 && name.ends_with(&format!(".{worker}")) {
+            return Err(ConfigError::Invalid(format!(
+                "[tls] {key} is {name:?}, a worker's own certificate name (<id>.{worker}): give it \
+                 a name of its own"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn check_postman(section: &crate::config::PostmanSection) -> Result<(), ConfigError> {
     let invalid = |why: String| Err(ConfigError::Invalid(why));
     for (key, value) in [
@@ -396,6 +481,14 @@ fn check_postman(section: &crate::config::PostmanSection) -> Result<(), ConfigEr
             return invalid(format!(
                 "[[postman.deployments]] {:?}: url {:?} is its mailbox port's, `https://...` or \
                  `http://...`",
+                deployment.name, deployment.url
+            ));
+        }
+        if !is_origin(&deployment.url) {
+            return invalid(format!(
+                "[[postman.deployments]] {:?}: url {:?} is a scheme, a host and a port only, e.g. \
+                 `http://schedr-eu:8084`: the postman adds each route, and a password or a query \
+                 would sit in the configuration (its token goes in token_file)",
                 deployment.name, deployment.url
             ));
         }

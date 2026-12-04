@@ -55,6 +55,12 @@ spec:
       name: {{ $fullname }}-webserver
     - kind: StatefulSet
       name: {{ $fullname }}-worker
+    {{- else if eq $.Values.mode "postman" }}
+    - kind: Deployment
+      name: {{ $fullname }}-postman
+    {{- else if eq $.Values.mode "ui" }}
+    - kind: Deployment
+      name: {{ $fullname }}-ui
     {{- else }}
     - kind: StatefulSet
       name: {{ $fullname }}

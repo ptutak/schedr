@@ -290,7 +290,7 @@ ui --set 'ui.deployments[0].name=etl' --set 'ui.deployments[0].url=http://etl:80
     --set 'ui.deployments[0].tokenSecret.name=tokens' --set 'ui.deployments[0].tokenSecret.key=etl' \
     > "$WORK/out.yaml"
 has 'name = "etl"' "mode ui's deployment"
-has "secretName: tokens" "mode ui's token Secret"
+has 'secretName: "tokens"' "mode ui's token Secret"
 lacks "kind: StatefulSet" "mode ui: no standalone"
 [ "$(grep -c '^kind: Service$' "$WORK/out.yaml")" = 1 ] || fail "mode ui: the UI's Service only"
 [ "$(grep -c '^kind: ' "$WORK/out.yaml")" = 4 ] || fail "mode ui: an account, a ConfigMap, a Deployment, a Service"

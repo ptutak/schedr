@@ -273,6 +273,9 @@ Every second it fetches each outbox, works out where each message goes and deliv
   that its messages are held), and `schedr_postman_down_seconds{deployment}` says for how
   long: alert on it. A refused inbox counts as down until it takes a delivery again.
 
+On Kubernetes the chart runs it as a release of its own, `mode: postman` (see
+[Running `schedr-postman` on Kubernetes](../03-guide/10-deployment.md#running-schedr-postman-on-kubernetes)).
+
 Run more than one copy of a postman for availability: copies with the same `[postman] id` split
 the deployments by a lease each takes when it fetches (30 s). A copy that finds another holding
 a deployment's lease leaves that outbox to it and still delivers there.

@@ -11,8 +11,9 @@
 FROM docker.io/library/alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a AS wheel
 COPY dist/schedr-*-musllinux_1_2_x86_64.whl /tmp/
 RUN cd /tmp && unzip -q schedr-*.whl 'schedr-*.data/scripts/schedr' \
-        'schedr-*.dist-info/licenses/*' \
+        'schedr-*.data/scripts/schedr-postman' 'schedr-*.dist-info/licenses/*' \
     && mv schedr-*.data/scripts/schedr /schedr \
+    && mv schedr-*.data/scripts/schedr-postman /schedr-postman \
     && mv schedr-*.dist-info/licenses /licenses
 
 # Same digest as the wheel stage.
@@ -20,6 +21,8 @@ FROM docker.io/library/alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aa
 # tini as PID 1 forwards signals and reaps; CA certificates for Postgres over TLS and the like.
 RUN apk add --no-cache tini ca-certificates
 COPY --from=wheel /schedr /usr/local/bin/schedr
+# The postman, a server role of its own (decision notes 79 and 85: the chart's mode postman).
+COPY --from=wheel /schedr-postman /usr/local/bin/schedr-postman
 # schedr's licence and its crates' (LICENSE-THIRD-PARTY), as the wheel carries them.
 COPY --from=wheel /licenses /usr/share/licenses/schedr
 # The documentation, served by the web UI at /docs (scripts/docs-dist.sh made it).

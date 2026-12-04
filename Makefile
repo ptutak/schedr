@@ -673,7 +673,7 @@ docs-dist: docs    ## The documentation the images serve at /docs, into dist/doc
 
 # The images (decision 454): on glibc from the manylinux wheel, the plain tag; on Alpine from
 # the musllinux wheel, tagged -alpine.
-server-image: smoke docs-dist ## Build the server image on glibc (master, webserver, ui: no Python) and smoke-test it
+server-image: smoke docs-dist ## Build the server image on glibc (master, webserver, ui, schedr-postman: no Python) and smoke-test it
 	$(CONTAINER) build -f images/schedr-server/Dockerfile -t $(SERVER_IMAGE) .
 	scripts/smoke-server-image.sh $(CONTAINER) $(SERVER_IMAGE)
 
@@ -715,6 +715,8 @@ chart-check:     ## Lint the Helm chart and render it with its main combinations
 	helm template t charts/schedr | python3 scripts/check-preload-list.py images/schedr/preload.txt
 	: "mode distributed: the roles, TLS (generated certificates checked with openssl), accounts, Istio"
 	charts/schedr/ci/test-distributed.sh
+	: "mode postman and mailbox.enabled (decision note 85): what renders, what is refused"
+	charts/schedr/ci/test-postman.sh
 	: "the data volume writable: fsGroup 0, except on OpenShift, which sets its own"
 	helm template t charts/schedr | grep -q 'fsGroup: 0'
 	! helm template t charts/schedr --api-versions security.openshift.io/v1 | grep -q fsGroup

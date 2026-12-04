@@ -50,7 +50,7 @@ data:
     name = {{ $d.name | quote }}
     url = {{ $d.url | quote }}
     {{- if and $d.tokenSecret $d.tokenSecret.name }}
-    token_file = {{ printf "/etc/schedr/ui-tokens/%d/%s" $i $d.tokenSecret.key | quote }}
+    token_file = {{ printf "/etc/schedr/ui-tokens/%d/%s" $i (include "schedr.tokenKey" $d.tokenSecret.key) | quote }}
     {{- end }}
     {{- end }}
 ---
@@ -82,7 +82,9 @@ spec:
       {{- . | nindent 6 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ ternary (include "schedr.roleServiceAccount" (list . "ui")) (include "schedr.serviceAccountName" .) $distributed }}
+      {{- /* if, not ternary: ternary runs both, and the shared account's `required` fails when
+      every role has an existing one of its own (agy's second review of M5.4d2). */}}
+      serviceAccountName: {{ if $distributed }}{{ include "schedr.roleServiceAccount" (list . "ui") }}{{ else }}{{ include "schedr.serviceAccountName" . }}{{ end }}
       automountServiceAccountToken: {{ .Values.serviceAccount.automountToken }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -154,12 +156,7 @@ spec:
             name: {{ $fullname }}-ui
         {{- range $i, $d := $deployments }}
         {{- if and $d.tokenSecret $d.tokenSecret.name }}
-        - name: token-{{ $i }}
-          secret:
-            secretName: {{ $d.tokenSecret.name }}
-            items:
-              - key: {{ $d.tokenSecret.key }}
-                path: {{ $d.tokenSecret.key }}
+        {{- include "schedr.tokenVolume" (list (printf "token-%d" $i) $d.tokenSecret.name $d.tokenSecret.key) | nindent 8 }}
         {{- end }}
         {{- end }}
         {{- if $mtls }}
@@ -213,6 +210,7 @@ metadata:
   labels:
     {{- include "schedr.labels" . | nindent 4 }}
 data:
-  {{ .Values.webserver.uiTokenSecret.key }}: {{ (index (($existing | default dict).data | default dict) .Values.webserver.uiTokenSecret.key) | default (randAlphaNum 48 | b64enc) }}
+  {{- $key := include "schedr.tokenKey" .Values.webserver.uiTokenSecret.key }}
+  {{ $key | quote }}: {{ (index (($existing | default dict).data | default dict) $key) | default (randAlphaNum 48 | b64enc) }}
 {{- end }}
 {{- end }}

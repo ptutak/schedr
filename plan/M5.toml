@@ -1046,18 +1046,30 @@ id = "M5.4d2"
 part_of = "M5.4"
 title = "`schedr-postman` in the chart: an optional component, off by default"
 scope = '''
-Decision notes 79 and 82: the webserver's mailbox port on its Service (`[webserver] mailbox_port`),
-an optional postman Deployment with its configuration, its certificate naming `tls.postmanName`
-by the chart's three routes (existing Secrets, cert-manager, generated), token Secrets where a
-deployment takes one, and in mesh mode an AuthorizationPolicy admitting only the postman's account
-on the mailbox port; the chart's tests and the kind check. Security-sensitive: Grok's second
-review.
+Decision notes 79, 82 and 85: `mode: postman`, a release running `schedr-postman` alone over
+`postman.deployments` (each a name, a mailbox URL, a token Secret where the port takes one), its
+certificate naming `tls.postmanName` from existing Secrets or a shared cert-manager issuer in app
+mode (generating refused); `mailbox.enabled` on standalone and distributed releases, the mailbox
+port on their Service, proven by mTLS, in mesh mode by an AuthorizationPolicy admitting only the
+postman's accounts, else by a token from an existing Secret (`mailbox.tokenSecret`); the chart's
+tests and the kind check. Security-sensitive: Grok's second review.
 '''
 done_when = '''
-`helm template` renders the component off by default and on in app and mesh mode; in kind, a
-postman installed by the chart carries a message between two releases.
+`helm template` renders `mode: postman` and `mailbox.enabled` in app and mesh mode and refuses what
+DN85 refuses; in kind, a `mode: postman` release carries a message between two standalone releases
+without a UI.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-04
+spec_changes = ["deployment/chart/mailbox", "deployment/chart/postman-tls", "messages/postman/chart"]
+spec_diff = [
+  "-- `deployment/chart/mailbox` [decided M5.4d2] (DN85): A standalone or distributed release exposes its mailbox port (8084) on its Service with `mailbox.enabled`, proven by mTLS naming `tls.postmanName` in `tls.mode` app, in mesh mode by Istio's policy admitting only the postman's accounts (`istio.authorizationPolicy.mailbox.principals`), otherwise by a token from an existing Secret (`mailbox.tokenSecret`).",
+  "+- `deployment/chart/mailbox` [built] (DN85): A standalone or distributed release exposes its mailbox port (8084) on its Service with `mailbox.enabled`, proven by mTLS naming `tls.postmanName` in `tls.mode` app, in mesh mode by Istio's policy admitting only the postman's accounts (`istio.authorizationPolicy.mailbox.principals`), otherwise by a token from an existing Secret (`mailbox.tokenSecret`).",
+  "-- `deployment/chart/postman-tls` [decided M5.4d2] (DN85): `mode: postman` in `tls.mode` app takes its certificate from `tls.existingSecrets` or cert-manager with an issuer the releases share; generating one is refused (each release's generated CA is its own).",
+  "+- `deployment/chart/postman-tls` [built] (DN85): `mode: postman` in `tls.mode` app takes its certificate from `tls.existingSecrets` or cert-manager with an issuer the releases share; generating one is refused (each release's generated CA is its own).",
+  "-- `messages/postman/chart` [decided M5.4d2] (DN79, DN82, DN85): The chart runs `schedr-postman` as a release of its own, `mode: postman`, over `postman.deployments` (each a name, its mailbox port's URL, and a token Secret where the port takes one); it serves standalone and distributed releases alike, e.g. many standalone releases without a UI served by one postman release.",
+  "+- `messages/postman/chart` [built] (DN79, DN82, DN85): The chart runs `schedr-postman` as a release of its own, `mode: postman`, over `postman.deployments` (each a name, its mailbox port's URL, and a token Secret where the port takes one); it serves standalone and distributed releases alike, e.g. many standalone releases without a UI served by one postman release.",
+]
 
 [[steps]]
 id = "M5.4e"
@@ -1115,10 +1127,17 @@ title = "The postman packaged: the chart, the guide, a stress scenario"
 scope = '''
 The chart runs a postman (its key from a Secret); the guide's page for messages and the postman;
 a stress scenario sending messages between two deployments beside scenario 1's load.
+The postman demo on kind (the user, 2026-12-03), a script beside `demo-kind.sh`: four standalone
+releases without a UI of their own; federation A, standalones 1 and 2 with postman A, both
+sending; federation B, standalone 3 with postman B, sending; standalone 4 with postman C, the
+fan-in, taking both federations' messages over Kafka, verifying A's and B's signatures; a
+`mode: ui` release over all four and the federated postman UI (M5.4g) drawing the three
+federations and the trust between them.
 '''
 done_when = '''
 the chart's postman on kind delivers between two deployments; the stress scenario shows the round
 no slower than scenario 1's.
+; the demo runs end to end: standalone 4 runs a DAG for messages from 1, 2 and 3.
 '''
 status = "planned"
 

@@ -2,6 +2,8 @@
 {{- include "schedr.checkMigration" . -}}
 {{- include "schedr.checkDags" . -}}
 {{- if eq .Values.mode "standalone" }}
+{{- /* A postman's token on the mailbox port (decision note 85), on --listen's address. */}}
+{{- $mailbox := include "schedr.mailboxProof" . }}
 # schedr standalone: every role in one pod. Exactly one replica: on SQLite a second pod can't
 # share the volume; on Postgres a second master would wait as a standby (the master's lease),
 # so a rollout overlap is harmless, but there is nothing to gain from more.
@@ -96,13 +98,23 @@ spec:
             {{- end }}
             {{- if .Values.webserver.uiTokenSecret.name }}
             - name: SCHEDR_CONFIG__WEBSERVER__UI_TOKEN_FILE
-              value: /etc/schedr/ui-token/{{ .Values.webserver.uiTokenSecret.key }}
+              value: /etc/schedr/ui-token/{{ include "schedr.tokenKey" .Values.webserver.uiTokenSecret.key }}
+            {{- end }}
+            {{- if $mailbox }}
+            - name: SCHEDR_CONFIG__WEBSERVER__MAILBOX_PORT
+              value: {{ .Values.service.mailboxPort | quote }}
+            - name: SCHEDR_CONFIG__WEBSERVER__MAILBOX_TOKEN_FILE
+              value: /etc/schedr/mailbox-token/{{ include "schedr.tokenKey" .Values.mailbox.tokenSecret.key }}
             {{- end }}
           ports:
             - name: http-api
               containerPort: {{ .Values.service.apiPort }}
             - name: http-ops
               containerPort: {{ .Values.service.opsPort }}
+            {{- if $mailbox }}
+            - name: http-mailbox
+              containerPort: {{ .Values.service.mailboxPort }}
+            {{- end }}
           # Ready once every part has started (a standby master waits: not ready).
           readinessProbe:
             httpGet:
@@ -134,6 +146,11 @@ spec:
               mountPath: /etc/schedr/ui-token
               readOnly: true
             {{- end }}
+            {{- if $mailbox }}
+            - name: mailbox-token
+              mountPath: /etc/schedr/mailbox-token
+              readOnly: true
+            {{- end }}
             {{- include "schedr.authMount" .Values.webserver.auth | trim | nindent 12 }}
             {{- with include "schedr.secretStorageMounts" . | trim }}
             {{- . | nindent 12 }}
@@ -143,7 +160,10 @@ spec:
         {{- end }}
       {{- $volumes := include "schedr.dagVolumes" . | trim }}
       {{- if .Values.webserver.uiTokenSecret.name }}
-      {{- $volumes = printf "%s\n- name: ui-token\n  secret:\n    secretName: %s" $volumes .Values.webserver.uiTokenSecret.name | trim }}
+      {{- $volumes = printf "%s\n%s" $volumes (include "schedr.tokenVolume" (list "ui-token" .Values.webserver.uiTokenSecret.name .Values.webserver.uiTokenSecret.key)) | trim }}
+      {{- end }}
+      {{- if $mailbox }}
+      {{- $volumes = printf "%s\n%s" $volumes (include "schedr.tokenVolume" (list "mailbox-token" .Values.mailbox.tokenSecret.name .Values.mailbox.tokenSecret.key)) | trim }}
       {{- end }}
       {{- with include "schedr.authVolume" .Values.webserver.auth | trim }}
       {{- $volumes = printf "%s\n%s" $volumes . | trim }}

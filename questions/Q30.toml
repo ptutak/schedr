@@ -1,0 +1,17 @@
+title = "M5.4e: a message's envelope on a bus and what its signature covers"
+asked = 2026-12-04
+topic = "messages"
+status = "open"  # open, decided (with decided_by), dropped
+proposal = '''
+Claude's recommendation (A), for the user to decide (2026-12-04):
+A. The payload is the delivered message's JSON as an inbox takes it (id, name, key, data, at),
+the origin as headers (Kafka record headers / AMQP properties): `schedr-federation`,
+`schedr-sender`, `schedr-key-id` (the signing key's fingerprint) and `schedr-signature`
+(Ed25519, base64) over a canonical byte string: the four fields length-prefixed (federation,
+sender, the payload's exact bytes, the topic or routing key), so nothing can be moved between
+them nor the message replayed on another name. A receiver verifies against its peers' keys by
+fingerprint; no header, a bad signature or an unknown key: unverified (decision notes 57, 75).
+B. A JSON envelope holding the message and the signature over canonical JSON (JCS). Cost: a
+canonicalisation every reader must match exactly; headers keep the payload untouched.
+'''
+history = "JOURNAL.md"

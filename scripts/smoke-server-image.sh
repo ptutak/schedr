@@ -19,6 +19,11 @@ fi
 "$tool" run --rm --entrypoint test "$image" -s /usr/share/licenses/schedr/LICENSE-THIRD-PARTY || {
     echo "the server image has no LICENSE-THIRD-PARTY"; exit 1
 }
+# The postman beside schedr (decision notes 79 and 85), of the same version.
+version=$("$tool" run --rm "$image" --version | awk '{print $2}')
+[ "$("$tool" run --rm --entrypoint schedr-postman "$image" --version)" = "schedr-postman $version" ] || {
+    echo "the server image has no schedr-postman of schedr's version"; exit 1
+}
 # The roles on one SQLite file in one container (one host, as SQLite needs), in mesh mode
 # (no certificates).
 # The webserver's ports published too, probed from here: the glibc image has no wget or curl.
@@ -48,4 +53,4 @@ curl -sf "http://127.0.0.1:$web/api/v1/dags" | grep -q '"dags"' || {
 "$tool" stop --time 30 "$name" >/dev/null
 code=$("$tool" inspect --format '{{.State.ExitCode}}' "$name")
 [ "$code" = 0 ] || { echo "exit code $code after SIGTERM:"; "$tool" logs "$name"; exit 1; }
-echo "server image ok: no Python, the master migrated and leading, the webserver answering, stopped cleanly"
+echo "server image ok: no Python, schedr-postman beside schedr, the master migrated and leading, the webserver answering, stopped cleanly"

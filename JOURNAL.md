@@ -4707,3 +4707,18 @@ while, and an ack per receiver (changes the ack's unit; a rework); (2) down unti
 taken (A), or also when nothing waits (B, flaps). The user: 1 A, 2 A. The spec's change:
 `messages/postman/left-out` and `messages/postman/down` changed, `messages/postman/silent` added.
 Not chosen: B and C of each.
+
+### <a id="DN85"></a>2026-12-03: The chart's postman is a release of its own, mode: postman; releases expose their mailbox port with mailbox.enabled (decision note 85; adds to D543)
+
+Designing M5.4d2, Claude proposed the postman as an optional component inside a release, like the
+UI's. The user: the UI runs separately; then, a standalone should run its postman like its UI, with
+a switch. Claude: the postman is a separate binary, so in a standalone pod it is a second container,
+or a child process `schedr standalone` supervises (B), or linked in (against decision note 78).
+The user, wondering how to run one on a laptop: two processes, a token, two configs; so it can't
+work like the UI, and it is always a second command. Claude's table: (1) only `mode: postman` (A)
+or also a container in the standalone pod (B); (3) existing token Secrets on both sides (A) or
+generated where in one namespace (B); (4) app mode's certificate from existing Secrets or a shared
+issuer; (5) mesh mode by Istio's policy; (6) the key with M5.4e. The user: 1 A, 3 A, 4 to 6 as
+proposed, wanting many standalone deployments in production without a UI and a separate postman
+for them. The spec's change: `messages/postman/chart` changed; `deployment/chart/mailbox` and
+`deployment/chart/postman-tls` added. Not chosen: B of 1 and 3.

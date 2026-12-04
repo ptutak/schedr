@@ -1,0 +1,14 @@
+title = "M5.4e: how librdkafka gets into the wheels and images"
+asked = 2026-12-04
+topic = "messages"
+status = "open"  # open, decided (with decided_by), dropped
+proposal = '''
+Claude's recommendation (A), for the user to decide (2026-12-04):
+A. rdkafka's `cmake-build` with its `ssl` (OpenSSL, vendored) and `gssapi` off, `zstd` and
+`libz` on, statically linked into `schedr-postman` only (decision note 78), on manylinux and
+musllinux in the existing wheel builds; lapin with rustls. Kafka's TLS then uses OpenSSL,
+schedr's own links rustls. CI: a Kafka (KRaft, one node) and a RabbitMQ in podman for the
+integration tests, as Postgres is.
+B. Link librdkafka dynamically from the system. Cost: the wheel no longer runs alone.
+'''
+history = "JOURNAL.md"

@@ -9,8 +9,11 @@
 {{- /* The UI's own pods (distributed's, or mode ui's): the UI at the root, an API under /api/. */}}
 {{- $ui := include "schedr.uiDeployed" . }}
 {{- $uiSelector := include "schedr.roleSelector" (list . "ui") }}
-{{- /* An API of this release's own (not in mode ui). */}}
-{{- $api := ne .Values.mode "ui" }}
+{{- /* An API of this release's own (not in mode ui or postman). */}}
+{{- $api := include "schedr.isDeployment" . }}
+{{- $postman := eq .Values.mode "postman" }}
+{{- /* The mailbox port, for a postman (decision note 85): certificate, mesh or token. */}}
+{{- $mailbox := include "schedr.mailboxProof" . }}
 {{- /* The API's ports: in distributed's tls.mode app also the UI port, for a schedr ui proven
 by its certificate (this release's or another's). */}}
 {{- $apiPorts := list .Values.service.apiPort }}
@@ -18,6 +21,9 @@ by its certificate (this release's or another's). */}}
 {{- $apiPortList := include "schedr.quotedList" $apiPorts }}
 {{- with $istio.virtualService }}
 {{- if .enabled }}
+{{- if $postman }}
+{{- fail "istio.virtualService: mode postman serves nobody but its own ops port; turn it off" }}
+{{- end }}
 {{- if not (and .hosts .gateways) }}
 {{- fail "istio.virtualService.hosts and gateways are required with istio.virtualService.enabled" }}
 {{- end }}
@@ -193,7 +199,49 @@ spec:
         - operation:
             ports: [{{ $.Values.service.apiPort | quote }}, {{ $.Values.service.webserverUiPort | quote }}]
     {{- end }}
+    {{- if $mailbox }}
+    {{- with .mailbox.principals }}
+    # The postmen, to the mailbox port{{ if eq $mailbox "mesh" }} (trusting the mesh: no one else, below){{ end }}.
+    - from:
+        - source:
+            principals:
+              {{- toYaml . | nindent 14 }}
+      to:
+        - operation:
+            ports: [{{ $.Values.service.mailboxPort | quote }}]
+    {{- else }}
+    # The mailbox port: for everyone, the postman proven by its {{ ternary "certificate" "token" (eq $mailbox "certificate") }} there.
+    - to:
+        - operation:
+            ports: [{{ $.Values.service.mailboxPort | quote }}]
+    {{- end }}
+    {{- end }}
     {{- include "schedr.istioOpsRule" $ | trim | nindent 4 }}
+{{- if eq $mailbox "mesh" }}
+---
+# The webserver's mailbox port trusts the mesh (decision note 85): nothing in schedr guards it,
+# so anyone but the postmen listed is refused there, whatever the ALLOW rules (the namespace's
+# own included) say.
+apiVersion: {{ include "schedr.istioApi" (list "security" $) }}
+kind: AuthorizationPolicy
+metadata:
+  name: {{ $fullname }}-webserver-mailbox
+  labels:
+    {{- include "schedr.labels" $ | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- $apiSelector | nindent 6 }}
+  action: DENY
+  rules:
+    - from:
+        - source:
+            notPrincipals:
+              {{- toYaml .mailbox.principals | nindent 14 }}
+      to:
+        - operation:
+            ports: [{{ $.Values.service.mailboxPort | quote }}]
+{{- end }}
 {{- if include "schedr.meshUiPort" $ }}
 ---
 # The webserver's UI port trusts the mesh (40A): nothing in schedr guards it, so anyone but
@@ -263,6 +311,26 @@ spec:
     {{- end }}
     {{- include "schedr.istioOpsRule" $ | trim | nindent 4 }}
 {{- end }}
+{{- if $postman }}
+---
+# The postman's pods: they serve only their ops port; their calls go out.
+apiVersion: {{ include "schedr.istioApi" (list "security" $) }}
+kind: AuthorizationPolicy
+metadata:
+  name: {{ $fullname }}-postman
+  labels:
+    {{- include "schedr.labels" $ | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "schedr.roleSelector" (list $ "postman") | nindent 6 }}
+  action: ALLOW
+  rules:
+    {{- with include "schedr.istioSameNamespaceRule" $ | trim }}
+    {{- . | nindent 4 }}
+    {{- end }}
+    {{- include "schedr.istioOpsRule" $ | trim | nindent 4 }}
+{{- end }}
 {{- if $distributed }}
 {{- /* The internal links: by account when every role has its own, else by namespace. */}}
 {{- $perRole := include "schedr.accountsPerRole" $ }}
@@ -316,6 +384,8 @@ spec:
       {{- /* Every role's pods. */}}
       app.kubernetes.io/name: {{ $.Chart.Name }}
       app.kubernetes.io/instance: {{ $.Release.Name }}
+      {{- else if $postman }}
+      {{- include "schedr.roleSelector" (list $ "postman") | nindent 6 }}
       {{- else if not $api }}
       {{- $uiSelector | nindent 6 }}
       {{- else }}

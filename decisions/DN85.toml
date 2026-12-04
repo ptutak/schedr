@@ -1,0 +1,26 @@
+title = "The chart's postman is a release of its own, mode: postman; releases expose their mailbox port with mailbox.enabled"
+date = 2026-12-03
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+`schedr-postman` is a separate binary, so it is always a second command, a standalone's too: the
+chart runs it as a release of its own, `mode: postman`, over `postman.deployments`, for standalone
+and distributed releases alike (the user's production layout: many standalone releases without a
+UI, one postman release). A release it serves sets `mailbox.enabled`: the mailbox port on its
+Service, proven by mTLS (`tls.postmanName`) in app mode, by Istio's policy admitting only the
+postman's accounts in mesh mode, else by a token from an existing Secret on each side (a pod can't
+mount another namespace's Secret). In app mode the postman's certificate comes from existing
+Secrets or a shared cert-manager issuer, generating refused (each release's CA is its own). The key
+file waits for M5.4e. Not chosen: a postman container in the standalone pod (`standalone.postman`,
+a second way in that `mode: postman` covers); the postman inside a distributed release (it would
+go with that release); generated token Secrets read in one namespace only (two behaviours).
+'''
+history = "JOURNAL.md#DN85"
+changes = ["deployment/chart/mailbox", "deployment/chart/postman-tls", "messages/postman/chart"]
+diff = [
+  "+- `deployment/chart/mailbox` [decided M5.4d2] (DN85): A standalone or distributed release exposes its mailbox port (8084) on its Service with `mailbox.enabled`, proven by mTLS naming `tls.postmanName` in `tls.mode` app, in mesh mode by Istio's policy admitting only the postman's accounts (`istio.authorizationPolicy.mailbox.principals`), otherwise by a token from an existing Secret (`mailbox.tokenSecret`).",
+  "+- `deployment/chart/postman-tls` [decided M5.4d2] (DN85): `mode: postman` in `tls.mode` app takes its certificate from `tls.existingSecrets` or cert-manager with an issuer the releases share; generating one is refused (each release's generated CA is its own).",
+  "-- `messages/postman/chart` [decided M5.4d2] (DN79, DN82): The chart runs `schedr-postman` as an optional component, off by default.",
+  "+- `messages/postman/chart` [decided M5.4d2] (DN79, DN82, DN85): The chart runs `schedr-postman` as a release of its own, `mode: postman`, over `postman.deployments` (each a name, its mailbox port's URL, and a token Secret where the port takes one); it serves standalone and distributed releases alike, e.g. many standalone releases without a UI served by one postman release.",
+]

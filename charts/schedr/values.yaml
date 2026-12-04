@@ -149,6 +149,8 @@ service:
   webserverUiPort: 8083
   # /healthz, /readyz, /metrics (plain HTTP; nothing else is served there).
   opsPort: 8090
+  # The mailbox port (mailbox.enabled), for a postman.
+  mailboxPort: 8084
   # Distributed: the master's gRPC port (workers connect), a worker's log endpoint (the
   # webserver reads task logs there).
   grpcPort: 8070
@@ -235,6 +237,11 @@ istio:
     # Other releases' schedr ui allowed there too: their mesh identities
     # (cluster.local/ns/<namespace>/sa/<account>).
     ui:
+      principals: []
+    # tls.mode mesh: the postmen's accounts (e.g. cluster.local/ns/msg/sa/acme-postman), the
+    # only callers of the mailbox port, which then trusts the mesh; empty: a token
+    # (mailbox.tokenSecret) proves the postman.
+    mailbox:
       principals: []
     # /api/v1/docs (Swagger UI) and /api/v1/openapi.json are open to everyone, without a
     # token: they describe the API and do nothing. Calls made from the page need a token
@@ -474,7 +481,59 @@ ui:
   tolerations: []
   affinity: {}
 
-# mode distributed: mutual TLS between the roles (standalone never uses it).
+# The mailbox port ([webserver] mailbox_port) on the release's Service, mode standalone or
+# distributed: a postman (a release of mode postman, decision note 85) takes this deployment's
+# messages there and delivers the ones sent to it. Proven by the postman's certificate (mode
+# distributed, tls.mode app: naming tls.postmanName); by Istio's policy in tls.mode mesh with
+# istio.authorizationPolicy.mailbox.principals; else by a token (a standalone always).
+mailbox:
+  enabled: false
+  # The token's Secret ([webserver] mailbox_token_file): one of your own, holding the value the
+  # postman's release holds for this deployment (a pod can't read another namespace's Secret).
+  # At least 16 characters.
+  tokenSecret:
+    name: ""
+    key: token
+
+# mode postman: schedr-postman alone, carrying messages between the deployments it lists, its
+# federation (decision notes 58 and 85): e.g. many standalone releases without a UI, one postman
+# release. Copies (replicas) split the deployments by a lease each.
+postman:
+  # [postman] id, shared by its copies, and [postman] federation, stamped on every message it
+  # delivers: both required.
+  id: ""
+  federation: ""
+  # Refused deliveries or silences in a row before a deployment is left out of destinations
+  # (what is gathered meanwhile never reaches it): 0 at the first, -1 never (every message it
+  # takes then waits in its sender's outbox until it answers).
+  refusalsBeforeOut: 3
+  # The deployments it serves, each a release with mailbox.enabled: name (in its logs and
+  # metrics), url (its mailbox port: https:// in tls.mode app, else http://) and tokenSecret
+  # (a Secret in this namespace holding that deployment's mailbox token, where it takes one), e.g.
+  #   - name: eu
+  #     url: http://schedr.eu.svc.cluster.local:8084
+  #     tokenSecret: {name: schedr-postman-tokens, key: eu}
+  deployments: []
+  replicas: 1
+  # Without Python: the schedr server image, schedr-postman beside schedr.
+  image:
+    repository: ghcr.io/ptutak/schedr-server
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  serviceAccountName: ""
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# mode distributed: mutual TLS between the roles (standalone never uses it); mode postman: the
+# postman's certificate toward https:// mailbox ports.
 tls:
   # app: schedr's own mTLS; mesh: plain traffic for a service mesh that encrypts it (Istio),
   # no certificates needed.
@@ -489,6 +548,9 @@ tls:
     worker: ""
     # The web UI's (mode distributed with ui.enabled): naming tls.uiName.
     ui: ""
+    # The postman's (mode postman, tls.mode app): naming tls.postmanName, from the CA the
+    # deployments it serves trust (each release's generated CA is its own: generate isn't used).
+    postman: ""
   # - cert-manager, from this issuer (e.g. {name: my-ca, kind: ClusterIssuer});
   certManager:
     issuerRef: {}
@@ -512,6 +574,9 @@ tls:
   # The name in the web UI's certificate, checked by the webserver on its UI port
   # ([tls] ui_name).
   uiName: schedr-ui
+  # The name in the postman's certificate, checked by a webserver on its mailbox port
+  # ([tls] postman_name).
+  postmanName: schedr-postman
 
 podAnnotations: {}
 podLabels: {}

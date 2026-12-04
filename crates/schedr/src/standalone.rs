@@ -495,8 +495,22 @@ fn links_tls(
     Ok((tls, ephemeral))
 }
 
+impl Standalone {
+    /// Listens on `address` (`--listen`) rather than 127.0.0.1: probes and scrapes come from
+    /// outside the pod too, and a postman of its own release (`mode: postman`, decision note
+    /// 85) to the mailbox port, still proven by its token.
+    pub fn listen_on(&mut self, address: IpAddr) {
+        self.http.set_ip(address);
+        self.ops.set_ip(address);
+        if let Some((mailbox, _)) = &mut self.mailbox {
+            mailbox.set_ip(address);
+        }
+    }
+}
+
 /// Standalone's mailbox port, when `[webserver] mailbox_token_file` is set: plain HTTP on
-/// 127.0.0.1, a request presenting the token the postman's (decision note 58).
+/// 127.0.0.1, or on `--listen`'s address, a request presenting the token the postman's
+/// (decision note 58).
 async fn standalone_mailbox(setup: &Standalone) -> Result<Option<crate::roles::Mailbox>, AppError> {
     let Some((address, path)) = &setup.mailbox else {
         return Ok(None);
@@ -717,9 +731,7 @@ pub async fn command(
         setup.ui = None;
     }
     if let Some(address) = listen {
-        // Probes and scrapes come from outside the pod too.
-        setup.http.set_ip(address);
-        setup.ops.set_ip(address);
+        setup.listen_on(address);
     }
     let secrets = crate::private_files::secret_files(&[
         (

@@ -252,3 +252,23 @@ fn an_api_signing_no_one_in_on_loopback_is_warned_of_for_other_users() {
         "{warning}"
     );
 }
+
+/// Decision note 85: `--listen` moves the mailbox port too, so a postman in another pod reaches
+/// it; without `--listen` every port stays on 127.0.0.1.
+#[test]
+fn listen_moves_every_port_the_mailbox_too() {
+    let mut configured = config();
+    configured.webserver.mailbox_token_file = Some(PathBuf::from("/etc/schedr/postman-token"));
+    let mut setup = plan(&configured, &env(&[("HOME", "/h")])).unwrap();
+    let local: IpAddr = "127.0.0.1".parse().unwrap();
+    assert_eq!(setup.mailbox.as_ref().unwrap().0.ip(), local);
+    let any: IpAddr = "0.0.0.0".parse().unwrap();
+    setup.listen_on(any);
+    assert_eq!(setup.http.ip(), any);
+    assert_eq!(setup.ops.ip(), any);
+    assert_eq!(setup.mailbox.as_ref().unwrap().0.ip(), any);
+    assert_eq!(setup.mailbox.as_ref().unwrap().0.port(), 8084);
+    // The links inside the pod stay on loopback (agy's second review of M5.4d2).
+    assert_eq!(setup.grpc.ip(), local);
+    assert_eq!(setup.logs.ip(), local);
+}

@@ -6,6 +6,9 @@
 {{- /* mesh mode with Istio's policy: the UI port trusting the mesh (40A). */}}
 {{- $meshUiPort := include "schedr.meshUiPort" . }}
 {{- $token := include "schedr.uiTokenSecret" . }}
+{{- /* The mailbox port for a postman (decision note 85): certificate, mesh or token. */}}
+{{- $mailbox := include "schedr.mailboxProof" . }}
+{{- include "schedr.checkPostmanName" . }}
 # schedr webserver: the REST API (and the UI, milestone M3), reading the database and task
 # logs from workers. Holds no state. Started before the master has migrated, it waits for the
 # schema (not ready meanwhile), so during an upgrade the old one serves until the new is ready.
@@ -66,7 +69,18 @@ spec:
             {{- end }}
             {{- if $token }}
             - name: SCHEDR_CONFIG__WEBSERVER__UI_TOKEN_FILE
-              value: /etc/schedr/ui-token/{{ $w.uiTokenSecret.key }}
+              value: /etc/schedr/ui-token/{{ include "schedr.tokenKey" $w.uiTokenSecret.key }}
+            {{- end }}
+            {{- if $mailbox }}
+            - name: SCHEDR_CONFIG__WEBSERVER__MAILBOX_PORT
+              value: {{ .Values.service.mailboxPort | quote }}
+            {{- end }}
+            {{- if eq $mailbox "mesh" }}
+            - name: SCHEDR_CONFIG__WEBSERVER__MAILBOX_PORT_IN_MESH
+              value: "true"
+            {{- else if eq $mailbox "token" }}
+            - name: SCHEDR_CONFIG__WEBSERVER__MAILBOX_TOKEN_FILE
+              value: /etc/schedr/mailbox-token/{{ include "schedr.tokenKey" .Values.mailbox.tokenSecret.key }}
             {{- end }}
           ports:
             - name: http-api
@@ -79,6 +93,13 @@ spec:
             {{- else if $meshUiPort }}
             - name: http-ui
               containerPort: {{ .Values.service.webserverUiPort }}
+            {{- end }}
+            {{- if eq $mailbox "certificate" }}
+            - name: tls-mailbox
+              containerPort: {{ .Values.service.mailboxPort }}
+            {{- else if $mailbox }}
+            - name: http-mailbox
+              containerPort: {{ .Values.service.mailboxPort }}
             {{- end }}
           # Ready once its schema is usable and the API listens.
           readinessProbe:
@@ -109,6 +130,11 @@ spec:
               mountPath: /etc/schedr/ui-token
               readOnly: true
             {{- end }}
+            {{- if eq $mailbox "token" }}
+            - name: mailbox-token
+              mountPath: /etc/schedr/mailbox-token
+              readOnly: true
+            {{- end }}
             {{- include "schedr.authMount" $w.auth | trim | nindent 12 }}
       volumes:
         {{- if eq .Values.tls.mode "app" }}
@@ -117,9 +143,10 @@ spec:
             secretName: {{ include "schedr.tlsSecret" (list . "webserver") }}
         {{- end }}
         {{- if $token }}
-        - name: ui-token
-          secret:
-            secretName: {{ $token }}
+        {{- include "schedr.tokenVolume" (list "ui-token" $token $w.uiTokenSecret.key) | nindent 8 }}
+        {{- end }}
+        {{- if eq $mailbox "token" }}
+        {{- include "schedr.tokenVolume" (list "mailbox-token" .Values.mailbox.tokenSecret.name .Values.mailbox.tokenSecret.key) | nindent 8 }}
         {{- end }}
         {{- include "schedr.authVolume" $w.auth | trim | nindent 8 }}
       {{- with $w.nodeSelector }}

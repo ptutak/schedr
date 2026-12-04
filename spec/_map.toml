@@ -36,4 +36,7 @@ edges = [
   ["messages/sending/oldest-age", "messages/sending/outbox"],
   ["messages/sending/outbox", "messages/sending/route"],
   ["messages/sending/route", "messages/sending/sender-name"],
+  ["deployment/chart/mailbox", "messages/sending/mailbox-port"],
+  ["messages/postman/chart", "deployment/chart/mailbox"],
+  ["deployment/chart/postman-tls", "messages/postman/chart"],
 ]

@@ -1,0 +1,15 @@
+title = "M5.4e: when a postman commits what it read from a bus"
+asked = 2026-12-04
+topic = "messages"
+status = "open"  # open, decided (with decided_by), dropped
+proposal = '''
+Claude's recommendation (A), for the user to decide (2026-12-04):
+A. At least once, as between deployments (decision notes 66, 67): a postman commits a Kafka
+offset (or acks a RabbitMQ delivery) only once every one of its deployments that listens took
+the message; a deployment down holds the partition's commit, its leave-out (decision notes 70,
+84) letting it go. Duplicates are dropped by envelope ID (the seen cache, decision note 63) and
+by the inbox. Publishing: a message leaves its outbox (acked) only once every bus accepted it
+(Kafka acks=all; RabbitMQ publisher confirms), the deployments' deliveries as today.
+B. Commit after a batch is read, losing what a crash in between held. Cost: messages lost.
+'''
+history = "JOURNAL.md"

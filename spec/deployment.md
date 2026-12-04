@@ -4,6 +4,8 @@
 
 - `deployment/chart/ui` [built] (D37): The distributed chart deploys one UI replica and a Service on port 8082, its default deployment the release's webserver; no Ingress.
 - `deployment/chart/standby-masters` [built] (D523): The chart's masters are `master.replicas` (1 by default), the Deployment `Recreate`; each extra master waits as a standby and migrates once it leads (`master --migrate`); a standby isn't ready, so the Service reaches the leader alone; refused outside mode distributed.
+- `deployment/chart/mailbox` [built] (DN85): A standalone or distributed release exposes its mailbox port (8084) on its Service with `mailbox.enabled`, proven by mTLS naming `tls.postmanName` in `tls.mode` app, in mesh mode by Istio's policy admitting only the postman's accounts (`istio.authorizationPolicy.mailbox.principals`), otherwise by a token from an existing Secret (`mailbox.tokenSecret`).
+- `deployment/chart/postman-tls` [built] (DN85): `mode: postman` in `tls.mode` app takes its certificate from `tls.existingSecrets` or cert-manager with an issuer the releases share; generating one is refused (each release's generated CA is its own).
 
 ## images
 

@@ -2016,6 +2016,66 @@ fn the_postman_section_reads_its_deployments_and_peers() {
     "[[postman.deployments]] \"eu\": url \"eu:8084\" is its mailbox port's"
 )]
 #[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://u:secret@eu:8084\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://eu:8084/outbox\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://eu:8084?x=1\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://eu:8084#x\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://eu:80844\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://eu:0\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://eu:08084\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://[deadbeef]:8084\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://:8084\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://eu:port\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://u:p%40eu:8084\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://eu:123456\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://[zz]:8084\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
+    "[[postman.deployments]]\nname = \"eu\"\nurl = \"http://eu:8084\\\\outbox\"\n",
+    "a scheme, a host and a port only"
+)]
+#[case(
     "[[postman.peers]]\nname = \"p\"\nkeys = []\n",
     "[[postman.peers]] \"p\" has no keys"
 )]
@@ -2028,4 +2088,52 @@ fn a_postman_section_that_cant_work_is_refused(#[case] contents: &str, #[case] s
         .unwrap_err()
         .to_string();
     assert!(refused.contains(says), "{refused}");
+}
+
+/// Grok's second review of M5.4d2: the names the roles' certificates carry differ, so one
+/// role's certificate never passes as another's (a worker's as the postman's).
+#[rstest::rstest]
+#[case("[tls]\npostman_name = \"schedr-worker\"\n", "postman_name")]
+#[case("[tls]\nui_name = \"schedr-worker\"\n", "ui_name")]
+#[case("[tls]\npostman_name = \"schedr-ui\"\n", "postman_name")]
+#[case("[tls]\npostman_name = \"Schedr-Worker\"\n", "postman_name")]
+#[case("[tls]\npostman_name = \"w-1.schedr-worker\"\n", "postman_name")]
+#[case("[tls]\nui_name = \"W-1.Schedr-Worker\"\n", "ui_name")]
+fn the_roles_certificate_names_differ(#[case] contents: &str, #[case] says: &str) {
+    let refused = load(Some(file(contents)), &env(&[]), &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains(says)
+            && (refused.contains("name of its own") || refused.contains("differ")),
+        "{refused}"
+    );
+}
+
+/// The mailbox URLs taken: a scheme, a host, a port, a trailing slash at most.
+#[test]
+fn a_mailbox_url_is_a_scheme_host_and_port() {
+    let config = load(
+        Some(file(
+            "[[postman.deployments]]\nname = \"eu\"\nurl = \"https://eu.svc:8084/\"\n\
+             [[postman.deployments]]\nname = \"us\"\nurl = \"http://[::1]:8084\"\n",
+        )),
+        &env(&[]),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(config.postman.deployments.len(), 2);
+}
+
+/// agy's third review of M5.4d2: a role's name is a DNS name, never an address.
+#[rstest::rstest]
+#[case("[tls]\npostman_name = \"::1\"\n")]
+#[case("[tls]\npostman_name = \"10.0.0.1\"\n")]
+#[case("[tls]\nui_name = \"\"\n")]
+#[case("[tls]\npostman_name = \"-bad-\"\n")]
+fn a_roles_name_is_a_dns_name(#[case] contents: &str) {
+    let refused = load(Some(file(contents)), &env(&[]), &[])
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("a DNS name"), "{refused}");
 }

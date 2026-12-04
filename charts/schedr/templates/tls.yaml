@@ -7,12 +7,7 @@ names tls.workerName (the webserver checks it); every one has serverAuth and cli
 {{- $tls := .Values.tls }}
 {{- if and (eq .Values.mode "distributed") (eq $tls.mode "app") (not $tls.existingSecrets.master) }}
 {{- $fullname := include "schedr.fullname" . }}
-{{- $ns := .Release.Namespace }}
-{{- /* The webserver's: also the release's Service, where the UI reaches its UI port. */}}
-{{- $names := dict
-  "master" (fromJsonArray (include "schedr.masterHosts" .))
-  "webserver" (list (printf "%s-webserver" $fullname) $fullname (printf "%s.%s" $fullname $ns) (printf "%s.%s.svc" $fullname $ns) (printf "%s.%s.svc.%s" $fullname $ns .Values.clusterDomain))
-  "worker" (list $tls.workerName) }}
+{{- $names := include "schedr.certificateNames" . | fromJson }}
 {{- $roles := list "master" "webserver" }}
 {{- /* With a certificate per worker pod (tls.workerIdentity), the CSI driver makes theirs. */}}
 {{- if ne (include "schedr.workerIdentity" .) "certificate" }}{{ $roles = append $roles "worker" }}{{ end }}
@@ -43,7 +38,11 @@ spec:
 cluster); if one is missing, or the names the certificates must carry have changed
 (tls.workerName, the release, clusterDomain: a fingerprint on each Secret), all are made again
 under a new CA, so they always match. */}}
-{{- $fingerprint := toJson $names | sha256sum }}
+{{- /* Of the roles issued here only: a name not issued (the UI's, the UI off) changes none
+(Grok's fourth review of M5.4d2: it re-issued every certificate). */}}
+{{- $issued := dict }}
+{{- range $role := $roles }}{{ $_ := set $issued $role (index $names $role) }}{{ end }}
+{{- $fingerprint := toJson $issued | sha256sum }}
 {{- $found := dict }}
 {{- range $role := $roles }}
 {{- $secret := lookup "v1" "Secret" $.Release.Namespace (include "schedr.tlsSecret" (list $ $role)) }}
@@ -79,4 +78,23 @@ data:
   {{- toYaml (index $data $role) | nindent 2 }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- /* mode postman, tls.mode app: its certificate from a shared cert-manager issuer, unless
+tls.existingSecrets.postman names one (decision note 85; postman.yaml refuses neither). */}}
+{{- if and (eq .Values.mode "postman") (eq $tls.mode "app") (not $tls.existingSecrets.postman) $tls.certManager.issuerRef.name }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "schedr.fullname" . }}-postman
+  labels:
+    {{- include "schedr.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "schedr.tlsSecret" (list . "postman") }}
+  commonName: {{ $tls.postmanName | quote }}
+  dnsNames:
+    - {{ $tls.postmanName | quote }}
+  usages: ["client auth", "digital signature", "key encipherment"]
+  issuerRef:
+    {{- toYaml $tls.certManager.issuerRef | nindent 4 }}
 {{- end }}

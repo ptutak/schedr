@@ -6,27 +6,29 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 ## Now (2026-12-03)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
-- **Next step:** M5.4d2, `schedr-postman` in the chart: an optional component, off by default. Done when: `helm template` renders the component off by default and on in app and mesh mode; in kind, a
-postman installed by the chart carries a message between two releases.
-- **Then:** M5.4e, M5.4f, M5.4g, M5.4h, R1.4.
-- **Open questions:** 1 (`DECISIONS.md`).
+- **Next step:** M5.4e, The buses: Kafka through rdkafka, RabbitMQ through lapin. Done when: two federations exchange messages over Kafka and over RabbitMQ (test brokers in podman locally and
+on CI); the wheels and images build with both features.
+- **Then:** M5.4f, M5.4g, M5.4h, R1.4, M6.1.
+- **Open questions:** 5 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 5; first: B315 (low/possible), B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
 
 ## Recent
 
+- DN85 (2026-12-03): The chart's postman is a release of its own, mode: postman; releases expose their mailbox port with mailbox.enabled (adds to D543)
 - DN84 (2026-12-03): A deployment that doesn't answer: its messages held, left out after the same streak as refusals; down until each part works again (adds to D543)
 - DN83 (2026-12-03): A deployment down is said: the postman's warning once a minute and its down time; the outbox's oldest message age (adds to D543)
 - DN82 (2026-12-03): The postman's chart component in a step of its own, M5.4d2 (adds to D543)
 - DN82 (2026-12-03): The postman's chart component in a step of its own, M5.4d2 (adds to D543)
-- DN81 (2026-12-03): A step's build changes the spec through spec.py built, recorded in its plan entry (adds to D544)
+- M5.4d2 (2026-12-04): `schedr-postman` in the chart: an optional component, off by default
 - M5.4d (2026-12-03): `schedr-postman` between deployments: stateless, a lease per source
 - M5.4c2 (2026-12-03): The spec: what is true now, statements a decision changes by a declared edit (decision 544)
-- M5.4c (2026-12-03): The receiving side: `EventNamed(messages=, prefix=)`, acceptance, storage and caps
 
 ## In progress
 
-- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4d done; M5.4d, `schedr-postman` between deployments (decision notes 79 to 84), reviewed in five rounds by agy and Grok. Next: M5.4d2, the chart's postman (Grok's second review with agy's), then M5.4e (the buses), M5.4f (the Deployments page, the outbox's oldest age).
+- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4d2 done (M5.4d2: the chart's mode postman and mailbox.enabled, decision note 85, four review rounds with agy and Grok). Next: M5.4e, the buses, waiting for the user's answers to Q29 to Q32 (settings, envelope and signature, commit on read, librdkafka in the wheels); then M5.4f to M5.4h, the postman demo in M5.4h.
+- Left for the user (2026-12-04, while away): Grok's third review of M5.4d2 found a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key (as the UI port's); overrule if wanted.
+- The user is freeing disk (2026-12-04): WSL's disk C:\WSL\wsl-backup-ubuntu-24-04-ext4.vhdx (331 GB, about 118 GB free inside it), C: 94% full; Claude checks C: after each step and stops below 10 GB free.
 - To measure on CI, paired against v1.3.0rc1 (-f base=v1.3.0rc1 -f pairs=3): scenario 24 (rc2 was 16 % slower; fewer trigger reads, decision note 64's writer and the looks claimed only when needed were measured locally by profiling only), and 14 and 15b.
 - Scenario 14 (quiet DAGs) fails now and then in the quick profile only: the 2026-11-24 nightly 45394831223 (round ratio 6.2) and the 2026-12-01 nightly 46726358719 (4.4); every full run passes (about 1.25). Not logged as a bug (the user, 2026-12-01).
 - Older backup branches left from earlier steps (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5.
@@ -47,7 +49,7 @@ Nothing.
 
 ## Colleagues
 
-agy and Grok (2026-12-03): M5.4d in five rounds each, both reviewing every round (13, 10, 7, 6, 4 findings; the fifth's all low, fixed); round four's criticals led to a new shape (a silence streak and a refusal streak, decision note 84). Usage logged in the skills' USAGE.md.
+agy and Grok (2026-12-04): M5.4d2 in four rounds each (15, 14, 12, 9 findings with both; round three's critical on certificate names led to one rule for them; the fourth's all 4 or less, fixed). Their sandboxes got helm (snap's static binary) after round one rendered nothing. Usage logged in the skills' USAGE.md.
 
 Resume this session with:
 

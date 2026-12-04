@@ -1,0 +1,223 @@
+{{- if eq .Values.mode "postman" }}
+{{- include "schedr.checkMode" . -}}
+{{- $fullname := include "schedr.fullname" . }}
+{{- $p := .Values.postman }}
+{{- $app := eq .Values.tls.mode "app" }}
+{{- if not (has .Values.tls.mode (list "app" "mesh")) }}
+{{- fail (printf "tls.mode %q isn't one of \"app\", \"mesh\"" .Values.tls.mode) }}
+{{- end }}
+{{- if not (and $p.id $p.federation) }}
+{{- fail "mode postman needs postman.id (shared by its copies) and postman.federation (stamped on every message it delivers)" }}
+{{- end }}
+{{- /* A whole number, as given in --set (a string or an int) or a values file (a float). */}}
+{{- $refusals := $p.refusalsBeforeOut }}
+{{- /* At most nine digits: past int64 a number reads as 0 (Grok's third review of M5.4d2). */}}
+{{- $whole := ternary (regexMatch "^(0|-1|[1-9][0-9]{0,8})$" (toString $refusals)) (and (kindIs "float64" $refusals) (lt (float64 $refusals) 1e9) (eq (float64 $refusals) (floor $refusals))) (not (kindIs "float64" $refusals)) }}
+{{- if not (and $whole (ge (int64 $refusals) -1)) }}
+{{- fail (printf "postman.refusalsBeforeOut is a whole number: 0 (left out at the first refusal), a count, or -1 (never), not `%v`" $p.refusalsBeforeOut) }}
+{{- end }}
+{{- if not (regexMatch "^[0-9]+$" (toString $p.replicas)) }}
+{{- fail (printf "postman.replicas is a whole number, 0 or more, not `%v`" $p.replicas) }}
+{{- end }}
+{{- if not $p.deployments }}
+{{- fail "mode postman needs postman.deployments: the releases it serves, each a name and its mailbox port's url" }}
+{{- end }}
+{{- $names := list }}
+{{- range $p.deployments }}
+{{- if not (and .name .url) }}{{ fail "every postman.deployments item needs a name and a url (its mailbox port)" }}{{ end }}
+{{- if has .name $names }}{{ fail (printf "postman.deployments: `%s` is listed twice" .name) }}{{ end }}
+{{- $names = append $names .name }}
+{{- if and (hasPrefix "https://" .url) (not $app) }}
+{{- fail (printf "postman.deployments %s: an https:// url is a mailbox port over mTLS: it needs tls.mode app and the postman's certificate" .name) }}
+{{- end }}
+{{- if and $app .tokenSecret .tokenSecret.name }}
+{{- fail (printf "postman.deployments %s: in tls.mode app the postman's certificate proves it, and a port takes one proof: leave its tokenSecret out" .name) }}
+{{- end }}
+{{- if and (hasPrefix "http://" .url) $app }}
+{{- fail (printf "postman.deployments %s: tls.mode app proves the postman by its certificate, over https://: give the mailbox port's https:// url (or tls.mode mesh)" .name) }}
+{{- end }}
+{{- if not (or (hasPrefix "https://" .url) (hasPrefix "http://" .url)) }}
+{{- fail (printf "postman.deployments %s: url %q is its mailbox port's, https://... or http://..." .name .url) }}
+{{- end }}
+{{- /* An origin only (Grok's review of M5.4d2): the postman adds each route, and a password
+or a query would sit in the ConfigMap. */}}
+{{- $port := regexFind ":[0-9]+/?$" (regexReplaceAll "^https?://(\\[[^]]*\\])?" .url "") | trimPrefix ":" | trimSuffix "/" }}
+{{- if not (and (regexMatch "^https?://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*\\])(:[1-9][0-9]{0,4})?/?$" .url) (le (int ($port | default "1")) 65535)) }}
+{{- fail (printf "postman.deployments %s: url %q is a scheme, a host and a port only, e.g. http://eu-schedr.eu.svc.cluster.local:8084 (its token goes in tokenSecret)" .name .url) }}
+{{- end }}
+{{- end }}
+{{- /* Decision note 85: a certificate the deployments trust, so not one generated here (each
+release's generated CA is its own). */}}
+{{- /* Its own name, a DNS name and no other role's (agy's fourth review of M5.4d2). */}}
+{{- if $app }}
+{{- $name := lower .Values.tls.postmanName }}
+{{- if not (regexMatch "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$" $name) }}
+{{- fail (printf "tls.postmanName %q is a DNS name: letters, digits, - and dots" .Values.tls.postmanName) }}
+{{- end }}
+{{- if has $name (list (lower .Values.tls.workerName) (lower .Values.tls.uiName)) }}
+{{- fail (printf "tls.postmanName %q is another role's name (tls.workerName or tls.uiName, case aside): give the postman its own" .Values.tls.postmanName) }}
+{{- end }}
+{{- end }}
+{{- if and $app (not .Values.tls.existingSecrets.postman) (not .Values.tls.certManager.issuerRef.name) }}
+{{- fail "mode postman, tls.mode app: the postman's certificate must come from the CA the deployments it serves trust: tls.existingSecrets.postman (keys ca.crt, tls.crt, tls.key; naming tls.postmanName), or tls.certManager.issuerRef an issuer they share. One generated here has a CA of its own, which no deployment trusts" }}
+{{- end }}
+---
+# schedr-postman's configuration: the deployments it serves (lists can't be environment
+# variables). Tokens aren't here: they are files from Secrets.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-postman
+  labels:
+    {{- include "schedr.labels" . | nindent 4 }}
+data:
+  config.toml: |
+    [postman]
+    id = {{ $p.id | quote }}
+    federation = {{ $p.federation | quote }}
+    refusals_before_out = {{ $p.refusalsBeforeOut | int64 }}
+    {{- range $i, $d := $p.deployments }}
+
+    [[postman.deployments]]
+    name = {{ $d.name | quote }}
+    url = {{ $d.url | quote }}
+    {{- if and $d.tokenSecret $d.tokenSecret.name }}
+    token_file = {{ printf "/etc/schedr/postman-tokens/%d/%s" $i (include "schedr.tokenKey" $d.tokenSecret.key) | quote }}
+    {{- end }}
+    {{- end }}
+---
+# schedr-postman: carries messages between the deployments it lists (decision note 85). Holds
+# no state: what it delivered lives in each sending deployment's outbox. Copies split the
+# deployments by a lease each.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-postman
+  labels:
+    {{- include "schedr.labels" . | nindent 4 }}
+spec:
+  replicas: {{ $p.replicas }}
+  selector:
+    matchLabels:
+      {{- include "schedr.roleSelector" (list . "postman") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "schedr.roleSelector" (list . "postman") | nindent 8 }}
+        {{- if .Values.istio.enabled }}
+        sidecar.istio.io/inject: "true"
+        {{- end }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- /* A new configuration rolls the pods. */}}
+      {{- /* What config.toml holds only: scaling (replicas) adds a copy, it rolls none. */}}
+      {{- $annotations := merge (dict "checksum/config" (toJson (pick $p "id" "federation" "refusalsBeforeOut" "deployments") | sha256sum)) (deepCopy ($p.podAnnotations | default dict)) }}
+      {{- with include "schedr.podAnnotations" (list . $annotations) | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
+    spec:
+      {{- /* Its own account where named (one the mesh's policies can tell apart), else the
+      release's. */}}
+      serviceAccountName: {{ if $p.serviceAccountName }}{{ $p.serviceAccountName }}{{ else }}{{ include "schedr.serviceAccountName" . }}{{ end }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountToken }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with include "schedr.podSecurityContext" . | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      containers:
+        - name: schedr-postman
+          image: "{{ $p.image.repository }}:{{ $p.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ $p.image.pullPolicy }}
+          command: ["schedr-postman"]
+          args: ["--config", "/etc/schedr/postman/config.toml"]
+          env:
+            - name: SCHEDR_CONFIG__OPS__PORT
+              value: {{ .Values.service.opsPort | quote }}
+            {{- include "schedr.tlsEnv" (list . "postman") | trim | nindent 12 }}
+            {{- /* The top-level config and env, as every role's (B221). */}}
+            {{- with include "schedr.extraEnv" . | trim }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http-ops
+              containerPort: {{ .Values.service.opsPort }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http-ops
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http-ops
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml $p.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/schedr/postman
+              readOnly: true
+            {{- range $i, $d := $p.deployments }}
+            {{- if and $d.tokenSecret $d.tokenSecret.name }}
+            - name: token-{{ $i }}
+              mountPath: /etc/schedr/postman-tokens/{{ $i }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- if $app }}
+            - name: tls
+              mountPath: /etc/schedr/tls
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}-postman
+        {{- range $i, $d := $p.deployments }}
+        {{- if and $d.tokenSecret $d.tokenSecret.name }}
+        {{- include "schedr.tokenVolume" (list (printf "token-%d" $i) $d.tokenSecret.name $d.tokenSecret.key) | nindent 8 }}
+        {{- end }}
+        {{- end }}
+        {{- if $app }}
+        - name: tls
+          secret:
+            secretName: {{ include "schedr.tlsSecret" (list . "postman") }}
+        {{- end }}
+      {{- with $p.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $p.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $p.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+# The postman's ops port: its health and metrics (schedr_postman_*), for a ServiceMonitor.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-postman
+  labels:
+    {{- include "schedr.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "schedr.roleSelector" (list . "postman") | nindent 4 }}
+  ports:
+    - name: http-ops
+      port: {{ .Values.service.opsPort }}
+      targetPort: http-ops
+{{- end }}

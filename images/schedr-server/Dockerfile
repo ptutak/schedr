@@ -13,7 +13,8 @@ FROM docker.io/library/python:3.14.8-slim@sha256:fbecd461fc72d21b2143c6eaba25143
 COPY dist/schedr-*-manylinux*_x86_64.whl /tmp/
 RUN cd /tmp && python -m zipfile -e schedr-*.whl /tmp/wheel \
     && mv /tmp/wheel/schedr-*.data/scripts/schedr /schedr \
-    && chmod 0755 /schedr \
+    && mv /tmp/wheel/schedr-*.data/scripts/schedr-postman /schedr-postman \
+    && chmod 0755 /schedr /schedr-postman \
     && mv /tmp/wheel/schedr-*.dist-info/licenses /licenses
 
 # debian:trixie-20261027-slim, created 2026-10-28 (archive/PROJECT.md, CI supply-chain pins:
@@ -25,6 +26,8 @@ RUN --mount=type=tmpfs,target=/var/cache/apt \
     && apt-get install -y --no-install-recommends tini ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=wheel /schedr /usr/local/bin/schedr
+# The postman, a server role of its own (decision notes 79 and 85: the chart's mode postman).
+COPY --from=wheel /schedr-postman /usr/local/bin/schedr-postman
 COPY --from=wheel /licenses /usr/share/licenses/schedr
 # The documentation, served by `schedr ui` at /docs (scripts/docs-dist.sh made it).
 COPY dist/docs /usr/share/schedr/docs

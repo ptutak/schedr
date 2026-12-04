@@ -1,5 +1,6 @@
 {{- include "schedr.checkMode" . -}}
-{{- if ne .Values.mode "ui" }}
+{{- if include "schedr.isDeployment" . }}
+{{- $mailbox := include "schedr.mailboxProof" . }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -35,5 +36,16 @@ spec:
     - name: http-ui
       port: {{ .Values.service.webserverUiPort }}
       targetPort: http-ui
+    {{- end }}
+    {{- if eq $mailbox "certificate" }}
+    # The mailbox port, for a postman proven by its certificate (decision note 85).
+    - name: tls-mailbox
+      port: {{ .Values.service.mailboxPort }}
+      targetPort: tls-mailbox
+    {{- else if $mailbox }}
+    # The mailbox port, for a postman proven by {{ ternary "the mesh's policy" "its token" (eq $mailbox "mesh") }} (decision note 85).
+    - name: http-mailbox
+      port: {{ .Values.service.mailboxPort }}
+      targetPort: http-mailbox
     {{- end }}
 {{- end }}

@@ -550,6 +550,62 @@ this link for its own deployment.
 Probes go to the ops port, as for the webserver: it is ready once it listens. `/docs`
 serves the image's documentation when `[ui] docs_dir` points there. What the pages show, the themes and the times are [The web UI](12-ui.md).
 
+## Running `schedr-postman` on Kubernetes
+
+`schedr-postman` carries messages between deployments (see
+[Running `schedr-postman`](../02-dags/22-events.md#running-schedr-postman)). It is a binary of
+its own, so it always runs apart from schedr, a standalone's too: the chart's `mode: postman`
+deploys it alone, in a release of its own, over the deployments it lists. Each of those sets
+`mailbox.enabled`, which opens its mailbox port (8084) on its Service. For example, many
+standalone releases without a UI of their own and one postman release for all of them:
+
+```sh
+# each deployment: its mailbox port, proven by a token from a Secret of its own
+helm install eu charts/schedr --set standalone.ui=false --set mailbox.enabled=true \
+  --set mailbox.tokenSecret.name=mailbox-tokens --set mailbox.tokenSecret.key=eu \
+  --set config.MESSAGES__SENDER=eu
+# the postman, over every one of them
+helm install acme charts/schedr -f postman-values.yaml
+```
+
+```yaml
+# postman-values.yaml
+mode: postman
+tls: {mode: mesh}        # plain HTTP with tokens; app: mTLS, below
+postman:
+  id: acme-postman
+  federation: acme
+  deployments:
+    - name: eu
+      url: http://eu-schedr.eu.svc.cluster.local:8084
+      tokenSecret: {name: mailbox-tokens, key: eu}
+    - name: us
+      url: http://us-schedr.us.svc.cluster.local:8084
+      tokenSecret: {name: mailbox-tokens, key: us}
+```
+
+How the mailbox port proves the postman:
+
+| Release | Proof | Values |
+|---|---|---|
+| Standalone | A token, always: a standalone has no mTLS. | `mailbox.tokenSecret` |
+| Distributed, `tls.mode: app` | The postman's certificate, naming `tls.postmanName` (`schedr-postman`). | the postman's from the CA this release's certificates come from |
+| Distributed, `tls.mode: mesh`, Istio's policy on | The mesh: only the postmen's accounts reach the port, everyone else is denied there. | `istio.authorizationPolicy.mailbox.principals` |
+| Distributed, `tls.mode: mesh` otherwise | A token. | `mailbox.tokenSecret` |
+
+A pod reads only its own namespace's Secrets, so a token lives in two Secrets with the same
+value: the deployment's (`mailbox.tokenSecret`) and the postman's (`tokenSecret` of that
+deployment); at least 16 characters. Over mTLS (`tls.mode: app` in the postman release) the
+postman's certificate must come from the CA the deployments trust: `tls.existingSecrets.postman`
+or `tls.certManager.issuerRef` naming an issuer they share. The chart refuses to generate one,
+since a generated CA is the release's own and no other release trusts it. For the same reason a
+distributed release in `tls.mode: app` refuses `mailbox.enabled` over generated certificates:
+their CA's key isn't kept, so no postman could get a certificate it trusts.
+
+Copies (`postman.replicas`) split the deployments by a lease each. The postman's Service
+serves only its ops port: `/healthz`, `/readyz` and its metrics (`schedr_postman_left_out`,
+`schedr_postman_down_seconds`; alert on the latter).
+
 ## Failover
 
 Only one master leads at a time (see [The master](04-master.md#one-master-per-database-the-lease)).

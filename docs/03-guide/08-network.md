@@ -181,7 +181,7 @@ has no API. A request the port can't prove to be the postman's gets `403`.
 |---|---|---|
 | mTLS on the mailbox port | `[tls] mode = "app"`: the client certificate must name `[tls] postman_name` (`schedr-postman`). | Distributed, `app` mode. |
 | The mesh on the mailbox port | Plain HTTP with `mailbox_port_in_mesh = true` in `[tls] mode = "mesh"`: a mesh policy lets only `schedr-postman` reach it. | Distributed, `mesh` mode with Istio's AuthorizationPolicy. |
-| A shared token | `[webserver] mailbox_token_file`: at least 16 UTF-8 bytes after trimming, read again when it changes; the postman sends it in `X-Schedr-Postman-Token`. | Standalone (on 127.0.0.1); `mesh` mode without Istio's policy. |
+| A shared token | `[webserver] mailbox_token_file`: at least 16 UTF-8 bytes after trimming, read again when it changes; the postman sends it in `X-Schedr-Postman-Token`. | Standalone (on 127.0.0.1, or `--listen`'s address: the chart's pods); `mesh` mode without Istio's policy. |
 
 With none of them (`mesh` mode without `mailbox_port_in_mesh` or a token, a standalone without
 a token) the port isn't served, which the webserver logs once at start. As on the UI port,

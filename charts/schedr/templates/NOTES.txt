@@ -1,5 +1,11 @@
 {{- $fullname := include "schedr.fullname" . -}}
-{{- if eq .Values.mode "ui" -}}
+{{- if eq .Values.mode "postman" -}}
+schedr-postman {{ .Chart.AppVersion }}, mode postman: federation {{ .Values.postman.federation }}, id {{ .Values.postman.id }}, over {{ len .Values.postman.deployments }} deployment(s) ({{ range $i, $d := .Values.postman.deployments }}{{ if $i }}, {{ end }}{{ $d.name }}{{ end }}).
+Each needs mailbox.enabled on its release{{ if eq .Values.tls.mode "app" }}, and a certificate from the CA this postman's comes from{{ else }}, and where its mailbox port takes a token, the same value in tokenSecret here and mailbox.tokenSecret there{{ end }}.
+Its health and metrics (schedr_postman_left_out, schedr_postman_down_seconds):
+  kubectl port-forward svc/{{ $fullname }}-postman {{ .Values.service.opsPort }}
+  http://127.0.0.1:{{ .Values.service.opsPort }}/metrics
+{{- else if eq .Values.mode "ui" -}}
 schedr {{ .Chart.AppVersion }}, mode ui: the web UI over {{ len .Values.ui.deployments }} deployment(s) ({{ range $i, $d := .Values.ui.deployments }}{{ if $i }}, {{ end }}{{ $d.name }}{{ end }}).
 
 {{- $uiAuth := include "schedr.uiAuth" . | fromJson }}
@@ -39,6 +45,10 @@ new token at each sync; give your own Secret in webserver.uiTokenSecret.name to 
 Through the gateway: {{ $url }}/ (the UI), {{ $url }}/api/v1/docs/
   schedr dags list --server {{ $url }}{{ if $.Values.istio.authorizationPolicy.api.requireJwt }} --token "$TOKEN"{{ end }}
 {{- end }}
+{{- end }}
+{{- with include "schedr.mailboxProof" . }}
+
+The mailbox port ({{ $.Values.service.mailboxPort }}) for a postman, proven by {{ ternary "its certificate (naming tls.postmanName)" (ternary "the mesh's policy (istio.authorizationPolicy.mailbox.principals)" "its token (Secret mailbox.tokenSecret)" (eq . "mesh")) (eq . "certificate") }}.
 {{- end }}
 {{- if eq .Values.mode "distributed" }}
 
