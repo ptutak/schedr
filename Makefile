@@ -185,11 +185,12 @@ test-integration: ## Run integration tests (real processes, the binary; Postgres
 	$(CONTAINER) run -d --rm --name $$mongo -p 127.0.0.1::27017 $(MONGO_IMAGE) >/dev/null; \
 	$(CONTAINER) run -d --rm --name $$sshd -e USER_NAME=schedr \
 		-e PUBLIC_KEY="$$(cat $$keys/id_ed25519.pub)" -p 127.0.0.1::2222 $(SSH_IMAGE) >/dev/null; \
-	: "Kafka advertises the host's port, so it is chosen first"; \
+	: "Kafka advertises the host's port, so it is chosen first, and listens on it inside too:"; \
+	: "a client in the container (the readiness probe) reaches what is advertised"; \
 	kafka_port=$$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'); \
-	$(CONTAINER) run -d --rm --name $$kafka -p 127.0.0.1:$$kafka_port:9092 \
+	$(CONTAINER) run -d --rm --name $$kafka -p 127.0.0.1:$$kafka_port:$$kafka_port \
 		-e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
-		-e KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 \
+		-e KAFKA_LISTENERS=PLAINTEXT://:$$kafka_port,CONTROLLER://:9093 \
 		-e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:$$kafka_port \
 		-e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
 		-e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
@@ -230,8 +231,10 @@ test-integration: ## Run integration tests (real processes, the binary; Postgres
 	export SCHEDR_TEST_SSH_KEY_FILE=$$keys/id_ed25519 SCHEDR_TEST_SSH_KNOWN_HOSTS=$$keys/known_hosts; \
 	export SCHEDR_TEST_PYTHON=$$(uv run python -c 'import sys; print(sys.executable)'); \
 	test -x "$$SCHEDR_TEST_PYTHON"; \
-	until $(CONTAINER) exec $$kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
-		--list >/dev/null 2>&1; do sleep 1; done; \
+	tries=0; until $(CONTAINER) exec $$kafka /opt/kafka/bin/kafka-topics.sh \
+		--bootstrap-server 127.0.0.1:$$kafka_port --list >/dev/null 2>&1; do \
+		tries=$$((tries + 1)); [ $$tries -lt 60 ] || { echo "Kafka not ready after 60 tries" >&2; exit 1; }; \
+		sleep 1; done; \
 	export SCHEDR_TEST_KAFKA=127.0.0.1:$$kafka_port; \
 	until $(CONTAINER) exec $$rabbit rabbitmq-diagnostics -q ping >/dev/null 2>&1; do sleep 1; done; \
 	rabbit_port=$$($(CONTAINER) port $$rabbit 5672/tcp | head -1 | sed 's/.*://'); \
