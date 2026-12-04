@@ -1169,7 +1169,13 @@ part_of = "M5.4"
 title = "The postman packaged: the chart, the guide, a stress scenario"
 scope = '''
 The chart runs a postman (its key from a Secret); the guide's page for messages and the postman;
-a stress scenario sending messages between two deployments beside scenario 1's load.
+a stress scenario sending messages between two deployments beside scenario 1's load. It also
+measures (the user, 2026-12-04), from a task's `schedr.send` to the run its `EventNamed` trigger
+starts on the deployment taking it, the latency (p50, p95, p99) and the throughput (messages a
+second, sent to triggered) over four paths: Kafka (deployment, postman, Kafka, postman,
+deployment), RabbitMQ (the same), the postman alone (one postman between two deployments, no
+bus) and the bare deployment (an event posted on a deployment triggering its own run, the
+baseline); all of them in the Stress results table and its paired comparisons.
 The postman demo on kind (the user, 2026-12-03), a script beside `demo-kind.sh`: four standalone
 releases without a UI of their own; federation A, standalones 1 and 2 with postman A, both
 sending; federation B, standalone 3 with postman B, sending; standalone 4 with postman C, the
@@ -1179,7 +1185,7 @@ federations and the trust between them.
 '''
 done_when = '''
 the chart's postman on kind delivers between two deployments; the stress scenario shows the round
-no slower than scenario 1's.
+no slower than scenario 1's. The four paths' latency and throughput in the results table.
 ; the demo runs end to end: standalone 4 runs a DAG for messages from 1, 2 and 3.
 '''
 status = "planned"
