@@ -595,6 +595,24 @@ impl Database {
             .collect()
     }
 
+    /// When the outbox's oldest message was sent; none while it is empty (decision note 83: its
+    /// age says a postman isn't taking them, where its size says nothing).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if the query fails or the time doesn't read.
+    pub async fn outbox_oldest(&self) -> Result<Option<Timestamp>, DbError> {
+        const OLDEST: &str = "SELECT {ts<}MIN(sent_at){>ts} FROM outbox";
+        let oldest: Option<String> = on_pool!(self, |pool, backend| {
+            crate::query::query_scalar(sql(backend, OLDEST))
+                .fetch_one(pool)
+                .await?
+        });
+        oldest
+            .map(|at| parse_time("outbox.sent_at", &at))
+            .transpose()
+    }
+
     /// How many messages wait in the outbox.
     ///
     /// # Errors

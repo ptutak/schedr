@@ -1,0 +1,23 @@
+title = "M5.4f: how the postman's report reaches a deployment, and where it is kept"
+asked = 2026-12-04
+topic = "messages"
+status = "open"  # open, decided (with decided_by), dropped
+proposal = '''
+Claude's recommendation (A), for the user to decide (asked while the user was away, 2026-12-04):
+the Deployments page draws from reports the deployments keep (decision note 61); how they get there
+isn't decided.
+A. The fetch carries it, as the introduction does (decision note 80): each `GET /outbox` (or a
+`POST /report` on the mailbox port, the body too large for a query) brings the postman's view: its
+federation, version, deployments by name, brokers, trusted peers (name and short fingerprint, never
+a key), what each deployment listens to with its DAGs' `messages=`, and per name and sender the
+messages delivered and taken in the last hour. The deployment keeps the latest per postman id in a
+`postman_reports` row (JSON, replaced each time, with when), in the open migration 0005 (unreleased).
+The UI reads it through the webserver's API. Cost: one row per postman, a bigger mailbox body.
+B. The UI asks each postman directly (the read-only port of decision note 61, M5.4g's). Cost: the
+UI needs a route to every postman and their credentials; decision note 61 put that in M5.4g's
+federated UI only.
+Example for A: the page of `prod-eu` shows postman `acme-postman` linking `prod-eu` and `prod-us`,
+an uplink to broker `main`, a bracket of peers `beta (3f9a…)`, and `orders.paid` fanning out from
+`prod-eu` (sent 120 in the last hour) into `prod-us`'s `ship` DAG (`messages=OWN`).
+'''
+history = "JOURNAL.md"

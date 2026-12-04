@@ -136,7 +136,10 @@ A deployment sends only under a name of its own, `[messages] sender` (ASCII lett
 `-` and `_`); without one, a send is refused (`422`) naming the setting. The outbox holds
 at most `[messages] outbox_max` messages (100,000): past it a send is refused (`429`) with
 how many wait, and nothing queued is dropped. A message no postman takes within
-`[messages] outbox_max_age` (7 days) is deleted.
+`[messages] outbox_max_age` (7 days) is deleted. The master's
+`schedr_outbox_oldest_seconds` says how long the oldest message has waited: 0 while the outbox
+is empty, and growing while no postman takes this deployment's messages. Alert on its age, not
+on the outbox's size: a busy outbox is big and healthy.
 
 ## Receiving messages
 

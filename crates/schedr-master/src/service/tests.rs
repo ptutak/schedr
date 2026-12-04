@@ -4248,3 +4248,34 @@ async fn a_stop_read_on_a_stream_waits_until_its_turn_handles_it() {
     .await
     .expect("handled, no longer waiting");
 }
+
+/// Decision note 83: the gauges show how long the outbox's oldest message has waited, 0 while
+/// it is empty.
+#[tokio::test]
+async fn the_gauges_show_the_outboxs_oldest_message_age() {
+    let (hub, db, _client) = connected().await;
+    hub.refresh_gauges().await;
+    assert_eq!(hub.metrics.outbox_oldest.get(), 0, "empty");
+    let data = serde_json::json!(null);
+    let message = schedr_db::named_events::NewNamedEvent {
+        name: "orders.paid",
+        key: "o1",
+        data: &data,
+        at: "2026-10-21T07:00:00Z".parse().unwrap(),
+    };
+    db.send_message(
+        &message,
+        "anna",
+        None,
+        "2026-10-21T07:00:00Z".parse().unwrap(),
+        10,
+    )
+    .await
+    .unwrap();
+    hub.refresh_gauges().await;
+    assert_eq!(
+        hub.metrics.outbox_oldest.get(),
+        3600,
+        "an hour before the clock"
+    );
+}

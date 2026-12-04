@@ -201,6 +201,13 @@ const REPLACED_HELD: MetricDoc = MetricDoc {
     help: "Started attempts of a replaced worker incarnation the master holds for a lease before \
         ending them lost (decision 443): its old process may still run them",
 };
+const OUTBOX_OLDEST: MetricDoc = MetricDoc {
+    name: "outbox_oldest_seconds",
+    kind: MetricKind::Gauge,
+    labels: &[],
+    help: "How long the outbox's oldest message has waited for a postman, 0 while it is empty \
+        (decision note 83): growing, no postman takes this deployment's messages",
+};
 const WORKERS: MetricDoc = MetricDoc {
     name: "workers",
     kind: MetricKind::Gauge,
@@ -304,6 +311,7 @@ pub const METRICS: &[MetricDoc] = &[
     WORKERS,
     LEADING,
     REPLACED_HELD,
+    OUTBOX_OLDEST,
     DAGS,
     DAG_WAKES,
 ];
@@ -465,6 +473,8 @@ pub struct MasterMetrics {
     pub leading: Gauge,
     /// Started attempts of replaced incarnations still held (decision 443).
     pub replaced_held: Gauge,
+    /// How long the outbox's oldest message has waited, in seconds (decision note 83).
+    pub outbox_oldest: Gauge,
     /// DAGs that can run, by `busy` (the last scheduler round visited it) / `quiet` / `held`.
     pub dags: Family<StateLabels, Gauge>,
     /// DAGs a scheduler round visited after its term's first, by why (decision 485).
@@ -544,6 +554,7 @@ impl Default for MasterMetrics {
             workers: Family::default(),
             leading: Gauge::default(),
             replaced_held: Gauge::default(),
+            outbox_oldest: Gauge::default(),
             dags: Family::default(),
             dag_wakes: Family::default(),
             triggers: Family::default(),
@@ -688,6 +699,22 @@ impl MasterMetrics {
             .observe(messages as f64);
     }
 
+    /// Registers the gauges of what the registry and the outbox hold.
+    fn register_state(&self, r: &mut Registry) {
+        r.register(WORKERS.name, WORKERS.help, self.workers.clone());
+        r.register(LEADING.name, LEADING.help, self.leading.clone());
+        r.register(
+            REPLACED_HELD.name,
+            REPLACED_HELD.help,
+            self.replaced_held.clone(),
+        );
+        r.register(
+            OUTBOX_OLDEST.name,
+            OUTBOX_OLDEST.help,
+            self.outbox_oldest.clone(),
+        );
+    }
+
     /// Registers every metric in `registry` (names get the `schedr_` prefix there), as
     /// [`METRICS`] describes them.
     pub fn register(&self, registry: &mut Registry) {
@@ -763,13 +790,7 @@ impl MasterMetrics {
             COMMAND_LATENCY.help,
             self.command_latency.clone(),
         );
-        r.register(WORKERS.name, WORKERS.help, self.workers.clone());
-        r.register(LEADING.name, LEADING.help, self.leading.clone());
-        r.register(
-            REPLACED_HELD.name,
-            REPLACED_HELD.help,
-            self.replaced_held.clone(),
-        );
+        self.register_state(r);
         r.register(DAGS.name, DAGS.help, self.dags.clone());
         r.register(DAG_WAKES.name, DAG_WAKES.help, self.dag_wakes.clone());
         r.register(TRIGGERS.name, TRIGGERS.help, self.triggers.clone());

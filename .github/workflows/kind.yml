@@ -8,7 +8,9 @@ on:
     inputs:
       version:
         description: "A release's images (a tag of ghcr.io/ptutak/schedr, with no v); empty: this commit's, built from its CI run's wheel"
-        default: "1.2.1"
+        # This commit's: a chart sets keys no older release knows (a dispatch with an empty
+        # version gets the default, so 1.2.1 here ran the 1.4.0 chart on 1.2.1's images).
+        default: ""
         type: string
 
 # One at a time: a later one waits.

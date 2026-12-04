@@ -525,6 +525,20 @@ impl Hub {
             Ok(Err(error)) => tracing::warn!(%error, "can't count runs, tasks and workers"),
             Err(_) => tracing::warn!("counting runs, tasks and workers took too long; abandoned"),
         }
+        // The outbox's oldest message's age (decision note 83): what says no postman takes
+        // this deployment's messages, where its size says nothing (a busy outbox is big).
+        match tokio::time::timeout(self.refresh_limit, self.db.outbox_oldest()).await {
+            Ok(Ok(oldest)) => {
+                let waited = oldest.map_or(0, |sent| {
+                    (self.clock)().duration_since(sent).as_secs().max(0)
+                });
+                self.metrics.outbox_oldest.set(waited);
+            }
+            Ok(Err(error)) => tracing::warn!(%error, "can't read the outbox's oldest message"),
+            Err(_) => {
+                tracing::warn!("reading the outbox's oldest message took too long; abandoned");
+            }
+        }
     }
 
     /// The core, for status and tests.

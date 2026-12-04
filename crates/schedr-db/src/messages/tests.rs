@@ -1183,3 +1183,16 @@ async fn a_postman_not_seen_for_long_is_forgotten() {
             .unwrap();
     assert_eq!(left, ["p1", "recent"]);
 }
+
+/// Decision note 83: the outbox's oldest message, none while empty.
+#[tokio::test]
+async fn the_outbox_knows_its_oldest_message() {
+    let db = db().await;
+    assert_eq!(db.outbox_oldest().await.unwrap(), None);
+    sent(&db, "o2", "2026-12-02T10:05:00Z").await;
+    sent(&db, "o1", "2026-12-02T10:00:00Z").await;
+    assert_eq!(
+        db.outbox_oldest().await.unwrap(),
+        Some(ts("2026-12-02T10:00:00Z"))
+    );
+}

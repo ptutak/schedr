@@ -4296,6 +4296,11 @@ mod messages {
         );
         assert_eq!(db.ack_outbox(&[first]).await.unwrap(), 0);
         assert_eq!(db.outbox_size().await.unwrap(), 1);
+        // Decision note 83: its oldest message's time, read back as stored.
+        assert_eq!(
+            db.outbox_oldest().await.unwrap(),
+            Some(ts("2026-12-02T10:00:02Z"))
+        );
         assert_eq!(
             db.delete_old_outbox(ts("2026-12-03T00:00:00Z"), 10)
                 .await
