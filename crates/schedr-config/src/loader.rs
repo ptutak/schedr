@@ -572,7 +572,7 @@ fn check_not_zero(config: &Config) -> Result<(), ConfigError> {
 }
 
 /// The `SCHEDR_HIDDEN__*` variables of [`HiddenLimits`], read by [`hidden_limits`].
-const HIDDEN_LIMITS: [&str; 48] = [
+const HIDDEN_LIMITS: [&str; 50] = [
     "MASTER__WORKER_REPORT_RECORDS",
     "MASTER__WORKER_REPORT_TEXT",
     "MASTER__NOTIFICATION_BODY",
@@ -621,6 +621,8 @@ const HIDDEN_LIMITS: [&str; 48] = [
     "WEBSERVER__MAILBOX_BATCH",
     "WEBSERVER__MAILBOX_BODY",
     "POSTMAN__SEEN_IDS",
+    "POSTMAN__BUS_PENDING",
+    "POSTMAN__BUS_READ",
 ];
 
 /// The hidden waiting queue's factor (decision 509): a fraction from 0 to 4, not a whole number.
