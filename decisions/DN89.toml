@@ -1,0 +1,18 @@
+title = "librdkafka built from source and linked statically into schedr-postman only; test brokers in podman"
+date = 2026-12-04
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+librdkafka is built from source (rdkafka's `cmake-build`, OpenSSL vendored, zstd and zlib, GSSAPI
+off) and linked statically into `schedr-postman` only (decision note 78), on the manylinux and
+musllinux wheels; lapin uses rustls. Kafka's TLS is OpenSSL's, schedr's own rustls. The
+integration tests run a one-node Kafka (KRaft) and a RabbitMQ in podman, locally and on CI, as
+Postgres. Not chosen: librdkafka linked dynamically from the system (the wheel no longer runs
+alone).
+'''
+history = "JOURNAL.md#DN89"
+changes = ["messages/bus/build"]
+diff = [
+  "+- `messages/bus/build` [decided M5.4e] (DN89): librdkafka is built from source (rdkafka's `cmake-build`, OpenSSL vendored, zstd and zlib, GSSAPI off) and linked statically into `schedr-postman` only, on the manylinux and musllinux wheels; lapin uses rustls. The integration tests run a one-node Kafka (KRaft) and a RabbitMQ in podman, locally and on CI.",
+]

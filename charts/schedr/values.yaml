@@ -514,6 +514,37 @@ postman:
   #     url: http://schedr.eu.svc.cluster.local:8084
   #     tokenSecret: {name: schedr-postman-tokens, key: eu}
   deployments: []
+  # Its Ed25519 key pair (decision note 87), needed with buses: an existing Secret holding the
+  # private key `schedr-postman keys new <file>` writes (PKCS#8 PEM); what it publishes is
+  # signed with it, and the other federations' postmen list its public key as a peer's.
+  keySecret:
+    name: ""
+    key: postman.key
+  # Other federations' postmen it trusts, by their public keys (base64, two while one rotates):
+  #   - name: globex
+  #     keys: ["AVzQdLeO/ueErQ/SrgRjG815yrtHqwGzoCqeamqOtqI="]
+  peers: []
+  # Its buses (decision notes 58, 86 to 88): name, kind (kafka or rabbitmq), prefix (default
+  # schedr-), kafka (librdkafka's own properties) or rabbitmq (url, no password in it), and
+  # passwordSecret (a Secret in this namespace: Kafka's sasl.password, RabbitMQ's user's), e.g.
+  #   - name: main
+  #     kind: kafka
+  #     kafka:
+  #       bootstrap.servers: kafka.kafka.svc.cluster.local:9092
+  #       security.protocol: SASL_SSL
+  #       sasl.mechanism: SCRAM-SHA-512
+  #       sasl.username: schedr
+  #       ssl.ca.location: /etc/schedr/kafka-ca/ca.crt
+  #     passwordSecret: {name: kafka-schedr, key: password}
+  #   - name: backup
+  #     kind: rabbitmq
+  #     rabbitmq: {url: "amqps://schedr@rabbitmq.rabbitmq.svc.cluster.local:5671/%2f"}
+  #     passwordSecret: {name: rabbitmq-schedr, key: password}
+  buses: []
+  # More volumes for the postman, and where they are mounted: e.g. a broker's CA, named by a
+  # path in a bus's settings (ssl.ca.location above).
+  extraVolumes: []
+  extraVolumeMounts: []
   replicas: 1
   # Without Python: the schedr server image, schedr-postman beside schedr.
   image:

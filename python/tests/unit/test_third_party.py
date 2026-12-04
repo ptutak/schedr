@@ -124,3 +124,39 @@ def test_the_committed_file_is_current() -> None:
 def test_the_command_line_refuses_other_arguments(capsys: pytest.CaptureFixture[str]) -> None:
     assert third_party().main(["--write"]) == 2
     assert "third_party.py --check" in capsys.readouterr().err
+
+
+def test_a_bundled_c_librarys_licence_goes_with_its_crate(tmp_path: Path) -> None:
+    # Decision note 89: librdkafka and OpenSSL are built from a crate's own sources and linked
+    # in; openssl-src is a build dependency whose output is linked, its own dependencies not.
+    packages = [
+        package(tmp_path, "schedr"),
+        package(tmp_path, "rdkafka-sys", files={"LICENSE": "MIT crate"}),
+        package(tmp_path, "openssl-sys"),
+        package(tmp_path, "openssl-src"),
+        package(tmp_path, "cc"),
+    ]
+    (tmp_path / "rdkafka-sys" / "librdkafka").mkdir()
+    (tmp_path / "rdkafka-sys" / "librdkafka" / "LICENSES.txt").write_text("librdkafka BSD-2")
+    (tmp_path / "openssl-src" / "openssl").mkdir()
+    (tmp_path / "openssl-src" / "openssl" / "LICENSE.txt").write_text("OpenSSL Apache")
+    nodes = [
+        {"id": "schedr", "deps": [dep("rdkafka-sys", None), dep("openssl-sys", None)]},
+        {"id": "rdkafka-sys", "deps": []},
+        {"id": "openssl-sys", "deps": [dep("openssl-src", "build"), dep("cc", "build")]},
+        {"id": "openssl-src", "deps": [dep("cc", None)]},
+        {"id": "cc", "deps": []},
+    ]
+    meta = {
+        "packages": packages,
+        "workspace_members": ["schedr"],
+        "resolve": {"nodes": nodes},
+    }
+    crates = third_party().linked(meta)
+    assert sorted(c.name for c in crates) == ["openssl-src", "openssl-sys", "rdkafka-sys"]
+    text = third_party().render(crates)
+    assert "Used by:\n  rdkafka-sys 1.0.0 (librdkafka/LICENSES.txt)\n\nlibrdkafka BSD-2" in text
+    assert "openssl-src 1.0.0 (openssl/LICENSE.txt)" in text
+    (tmp_path / "openssl-src" / "openssl" / "LICENSE.txt").unlink()
+    with pytest.raises(SystemExit, match=r"has no openssl/LICENSE\.txt: update BUNDLED"):
+        third_party().render(crates)

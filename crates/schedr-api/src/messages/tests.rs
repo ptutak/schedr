@@ -434,10 +434,20 @@ async fn a_dropped_message_is_logged_masked() {
     }
     let buffer = Buffer::default();
     let writer = buffer.clone();
+    let writer_extra = writer.clone();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
         .with_writer(move || writer.clone())
         .finish();
+    // B316 (Grok's analysis): the callsite cache is process-wide. With one dispatcher, the
+    // first thread to drop a message (other tests here, with no subscriber) caches this
+    // `warn!` as never and the buffer stays empty. A second dispatcher makes tracing ask every
+    // subscriber; this one enables the line, and only this thread's default writes it.
+    let extra = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer_extra.clone())
+        .finish();
+    let _extra = tracing::Dispatch::new(extra);
     let _logging = tracing::subscriber::set_default(subscriber);
     let postman = mailbox(state(None, 10).await);
     let delivery = json!({"messages": [

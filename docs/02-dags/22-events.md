@@ -226,7 +226,7 @@ deployments it names. They are its federation.
 [postman]
 id = "acme-postman"          # shared by its copies
 federation = "acme"          # stamped on every message it delivers
-key_file = "/etc/schedr/postman.key"   # optional for now; signs what it publishes on a bus
+key_file = "/etc/schedr/postman.key"   # signs what it publishes on a bus; needed with one
 
 [[postman.deployments]]
 name = "eu"                                  # in its logs and metrics
@@ -282,6 +282,100 @@ On Kubernetes the chart runs it as a release of its own, `mode: postman` (see
 Run more than one copy of a postman for availability: copies with the same `[postman] id` split
 the deployments by a lease each takes when it fetches (30 s). A copy that finds another holding
 a deployment's lease leaves that outbox to it and still delivers there.
+
+## Between federations: Kafka and RabbitMQ
+
+A federation's postman carries messages between its own deployments. To reach another
+federation, both postmen use a bus: Kafka, RabbitMQ, both, or neither. Each publishes every
+message it fetches on each of its buses, and delivers what it reads there to its own
+deployments, by the same rules as above. It never passes a message from one bus to another.
+
+```toml
+[postman]
+id = "acme-postman"
+federation = "acme"
+key_file = "/etc/schedr/postman.key"
+
+[[postman.peers]]                     # another federation's postman, trusted by its key
+name = "globex"
+keys = ["AVzQdLeO/ueErQ/SrgRjG815yrtHqwGzoCqeamqOtqI="]   # two while one rotates
+
+[[postman.buses]]
+name = "main"                         # in its logs and metrics
+kind = "kafka"
+prefix = "schedr-"                    # the default
+[postman.buses.kafka]                 # librdkafka's own properties, as they are
+"bootstrap.servers" = "kafka-1:9092,kafka-2:9092"
+"security.protocol" = "SASL_SSL"
+"sasl.mechanism" = "SCRAM-SHA-512"
+"sasl.username" = "schedr"
+"sasl.password_file" = "/etc/schedr/kafka-password"   # <property>_file: read at start
+
+[[postman.buses]]
+name = "backup"
+kind = "rabbitmq"
+[postman.buses.rabbitmq]
+url = "amqps://schedr@rabbitmq:5671/%2f"              # no password in it
+password_file = "/etc/schedr/rabbitmq-password"
+```
+
+A secret is never written in the file: a Kafka property naming a password or a secret is
+refused, pointing to its `_file` form. schedr sets some Kafka properties itself and refuses
+them: `group.id`, `enable.auto.commit`, `enable.auto.offset.store`, `acks` and
+`enable.partition.eof`. A postman with a bus needs `key_file`.
+
+- **Where a message goes.** On Kafka, to the topic named by the prefix and the name's first
+  segment: `orders.paid` goes to `schedr-orders`. On RabbitMQ, to the exchange `schedr` (a
+  topic exchange), with the prefixed name as the routing key: `schedr-orders.paid`. A topic
+  whose part after the prefix starts with `.` is reserved for schedr itself; nothing is
+  published or read there.
+- **What it reads.** The topics, or routing keys, of what its deployments listen to. Its copies
+  read together, as Kafka's consumer group `<prefix><federation>.<id>` or RabbitMQ's durable
+  queue of the same name. A reader gets what is published from when it joins, not what came
+  before. On Kafka a new group starts at the log's end and commits that place at its first
+  assignment, so a postman restarted before its first message still reads what came meanwhile;
+  `"auto.offset.reset" = "earliest"` starts it at the log's start instead, which replays the
+  topic. On RabbitMQ the queue exists, bound, once the postman first connects. A publish no
+  queue takes is accepted and gone: counted in `schedr_postman_unrouted{bus}`, a warning at
+  most once a minute. A binding the postman no longer needs is undone while it runs; one left
+  from before a restart stays (AMQP can't list a queue's bindings), its messages dropped as
+  nobody's.
+- **The signature.** The message's JSON is the payload. Its federation and sender travel as
+  headers (`schedr-federation`, `schedr-sender`), with the publishing postman's id
+  (`schedr-postman`), `schedr-key-id` (the SHA-256 of the signing public key) and
+  `schedr-signature`. The signature is Ed25519 over the federation, the sender, the postman's
+  id, the payload and the topic or routing key together.
+- **Verified or not.** A message signed by a key of `[[postman.peers]]`, or the postman's own,
+  keeps its federation and sender. Anything else is delivered unverified: no signature, an
+  unknown key, or a signature that doesn't match (the message changed, or was moved to another
+  topic), counted in `schedr_postman_unverified{bus, reason}`. A peer is trusted to speak for
+  any federation, this one included: a message it signs naming your own federation is `own`,
+  so DAGs taking `Messages.OWN` take it, behind Kafka or RabbitMQ as directly.
+- **Its own.** A postman drops what it reads back only when it verifies under its own key and
+  names its own id, which its copies share. Another postman sharing its key is verified like
+  any peer: two postmen with the same `[postman] federation` and key file, each serving its own
+  deployments, exchange messages over a bus as one federation, with no peers to list.
+- **When a message leaves the outbox.** Once every bus accepted it, as well as every
+  deployment. Kafka is asked for `acks=all`, RabbitMQ for a publisher confirm. A bus down
+  holds the message in its outbox, and a bus that took it already isn't given it again.
+- **When a read message is done.** Only once every deployment that listens took it. Until then,
+  Kafka's offset for that partition isn't committed past it, and RabbitMQ's delivery isn't
+  acked. A deployment that is left out no longer holds it. If the postman dies before that,
+  the message is read again, and the inbox drops the copy. At most 10,000 messages per bus
+  wait like this (`schedr_postman_bus_waiting{bus}`); while that many wait, the bus is read no
+  further.
+
+- **What an inbox can't take.** A message larger than a deployment's inbox takes at once
+  (`[messages]`'s delivery size), or nesting deeper than 100 levels in its data, isn't delivered
+  to that deployment, counted in `schedr_postman_undeliverable{deployment}` with a warning; the
+  others still get it. A message read on a topic that isn't its name's is dropped.
+- **A bus that fails.** A call on a bus that fails (connecting, publishing, reading, committing)
+  ends that bus's work for the round; it isn't called again for 10 s, doubling up to 10
+  minutes, while what it should carry waits: in its outbox, or uncommitted on the bus.
+
+Each bus counts what it published (`schedr_postman_published{bus}`), read
+(`schedr_postman_read{bus}`), dropped (`schedr_postman_bus_dropped{bus}`), and failed calls
+(`schedr_postman_bus_failed{bus}`, a warning at most once a minute).
 
 ## Starting a run
 

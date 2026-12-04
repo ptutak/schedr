@@ -28,6 +28,13 @@ path = "src/ctx_main.rs"
 name = "schedr-postman"
 path = "src/postman_main.rs"
 
+# The postman's bus drivers (decision notes 58, 89), on in every build; `--no-default-features`
+# builds without them (librdkafka needs cmake).
+[features]
+default = ["kafka", "rabbitmq"]
+kafka = ["schedr-postman/kafka"]
+rabbitmq = ["schedr-postman/rabbitmq"]
+
 [dependencies]
 prometheus-client.workspace = true
 rustix.workspace = true

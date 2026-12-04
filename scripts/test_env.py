@@ -16,6 +16,8 @@ from pathlib import Path
 NEEDS = {
     "SCHEDR_TEST_PYTHON": "the Python with schedr installed, e.g. $(pyenv prefix)/bin/python",
     "SCHEDR_TEST_POSTGRES_URL": "an administrative Postgres URL, e.g. postgres://postgres:pw@127.0.0.1:5432/postgres",
+    "SCHEDR_TEST_KAFKA": "a Kafka broker's host:port, e.g. 127.0.0.1:9092",
+    "SCHEDR_TEST_RABBITMQ": "a RabbitMQ broker's URL, e.g. amqp://schedr@127.0.0.1:5672/%2f",
 }
 
 
@@ -41,6 +43,7 @@ def check() -> None:
         problem("SCHEDR_TEST_PYTHON", {"SCHEDR_TEST_PYTHON": "/nowhere/python"}) or ""
     )
     assert problem("SCHEDR_TEST_PYTHON", {"SCHEDR_TEST_PYTHON": sys.executable}) is None
+    assert "a Kafka broker" in (problem("SCHEDR_TEST_KAFKA", {}) or "")
 
 
 def main(argv: list[str]) -> int:

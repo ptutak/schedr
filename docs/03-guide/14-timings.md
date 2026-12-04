@@ -138,6 +138,7 @@ accepted, so an old deployment starts, and have no effect.
 | `SCHEDR_HIDDEN__POSTMAN__SEEN_FOR` | 10 min | How long `schedr-postman` remembers an envelope it handed a deployment, so a repeat isn't sent again (the inbox drops repeats anyway). |
 | `SCHEDR_HIDDEN__POSTMAN__OUT_FIRST` | 10 s | How long a deployment refusing deliveries in a row is left out at first; doubled each time. |
 | `SCHEDR_HIDDEN__POSTMAN__OUT_MOST` | 10 min | The longest a deployment is left out. |
+| `SCHEDR_HIDDEN__POSTMAN__BUS_TIMEOUT` | 30 s | The longest a bus may take to accept what `schedr-postman` publishes, or to connect. |
 | `SCHEDR_HIDDEN__EVENTS__FUTURE_TOLERANCE` | 1 min | How far ahead of the clock a posted event's `at` may be, posted to a webserver or by a task through its master; later is refused. Set it on both roles. |
 
 ### UI
@@ -264,6 +265,8 @@ after measuring yours, and one at a time.
 | `SCHEDR_HIDDEN__WEBSERVER__EVENTS_BACKLOG` | 1024 | The changes a slow event stream may fall behind by before it gets `refresh` (the page reloads its live part whole). |
 | `SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BATCH` | 500 | The most messages the outbox gives a postman at once, and the most one delivery to the inbox takes (decision note 58). |
 | `SCHEDR_HIDDEN__POSTMAN__SEEN_IDS` | 100,000 | How many envelopes `schedr-postman` remembers handing each deployment. |
+| `SCHEDR_HIDDEN__POSTMAN__BUS_PENDING` | 10,000 | The most messages read from one bus that wait for a listening deployment to take them; past it the bus isn't read until some are taken. |
+| `SCHEDR_HIDDEN__POSTMAN__BUS_READ` | 1,000 | The most messages `schedr-postman` reads from one bus in a round. |
 | `SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BODY` | 67108864 (64 MiB) | The most bytes one delivery to the inbox may carry. The outbox tells the postman, which splits its deliveries to fit; a single message larger than it can't be delivered here. |
 | `SCHEDR_HIDDEN__WEBSERVER__AUTH_REMEMBERED_MAX` | 1000 | The password checks remembered at once, the oldest dropped first; one dropped costs a bcrypt check again. |
 | `SCHEDR_HIDDEN__UI__EVENTS_BACKLOG` | 1024 | The changes a slow browser may fall behind by before it gets `refresh`. |

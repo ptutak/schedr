@@ -1087,7 +1087,29 @@ done_when = '''
 two federations exchange messages over Kafka and over RabbitMQ (test brokers in podman locally and
 on CI); the wheels and images build with both features.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-04
+spec_changes = ["messages/bus/build", "messages/bus/commit", "messages/bus/config", "messages/bus/drivers", "messages/bus/envelope", "messages/bus/joining", "messages/bus/own", "messages/bus/signatures", "messages/bus/topics"]
+spec_diff = [
+  "-- `messages/bus/build` [decided M5.4e] (DN89): librdkafka is built from source (rdkafka's `cmake-build`, OpenSSL vendored, zstd and zlib, GSSAPI off) and linked statically into `schedr-postman` only, on the manylinux and musllinux wheels; lapin uses rustls. The integration tests run a one-node Kafka (KRaft) and a RabbitMQ in podman, locally and on CI.",
+  "+- `messages/bus/build` [built] (DN89): librdkafka is built from source (rdkafka's `cmake-build`, OpenSSL vendored, zstd and zlib, GSSAPI off) and linked statically into `schedr-postman` only, on the manylinux and musllinux wheels; lapin uses rustls. The integration tests run a one-node Kafka (KRaft) and a RabbitMQ in podman, locally and on CI.",
+  "-- `messages/bus/commit` [decided M5.4e] (DN88): A postman commits a Kafka offset, or acks a RabbitMQ delivery, only once every one of its deployments that listens took the message; a deployment down holds the commit until it is left out. Repeats are dropped by envelope ID. A message leaves its outbox only once every bus accepted it (Kafka `acks=all`, RabbitMQ publisher confirms).",
+  "+- `messages/bus/commit` [built] (DN88): A postman commits a Kafka offset, or acks a RabbitMQ delivery, only once every one of its deployments that listens took the message; a deployment down holds the commit until it is left out. Repeats are dropped by envelope ID. A message leaves its outbox only once every bus accepted it (Kafka `acks=all`, RabbitMQ publisher confirms).",
+  "-- `messages/bus/config` [decided M5.4e] (DN86): Each bus is a `[[postman.buses]]` entry: `name`, `kind` (`kafka` or `rabbitmq`) and `prefix` (`schedr-` by default). Kafka's settings are librdkafka's own properties in `[postman.buses.kafka]`, passed through as they are (`bootstrap.servers`, `security.protocol`, `sasl.*`, `ssl.*`); RabbitMQ's are its `url` (`amqp://` or `amqps://`). Secrets are files read at start (`sasl.password_file`, `password_file`); a password written in the config is refused.",
+  "+- `messages/bus/config` [built] (DN86): Each bus is a `[[postman.buses]]` entry: `name`, `kind` (`kafka` or `rabbitmq`) and `prefix` (`schedr-` by default). Kafka's settings are librdkafka's own properties in `[postman.buses.kafka]`, passed through as they are (`bootstrap.servers`, `security.protocol`, `sasl.*`, `ssl.*`); RabbitMQ's are its `url` (`amqp://` or `amqps://`). Secrets are files read at start (`sasl.password_file`, `password_file`); a password written in the config is refused.",
+  "-- `messages/bus/drivers` [decided M5.4e] (D543, DN58): Two bus drivers, Kafka (rdkafka) and RabbitMQ (lapin), either, both or none: the postman publishes its federation's messages on each configured bus and delivers what it reads from any to its inboxes, never relaying between buses.",
+  "+- `messages/bus/drivers` [built] (D543, DN58): Two bus drivers, Kafka (rdkafka) and RabbitMQ (lapin), either, both or none: the postman publishes its federation's messages on each configured bus and delivers what it reads from any to its inboxes, never relaying between buses.",
+  "-- `messages/bus/envelope` [decided M5.4e] (DN87, DN91): On a bus the payload is the message's JSON as an inbox takes it (id, name, key, data, at); its origin travels as headers (Kafka record headers, AMQP properties): `schedr-federation`, `schedr-sender`, `schedr-postman` (the publishing postman's `[postman] id`), `schedr-key-id` (the signing key's fingerprint) and `schedr-signature`, Ed25519 in base64 over the federation, the sender, the postman's id, the payload's exact bytes and the topic or routing key, each prefixed by its length.",
+  "+- `messages/bus/envelope` [built] (DN87, DN91): On a bus the payload is the message's JSON as an inbox takes it (id, name, key, data, at); its origin travels as headers (Kafka record headers, AMQP properties): `schedr-federation`, `schedr-sender`, `schedr-postman` (the publishing postman's `[postman] id`), `schedr-key-id` (the signing key's fingerprint) and `schedr-signature`, Ed25519 in base64 over the federation, the sender, the postman's id, the payload's exact bytes and the topic or routing key, each prefixed by its length.",
+  "-- `messages/bus/joining` [decided M5.4e] (DN92): A reader gets what is published from when it joins: a new Kafka group starts at the log's end and commits that position at its first assignment, so a restart resumes there; a RabbitMQ publish that no queue takes counts as accepted, counted in `schedr_postman_unrouted{bus}` and warned at most once a minute.",
+  "+- `messages/bus/joining` [built] (DN92): A reader gets what is published from when it joins: a new Kafka group starts at the log's end and commits that position at its first assignment, so a restart resumes there; a RabbitMQ publish that no queue takes counts as accepted, counted in `schedr_postman_unrouted{bus}` and warned at most once a minute.",
+  "-- `messages/bus/own` [decided M5.4e] (DN91): A postman drops what it reads back only when it verifies under its own key and names its own `[postman] id` (its copies share it); another postman's message under the same key is verified and delivered like any peer's.",
+  "+- `messages/bus/own` [built] (DN91): A postman drops what it reads back only when it verifies under its own key and names its own `[postman] id` (its copies share it); another postman's message under the same key is verified and delivered like any peer's.",
+  "-- `messages/bus/signatures` [decided M5.4e] (D543, DN57, DN58, DN75, DN87): Each postman signs what it publishes (Ed25519); a message signed by a trusted peer's key keeps its federation and sender. No signature, a bad one, or a key no trusted peer lists: delivered unverified. Peers list one or more keys, for rotation.",
+  "+- `messages/bus/signatures` [built] (D543, DN57, DN58, DN75, DN87): Each postman signs what it publishes (Ed25519); a message signed by a trusted peer's key keeps its federation and sender. No signature, a bad one, or a key no trusted peer lists: delivered unverified. Peers list one or more keys, for rotation.",
+  "-- `messages/bus/topics` [decided M5.4e] (DN59, DN73): A message's Kafka topic is the bus prefix (`schedr-`) and its name's first dot segment (`orders.paid` on `schedr-orders`); on RabbitMQ the prefixed name is the routing key on one exchange. Topics whose part after the prefix starts with `.` are reserved for schedr's system channels, never an event's.",
+  "+- `messages/bus/topics` [built] (DN59, DN73): A message's Kafka topic is the bus prefix (`schedr-`) and its name's first dot segment (`orders.paid` on `schedr-orders`); on RabbitMQ the prefixed name is the routing key on one exchange. Topics whose part after the prefix starts with `.` are reserved for schedr's system channels, never an event's.",
+]
 
 [[steps]]
 id = "M5.4f"
@@ -1100,9 +1122,25 @@ fan-in and fan-out declared (found at parse) and observed (the last hour), dead 
 majority's report with a warning on a mismatch.
 Decision note 83: each deployment's outbox's oldest message age, a gauge and a warning on its page
 past an hour.
+A federation served by two postmen (each its own id and deployments, e.g. 10 deployments, 5 on
+each) is drawn as two postmen, each linked to its own deployments (the user, 2026-12-04).
+The links are worked out from postman IDs only: each deployment records the IDs of the postmen
+fetching it; the report fills in the details, never the lines (the user, 2026-12-04). The
+deployments recording one postman ID share one postman node; its Kafka and RabbitMQ links are
+the majority's among their reports, with a warning where one differs (the user, 2026-12-04).
+The page draws a federation per postman ID, several at once; `own` still compares the federation
+name, so postmen given one name take each other's messages as own, the operator's deliberate
+choice (the user, 2026-12-04). Apart from the links, the nodes whose reports carry one federation
+name are shown as one federation, a readable block around them (e.g. 10 deployments, 5 per
+postman, both postmen on one bus: one `acme` block); the page shows what it sees, never a name's
+whole membership (the user, 2026-12-04). The layout (the user, 2026-12-04): each bus a line along
+the top, left to right; each deployment hangs off it by its postman, drawn as a wire labelled with
+its ID (no node), deployments on the same bus hanging off the same line. It is a cut, a section,
+of the federated postman UI's map (M5.4g), hence drawn differently (the user, 2026-12-04).
 '''
 done_when = '''
-the page draws a federation with a bus in a browser test; the guide's UI page.
+the page draws a federation with a bus in a browser test, and a federation served by two postmen
+as two, each with its own deployments; the guide's UI page.
 '''
 status = "planned"
 
@@ -1112,11 +1150,16 @@ part_of = "M5.4"
 title = "The federated postman UI"
 scope = '''
 Decision note 61, the last piece (the user): one page configured with postmen, each serving its
-whole view on a read-only port; pan and zoom, a detail panel, warnings, freshness, links, a
-name-prefix filter; trust edges matched by name and fingerprint across federations.
+whole view on a read-only port; pan and zoom, a detail panel, warnings, freshness, a
+name-prefix filter (no link from a deployment to its UI, decision note 93); trust edges matched by name and fingerprint across federations.
+Postmen matched by id within a federation: one federation served by two postmen shows both,
+each linked to its own deployments, the links worked out from postman IDs only, and the nodes
+sharing a federation name inside one federation block (the user, 2026-12-04). An overview drawn
+as a map, unlike the Deployments page's bus line (the user, 2026-12-04).
 '''
 done_when = '''
-a UI over two federations' postmen draws both and the trust between them, in a browser test.
+a UI over two federations' postmen draws both and the trust between them, and a federation of
+two postmen as two, in a browser test.
 '''
 status = "planned"
 
@@ -1150,5 +1193,21 @@ federation pages. A release candidate after M5.4d (migration 0005), another befo
 '''
 done_when = '''
 1.4.0 on PyPI and its images on ghcr.io; the chaos on kind passing on its commit.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.5"
+title = "schedr-postman replays old messages from Kafka"
+scope = '''
+(the user, 2026-12-04, after 1.4.0) a `schedr-postman replay` command: messages read again from a
+Kafka bus from a time or an offset (a name or prefix to narrow it), verified and delivered to the
+inboxes that take them as any read. Kafka only for now, said so in its help and the guide;
+RabbitMQ later if needed (a stream queue, opt-in: its own design question then). To design
+first: a consumer group of its own, so the postman's commits are untouched; messages older than
+`inbox_max_age`; runs a replay starts (a dry run listing what it would deliver).
+'''
+done_when = '''
+a replay over a test Kafka delivers what a deployment missed and nothing it already has.
 '''
 status = "planned"

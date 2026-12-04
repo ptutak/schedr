@@ -1,0 +1,17 @@
+title = "The buses' settings: [[postman.buses]] with kind and prefix, the driver's own settings passed through, secrets from files"
+date = 2026-12-04
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Each bus is a `[[postman.buses]]` entry: `name`, `kind` (`kafka` or `rabbitmq`) and `prefix`
+(`schedr-` by default, decision note 59). Kafka's settings are librdkafka's own properties in
+`[postman.buses.kafka]`, passed through as they are; RabbitMQ's its `url`. Secrets are files read
+at start; a password written in the config is refused. Not chosen: schedr's own keys for the
+common cases mapped to librdkafka (a subset to keep, each new need a release).
+'''
+history = "JOURNAL.md#DN86"
+changes = ["messages/bus/config"]
+diff = [
+  "+- `messages/bus/config` [decided M5.4e] (DN86): Each bus is a `[[postman.buses]]` entry: `name`, `kind` (`kafka` or `rabbitmq`) and `prefix` (`schedr-` by default). Kafka's settings are librdkafka's own properties in `[postman.buses.kafka]`, passed through as they are (`bootstrap.servers`, `security.protocol`, `sasl.*`, `ssl.*`); RabbitMQ's are its `url` (`amqp://` or `amqps://`). Secrets are files read at start (`sasl.password_file`, `password_file`); a password written in the config is refused.",
+]

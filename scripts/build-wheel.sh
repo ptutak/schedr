@@ -164,6 +164,13 @@ build_in_container() {
     esac
     export CARGO_HOME=/tmp/schedr-cargo
     export RUSTUP_HOME=/tmp/schedr-rustup
+    # OpenSSL's Configure, building librdkafka's TLS for schedr-postman (decision note 89),
+    # needs Perl's IPC::Cmd and Time::Piece, which CentOS 7 ships apart (musllinux's Perl has
+    # them): from the image's own repository, its packages checked by the image's keys.
+    if [[ $compatibility == manylinux2014 ]] && ! perl -MIPC::Cmd -MTime::Piece -e1 2>/dev/null; then
+        yum install -y -q perl-IPC-Cmd perl-Time-Piece \
+            || fail "perl-IPC-Cmd and perl-Time-Piece (for OpenSSL's Configure) couldn't be installed"
+    fi
     require_patchelf
     install_rustup "$rustup_triple"
     py=$(python_for_maturin)

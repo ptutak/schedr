@@ -1,0 +1,22 @@
+title = "The postman's report travels with each fetch; each deployment keeps the latest per postman (migration 0005)"
+date = 2026-12-04
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The Deployments page draws from reports the deployments keep (decision note 61): with each
+fetch the postman sends its report, `POST /outbox/report` on the mailbox port (its federation and
+version, deployments and buses, trusted peers by name and short fingerprint, each deployment's
+listening with its DAGs' `messages=`, and per name and sender what was delivered and taken in the
+last hour). The deployment keeps the latest per postman id in a `postman_reports` row (migration
+0005); the federation and version of decision note 80's introduction travel in it. Not chosen:
+the UI asking each postman directly (a route and credentials to every postman; decision note 61
+put that in the federated UI only).
+'''
+history = "JOURNAL.md#DN90"
+changes = ["messages/postman/introduction", "messages/postman/report"]
+diff = [
+  "-- `messages/postman/introduction` [built] (DN80): Each fetch also carries the postman's federation and version; the deployment keeps the latest of each per postman id.",
+  "+- `messages/postman/introduction` [decided M5.4f] (DN80, DN90): Each fetch also carries the postman's federation and version, in its report (`messages/postman/report`); the deployment keeps the latest of each per postman id.",
+  "+- `messages/postman/report` [decided M5.4f] (DN90): With each fetch the postman sends its report, `POST /outbox/report` on the mailbox port: its federation and version, its deployments by name and its buses, its trusted peers by name and short fingerprint, what each deployment listens to with its DAGs' `messages=`, and per name and sender the messages delivered and taken in the last hour. The deployment keeps the latest per postman id, with when it came, in a `postman_reports` row (migration 0005); the Deployments page reads it.",
+]

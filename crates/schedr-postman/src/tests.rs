@@ -98,3 +98,263 @@ fn its_key_is_read_when_named() {
     let plan = Plan::of(&config(|c| c.postman.key_file = Some(path.clone()))).unwrap();
     assert_eq!(plan.keys.unwrap().public(), made.public());
 }
+
+/// A bus of `kind` with `kafka` properties (or a RabbitMQ URL).
+fn bus(name: &str, kind: schedr_config::config::BusKind) -> schedr_config::config::PostmanBus {
+    schedr_config::config::PostmanBus {
+        name: name.to_owned(),
+        kind,
+        prefix: "schedr-".to_owned(),
+        kafka: std::collections::BTreeMap::new(),
+        rabbitmq: None,
+    }
+}
+
+/// Decision notes 86 and 87: a bus is planned with its secrets read from their files, read in
+/// `<prefix><federation>.<id>`; a postman with a bus has a key to sign with.
+#[test]
+fn a_bus_is_planned_with_its_secrets_read_and_needs_a_key() {
+    use schedr_config::config::{BusKind, RabbitMqBus};
+    let dir = tempfile::tempdir().unwrap();
+    let key_file = dir.path().join("key");
+    keys::Keys::create(&key_file).unwrap();
+    let password = dir.path().join("password");
+    std::fs::write(&password, "s3cret\n").unwrap();
+    let mut kafka = bus("main", BusKind::Kafka);
+    kafka.kafka = [
+        ("bootstrap.servers", "kafka:9092"),
+        ("sasl.password_file", password.to_str().unwrap()),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .into();
+    let mut rabbit = bus("backup", BusKind::Rabbitmq);
+    rabbit.prefix = "acme-".to_owned();
+    rabbit.rabbitmq = Some(RabbitMqBus {
+        url: "amqps://schedr@rabbit/%2f".to_owned(),
+        password_file: Some(password.clone()),
+    });
+    let with = |key: Option<&std::path::Path>| {
+        let (kafka, rabbit, key) = (kafka.clone(), rabbit.clone(), key.map(ToOwned::to_owned));
+        Plan::of(&config(move |c| {
+            c.postman.buses = vec![kafka, rabbit];
+            c.postman.key_file = key;
+        }))
+    };
+    let plan = with(Some(&key_file)).unwrap();
+    assert_eq!(
+        plan.buses,
+        [
+            BusPlan {
+                name: "main".to_owned(),
+                prefix: "schedr-".to_owned(),
+                reader: "schedr-acme.eu-postman".to_owned(),
+                broker: Broker::Kafka(
+                    [
+                        ("bootstrap.servers", "kafka:9092"),
+                        ("sasl.password", "s3cret")
+                    ]
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .into()
+                ),
+            },
+            BusPlan {
+                name: "backup".to_owned(),
+                prefix: "acme-".to_owned(),
+                reader: "acme-acme.eu-postman".to_owned(),
+                broker: Broker::Rabbitmq(
+                    "amqps://schedr@rabbit/%2f".to_owned(),
+                    Some("s3cret".to_owned())
+                ),
+            },
+        ]
+    );
+    assert!(
+        !format!("{:?}", plan.buses).contains("s3cret"),
+        "secrets never shown"
+    );
+    assert_eq!(plan.bus_most, (10_000, 1_000));
+    assert_eq!(plan.bus_timeout, Duration::from_secs(30));
+    let refused = with(None).unwrap_err().to_string();
+    assert!(
+        refused.contains("[postman] key_file is not set"),
+        "{refused}"
+    );
+}
+
+/// Decision note 86: what a bus can't be, said with what to do.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one case a line, the cases each a refusal"
+)]
+fn a_bus_that_cant_work_is_refused() {
+    use schedr_config::config::{BusKind, PostmanBus, RabbitMqBus};
+    let dir = tempfile::tempdir().unwrap();
+    let key_file = dir.path().join("key");
+    keys::Keys::create(&key_file).unwrap();
+    let kafka = |properties: &[(&str, &str)]| {
+        let mut b = bus("main", BusKind::Kafka);
+        b.kafka = properties
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        b
+    };
+    let servers = ("bootstrap.servers", "k:9092");
+    let cases: Vec<(Vec<PostmanBus>, &str)> = vec![
+        (vec![kafka(&[])], "needs \"bootstrap.servers\""),
+        (
+            vec![kafka(&[servers, ("sasl.password", "x")])],
+            "\"sasl.password\" is a secret: put it in a file and give \"sasl.password_file\"",
+        ),
+        (
+            vec![kafka(&[servers, ("ssl.key.password", "x")])],
+            "is a secret",
+        ),
+        (
+            vec![kafka(&[
+                servers,
+                ("ssl.key.pem", "-----BEGIN PRIVATE KEY-----"),
+            ])],
+            "\"ssl.key.pem\" is a secret",
+        ),
+        (
+            vec![kafka(&[
+                servers,
+                ("sasl.oauthbearer.assertion.private.key.pem", "k"),
+            ])],
+            "is a secret",
+        ),
+        (
+            vec![kafka(&[
+                servers,
+                ("sasl.oauthbearer.assertion.private.key.passphrase", "p"),
+            ])],
+            "is a secret",
+        ),
+        (
+            vec![kafka(&[
+                servers,
+                ("sasl.oauthbearer.config", "principal=x"),
+            ])],
+            "is a secret",
+        ),
+        (
+            vec![kafka(&[
+                servers,
+                ("sasl.jaas.config", "x required password=y;"),
+            ])],
+            "is a secret",
+        ),
+        (
+            vec![kafka(&[
+                servers,
+                ("ssl.ca.pem", "x"),
+                ("ssl.ca.pem_file", "/f"),
+            ])],
+            "both given",
+        ),
+        (
+            vec![kafka(&[servers, ("sasl.password_file", "/no/such/file")])],
+            "/no/such/file can't be read",
+        ),
+        (vec![kafka(&[servers]), kafka(&[servers])], "listed twice"),
+        (
+            vec![PostmanBus {
+                prefix: "schedr/".to_owned(),
+                ..kafka(&[servers])
+            }],
+            "prefix \"schedr/\" is ASCII letters",
+        ),
+        (
+            vec![PostmanBus {
+                rabbitmq: Some(RabbitMqBus {
+                    url: "amqp://h".to_owned(),
+                    password_file: None,
+                }),
+                ..kafka(&[servers])
+            }],
+            "kind = \"kafka\" takes [postman.buses.kafka]",
+        ),
+        (
+            vec![bus("main", BusKind::Rabbitmq)],
+            "needs [postman.buses.rabbitmq] url",
+        ),
+        (
+            vec![PostmanBus {
+                kind: BusKind::Rabbitmq,
+                ..kafka(&[servers])
+            }],
+            "kind = \"rabbitmq\" takes [postman.buses.rabbitmq]",
+        ),
+    ];
+    for (buses, says) in cases {
+        let key_file = key_file.clone();
+        let refused = Plan::of(&config(move |c| {
+            c.postman.buses = buses;
+            c.postman.key_file = Some(key_file);
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains(says), "{refused}\nexpected: {says}");
+    }
+}
+
+/// A planned bus opens as its kind's driver; librdkafka's refusal of a property is said with
+/// the bus's name.
+#[cfg(all(feature = "kafka", feature = "rabbitmq"))]
+#[test]
+fn a_planned_bus_opens_as_its_driver() {
+    let kafka = BusPlan {
+        name: "main".to_owned(),
+        prefix: "schedr-".to_owned(),
+        reader: "g".to_owned(),
+        broker: Broker::Kafka([("bootstrap.servers".to_owned(), "127.0.0.1:1".to_owned())].into()),
+    };
+    assert!(matches!(
+        kafka.open(10, Duration::from_secs(1)),
+        Ok(Driver::Kafka(_))
+    ));
+    let bad = BusPlan {
+        broker: Broker::Kafka([("no.such".to_owned(), "x".to_owned())].into()),
+        ..kafka
+    };
+    let refused = bad
+        .open(10, Duration::from_secs(1))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.starts_with("[[postman.buses]] `main`: "),
+        "{refused}"
+    );
+    let rabbit = BusPlan {
+        name: "r".to_owned(),
+        prefix: "schedr-".to_owned(),
+        reader: "q".to_owned(),
+        broker: Broker::Rabbitmq("amqp://u@h/%2f".to_owned(), None),
+    };
+    assert!(matches!(
+        rabbit.open(10, Duration::from_secs(1)),
+        Ok(Driver::Rabbitmq(_))
+    ));
+}
+
+/// A build without a bus's driver says so when the bus is opened.
+#[cfg(not(feature = "kafka"))]
+#[test]
+fn a_build_without_the_driver_says_so() {
+    let kafka = BusPlan {
+        name: "main".to_owned(),
+        prefix: "schedr-".to_owned(),
+        reader: "g".to_owned(),
+        broker: Broker::Kafka([("bootstrap.servers".to_owned(), "h:1".to_owned())].into()),
+    };
+    let refused = kafka
+        .open(10, Duration::from_secs(1))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("built without that bus's driver"),
+        "{refused}"
+    );
+}

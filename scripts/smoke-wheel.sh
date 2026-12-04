@@ -70,6 +70,12 @@ postman=$work/venv/bin/schedr-postman
 [ "$("$postman" --version)" = "schedr-postman $("$schedr" --version | awk '{print $2}')" ] \
     || fail "schedr-postman's version isn't schedr's: $("$postman" --version)"
 "$postman" keys new "$work/postman.key" >/dev/null || fail "schedr-postman keys new failed"
+# The buses' libraries in schedr-postman alone (decision notes 78, 89): librdkafka linked in,
+# its name among its strings; never in schedr or schedr-ctx.
+grep -q -a 'librdkafka' "$postman" || fail "schedr-postman was built without Kafka (librdkafka)"
+for binary in "$schedr" "$ctx"; do
+    if grep -q -a 'librdkafka' "$binary"; then fail "$binary links librdkafka: only schedr-postman may"; fi
+done
 
 # A clean environment, as for a new user: the venv isn't activated, and only the system's
 # directories are on PATH, so the venv's Python is found next to the binary.

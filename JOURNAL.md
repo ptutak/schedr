@@ -4722,3 +4722,68 @@ issuer; (5) mesh mode by Istio's policy; (6) the key with M5.4e. The user: 1 A, 
 proposed, wanting many standalone deployments in production without a UI and a separate postman
 for them. The spec's change: `messages/postman/chart` changed; `deployment/chart/mailbox` and
 `deployment/chart/postman-tls` added. Not chosen: B of 1 and 3.
+
+### <a id="DN86"></a>2026-12-04: The buses' settings: [[postman.buses]] with kind and prefix, the driver's own settings passed through, secrets from files (decision note 86; adds to D543)
+
+M5.4e's first question (Q29), asked while the user was away. Claude's table: A one
+`[[postman.buses]]` per bus with `kind` and `prefix` and the driver's own settings passed through
+(librdkafka's dotted names, RabbitMQ's `url`), secrets from files; B schedr's own keys for the
+common cases, mapped. The user: A. Claude proposed the statement, the user agreed. The spec's
+change: `messages/bus/config` added. Not chosen: B.
+
+### <a id="DN87"></a>2026-12-04: A message on a bus: the message's JSON as the payload, its origin and Ed25519 signature as headers, signed over federation, sender, payload and topic (decision note 87; adds to D543)
+
+M5.4e's second question (Q30). Claude's table: A the message's JSON as the payload, the
+origin and signature as headers, signed over a length-prefixed byte string of federation, sender,
+payload and topic; B a JSON envelope signed over canonical JSON (JCS). The user: A. The spec's
+change: `messages/bus/envelope` added; `messages/bus/signatures` says what is unverified. Not
+chosen: B.
+
+### <a id="DN88"></a>2026-12-04: A bus read is committed only once every listening deployment took the message; a message leaves its outbox once every bus accepted it (decision note 88; adds to D543)
+
+M5.4e's third question (Q31). Claude's table: A commit only once every listening
+deployment took the message, at least once, a down deployment holding the commit until left out,
+the outbox acked only once every bus accepted; B commit after a batch is read. The user: A. The
+spec's change: `messages/bus/commit` added. Not chosen: B (messages lost on a crash).
+
+### <a id="DN89"></a>2026-12-04: librdkafka built from source and linked statically into schedr-postman only; test brokers in podman (decision note 89; adds to D543)
+
+M5.4e's fourth question (Q32). Claude's table: A librdkafka built from source and
+linked statically into `schedr-postman` only, vendored OpenSSL, on both wheel families, test
+brokers in podman; B linked dynamically from the system. The user: A. The spec's change:
+`messages/bus/build` added. Not chosen: B.
+
+### <a id="DN90"></a>2026-12-04: The postman's report travels with each fetch; each deployment keeps the latest per postman (migration 0005) (decision note 90; adds to D543)
+
+M5.4f's question (Q33): how the postman's report reaches a deployment. Claude's table: A
+sent with each fetch, the latest kept per postman in migration 0005, read by the UI through the
+webserver; B the UI asking each postman. The user: A. The spec's change: `messages/postman/report`
+added; `messages/postman/introduction` carries its federation and version in the report. Not
+chosen: B.
+
+### <a id="DN91"></a>2026-12-04: A message on a bus names its postman (a signed schedr-postman header); a postman's own is its key and its id (decision note 91; adds to D543)
+
+agy's and Grok's reviews of M5.4e: a postman knew what it published itself by its key and its
+deployments' sender names; a copy that didn't fetch a deployment didn't know its sender, and two
+postmen sharing a key and a sender name dropped each other's messages; Grok also found the key
+header trusted before the signature. Claude's table: A1 a signed `schedr-postman` header, its own
+being its key and its id (Grok's proposal); A2 the rule in the docs. The user: A1. Claude proposed
+the statements, the user agreed. The spec's change: `messages/bus/envelope` changed,
+`messages/bus/own` added. Not chosen: A2.
+
+### <a id="DN92"></a>2026-12-04: A bus reader gets what is published from when it joins: Kafka's first assignment committed, an unrouted RabbitMQ publish accepted and counted (decision note 92; adds to D543)
+
+Grok's review of M5.4e: a new Kafka group positioned at the end missed what was published before
+its first assignment, and on a restart before its first commit again; a RabbitMQ publish no queue
+was bound to vanished though confirmed. Claude's table: B1 from when it joins, the group's
+position committed at its first assignment, an unrouted publish accepted and counted; B2
+`earliest` for a new group. The user: B1. The spec's change: `messages/bus/joining` added. Not
+chosen: B2.
+
+### <a id="DN93"></a>2026-12-04: The federated postman UI draws no link from a deployment to its UI: showing the deployment already says it (corrects decision note 61) (decision note 93; corrects D543)
+
+Designing the federated UI's federation blocks (M5.4f, M5.4g), the user: the UI links give no
+value and would spoil the image; the deployment shown already says the UI shows it. Claude read
+it as decision note 61's link from each deployment to its own UI, and the user confirmed. No
+statement of the spec carries decision note 61 yet. The plan's M5.4g drops `links`. Not chosen:
+keeping them.

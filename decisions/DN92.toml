@@ -1,0 +1,18 @@
+title = "A bus reader gets what is published from when it joins: Kafka's first assignment committed, an unrouted RabbitMQ publish accepted and counted"
+date = 2026-12-04
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+A reader gets what is published from when it joins. A new Kafka group starts at the log's end and
+commits that position at its first assignment, so a restart before its first message resumes
+there rather than at the end again. A RabbitMQ publish no queue takes counts as accepted (nobody
+reads it), counted in `schedr_postman_unrouted{bus}` and warned at most once a minute. Not
+chosen: a new Kafka group reading from the start (`earliest`): a new postman would replay the
+whole retained topic, triggers whose name and key aged out of dedup starting runs again.
+'''
+history = "JOURNAL.md#DN92"
+changes = ["messages/bus/joining"]
+diff = [
+  "+- `messages/bus/joining` [decided M5.4e] (DN92): A reader gets what is published from when it joins: a new Kafka group starts at the log's end and commits that position at its first assignment, so a restart resumes there; a RabbitMQ publish that no queue takes counts as accepted, counted in `schedr_postman_unrouted{bus}` and warned at most once a minute.",
+]

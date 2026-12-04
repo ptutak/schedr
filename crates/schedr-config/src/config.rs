@@ -111,6 +111,9 @@ pub struct Timings {
     pub postman_out_first: Duration,
     /// The longest a deployment is left out. (`POSTMAN__OUT_MOST`)
     pub postman_out_most: Duration,
+    /// The longest a bus may take to say it accepted what was published, or to connect.
+    /// (`POSTMAN__BUS_TIMEOUT`)
+    pub postman_bus_timeout: Duration,
     /// The longest one write of timeline lines may take; past it, they are dropped, counted.
     /// (`MASTER__TIMELINE_WRITE_TIMEOUT`)
     pub timeline_write_timeout: Duration,
@@ -354,6 +357,7 @@ impl Default for Timings {
             postman_seen_for: Duration::from_mins(10),
             postman_out_first: Duration::from_secs(10),
             postman_out_most: Duration::from_mins(10),
+            postman_bus_timeout: Duration::from_secs(30),
             timeline_write_timeout: Duration::from_secs(2),
             timeline_prune_interval: Duration::from_mins(1),
             listen_retry: Duration::from_mins(30),
@@ -751,6 +755,11 @@ pub struct HiddenLimits {
     /// How many envelope IDs `schedr-postman` remembers handing each deployment, dropping a
     /// repeat before calling its inbox (decision note 63). (`POSTMAN__SEEN_IDS`)
     pub postman_seen_ids: usize,
+    /// The most messages read from one bus that wait for deployments to take them (decision
+    /// note 88): past it the bus isn't read until some are taken. (`POSTMAN__BUS_PENDING`)
+    pub postman_bus_pending: usize,
+    /// The most messages read from one bus in a round. (`POSTMAN__BUS_READ`)
+    pub postman_bus_read: usize,
     /// The changes a slow event stream may fall behind by before it gets `refresh`. (`WEBSERVER__EVENTS_BACKLOG`)
     pub webserver_events_backlog: usize,
     /// The changes a slow browser may fall behind by before it gets `refresh`. (`UI__EVENTS_BACKLOG`)
@@ -814,6 +823,8 @@ impl Default for HiddenLimits {
             timeline_kept: 500,
             mailbox_batch: 500,
             postman_seen_ids: 100_000,
+            postman_bus_pending: 10_000,
+            postman_bus_read: 1_000,
             mailbox_body: 64 * 1024 * 1024,
             webserver_events_backlog: 1024,
             ui_events_backlog: 1024,
@@ -1939,6 +1950,9 @@ pub struct PostmanSection {
     pub deployments: Vec<PostmanDeployment>,
     /// The other federations' postmen it trusts, by their public keys (decision note 57).
     pub peers: Vec<PostmanPeer>,
+    /// The buses it publishes its federation's messages on and reads other federations' from
+    /// (decision notes 58, 86): either, both or none.
+    pub buses: Vec<PostmanBus>,
 }
 
 impl Default for PostmanSection {
@@ -1952,6 +1966,7 @@ impl Default for PostmanSection {
             refusals_before_out: 3,
             deployments: Vec::new(),
             peers: Vec::new(),
+            buses: Vec::new(),
         }
     }
 }
@@ -1969,6 +1984,55 @@ pub struct PostmanDeployment {
     /// sent as `X-Schedr-Postman-Token`; unset, the certificate or the mesh proves the postman.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_file: Option<PathBuf>,
+}
+
+/// `[[postman.buses]]`: a bus between federations (decision notes 58, 59, 86).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PostmanBus {
+    /// Its name in the postman's logs and metrics, unique among them.
+    pub name: String,
+    /// Which bus: its settings are the table of the same name.
+    pub kind: BusKind,
+    /// What every topic (Kafka) or routing key (RabbitMQ) starts with, so schedr's share a
+    /// broker with others (decision note 59).
+    #[serde(default = "default_bus_prefix")]
+    pub prefix: String,
+    /// `kind = "kafka"`: librdkafka's own properties, passed through as they are
+    /// (`bootstrap.servers`, `security.protocol`, `sasl.*`, `ssl.*`). A secret comes from a
+    /// file: `<property>_file` (e.g. `sasl.password_file`) is read at start into `<property>`;
+    /// a password or secret written here is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kafka: BTreeMap<String, String>,
+    /// `kind = "rabbitmq"`: where its broker is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rabbitmq: Option<RabbitMqBus>,
+}
+
+/// `PostmanBus::prefix`'s default.
+fn default_bus_prefix() -> String {
+    "schedr-".to_owned()
+}
+
+/// A bus's kind (decision note 58).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum BusKind {
+    /// Kafka, through librdkafka: a topic per name's first segment.
+    Kafka,
+    /// RabbitMQ: one exchange, the prefixed name the routing key.
+    Rabbitmq,
+}
+
+/// `[postman.buses.rabbitmq]`: the broker of a RabbitMQ bus.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RabbitMqBus {
+    /// Its AMQP URL, `amqp://user@host:5672/vhost` or `amqps://...` (TLS), without a password.
+    pub url: String,
+    /// A file holding the user's password, read at start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_file: Option<PathBuf>,
 }
 
 /// `[[postman.peers]]`: another federation's postman, trusted by its keys.

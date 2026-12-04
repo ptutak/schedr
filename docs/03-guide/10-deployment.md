@@ -606,6 +606,46 @@ Copies (`postman.replicas`) split the deployments by a lease each. The postman's
 serves only its ops port: `/healthz`, `/readyz` and its metrics (`schedr_postman_left_out`,
 `schedr_postman_down_seconds`; alert on the latter).
 
+To reach other federations, give the postman release its key, the peers it trusts and its buses
+(see [Between federations](../02-dags/22-events.md#between-federations-kafka-and-rabbitmq)):
+
+```sh
+schedr-postman keys new acme.key        # prints the public key: give it to the other federations
+kubectl -n msg create secret generic acme-postman-key --from-file=postman.key=acme.key
+```
+
+```yaml
+postman:
+  # ...the values above, and:
+  keySecret: {name: acme-postman-key, key: postman.key}
+  peers:
+    - name: globex
+      keys: ["AVzQdLeO/ueErQ/SrgRjG815yrtHqwGzoCqeamqOtqI="]
+  buses:
+    - name: main
+      kind: kafka
+      kafka:
+        bootstrap.servers: kafka.kafka.svc.cluster.local:9092
+        security.protocol: SASL_SSL
+        sasl.mechanism: SCRAM-SHA-512
+        sasl.username: schedr
+        ssl.ca.location: /etc/kafka-ca/ca.crt
+      passwordSecret: {name: kafka-schedr, key: password}    # becomes sasl.password_file
+    - name: backup
+      kind: rabbitmq
+      rabbitmq: {url: "amqps://schedr@rabbitmq.rabbitmq.svc.cluster.local:5671/%2f"}
+      passwordSecret: {name: rabbitmq-schedr, key: password}
+  extraVolumes:
+    - {name: kafka-ca, secret: {secretName: kafka-ca}}
+  extraVolumeMounts:
+    - {name: kafka-ca, mountPath: /etc/kafka-ca, readOnly: true}
+```
+
+The key is copied by an init container into memory, readable by the postman's user alone.
+schedr-postman refuses a key others can read, and a Secret's files are readable by the pod's
+group. A password or secret among a bus's `kafka` settings is refused, pointing to
+`passwordSecret` or a file of `extraVolumes`.
+
 ## Failover
 
 Only one master leads at a time (see [The master](04-master.md#one-master-per-database-the-lease)).

@@ -37,6 +37,10 @@ VAULT_IMAGE := docker.io/hashicorp/vault:2.1.2@sha256:c2f666266f383d2cf424d86b8b
 MYSQL_IMAGE := docker.io/library/mysql:8.4.11@sha256:0f51e63e537a1f176423fa03ef559aabe6fa4372a53160a44bc7e75da7d15364
 MARIADB_IMAGE := docker.io/library/mariadb:11.8.9@sha256:c4124d1afa875e47f2892edf26b482fa54f796e2f342d3717a04ca091a22a9bd
 MONGO_IMAGE := docker.io/library/mongo:7.0.45@sha256:8bb4442761a63a8dda452744082cdac9644b429807eb977b42324a63cef59ca4
+# The buses' test brokers (decision note 89): Kafka 4.4.0 (KRaft, one node) and RabbitMQ 4.4.1,
+# by their index digests (2026-12-04).
+KAFKA_IMAGE := docker.io/apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+RABBITMQ_IMAGE := docker.io/library/rabbitmq:4.4.1-alpine@sha256:c71e1fed771e837b535e8dc6f54f09b6048190b71e85003d02afc07e6542f0df
 SSH_IMAGE := docker.io/linuxserver/openssh-server:10.3_p1-r2-ls242@sha256:aa4e1b3916e8555f24e574e6108b0b89a1b20362b0a11800a71280b45999649e
 CONTAINER ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo docker)
 
@@ -154,7 +158,7 @@ test-python:     ## Run Python unit tests with coverage (fails below COVERAGE_MI
 
 test: test-rust test-python  ## Run all unit tests
 
-test-integration: ## Run integration tests (real processes, the binary; Postgres, Vault, MySQL, MariaDB, Mongo and an SSH server in containers)
+test-integration: ## Run integration tests (real processes, the binary; Postgres, Vault, MySQL, MariaDB, Mongo, an SSH server, Kafka and RabbitMQ in containers)
 	@set -e; \
 	cargo nextest run --workspace -E 'kind(test) & not binary(stress)' --no-run; \
 	: "the build's writes reach the disk before the tests start, or Postgres's fsyncs wait behind them (B6);"; \
@@ -163,9 +167,10 @@ test-integration: ## Run integration tests (real processes, the binary; Postgres
 	name=schedr-test-pg-$$$$; vault=schedr-test-vault-$$$$; \
 	mysql=schedr-test-mysql-$$$$; mariadb=schedr-test-mariadb-$$$$; \
 	mongo=schedr-test-mongo-$$$$; sshd=schedr-test-ssh-$$$$; \
+	kafka=schedr-test-kafka-$$$$; rabbit=schedr-test-rabbitmq-$$$$; \
 	keys=$$(mktemp -d); \
 	: "set before any container starts: a start failing leaves none behind"; \
-	trap '$(CONTAINER) rm -f '$$name' '$$vault' '$$mysql' '$$mariadb' '$$mongo' '$$sshd' >/dev/null 2>&1; rm -rf '$$keys EXIT; \
+	trap '$(CONTAINER) rm -f '$$name' '$$vault' '$$mysql' '$$mariadb' '$$mongo' '$$sshd' '$$kafka' '$$rabbit' >/dev/null 2>&1; rm -rf '$$keys EXIT; \
 	: "room for 12 tests at once, each a master and a webserver with pools of their own (B280)"; \
 	$(CONTAINER) run -d --rm --name $$name -e POSTGRES_PASSWORD=schedr -p 127.0.0.1::5432 \
 		$(POSTGRES_IMAGE) -c max_connections=500 >/dev/null; \
@@ -180,6 +185,20 @@ test-integration: ## Run integration tests (real processes, the binary; Postgres
 	$(CONTAINER) run -d --rm --name $$mongo -p 127.0.0.1::27017 $(MONGO_IMAGE) >/dev/null; \
 	$(CONTAINER) run -d --rm --name $$sshd -e USER_NAME=schedr \
 		-e PUBLIC_KEY="$$(cat $$keys/id_ed25519.pub)" -p 127.0.0.1::2222 $(SSH_IMAGE) >/dev/null; \
+	: "Kafka advertises the host's port, so it is chosen first"; \
+	kafka_port=$$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'); \
+	$(CONTAINER) run -d --rm --name $$kafka -p 127.0.0.1:$$kafka_port:9092 \
+		-e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
+		-e KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 \
+		-e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:$$kafka_port \
+		-e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+		-e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+		-e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+		-e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
+		-e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
+		$(KAFKA_IMAGE) >/dev/null; \
+	$(CONTAINER) run -d --rm --name $$rabbit -p 127.0.0.1::5672 \
+		-e RABBITMQ_DEFAULT_USER=schedr -e RABBITMQ_DEFAULT_PASS=schedr $(RABBITMQ_IMAGE) >/dev/null; \
 	port=$$($(CONTAINER) port $$name 5432/tcp | head -1 | sed 's/.*://'); \
 	until $(CONTAINER) exec $$name psql -h 127.0.0.1 -U postgres -c 'select 1' >/dev/null 2>&1; do \
 		sleep 0.5; done; \
@@ -211,6 +230,14 @@ test-integration: ## Run integration tests (real processes, the binary; Postgres
 	export SCHEDR_TEST_SSH_KEY_FILE=$$keys/id_ed25519 SCHEDR_TEST_SSH_KNOWN_HOSTS=$$keys/known_hosts; \
 	export SCHEDR_TEST_PYTHON=$$(uv run python -c 'import sys; print(sys.executable)'); \
 	test -x "$$SCHEDR_TEST_PYTHON"; \
+	until $(CONTAINER) exec $$kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
+		--list >/dev/null 2>&1; do sleep 1; done; \
+	export SCHEDR_TEST_KAFKA=127.0.0.1:$$kafka_port; \
+	until $(CONTAINER) exec $$rabbit rabbitmq-diagnostics -q ping >/dev/null 2>&1; do sleep 1; done; \
+	rabbit_port=$$($(CONTAINER) port $$rabbit 5672/tcp | head -1 | sed 's/.*://'); \
+	printf schedr > $$keys/rabbitmq-password; \
+	export SCHEDR_TEST_RABBITMQ="amqp://schedr@127.0.0.1:$$rabbit_port/%2f"; \
+	export SCHEDR_TEST_RABBITMQ_PASSWORD_FILE=$$keys/rabbitmq-password; \
 	cargo nextest run --workspace -E 'kind(test) & not binary(stress)'; \
 	: "several processes; the tests sharing the containers' names stay on one (xdist_group)"; \
 	uv run pytest python/tests/integration examples -n $(PYTEST_WORKERS) --dist loadgroup

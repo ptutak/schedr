@@ -5,6 +5,10 @@
 //! The postman keeps nothing durable: a message not acked stays in its outbox and is fetched
 //! again after its next try (decision note 67), and the inbox stores each envelope once, so a
 //! crash anywhere delivers again and never runs anything twice.
+//!
+//! With buses (decision notes 58, 86 to 88) each bus is one more destination of every message
+//! fetched, and what is read on a bus is delivered as an outbox's message is, the bus told it is
+//! done with one only once every deployment listening took it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -17,8 +21,14 @@ use schedr_api::messages::{
 };
 use schedr_model::messages::Origin;
 
+use crate::bus::{Bus, NoBus, Peer};
+use crate::keys::Keys;
 use crate::metrics::Metrics;
 use crate::seen::Seen;
+
+mod buses;
+
+use buses::OnBus;
 
 /// A deployment the postman serves, as its configuration names it.
 #[derive(Clone)]
@@ -186,22 +196,50 @@ impl Known {
 
 /// A postman, between rounds.
 #[derive(Debug)]
-pub struct Postman<M> {
+pub struct Postman<M, B = NoBus> {
     mailbox: M,
     settings: Settings,
     known: Vec<Known>,
     metrics: Metrics,
     unheard_said: HashMap<String, Instant>,
+    buses: Vec<OnBus<B>>,
+    carry: Carry,
+    /// The round's `now` and when, in real time, it started: what a call ending later counts
+    /// from (agy's second review of M5.4e: a wait from the round's start was over before a
+    /// call that timed out was).
+    clock: (Instant, Instant),
+}
+
+/// What a postman with buses needs beyond its deployments (decision notes 57, 87, 88).
+#[derive(Debug, Default)]
+pub struct Carry {
+    /// Its `[postman] id`, shared by its copies: named on what it publishes, and what it reads
+    /// back naming it is its own (decision note 91).
+    pub id: String,
+    /// Its key pair: what it publishes is signed with it, and what it reads signed with it is
+    /// its own, dropped.
+    pub keys: Option<Keys>,
+    /// The other federations' postmen it trusts.
+    pub peers: Vec<Peer>,
+    /// The most messages read from one bus that wait for deployments to take them.
+    pub waiting_most: usize,
+    /// The most messages read from one bus in a round.
+    pub read_most: usize,
 }
 
 /// The most bytes and messages of a delivery to a deployment never asked.
 const UNKNOWN_MOST_MESSAGES: usize = 100;
 const UNKNOWN_MOST_BYTES: usize = 1024 * 1024;
+/// The envelope around a delivery's messages, `{"messages":[...]}`, and a comma each.
+const DELIVERY_AROUND: usize = 16;
+/// The deepest a message's data may nest: an inbox reads a delivery to 128 levels, the data
+/// three inside (`{"messages":[{"data":...}]}`); some room left.
+const MOST_DATA_DEPTH: usize = 100;
 /// How often a name with no listener is logged at most (decision note 68), and a deployment
 /// down (decision note 83).
 const UNHEARD_SAID: Duration = Duration::from_mins(1);
 
-impl<M: Mailbox> Postman<M> {
+impl<M: Mailbox> Postman<M, NoBus> {
     /// A postman carrying between `targets` through `mailbox`.
     #[must_use]
     pub fn new(mailbox: M, settings: Settings, targets: Vec<Target>, metrics: Metrics) -> Self {
@@ -234,20 +272,53 @@ impl<M: Mailbox> Postman<M> {
             known,
             metrics,
             unheard_said: HashMap::new(),
+            buses: Vec::new(),
+            carry: Carry::default(),
+            clock: (Instant::now(), Instant::now()),
         }
     }
 
+    /// The same postman, publishing on and reading from `buses` (each with its name), with
+    /// `carry`'s keys and limits.
+    #[must_use]
+    pub fn with_buses<B: Bus>(self, buses: Vec<(String, B)>, mut carry: Carry) -> Postman<M, B> {
+        let seen = self.settings.seen;
+        // Its own key trusted too: another postman of its federation may sign with it.
+        if let Some(keys) = &carry.keys {
+            carry
+                .peers
+                .push(Peer::new(&self.settings.federation, &[keys.public()]));
+        }
+        Postman {
+            mailbox: self.mailbox,
+            settings: self.settings,
+            known: self.known,
+            metrics: self.metrics,
+            unheard_said: self.unheard_said,
+            clock: self.clock,
+            buses: buses
+                .into_iter()
+                .map(|(name, bus)| OnBus::new(name, bus, seen))
+                .collect(),
+            carry,
+        }
+    }
+}
+
+impl<M: Mailbox, B: Bus> Postman<M, B> {
     /// One round at `now`: what was fetched, delivered and acked. Each phase's calls go to
     /// every deployment at once, so one slow mailbox holds back only its own work (agy's and
     /// Grok's reviews of M5.4d).
     pub async fn round(&mut self, now: Instant) -> Turned {
         let started = Instant::now();
+        self.clock = (now, started);
         let mut turned = Turned::default();
         for known in &mut self.known {
             known.fresh = false;
             known.marks = Marks::default();
         }
         let batches = self.fetch_all(now, &mut turned).await;
+        self.read_buses(now).await;
         let mut plan = Plan::default();
         for (source, batch) in &batches {
             let Some(sender) = batch.sender.as_deref() else {
@@ -255,10 +326,14 @@ impl<M: Mailbox> Postman<M> {
             };
             for message in &batch.messages {
                 self.plan_message(*source, sender, message, now, &mut plan);
+                self.plan_publish(sender, message, now, &mut plan);
             }
         }
+        self.plan_read(now, &mut plan);
         self.deliver_all(&mut plan, now, &mut turned).await;
+        self.publish_all(&mut plan, &batches, now).await;
         self.ack_all(&batches, &plan, &mut turned).await;
+        self.finish_read(&plan).await;
         // Everything a round did counts from when it ended (agy's second and Grok's third
         // reviews of M5.4d).
         self.settle(now + started.elapsed());
@@ -504,10 +579,12 @@ impl<M: Mailbox> Postman<M> {
             let mut unheard = Vec::new();
             let mut unheard_names = Vec::new();
             for message in &batch.messages {
-                if plan.held_back.contains(&message.id) {
+                // Held back for a deployment not heard from, or not yet accepted by every bus.
+                let item = Item::Outbox(*source, message.id.clone());
+                if plan.held_back.contains(&item) || plan.unpublished.contains(&message.id) {
                     continue;
                 }
-                let Some(dests) = plan.destinations.get(&message.id) else {
+                let Some(dests) = plan.destinations.get(&item) else {
                     continue;
                 };
                 let taken = plan.taken.get(&message.id);
@@ -556,12 +633,49 @@ impl<M: Mailbox> Postman<M> {
         plan: &mut Plan,
     ) {
         // Every deployment it serves is of its own federation (decision note 75).
-        let origin = Origin {
-            local: false,
-            federation: Some(&self.settings.federation),
-            sender: Some(sender),
+        let delivered = DeliveredMessage {
+            id: message.id.clone(),
+            name: message.name.clone(),
+            key: message.key.clone(),
+            data: message.data.clone(),
+            at: message.at,
+            federation: Some(self.settings.federation.clone()),
+            sender: Some(sender.to_owned()),
             own: true,
         };
+        let item = Item::Outbox(source, message.id.clone());
+        let (taken_by_none, unknown) = self.plan_delivery(item, &delivered, now, plan);
+        // With a bus it goes on, never unheard.
+        if taken_by_none && !unknown && self.buses.is_empty() {
+            plan.unheard.insert(message.id.clone());
+            let said = self.unheard_said.get(&message.name);
+            if said.is_none_or(|at| now.saturating_duration_since(*at) >= UNHEARD_SAID) {
+                self.unheard_said.insert(message.name.clone(), now);
+                tracing::warn!(name = %message.name, from = %self.known[source].target.name,
+                    "a message nobody listens to: acked and gone (no deployment's DAGs take \
+                     its name; a typo?)");
+            }
+        }
+    }
+
+    /// Where `delivered` goes among the deployments: every one whose DAGs take it from its
+    /// origin, but those left out; held back from the ack (or the bus's commit) while one not
+    /// left out hasn't said what it listens to. Whether none takes it, and whether that is
+    /// unknown.
+    fn plan_delivery(
+        &mut self,
+        item: Item,
+        delivered: &DeliveredMessage,
+        now: Instant,
+        plan: &mut Plan,
+    ) -> (bool, bool) {
+        let origin = Origin {
+            local: false,
+            federation: delivered.federation.as_deref(),
+            sender: delivered.sender.as_deref(),
+            own: delivered.own,
+        };
+        let message = delivered;
         let takers: Vec<usize> = self
             .known
             .iter()
@@ -587,22 +701,26 @@ impl<M: Mailbox> Postman<M> {
             .iter()
             .any(|k| !k.fresh && !k.out(now, threshold))
         {
-            plan.held_back.insert(message.id.clone());
+            plan.held_back.insert(item.clone());
         }
-        let delivered = DeliveredMessage {
-            id: message.id.clone(),
-            name: message.name.clone(),
-            key: message.key.clone(),
-            data: message.data.clone(),
-            at: message.at,
-            federation: Some(self.settings.federation.clone()),
-            sender: Some(sender.to_owned()),
-            own: true,
-        };
         let mut dests = BTreeSet::new();
+        // What can't go in a delivery: refused whole by an inbox, delivery after delivery, it
+        // would leave that deployment out (agy's review of M5.4e).
+        let size = serde_json::to_vec(delivered).map_or(usize::MAX, |b| b.len());
+        let deep = depth(&delivered.data) > MOST_DATA_DEPTH;
         for at in &takers {
             let known = &mut self.known[*at];
             if known.out(now, threshold) {
+                continue;
+            }
+            // One it can't take isn't a destination of this item: nothing marked taken, which
+            // would stand for another item under the same envelope ID (agy's second review of
+            // M5.4e).
+            if known.fresh && (deep || size > known.most_bytes.saturating_sub(DELIVERY_AROUND)) {
+                self.metrics.undeliverable(&known.target.name);
+                tracing::warn!(deployment = %known.target.name, id = %message.id,
+                    name = %message.name, size, most = known.most_bytes, deep,
+                    "a message larger or deeper than its inbox takes: not delivered there");
                 continue;
             }
             dests.insert(*at);
@@ -616,24 +734,16 @@ impl<M: Mailbox> Postman<M> {
                     .entry(message.id.clone())
                     .or_default()
                     .insert(*at);
-            } else {
+            } else if plan.planned.insert((message.id.clone(), *at)) {
+                // Once per deployment, though read on two buses.
                 plan.deliveries
                     .entry(*at)
                     .or_default()
                     .push(delivered.clone());
             }
         }
-        if takers.is_empty() && !unknown {
-            plan.unheard.insert(message.id.clone());
-            let said = self.unheard_said.get(&message.name);
-            if said.is_none_or(|at| now.saturating_duration_since(*at) >= UNHEARD_SAID) {
-                self.unheard_said.insert(message.name.clone(), now);
-                tracing::warn!(name = %message.name, from = %self.known[source].target.name,
-                    "a message nobody listens to: acked and gone (no deployment's DAGs take \
-                     its name; a typo?)");
-            }
-        }
-        plan.destinations.insert(message.id.clone(), dests);
+        plan.destinations.insert(item, dests);
+        (takers.is_empty(), unknown)
     }
 
     /// The deployments left out now, by name.
@@ -678,15 +788,33 @@ pub struct Turned {
     pub acked: usize,
 }
 
+/// A message planned in a round: one fetched from a deployment's outbox, or one read on a bus.
+/// Its own key, never its envelope ID alone: anyone on a bus may send a message under an ID
+/// it saw, which must not stand for another (agy's review of M5.4e).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Item {
+    /// From the outbox of deployment `.0`, its envelope ID.
+    Outbox(usize, String),
+    /// Read on bus `.0`, its handle there.
+    Bus(usize, u64),
+}
+
 /// A round's work: each message's destinations, what each deployment gets, what was taken.
 #[derive(Debug, Default)]
 struct Plan {
-    destinations: HashMap<String, BTreeSet<usize>>,
+    destinations: HashMap<Item, BTreeSet<usize>>,
     deliveries: BTreeMap<usize, Vec<DeliveredMessage>>,
     taken: HashMap<String, BTreeSet<usize>>,
     unheard: BTreeSet<String>,
     /// Not acked this round: some deployment not left out hasn't said what it listens to.
-    held_back: BTreeSet<String>,
+    held_back: BTreeSet<Item>,
+    /// Each delivery planned once per message and deployment.
+    planned: std::collections::HashSet<(String, usize)>,
+    /// What each bus is to publish: the bus, the message's ID, its topic, its key, the
+    /// envelope.
+    publish: Vec<(usize, String, String, String, crate::bus::Envelope)>,
+    /// Fetched messages some bus hasn't accepted yet: not acked.
+    unpublished: BTreeSet<String>,
 }
 
 /// Whether a deployment listening to `listening` takes a message named `name` from `origin`:
@@ -703,6 +831,23 @@ pub fn takes(listening: &[ListenerView], name: &str, origin: &Origin<'_>) -> boo
     })
 }
 
+/// How deep `value` nests: 0 for a scalar, 1 for an array or object of scalars. Walked
+/// without recursion, so no input can overflow the stack.
+fn depth(value: &serde_json::Value) -> usize {
+    let mut deepest = 0;
+    let mut todo = vec![(value, 0)];
+    while let Some((value, at)) = todo.pop() {
+        let children: Box<dyn Iterator<Item = &serde_json::Value>> = match value {
+            serde_json::Value::Array(items) => Box::new(items.iter()),
+            serde_json::Value::Object(map) => Box::new(map.values()),
+            _ => continue,
+        };
+        deepest = deepest.max(at + 1);
+        todo.extend(children.map(|child| (child, at + 1)));
+    }
+    deepest
+}
+
 /// `messages` in pieces of at most `most_messages` and about `most_bytes` (each piece's JSON
 /// measured; one larger alone goes alone, and the inbox says whether it takes it).
 fn pieces(
@@ -710,8 +855,7 @@ fn pieces(
     most_messages: usize,
     most_bytes: usize,
 ) -> Vec<&[DeliveredMessage]> {
-    // The envelope around the messages, `{"messages":[...]}`, and a comma each.
-    const AROUND: usize = 16;
+    const AROUND: usize = DELIVERY_AROUND;
     let mut out = Vec::new();
     let mut start = 0;
     let mut bytes = AROUND;

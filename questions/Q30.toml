@@ -1,7 +1,7 @@
 title = "M5.4e: a message's envelope on a bus and what its signature covers"
 asked = 2026-12-04
 topic = "messages"
-status = "open"  # open, decided (with decided_by), dropped
+status = "decided"  # open, decided (with decided_by), dropped
 proposal = '''
 Claude's recommendation (A), for the user to decide (2026-12-04):
 A. The payload is the delivered message's JSON as an inbox takes it (id, name, key, data, at),
@@ -14,4 +14,5 @@ fingerprint; no header, a bad signature or an unknown key: unverified (decision 
 B. A JSON envelope holding the message and the signature over canonical JSON (JCS). Cost: a
 canonicalisation every reader must match exactly; headers keep the payload untouched.
 '''
-history = "JOURNAL.md"
+history = "JOURNAL.md#DN87"
+decided_by = 543

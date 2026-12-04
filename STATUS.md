@@ -3,33 +3,32 @@
 
 Start here, then read only what the step needs: `PLAN.md` (the step's row), `DECISIONS.md` and `design/<topic>.md`, `BUGS.md`. Reasons are in `JOURNAL.md` (`archive/PROJECT.md` before D367). The notes below come from `status.toml`: edit that, then `make records`.
 
-## Now (2026-12-03)
+## Now (2026-12-04)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
-- **Next step:** M5.4e, The buses: Kafka through rdkafka, RabbitMQ through lapin. Done when: two federations exchange messages over Kafka and over RabbitMQ (test brokers in podman locally and
-on CI); the wheels and images build with both features.
-- **Then:** M5.4f, M5.4g, M5.4h, R1.4, M6.1.
-- **Open questions:** 6 (`DECISIONS.md`).
+- **Next step:** M5.4f, The Deployments page per federation. Done when: the page draws a federation with a bus in a browser test, and a federation served by two postmen
+as two, each with its own deployments; the guide's UI page.
+- **Then:** M5.4g, M5.4h, R1.4, M5.5, M6.1.
+- **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 5; first: B315 (low/possible), B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
 
 ## Recent
 
-- DN85 (2026-12-03): The chart's postman is a release of its own, mode: postman; releases expose their mailbox port with mailbox.enabled (adds to D543)
-- DN84 (2026-12-03): A deployment that doesn't answer: its messages held, left out after the same streak as refusals; down until each part works again (adds to D543)
-- DN83 (2026-12-03): A deployment down is said: the postman's warning once a minute and its down time; the outbox's oldest message age (adds to D543)
-- DN82 (2026-12-03): The postman's chart component in a step of its own, M5.4d2 (adds to D543)
-- DN82 (2026-12-03): The postman's chart component in a step of its own, M5.4d2 (adds to D543)
+- DN93 (2026-12-04): The federated postman UI draws no link from a deployment to its UI: showing the deployment already says it (corrects decision note 61) (corrects D543)
+- DN92 (2026-12-04): A bus reader gets what is published from when it joins: Kafka's first assignment committed, an unrouted RabbitMQ publish accepted and counted (adds to D543)
+- DN91 (2026-12-04): A message on a bus names its postman (a signed schedr-postman header); a postman's own is its key and its id (adds to D543)
+- DN90 (2026-12-04): The postman's report travels with each fetch; each deployment keeps the latest per postman (migration 0005) (adds to D543)
+- DN89 (2026-12-04): librdkafka built from source and linked statically into schedr-postman only; test brokers in podman (adds to D543)
+- M5.4e (2026-12-04): The buses: Kafka through rdkafka, RabbitMQ through lapin
 - M5.4d2 (2026-12-04): `schedr-postman` in the chart: an optional component, off by default
 - M5.4d (2026-12-03): `schedr-postman` between deployments: stateless, a lease per source
-- M5.4c2 (2026-12-03): The spec: what is true now, statements a decision changes by a declared edit (decision 544)
 
 ## In progress
 
-- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4d2 done and pushed (M5.4d2 cf7b40d8, CI green). Stopped for the user's answers (2026-12-04, while away): M5.4e needs Q29 to Q32 (the buses' settings, envelope and signature, commit on read, librdkafka); M5.4f needs Q33 (how the postman's report reaches a deployment); M5.4g and M5.4h build on them. M5.4f's first piece, the outbox's oldest age gauge, committed locally, not pushed.
-- Local, not pushed (each waits for a step's push or the user's word): the kind workflow's default version "" (its 1.2.1 default ran the 1.4.0 chart on 1.2.1's images: run 47255341390 failed for that; kind-postman passed locally three times, unverified on CI until this goes out).
-- Left for the user (2026-12-04): Grok's third review of M5.4d2 found a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key (as the UI port's); overrule if wanted.
-- The user is freeing disk (2026-12-04): WSL's disk C:\WSL\wsl-backup-ubuntu-24-04-ext4.vhdx (331 GB; about 130 GB free inside it now), C: 94% full; Claude checks C: after each step and stops below 10 GB free. Compacting needs wsl --shutdown, then Optimize-VHD or diskpart.
+- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4e done (M5.4e: the buses, Kafka and RabbitMQ; decisions DN86 to DN93). Next: M5.4f (the Deployments page's bus line, with the postman's report, DN90 and DN91), M5.4g (the postman UI as a map), M5.4h. M5.4f's first piece, the outbox's oldest age gauge, is committed (pushed with M5.4e).
+- Left for the user (2026-12-04): Grok's third review of M5.4d2 found a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key (as the UI port's); overrule if wanted. Grok's second review of M5.4e: a new Kafka group's start is the log's end sampled a few broker calls after its first assignment, so a message published within those milliseconds is skipped (as Kafka's own `latest` does, a little wider); rejected under DN92; kept as it is (the user, 2026-12-04).
+- The user is freeing disk (2026-12-04): C: at about 23 GB free; podman volumes (about 31 GB) and images (about 14 GB) reclaimable when Claude pauses. Claude checks C: after each step and stops below 10 GB free; the user deletes.
 - To measure on CI, paired against v1.3.0rc1 (-f base=v1.3.0rc1 -f pairs=3): scenario 24 (rc2 was 16 % slower; fewer trigger reads, decision note 64's writer and the looks claimed only when needed were measured locally by profiling only), and 14 and 15b.
 - Scenario 14 (quiet DAGs) fails now and then in the quick profile only: the 2026-11-24 nightly 45394831223 (round ratio 6.2) and the 2026-12-01 nightly 46726358719 (4.4); every full run passes (about 1.25). Not logged as a bug (the user, 2026-12-01).
 - Older backup branches left from earlier steps (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5.
@@ -50,7 +49,7 @@ Nothing.
 
 ## Colleagues
 
-agy and Grok (2026-12-04): M5.4d2 in four rounds each (15, 14, 12, 9 findings with both; round three's critical on certificate names led to one rule for them; the fourth's all 4 or less, fixed). Their sandboxes got helm (snap's static binary) after round one rendered nothing. Usage logged in the skills' USAGE.md.
+agy and Grok (2026-12-04): M5.4e in two rounds each, then agy's third on Grok's round-two fixes (agy 12 then 8 findings, Grok 8 then 3; Grok's round one brought DN91 and DN92, and found B316's cause). Usage logged in the skills' USAGE.md.
 
 Resume this session with:
 

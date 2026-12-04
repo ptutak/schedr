@@ -316,4 +316,70 @@ fingerprint() { helm template t "$CHART" "${DIST[@]}" "$@" | grep -m1 'schedr.io
 printf 'postman:\n  replicas: 1.5\n' > "$WORK/values.yaml"
 refused "is a whole number" "${WORK_P[@]}" -f "$WORK/values.yaml"
 echo "ok: Grok's fourth review"
+# M5.4e: the postman's key, peers and buses (decision notes 86, 87): the key copied to memory
+# for its owner alone, each bus's password from its own Secret, its settings as given.
+cat > "$WORK/buses.yaml" <<'VALUES'
+mode: postman
+tls: {mode: mesh}
+postman:
+  id: acme-postman
+  federation: acme
+  deployments:
+    - {name: eu, url: "http://eu:8084"}
+  keySecret: {name: acme-key}
+  peers:
+    - {name: globex, keys: ["AVzQdLeO/ueErQ/SrgRjG815yrtHqwGzoCqeamqOtqI="]}
+  buses:
+    - name: main
+      kind: kafka
+      kafka: {bootstrap.servers: "kafka:9092", sasl.username: schedr, ssl.ca.location: /etc/kafka-ca/ca.crt}
+      passwordSecret: {name: kafka-pw, key: password}
+    - name: backup
+      kind: rabbitmq
+      prefix: acme-
+      rabbitmq: {url: "amqp://schedr@rabbit:5672/%2f"}
+      passwordSecret: {name: rabbit-pw}
+  extraVolumes:
+    - {name: kafka-ca, secret: {secretName: kafka-ca}}
+  extraVolumeMounts:
+    - {name: kafka-ca, mountPath: /etc/kafka-ca, readOnly: true}
+VALUES
+render -f "$WORK/buses.yaml"
+has 'key_file = "/run/schedr/postman-key/postman.key"' "[postman] key_file"
+has 'command: \["install", "-m", "0400"' "the key copied for its owner alone"
+has 'secretName: "acme-key"' "the key's Secret"
+has 'medium: Memory' "the key kept in memory"
+has 'keys = \["AVzQdLeO/ueErQ/SrgRjG815yrtHqwGzoCqeamqOtqI="\]' "a peer's keys"
+has '"bootstrap.servers" = "kafka:9092"' "Kafka's settings as given"
+has '"sasl.password_file" = "/etc/schedr/postman-buses/0/password"' "Kafka's password file"
+has 'password_file = "/etc/schedr/postman-buses/1/token"' "RabbitMQ's password file"
+has 'prefix = "acme-"' "a bus's prefix"
+has 'secretName: "kafka-pw"' "Kafka's password Secret"
+has 'mountPath: /etc/kafka-ca' "an extra mount"
+[ "$(count '^    prefix = ')" = 1 ] || fail "a prefix only where given"
+refused "signs what it publishes" -f "$WORK/buses.yaml" --set postman.keySecret.name=
+refused "kafka needs bootstrap.servers" "${POSTMAN[@]}" --set tls.mode=mesh "${EU[@]}" \
+    --set 'postman.deployments[0].url=http://eu:8084' --set postman.keySecret.name=k \
+    --set 'postman.buses[0].name=main' --set 'postman.buses[0].kind=kafka'
+refused "is a secret" -f "$WORK/buses.yaml" --set 'postman.buses[0].kafka.sasl\.password=x'
+refused "kind is kafka or rabbitmq" -f "$WORK/buses.yaml" --set 'postman.buses[0].kind=nats'
+refused "rabbitmq needs its url" -f "$WORK/buses.yaml" --set 'postman.buses[1].rabbitmq.url='
+refused "listed twice" -f "$WORK/buses.yaml" --set 'postman.buses[1].name=main'
+refused "prefix" -f "$WORK/buses.yaml" --set 'postman.buses[1].prefix=a/b'
+refused "needs a name and keys" -f "$WORK/buses.yaml" --set 'postman.peers[0].keys=null'
+refused "is a secret" -f "$WORK/buses.yaml" --set 'postman.buses[0].kafka.ssl\.key\.pem=KEY'
+refused "is a secret" -f "$WORK/buses.yaml" --set 'postman.buses[0].kafka.sasl\.jaas\.config=x'
+refused "is a secret" -f "$WORK/buses.yaml" --set 'postman.buses[0].kafka.sasl\.oauthbearer\.config=x'
+refused "holds a password" -f "$WORK/buses.yaml" --set 'postman.buses[1].rabbitmq.url=amqp://u:pw@rabbit/%2f'
+refused "holds a password" -f "$WORK/buses.yaml" --set 'postman.buses[1].rabbitmq.url=amqp://alice@acme.com:pw@rabbit/%2f'
+render -f "$WORK/buses.yaml" --set 'postman.buses[1].rabbitmq.url=amqp://alice@rabbit:5672/%2f'
+has 'url = "amqp://alice@rabbit:5672/%2f"' "a user and a port, no password"
+refused "is amqp://" -f "$WORK/buses.yaml" --set 'postman.buses[1].rabbitmq.url=http://rabbit'
+refused "leave kafka's own sasl.password_file out" -f "$WORK/buses.yaml" \
+    --set 'postman.buses[0].kafka.sasl\.password_file=/f'
+printf 'postman:\n  buses:\n    - name: main\n      kind: kafka\n      kafka: {bootstrap.servers: "k:9092", message.max.bytes: 10000000, linger.ms: 0.5}\n' > "$WORK/numbers.yaml"
+render -f "$WORK/buses.yaml" -f "$WORK/numbers.yaml"
+has '"message.max.bytes" = "10000000"' "a large whole number written out"
+has '"linger.ms" = "0.5"' "a fraction as given"
+echo "ok: the key, peers and buses"
 echo "test-postman.sh: all passed"

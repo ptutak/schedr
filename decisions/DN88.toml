@@ -1,0 +1,18 @@
+title = "A bus read is committed only once every listening deployment took the message; a message leaves its outbox once every bus accepted it"
+date = 2026-12-04
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+At least once over a bus, as between deployments (decision notes 66, 67): a postman commits a
+Kafka offset, or acks a RabbitMQ delivery, only once every one of its deployments that listens
+took the message; a deployment down holds the commit until it is left out (decision notes 70,
+84). Repeats are dropped by envelope ID. A message leaves its outbox only once every bus accepted
+it (Kafka `acks=all`, RabbitMQ publisher confirms). Not chosen: committing after a batch is read
+(what a crash held is lost).
+'''
+history = "JOURNAL.md#DN88"
+changes = ["messages/bus/commit"]
+diff = [
+  "+- `messages/bus/commit` [decided M5.4e] (DN88): A postman commits a Kafka offset, or acks a RabbitMQ delivery, only once every one of its deployments that listens took the message; a deployment down holds the commit until it is left out. Repeats are dropped by envelope ID. A message leaves its outbox only once every bus accepted it (Kafka `acks=all`, RabbitMQ publisher confirms).",
+]

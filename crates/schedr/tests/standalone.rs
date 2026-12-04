@@ -5567,6 +5567,175 @@ fn two_deployments_exchange_messages_through_a_postman() {
     assert!(logs(eu.dir.path()).contains("invoiced o-1 from prod-us"));
 }
 
+/// A key pair made by `schedr-postman keys new` in `dir`: its file and its public key.
+fn postman_key(dir: &Path, name: &str) -> (PathBuf, String) {
+    let file = dir.join(format!("{name}.key"));
+    let out = Command::new(env!("CARGO_BIN_EXE_schedr-postman"))
+        .args(["keys", "new"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Its first line; a second says where to list it.
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let public = stdout.lines().next().unwrap().trim().to_owned();
+    (file, public)
+}
+
+/// The `[postman]` of federation `federation` serving `deployment` (name, mailbox, token file),
+/// signing with `key`, trusting `peer`'s public key, on the bus `bus` (its TOML).
+fn federated_postman_config(
+    id: &str,
+    federation: &str,
+    key: &Path,
+    peer: (&str, &str),
+    deployment: (&str, &str, &Path),
+    bus: &str,
+) -> String {
+    format!(
+        "[ops]\nport = 0\n\
+         [postman]\nid = \"{id}\"\nfederation = \"{federation}\"\nkey_file = \"{}\"\n\
+         [[postman.deployments]]\nname = \"{}\"\nurl = \"{}\"\ntoken_file = \"{}\"\n\
+         [[postman.peers]]\nname = \"{}\"\nkeys = [\"{}\"]\n\
+         {bus}",
+        key.display(),
+        deployment.0,
+        deployment.1,
+        deployment.2.display(),
+        peer.0,
+        peer.1,
+    )
+}
+
+/// M5.4e: two federations, each a deployment and its postman, exchange messages over `bus`
+/// (decision notes 57, 58, 75, 87): each postman signs what it publishes, the other verifies
+/// it against its peer's key, and the receiving DAG (`messages=TRUSTED`) runs with the
+/// sender's federation and name, not its own.
+fn two_federations_exchange_messages_over(bus: &str) {
+    let dir = TempDir::new().unwrap();
+    let eu = messaging("prod-eu", dir.path());
+    let us = messaging("prod-us", dir.path());
+    let (acme_key, acme_public) = postman_key(dir.path(), "acme");
+    let (globex_key, globex_public) = postman_key(dir.path(), "globex");
+    let acme = PostmanProcess::start(
+        dir.path(),
+        "acme",
+        &federated_postman_config(
+            "acme-postman",
+            "acme",
+            &acme_key,
+            ("globex", &globex_public),
+            (
+                "eu",
+                &mailbox_from_log(&eu),
+                &dir.path().join("prod-eu-token"),
+            ),
+            bus,
+        ),
+    );
+    let globex = PostmanProcess::start(
+        dir.path(),
+        "globex",
+        &federated_postman_config(
+            "globex-postman",
+            "globex",
+            &globex_key,
+            ("acme", &acme_public),
+            (
+                "us",
+                &mailbox_from_log(&us),
+                &dir.path().join("prod-us-token"),
+            ),
+            bus,
+        ),
+    );
+    // A bus carries what is published once its reader is there (a queue bound, a group
+    // subscribed): each postman reads what its deployment listens to first.
+    for (postman, on) in [(&acme, &eu), (&globex, &us)] {
+        postman.wait(on, "the bus read for its deployment", || {
+            postman
+                .log()
+                .contains("the bus reads what the deployments listen to")
+                && postman.log().contains("orders.paid")
+        });
+    }
+    eu.cli_json(&["messages", "send", "orders.paid", "--key", "o-1"]);
+    globex.wait(&us, "a ship on us, from acme", || {
+        succeeded(&us, "ship") == 1
+    });
+    acme.wait(&eu, "a ship on eu, its own, delivered once", || {
+        succeeded(&eu, "ship") == 1
+    });
+    let shipped = logs(us.dir.path());
+    assert!(
+        shipped.contains("shipped o-1 from prod-eu own False verified True"),
+        "{shipped}\n--- acme ---\n{}\n--- globex ---\n{}",
+        acme.log(),
+        globex.log()
+    );
+    assert!(
+        logs(eu.dir.path()).contains("shipped o-1 from prod-eu own True verified True"),
+        "eu's own, through its postman, not back over the bus"
+    );
+    // Neither postman delivers its own back: eu runs `ship` once.
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(succeeded(&eu, "ship"), 1, "{}", acme.log());
+    let listed = us.cli_json(&["events", "list", "--name", "orders.paid"]);
+    let events = listed["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{listed}");
+    assert_eq!(
+        (
+            &events[0]["federation"],
+            &events[0]["sender"],
+            &events[0]["own"]
+        ),
+        (&json!("acme"), &json!("prod-eu"), &json!(false)),
+        "{listed}"
+    );
+}
+
+/// A fresh name for a test's topics or routing keys, so a broker shared by tests (and runs)
+/// gives each test only its own.
+fn bus_prefix() -> String {
+    format!("t{}-", uuid::Uuid::now_v7().simple())
+}
+
+/// M5.4e over Kafka (`SCHEDR_TEST_KAFKA`, a broker's `host:port`; `make test-integration`
+/// starts one): its own topics read from their start, as a new group reads only what comes
+/// after it joined.
+#[test]
+fn two_federations_exchange_messages_over_kafka() {
+    let servers = std::env::var("SCHEDR_TEST_KAFKA").expect(
+        "SCHEDR_TEST_KAFKA: a Kafka broker's host:port (`make test-integration` starts one)",
+    );
+    two_federations_exchange_messages_over(&format!(
+        "[[postman.buses]]\nname = \"main\"\nkind = \"kafka\"\nprefix = \"{}\"\n\
+         [postman.buses.kafka]\n\"bootstrap.servers\" = \"{servers}\"\n\
+         \"auto.offset.reset\" = \"earliest\"\n",
+        bus_prefix()
+    ));
+}
+
+/// M5.4e over RabbitMQ (`SCHEDR_TEST_RABBITMQ`, an `amqp://user@host:port/vhost` URL, and
+/// `SCHEDR_TEST_RABBITMQ_PASSWORD_FILE`; `make test-integration` starts one).
+#[test]
+fn two_federations_exchange_messages_over_rabbitmq() {
+    let url = std::env::var("SCHEDR_TEST_RABBITMQ").expect(
+        "SCHEDR_TEST_RABBITMQ: a RabbitMQ broker's amqp:// URL (`make test-integration` starts one)",
+    );
+    let password = std::env::var("SCHEDR_TEST_RABBITMQ_PASSWORD_FILE")
+        .expect("SCHEDR_TEST_RABBITMQ_PASSWORD_FILE: its user's password in a file");
+    two_federations_exchange_messages_over(&format!(
+        "[[postman.buses]]\nname = \"main\"\nkind = \"rabbitmq\"\nprefix = \"{}\"\n\
+         [postman.buses.rabbitmq]\nurl = \"{url}\"\npassword_file = \"{password}\"\n",
+        bus_prefix()
+    ));
+}
+
 /// A mailbox whose acks never arrive: the postman delivered, then died before acking.
 struct DiesBeforeAck(schedr_postman::http::HttpMailbox);
 

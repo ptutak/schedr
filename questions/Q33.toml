@@ -1,7 +1,7 @@
 title = "M5.4f: how the postman's report reaches a deployment, and where it is kept"
 asked = 2026-12-04
 topic = "messages"
-status = "open"  # open, decided (with decided_by), dropped
+status = "decided"  # open, decided (with decided_by), dropped
 proposal = '''
 Claude's recommendation (A), for the user to decide (asked while the user was away, 2026-12-04):
 the Deployments page draws from reports the deployments keep (decision note 61); how they get there
@@ -20,4 +20,5 @@ Example for A: the page of `prod-eu` shows postman `acme-postman` linking `prod-
 an uplink to broker `main`, a bracket of peers `beta (3f9a…)`, and `orders.paid` fanning out from
 `prod-eu` (sent 120 in the last hour) into `prod-us`'s `ship` DAG (`messages=OWN`).
 '''
-history = "JOURNAL.md"
+history = "JOURNAL.md#DN90"
+decided_by = 543

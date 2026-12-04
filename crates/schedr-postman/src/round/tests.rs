@@ -12,6 +12,9 @@ use super::*;
 #[derive(Debug, Clone, Default)]
 struct Fake(Arc<Mutex<Boxes>>);
 
+/// A message taken: deployment, name, federation, sender, own.
+type Stamped = (String, String, Option<String>, Option<String>, bool);
+
 #[derive(Debug, Default)]
 struct Boxes {
     outbox: BTreeMap<String, Vec<SentMessageView>>,
@@ -36,6 +39,12 @@ struct Boxes {
     ack_failing: BTreeSet<String>,
     /// Every deployment whose outbox was fetched.
     fetched_from: Vec<String>,
+    /// Messages of other federations, or unverified, may come (from a bus): not asserted own.
+    foreign: bool,
+    /// Each message taken: deployment, name, federation, sender, own.
+    stamps: Vec<Stamped>,
+    /// The most bytes a deployment's inbox takes at once, 1 MiB unless given.
+    max_bytes: BTreeMap<String, usize>,
 }
 
 impl Fake {
@@ -86,7 +95,11 @@ impl Mailbox for Fake {
         }
         Ok(Fetched::Batch(OutboxBatch {
             sender: boxes.sender.get(&target.name).cloned(),
-            inbox_max_bytes: 1024 * 1024,
+            inbox_max_bytes: boxes
+                .max_bytes
+                .get(&target.name)
+                .copied()
+                .unwrap_or(1024 * 1024),
             inbox_max_messages: 2,
             messages: boxes.outbox.get(&target.name).cloned().unwrap_or_default(),
             listening: boxes
@@ -111,7 +124,11 @@ impl Mailbox for Fake {
                     .cloned()
                     .unwrap_or_default(),
                 inbox_max_messages: 2,
-                inbox_max_bytes: 1024 * 1024,
+                inbox_max_bytes: boxes
+                    .max_bytes
+                    .get(&target.name)
+                    .copied()
+                    .unwrap_or(1024 * 1024),
             },
             Some("tag".to_owned()),
         ))
@@ -142,8 +159,17 @@ impl Mailbox for Fake {
             "a delivery fits the inbox's most"
         );
         for message in &delivery.messages {
-            assert_eq!(message.federation.as_deref(), Some("acme"), "stamped");
-            assert!(message.own, "of its own federation");
+            if !boxes.foreign {
+                assert_eq!(message.federation.as_deref(), Some("acme"), "stamped");
+                assert!(message.own, "of its own federation");
+            }
+            boxes.stamps.push((
+                target.name.clone(),
+                message.name.clone(),
+                message.federation.clone(),
+                message.sender.clone(),
+                message.own,
+            ));
             boxes
                 .inbox
                 .entry(target.name.clone())
@@ -1083,3 +1109,5 @@ async fn an_unheard_message_counts_once_its_ack_went() {
     postman.round(start + Duration::from_secs(1)).await;
     assert_eq!(metrics.unheard_count("ordres.paid"), 1);
 }
+
+mod buses;

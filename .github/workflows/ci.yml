@@ -142,6 +142,41 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 30
+      # The buses' brokers (decision note 89), the images as the Makefile's: Kafka with one
+      # node, advertising the runner's port it is mapped to.
+      kafka:
+        image: docker.io/apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+        env:
+          KAFKA_NODE_ID: "1"
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+        ports:
+          - 9092:9092
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"
+          --health-interval 2s
+          --health-timeout 10s
+          --health-retries 60
+      rabbitmq:
+        image: docker.io/library/rabbitmq:4.4.1-alpine@sha256:c71e1fed771e837b535e8dc6f54f09b6048190b71e85003d02afc07e6542f0df
+        env:
+          RABBITMQ_DEFAULT_USER: schedr
+          RABBITMQ_DEFAULT_PASS: schedr
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 2s
+          --health-timeout 10s
+          --health-retries 60
     env:
       SCHEDR_TEST_POSTGRES_URL: postgres://postgres:schedr@127.0.0.1:5432/postgres
       SCHEDR_TEST_MYSQL_URL: mysql://root:schedr@127.0.0.1:3306/mysql
@@ -151,7 +186,14 @@ jobs:
       SCHEDR_TEST_SSH_USER: schedr
       SCHEDR_TEST_VAULT_URL: http://127.0.0.1:8200
       SCHEDR_TEST_VAULT_TOKEN: root
+      SCHEDR_TEST_KAFKA: 127.0.0.1:9092
+      SCHEDR_TEST_RABBITMQ: amqp://schedr@127.0.0.1:5672/%2f
     steps:
+      # The RabbitMQ user's password in a file, as a postman reads it.
+      - name: RabbitMQ's password file
+        run: |
+          printf schedr > "$RUNNER_TEMP/rabbitmq-password"
+          echo "SCHEDR_TEST_RABBITMQ_PASSWORD_FILE=$RUNNER_TEMP/rabbitmq-password" >> "$GITHUB_ENV"
       # Vault in dev mode on the host's network (not a service container: Vault must reach the
       # tests' fake Kubernetes API on 127.0.0.1). The image as the Makefile's VAULT_IMAGE.
       - name: Vault

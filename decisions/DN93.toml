@@ -1,0 +1,12 @@
+title = "The federated postman UI draws no link from a deployment to its UI: showing the deployment already says it (corrects decision note 61)"
+date = 2026-12-04
+by = "user"  # user, claude
+on = "D543"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+The federated postman UI (decision note 61) draws no link from a deployment to its own UI, and
+its config names none: a deployment shown already says it is there, and the lines would only
+clutter the picture. Corrects decision note 61 (a link from each deployment to its own UI, from
+the federated UI's config where it has one). Not chosen: keeping them.
+'''
+history = "JOURNAL.md#DN93"

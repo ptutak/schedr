@@ -7,7 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+# The bus drivers (decision note 58), each its own feature; the `schedr` crate turns both on.
+kafka = ["dep:rdkafka"]
+rabbitmq = ["dep:lapin"]
+
 [dependencies]
+rdkafka = { workspace = true, optional = true }
+lapin = { workspace = true, optional = true }
 aws-lc-rs.workspace = true
 base64.workspace = true
 futures-util.workspace = true
@@ -30,6 +37,7 @@ uuid.workspace = true
 [dev-dependencies]
 axum.workspace = true
 pretty_assertions.workspace = true
+rstest.workspace = true
 tempfile.workspace = true
 
 [lints]

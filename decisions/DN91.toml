@@ -1,0 +1,21 @@
+title = "A message on a bus names its postman (a signed schedr-postman header); a postman's own is its key and its id"
+date = 2026-12-04
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+A message on a bus names the postman that published it: a fifth header, `schedr-postman` (its
+`[postman] id`), covered by the signature with the federation, the sender, the payload and the
+topic. A postman drops what it reads back only when it verifies under its own key and names its
+own id (its copies share it); another postman's under the same key is verified and delivered as
+any peer's. Not chosen: knowing its own by its deployments' sender names (they may be shared,
+and two postmen of one federation may share a key), or saying in the docs that postmen sharing a
+key need distinct sender names.
+'''
+history = "JOURNAL.md#DN91"
+changes = ["messages/bus/envelope", "messages/bus/own"]
+diff = [
+  "-- `messages/bus/envelope` [decided M5.4e] (DN87): On a bus the payload is the message's JSON as an inbox takes it (id, name, key, data, at); its origin travels as headers (Kafka record headers, AMQP properties): `schedr-federation`, `schedr-sender`, `schedr-key-id` (the signing key's fingerprint) and `schedr-signature`, Ed25519 in base64 over the federation, the sender, the payload's exact bytes and the topic or routing key, each prefixed by its length.",
+  "+- `messages/bus/envelope` [decided M5.4e] (DN87, DN91): On a bus the payload is the message's JSON as an inbox takes it (id, name, key, data, at); its origin travels as headers (Kafka record headers, AMQP properties): `schedr-federation`, `schedr-sender`, `schedr-postman` (the publishing postman's `[postman] id`), `schedr-key-id` (the signing key's fingerprint) and `schedr-signature`, Ed25519 in base64 over the federation, the sender, the postman's id, the payload's exact bytes and the topic or routing key, each prefixed by its length.",
+  "+- `messages/bus/own` [decided M5.4e] (DN91): A postman drops what it reads back only when it verifies under its own key and names its own `[postman] id` (its copies share it); another postman's message under the same key is verified and delivered like any peer's.",
+]

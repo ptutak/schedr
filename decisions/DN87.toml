@@ -1,0 +1,20 @@
+title = "A message on a bus: the message's JSON as the payload, its origin and Ed25519 signature as headers, signed over federation, sender, payload and topic"
+date = 2026-12-04
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+On a bus the payload is the message's JSON as an inbox takes it; its origin travels as headers
+(`schedr-federation`, `schedr-sender`, `schedr-key-id`, `schedr-signature`), the Ed25519 signature
+over the federation, the sender, the payload's exact bytes and the topic or routing key, each
+length-prefixed, so nothing moves between them nor is replayed under another name. No signature,
+a bad one or an unknown key: delivered unverified. Not chosen: a JSON envelope signed over
+canonical JSON (a canonicalisation every reader must match).
+'''
+history = "JOURNAL.md#DN87"
+changes = ["messages/bus/envelope", "messages/bus/signatures"]
+diff = [
+  "+- `messages/bus/envelope` [decided M5.4e] (DN87): On a bus the payload is the message's JSON as an inbox takes it (id, name, key, data, at); its origin travels as headers (Kafka record headers, AMQP properties): `schedr-federation`, `schedr-sender`, `schedr-key-id` (the signing key's fingerprint) and `schedr-signature`, Ed25519 in base64 over the federation, the sender, the payload's exact bytes and the topic or routing key, each prefixed by its length.",
+  "-- `messages/bus/signatures` [decided M5.4e] (D543, DN57, DN58, DN75): Each postman signs what it publishes (Ed25519); a message signed by a trusted peer's key keeps its federation and sender, anything else is delivered unverified. Peers list one or more keys, for rotation.",
+  "+- `messages/bus/signatures` [decided M5.4e] (D543, DN57, DN58, DN75, DN87): Each postman signs what it publishes (Ed25519); a message signed by a trusted peer's key keeps its federation and sender. No signature, a bad one, or a key no trusted peer lists: delivered unverified. Peers list one or more keys, for rotation.",
+]

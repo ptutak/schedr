@@ -35,6 +35,17 @@ TARGETS = (
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|UNLICENSE)", re.IGNORECASE)
 # Vendored into crates/schedr-ui/assets (archive/PROJECT.md, Libraries); 0BSD asks for no notice.
 VENDORED = ("htmx 2.0.11 (https://htmx.org), `crates/schedr-ui/assets/htmx.min.js`: 0BSD",)
+# C libraries a crate builds from its own sources and links in (decision note 89: librdkafka,
+# with OpenSSL, zstd and zlib, into schedr-postman): their licences, under the crate's directory,
+# go with the crate's own.
+# Build dependencies whose output is linked in: openssl-src compiles OpenSSL for openssl-sys.
+LINKED_BUILD = frozenset({"openssl-src"})
+BUNDLED = {
+    "rdkafka-sys": ("librdkafka/LICENSES.txt",),
+    "openssl-src": ("openssl/LICENSE.txt",),
+    "zstd-sys": ("zstd/LICENSE",),
+    "libz-sys": ("src/zlib/LICENSE",),
+}
 
 
 @dataclass(frozen=True)
@@ -74,8 +85,14 @@ def linked(meta: dict[str, object], root: str = "schedr") -> list[Crate]:
         if current in seen:
             continue
         seen.add(current)
+        # Its output is linked, not its own dependencies (a compiler driver, say).
+        if packages[current]["name"] in LINKED_BUILD:
+            continue
         for dep in nodes[current]["deps"]:
-            if any(kind["kind"] is None for kind in dep["dep_kinds"]):
+            build = any(kind["kind"] == "build" for kind in dep["dep_kinds"])
+            if any(kind["kind"] is None for kind in dep["dep_kinds"]) or (
+                build and packages[dep["pkg"]]["name"] in LINKED_BUILD
+            ):
                 todo.append(dep["pkg"])
     crates = []
     for package_id in seen - members:
@@ -95,13 +112,20 @@ def linked(meta: dict[str, object], root: str = "schedr") -> list[Crate]:
 
 
 def licence_texts(crate: Crate) -> list[tuple[str, str]]:
-    """The crate's licence files, by name: (file name, text)."""
+    """The crate's licence files, by name: (file name, text); a bundled C library's too."""
     found = []
     for path in sorted(crate.directory.iterdir()):
         if path.is_file() and LICENSE_FILE.match(path.name):
             text = path.read_text(encoding="utf-8", errors="replace").strip()
             if text:
                 found.append((path.name, text))
+    for relative in BUNDLED.get(crate.name, ()):
+        path = crate.directory / relative
+        if not path.is_file():
+            raise SystemExit(
+                f"third_party: {crate.name} {crate.version} has no {relative}: update BUNDLED"
+            )
+        found.append((relative, path.read_text(encoding="utf-8", errors="replace").strip()))
     return found
 
 
@@ -116,8 +140,9 @@ def render(crates: list[Crate]) -> str:
         "Third-party licences",
         "====================",
         "",
-        "The `schedr` binary (in the wheels and the images) is built from the crates below,",
-        "each under its own licence; schedr itself is under LICENSE (MIT). Written by",
+        "The `schedr`, `schedr-ctx` and `schedr-postman` binaries (in the wheels and the images)",
+        "are built from the crates below, each under its own licence, with the C libraries some",
+        "of them bundle; schedr itself is under LICENSE (MIT). Written by",
         "scripts/third_party.py from Cargo.lock: don't edit it by hand.",
         "",
         "Crates",

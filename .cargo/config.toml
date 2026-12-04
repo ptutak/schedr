@@ -1,3 +1,8 @@
 # `cargo xtask ...` runs the repository's development tasks (crates/xtask).
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# librdkafka's CMakeLists asks for an older cmake than cmake 4 still accepts (decision note 89):
+# its policies set from 3.5 on, so cmake 3 and 4 both build it.
+[env]
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"

@@ -46,6 +46,56 @@ or a query would sit in the ConfigMap. */}}
 {{- fail (printf "postman.deployments %s: url %q is a scheme, a host and a port only, e.g. http://eu-schedr.eu.svc.cluster.local:8084 (its token goes in tokenSecret)" .name .url) }}
 {{- end }}
 {{- end }}
+{{- /* The buses (decision notes 58, 86): checked here as schedr-postman checks them, so a
+release that can't start isn't installed. */}}
+{{- $busNames := list }}
+{{- range $p.buses }}
+{{- if not .name }}{{ fail "every postman.buses item needs a name" }}{{ end }}
+{{- if has .name $busNames }}{{ fail (printf "postman.buses: `%s` is listed twice" .name) }}{{ end }}
+{{- $busNames = append $busNames .name }}
+{{- if not (has .kind (list "kafka" "rabbitmq")) }}
+{{- fail (printf "postman.buses %s: kind is kafka or rabbitmq, not `%v`" .name .kind) }}
+{{- end }}
+{{- if and .prefix (not (regexMatch "^[A-Za-z0-9._-]{1,100}$" (toString .prefix))) }}
+{{- fail (printf "postman.buses %s: prefix %q is ASCII letters, digits, `.`, `-` and `_`" .name (toString .prefix)) }}
+{{- end }}
+{{- if eq .kind "kafka" }}
+{{- if .rabbitmq }}{{ fail (printf "postman.buses %s: kind kafka takes kafka's settings, not rabbitmq's" .name) }}{{ end }}
+{{- if not (and .kafka (index .kafka "bootstrap.servers")) }}
+{{- fail (printf "postman.buses %s: kafka needs bootstrap.servers, the brokers (host:port, comma-separated)" .name) }}
+{{- end }}
+{{- $bus := .name }}
+{{- /* schedr-postman's rule (crates/schedr-postman/src/lib.rs, is_secret): a password, a
+secret or an inline private key never in the ConfigMap. */}}
+{{- range $k, $v := .kafka }}
+{{- if and (or (contains "password" $k) (contains "secret" $k) (contains "passphrase" $k) (hasSuffix "key.pem" $k) (has $k (list "sasl.oauthbearer.config" "sasl.jaas.config"))) (not (hasSuffix "_file" $k)) }}
+{{- fail (printf "postman.buses %s: kafka's %s is a secret: give it as passwordSecret (sasl.password) or a file from extraVolumes, as %s_file" $bus $k $k) }}
+{{- end }}
+{{- end }}
+{{- if and .passwordSecret .passwordSecret.name (index .kafka "sasl.password_file") }}
+{{- fail (printf "postman.buses %s: passwordSecret gives sasl.password_file: leave kafka's own sasl.password_file out" .name) }}
+{{- end }}
+{{- else }}
+{{- if .kafka }}{{ fail (printf "postman.buses %s: kind rabbitmq takes rabbitmq's settings, not kafka's" .name) }}{{ end }}
+{{- if not (and .rabbitmq .rabbitmq.url) }}
+{{- fail (printf "postman.buses %s: rabbitmq needs its url, amqp:// or amqps://, without a password (passwordSecret)" .name) }}
+{{- end }}
+{{- /* As schedr-postman checks it (rabbitmq.rs, url_has_password): no password in the
+ConfigMap (agy's review of M5.4e). */}}
+{{- if not (regexMatch "^amqps?://" .rabbitmq.url) }}
+{{- fail (printf "postman.buses %s: rabbitmq's url %q is amqp://... or amqps://..." .name .rabbitmq.url) }}
+{{- end }}
+{{- if regexMatch "^amqps?://[^/?#]*:[^/?#]*@" .rabbitmq.url }}
+{{- fail (printf "postman.buses %s: rabbitmq's url holds a password: give it as passwordSecret" .name) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and $p.buses (not $p.keySecret.name) }}
+{{- fail "postman.buses: a postman with buses signs what it publishes (decision note 87): postman.keySecret names the Secret holding its private key (schedr-postman keys new)" }}
+{{- end }}
+{{- range $p.peers }}
+{{- if not (and .name .keys) }}{{ fail "every postman.peers item needs a name and keys (their public keys, base64)" }}{{ end }}
+{{- end }}
 {{- /* Decision note 85: a certificate the deployments trust, so not one generated here (each
 release's generated CA is its own). */}}
 {{- /* Its own name, a DNS name and no other role's (agy's fourth review of M5.4d2). */}}
@@ -76,6 +126,9 @@ data:
     id = {{ $p.id | quote }}
     federation = {{ $p.federation | quote }}
     refusals_before_out = {{ $p.refusalsBeforeOut | int64 }}
+    {{- if $p.keySecret.name }}
+    key_file = "/run/schedr/postman-key/postman.key"
+    {{- end }}
     {{- range $i, $d := $p.deployments }}
 
     [[postman.deployments]]
@@ -83,6 +136,41 @@ data:
     url = {{ $d.url | quote }}
     {{- if and $d.tokenSecret $d.tokenSecret.name }}
     token_file = {{ printf "/etc/schedr/postman-tokens/%d/%s" $i (include "schedr.tokenKey" $d.tokenSecret.key) | quote }}
+    {{- end }}
+    {{- end }}
+    {{- range $p.peers }}
+
+    [[postman.peers]]
+    name = {{ .name | quote }}
+    keys = {{ .keys | toJson }}
+    {{- end }}
+    {{- range $i, $b := $p.buses }}
+    {{- $password := "" }}
+    {{- if and $b.passwordSecret $b.passwordSecret.name }}
+    {{- $password = printf "/etc/schedr/postman-buses/%d/%s" $i (include "schedr.tokenKey" $b.passwordSecret.key) }}
+    {{- end }}
+
+    [[postman.buses]]
+    name = {{ $b.name | quote }}
+    kind = {{ $b.kind | quote }}
+    {{- if $b.prefix }}
+    prefix = {{ $b.prefix | toString | quote }}
+    {{- end }}
+    {{- if eq $b.kind "kafka" }}
+    [postman.buses.kafka]
+    {{- range $k, $v := $b.kafka }}
+    {{- /* A whole number from a values file written out, not as 1e+07 (agy's review of M5.4e). */}}
+    {{ $k | quote }} = {{ ternary (printf "%d" (int64 $v)) (toString $v) (and (kindIs "float64" $v) (eq (floor $v) $v)) | quote }}
+    {{- end }}
+    {{- if $password }}
+    "sasl.password_file" = {{ $password | quote }}
+    {{- end }}
+    {{- else }}
+    [postman.buses.rabbitmq]
+    url = {{ $b.rabbitmq.url | quote }}
+    {{- if $password }}
+    password_file = {{ $password | quote }}
+    {{- end }}
     {{- end }}
     {{- end }}
 ---
@@ -112,7 +200,7 @@ spec:
         {{- end }}
       {{- /* A new configuration rolls the pods. */}}
       {{- /* What config.toml holds only: scaling (replicas) adds a copy, it rolls none. */}}
-      {{- $annotations := merge (dict "checksum/config" (toJson (pick $p "id" "federation" "refusalsBeforeOut" "deployments") | sha256sum)) (deepCopy ($p.podAnnotations | default dict)) }}
+      {{- $annotations := merge (dict "checksum/config" (toJson (pick $p "id" "federation" "refusalsBeforeOut" "deployments" "keySecret" "peers" "buses") | sha256sum)) (deepCopy ($p.podAnnotations | default dict)) }}
       {{- with include "schedr.podAnnotations" (list . $annotations) | trim }}
       {{- . | nindent 6 }}
       {{- end }}
@@ -127,6 +215,27 @@ spec:
       {{- end }}
       {{- with include "schedr.podSecurityContext" . | trim }}
       {{- . | nindent 6 }}
+      {{- end }}
+      {{- if $p.keySecret.name }}
+      {{- /* The key copied to memory readable by its owner alone: a Secret's files are readable
+      by the pod's group (fsGroup), and schedr-postman refuses a key others may read. */}}
+      initContainers:
+        - name: postman-key
+          image: "{{ $p.image.repository }}:{{ $p.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ $p.image.pullPolicy }}
+          command: ["install", "-m", "0400", "/etc/schedr/postman-key-secret/postman.key", "/run/schedr/postman-key/postman.key"]
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml $p.resources | nindent 12 }}
+          volumeMounts:
+            - name: postman-key-secret
+              mountPath: /etc/schedr/postman-key-secret
+              readOnly: true
+            - name: postman-key
+              mountPath: /run/schedr/postman-key
       {{- end }}
       containers:
         - name: schedr-postman
@@ -178,6 +287,21 @@ spec:
               mountPath: /etc/schedr/tls
               readOnly: true
             {{- end }}
+            {{- if $p.keySecret.name }}
+            - name: postman-key
+              mountPath: /run/schedr/postman-key
+              readOnly: true
+            {{- end }}
+            {{- range $i, $b := $p.buses }}
+            {{- if and $b.passwordSecret $b.passwordSecret.name }}
+            - name: bus-{{ $i }}
+              mountPath: /etc/schedr/postman-buses/{{ $i }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- with $p.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: config
           configMap:
@@ -191,6 +315,26 @@ spec:
         - name: tls
           secret:
             secretName: {{ include "schedr.tlsSecret" (list . "postman") }}
+        {{- end }}
+        {{- if $p.keySecret.name }}
+        - name: postman-key-secret
+          secret:
+            secretName: {{ $p.keySecret.name | quote }}
+            items:
+              - key: {{ include "schedr.tokenKey" $p.keySecret.key | quote }}
+                path: postman.key
+        - name: postman-key
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- end }}
+        {{- range $i, $b := $p.buses }}
+        {{- if and $b.passwordSecret $b.passwordSecret.name }}
+        {{- include "schedr.tokenVolume" (list (printf "bus-%d" $i) $b.passwordSecret.name $b.passwordSecret.key) | nindent 8 }}
+        {{- end }}
+        {{- end }}
+        {{- with $p.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- with $p.nodeSelector }}
       nodeSelector:

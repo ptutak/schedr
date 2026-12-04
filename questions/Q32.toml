@@ -1,7 +1,7 @@
 title = "M5.4e: how librdkafka gets into the wheels and images"
 asked = 2026-12-04
 topic = "messages"
-status = "open"  # open, decided (with decided_by), dropped
+status = "decided"  # open, decided (with decided_by), dropped
 proposal = '''
 Claude's recommendation (A), for the user to decide (2026-12-04):
 A. rdkafka's `cmake-build` with its `ssl` (OpenSSL, vendored) and `gssapi` off, `zstd` and
@@ -11,4 +11,5 @@ schedr's own links rustls. CI: a Kafka (KRaft, one node) and a RabbitMQ in podma
 integration tests, as Postgres is.
 B. Link librdkafka dynamically from the system. Cost: the wheel no longer runs alone.
 '''
-history = "JOURNAL.md"
+history = "JOURNAL.md#DN89"
+decided_by = 543

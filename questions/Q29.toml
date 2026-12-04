@@ -1,7 +1,7 @@
 title = "M5.4e: the buses' settings in [postman]"
 asked = 2026-12-04
 topic = "messages"
-status = "open"  # open, decided (with decided_by), dropped
+status = "decided"  # open, decided (with decided_by), dropped
 proposal = '''
 Claude's recommendation (A), for the user to decide (asked while the user was away, 2026-12-04):
 A. One `[[postman.buses]]` per bus: `name`, `kind` ("kafka" | "rabbitmq"), `prefix` (default
@@ -15,4 +15,5 @@ B. Our own keys for the common cases (`brokers`, `tls`, `sasl_mechanism`, `usern
 `password_file`), mapped to librdkafka. Cost: a subset to keep, each new need a release.
 Not proposed: one bus only (decision note 58 allows either, both or none).
 '''
-history = "JOURNAL.md"
+history = "JOURNAL.md#DN86"
+decided_by = 543

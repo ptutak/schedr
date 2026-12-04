@@ -20,6 +20,22 @@ pub struct NameLabel {
     pub name: String,
 }
 
+/// A bus's label.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, EncodeLabelSet)]
+pub struct BusLabel {
+    /// Its name in `[[postman.buses]]`.
+    pub bus: String,
+}
+
+/// A bus's label with why a message read on it is unverified (decision note 75).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, EncodeLabelSet)]
+pub struct UnverifiedLabel {
+    /// Its name in `[[postman.buses]]`.
+    pub bus: String,
+    /// `unsigned`, `unknown_key` or `bad_signature`.
+    pub reason: String,
+}
+
 /// The postman's counters and gauges.
 #[derive(Debug, Clone, Default)]
 pub struct Metrics {
@@ -29,6 +45,14 @@ pub struct Metrics {
     left_out: Family<DeploymentLabel, Gauge>,
     down_seconds: Family<DeploymentLabel, Gauge>,
     unheard: Family<NameLabel, Counter>,
+    undeliverable: Family<DeploymentLabel, Counter>,
+    published: Family<BusLabel, Counter>,
+    read: Family<BusLabel, Counter>,
+    unverified: Family<UnverifiedLabel, Counter>,
+    dropped: Family<BusLabel, Counter>,
+    bus_failed: Family<BusLabel, Counter>,
+    bus_waiting: Family<BusLabel, Gauge>,
+    unrouted: Family<BusLabel, Counter>,
 }
 
 impl Metrics {
@@ -67,7 +91,123 @@ impl Metrics {
             "Messages no deployment listened to, acked and gone (decision note 68), by name",
             metrics.unheard.clone(),
         );
+        postman.register(
+            "undeliverable",
+            "Messages not delivered to a deployment because they are larger, or nest deeper, than its inbox takes",
+            metrics.undeliverable.clone(),
+        );
+        postman.register(
+            "published",
+            "Messages a bus accepted from this postman (decision note 58)",
+            metrics.published.clone(),
+        );
+        postman.register(
+            "read",
+            "Messages read on a bus, its own and dropped ones included",
+            metrics.read.clone(),
+        );
+        postman.register(
+            "unverified",
+            "Messages read on a bus and delivered unverified, by why: unsigned, unknown_key, bad_signature (decision notes 75, 87)",
+            metrics.unverified.clone(),
+        );
+        postman.register(
+            "bus_dropped",
+            "What was read on a bus and isn't a message, or is on a reserved topic: dropped (decision note 73)",
+            metrics.dropped.clone(),
+        );
+        postman.register(
+            "bus_failed",
+            "Calls on a bus that failed: publishing, reading, listening or committing",
+            metrics.bus_failed.clone(),
+        );
+        postman.register(
+            "unrouted",
+            "Messages a bus accepted that no reader took (RabbitMQ, no queue bound): gone (decision note 92)",
+            metrics.unrouted.clone(),
+        );
+        postman.register(
+            "bus_waiting",
+            "Messages read on a bus waiting for a listening deployment to take them, the bus's commit held meanwhile (decision note 88)",
+            metrics.bus_waiting.clone(),
+        );
         metrics
+    }
+
+    pub(crate) fn undeliverable(&self, deployment: &str) {
+        self.undeliverable.get_or_create(&label(deployment)).inc();
+    }
+
+    /// How many messages weren't delivered to `deployment` for their size or depth.
+    #[must_use]
+    pub fn undeliverable_count(&self, deployment: &str) -> u64 {
+        self.undeliverable.get_or_create(&label(deployment)).get()
+    }
+
+    pub(crate) fn published(&self, bus: &str) {
+        self.published.get_or_create(&bus_label(bus)).inc();
+    }
+
+    pub(crate) fn read(&self, bus: &str, count: usize) {
+        self.read
+            .get_or_create(&bus_label(bus))
+            .inc_by(u64::try_from(count).unwrap_or(u64::MAX));
+    }
+
+    pub(crate) fn unverified(&self, bus: &str, reason: &str) {
+        self.unverified
+            .get_or_create(&UnverifiedLabel {
+                bus: bus.to_owned(),
+                reason: reason.to_owned(),
+            })
+            .inc();
+    }
+
+    pub(crate) fn dropped(&self, bus: &str) {
+        self.dropped.get_or_create(&bus_label(bus)).inc();
+    }
+
+    pub(crate) fn unrouted(&self, bus: &str) {
+        self.unrouted.get_or_create(&bus_label(bus)).inc();
+    }
+
+    /// How many messages published on `bus` no reader took.
+    #[must_use]
+    pub fn unrouted_count(&self, bus: &str) -> u64 {
+        self.unrouted.get_or_create(&bus_label(bus)).get()
+    }
+
+    pub(crate) fn bus_failed(&self, bus: &str) {
+        self.bus_failed.get_or_create(&bus_label(bus)).inc();
+    }
+
+    pub(crate) fn bus_waiting(&self, bus: &str, waiting: usize) {
+        self.bus_waiting
+            .get_or_create(&bus_label(bus))
+            .set(i64::try_from(waiting).unwrap_or(i64::MAX));
+    }
+
+    /// How many messages `bus` accepted.
+    #[must_use]
+    pub fn published_count(&self, bus: &str) -> u64 {
+        self.published.get_or_create(&bus_label(bus)).get()
+    }
+
+    /// How many messages read on `bus` were unverified for `reason`.
+    #[must_use]
+    pub fn unverified_count(&self, bus: &str, reason: &str) -> u64 {
+        self.unverified
+            .get_or_create(&UnverifiedLabel {
+                bus: bus.to_owned(),
+                reason: reason.to_owned(),
+            })
+            .get()
+    }
+
+    /// How many messages read on `bus` wait, as the gauge says.
+    #[must_use]
+    pub fn bus_waiting_now(&self, bus: &str) -> i64 {
+        self.bus_waiting.get_or_create(&bus_label(bus)).get()
     }
 
     pub(crate) fn delivered(&self, deployment: &str, count: usize) {
@@ -130,5 +270,11 @@ impl Metrics {
 fn label(deployment: &str) -> DeploymentLabel {
     DeploymentLabel {
         deployment: deployment.to_owned(),
+    }
+}
+
+fn bus_label(bus: &str) -> BusLabel {
+    BusLabel {
+        bus: bus.to_owned(),
     }
 }

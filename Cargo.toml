@@ -42,6 +42,10 @@ jiff = { version = "0.2.38", features = ["serde", "tzdb-bundle-always"] }
 prometheus-client = "0.25.2"
 prost = "0.14.4"
 lettre = { version = "0.11.23", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier", "hostname"] }
+# The buses (decision notes 58, 89): linked only into `schedr-postman`. librdkafka built from
+# source with cmake, OpenSSL vendored, zstd and zlib static, no GSSAPI; lapin over rustls.
+rdkafka = { version = "0.40.0", default-features = false, features = ["tokio", "cmake-build", "ssl-vendored", "zstd", "libz-static"] }
+lapin = { version = "4.13.0", default-features = false, features = ["rustls", "default-runtime"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls", "system-proxy"] }
 rustix = { version = "1.1.6", features = ["event", "fs", "net", "param", "process", "system", "time"] }
 rustls-webpki = { version = "0.103.16", default-features = false, features = ["std"] }

@@ -183,7 +183,25 @@ async fn serve(config: &Config) -> Result<(), AppError> {
             .map(|k| format!(", public key {}", k.public()))
             .unwrap_or_default()
     );
-    let postman = schedr_postman::Postman::new(mailbox, plan.settings, plan.targets, metrics);
+    let mut buses = Vec::new();
+    for bus in &plan.buses {
+        let driver = bus
+            .open(plan.bus_most.0, plan.bus_timeout)
+            .map_err(|e| AppError::BadArgument(e.to_string()))?;
+        tracing::info!(bus = %bus.name, prefix = %bus.prefix, reader = %bus.reader, "a bus: {bus:?}");
+        buses.push((bus.name.clone(), driver));
+    }
+    let postman = schedr_postman::Postman::new(mailbox, plan.settings, plan.targets, metrics)
+        .with_buses(
+            buses,
+            schedr_postman::Carry {
+                id: plan.id.clone(),
+                keys: plan.keys,
+                peers: plan.peers,
+                waiting_most: plan.bus_most.0,
+                read_most: plan.bus_most.1,
+            },
+        );
     ready.ready();
     schedr_postman::run(postman, plan.round, roles::until(stop)).await;
     tracing::info!("schedr-postman: stopped");
