@@ -378,7 +378,7 @@ jobs:
     needs: plan
     if: github.event_name == 'schedule' || inputs.chaos_seeds != '' || (inputs.filter == '' && inputs.base == '')
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 165  # with up to 75 minutes' wait for the commit's CI run
     strategy:
       fail-fast: false
       matrix:
@@ -410,11 +410,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A push's run of this repository only: a pull request's builds another tree (agy's
-          # review of M5.3f).
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success&per_page=10" \
-            -q "[.workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\")][0].id // empty")
-          [ -n "$run" ] || { echo "no passing CI run of a push of $GITHUB_SHA"; exit 1; }
+          # A push's run of this repository, waited for while it still runs (B317).
+          run=$(python3 scripts/ci_run.py "$GITHUB_SHA")
           echo "run=$run" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
