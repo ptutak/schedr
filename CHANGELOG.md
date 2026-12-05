@@ -7,6 +7,12 @@ schema and protocol changed in place (decision 156).
 
 ## 1.4.0
 
+Messages between deployments (M5.4): a task sends an event to other deployments, and their
+`EventNamed` DAGs take it. `schedr-postman`, a binary of its own beside `schedr`, carries them
+between the deployments of a federation, and between federations over Kafka or RabbitMQ, signed
+and verified. The Deployments page and a federated postman UI draw the postmen, the buses and
+the trust between them. A migration (0005); the protocol stays 2.3.
+
 - **Event names take ASCII letters, digits, `_`, `-` and `.` only, at most 200 bytes** (decision
   note 60): `:`, `/` and `#` are no longer accepted, and `.` separates non-empty segments, so a
   name can't start or end with `.` or hold `..`. One rule wherever a name appears (posted, waited

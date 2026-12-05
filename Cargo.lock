@@ -3891,7 +3891,7 @@ dependencies = [
 
 [[package]]
 name = "schedr"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "axum",
  "bcrypt",
@@ -3934,7 +3934,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-agent"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3973,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-api"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4008,7 +4008,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-client"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "axum",
  "http-body-util",
@@ -4031,7 +4031,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-config"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "figment",
  "pretty_assertions",
@@ -4045,7 +4045,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-ctx"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "clap",
  "jiff",
@@ -4062,7 +4062,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-db"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
@@ -4096,7 +4096,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-fd"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "pretty_assertions",
  "rustix",
@@ -4105,7 +4105,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-master"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "arc-swap",
  "croner",
@@ -4138,7 +4138,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-model"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "jiff",
  "pretty_assertions",
@@ -4151,7 +4151,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-postman"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -4181,7 +4181,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-proto"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "pretty_assertions",
  "prost",
@@ -4198,7 +4198,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-tls"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "axum",
  "hyper-util",
@@ -4220,7 +4220,7 @@ dependencies = [
 
 [[package]]
 name = "schedr-ui"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "askama",
  "axum",
@@ -5971,7 +5971,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.3.0"
+version = "1.4.0-rc1"
 dependencies = [
  "clap",
  "pretty_assertions",
