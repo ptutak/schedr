@@ -1186,6 +1186,7 @@ pub const fn ui_timings(timings: &Timings, limits: &HiddenLimits) -> schedr_ui::
         slow_read_wait: timings.ui_slow_read_wait,
         retry_first: timings.ui_relay_retry_first,
         retry_max: timings.ui_relay_retry_max,
+        postman_stale: timings.ui_postman_stale,
         backlog: limits.ui_events_backlog,
     }
 }

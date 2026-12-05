@@ -6,8 +6,9 @@ topic = "ui-cli"
 section = "Pages and live updates"
 summary = '''
 `/deployments` is one graph containing the UI and framed deployments, grouping nodes by process in
-standalone. Links show HTTP from UI to webserver, the database from webserver to masters, and gRPC
-from workers to their registered master, dashed when disconnected; workers show queues. Node panels
+standalone. Links show the database from webserver to masters and gRPC from workers to their
+registered master, dashed when disconnected; the UI is a node linked to nothing, its panel a click
+away (decision note 96, which took away its HTTP links); workers show queues. Node panels
 show details and configuration as TOML, omitting unset values. The UI panel retains the Config
 page’s content; `/config`, its navigation entry, and separate deployment pages and routes are
 removed.
@@ -16,4 +17,4 @@ history = "archive/PROJECT.md#D128"
 step = "M4.4b"
 also = ["deployment", "configuration"]
 code = ["crates/schedr-ui/src/deployments.rs::graph", "crates/schedr-ui/src/deployments.rs::lay_out"]
-checked = 2026-11-14
+checked = 2026-12-05

@@ -139,6 +139,7 @@ accepted, so an old deployment starts, and have no effect.
 | `SCHEDR_HIDDEN__POSTMAN__OUT_FIRST` | 10 s | How long a deployment refusing deliveries in a row is left out at first; doubled each time. |
 | `SCHEDR_HIDDEN__POSTMAN__OUT_MOST` | 10 min | The longest a deployment is left out. |
 | `SCHEDR_HIDDEN__POSTMAN__BUS_TIMEOUT` | 30 s | The longest a bus may take to accept what `schedr-postman` publishes, or to connect. |
+| `SCHEDR_HIDDEN__POSTMAN__REPORT_EVERY` | 30 s | The longest between two reports a `schedr-postman` copy sends a deployment for its Deployments page; a change but the counts sends one at once. |
 | `SCHEDR_HIDDEN__EVENTS__FUTURE_TOLERANCE` | 1 min | How far ahead of the clock a posted event's `at` may be, posted to a webserver or by a task through its master; later is refused. Set it on both roles. |
 
 ### UI
@@ -153,6 +154,7 @@ accepted, so an old deployment starts, and have no effect.
 | `SCHEDR_HIDDEN__UI__SLOW_READ_WAIT` | 5 s | How often a slow Runs page reads again at most when runs change (otherwise once a second). |
 | `SCHEDR_HIDDEN__UI__RELAY_RETRY_FIRST` | 1 s | First wait before a relay reopens its stream; it doubles up to the maximum. |
 | `SCHEDR_HIDDEN__UI__RELAY_RETRY_MAX` | 30 s | Longest wait between a relay's retries. |
+| `SCHEDR_HIDDEN__UI__POSTMAN_STALE` | 2 min | A postman's report older than this is shown stale on the Deployments page, its counts not summed. |
 
 ### Worker
 
@@ -267,6 +269,7 @@ after measuring yours, and one at a time.
 | `SCHEDR_HIDDEN__POSTMAN__SEEN_IDS` | 100,000 | How many envelopes `schedr-postman` remembers handing each deployment. |
 | `SCHEDR_HIDDEN__POSTMAN__BUS_PENDING` | 10,000 | The most messages read from one bus that wait for a listening deployment to take them; past it the bus isn't read until some are taken. |
 | `SCHEDR_HIDDEN__POSTMAN__BUS_READ` | 1,000 | The most messages `schedr-postman` reads from one bus in a round. |
+| `SCHEDR_HIDDEN__POSTMAN__REPORT_NAMES` | 1,000 | The most message names a `schedr-postman` copy counts apart over its report's hour; the rest are summed as `(other names)`. |
 | `SCHEDR_HIDDEN__WEBSERVER__MAILBOX_BODY` | 67108864 (64 MiB) | The most bytes one delivery to the inbox may carry. The outbox tells the postman, which splits its deliveries to fit; a single message larger than it can't be delivered here. |
 | `SCHEDR_HIDDEN__WEBSERVER__AUTH_REMEMBERED_MAX` | 1000 | The password checks remembered at once, the oldest dropped first; one dropped costs a bcrypt check again. |
 | `SCHEDR_HIDDEN__UI__EVENTS_BACKLOG` | 1024 | The changes a slow browser may fall behind by before it gets `refresh`. |

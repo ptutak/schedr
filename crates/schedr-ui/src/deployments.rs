@@ -25,6 +25,10 @@ use crate::Ui;
 use crate::page::Page;
 use crate::pages::render;
 
+mod postmen;
+
+pub use postmen::{BusKey, postman_anchor};
+
 /// A node's width on the graph.
 pub const NODE_WIDTH: u32 = 200;
 /// A node's height on the graph (three lines).
@@ -39,6 +43,18 @@ const GAP: u32 = 10;
 const ROW_GAP: u32 = 40;
 /// A process's width.
 const PROCESS_WIDTH: u32 = NODE_WIDTH + 2 * GAP;
+/// The space between two bus lines (or a postman's own line, without a bus) along the top.
+const BUS_GAP: u32 = 34;
+/// The space between the last bus line and the federation blocks: the wires' labels.
+const DROP: u32 = 34;
+/// The room below a federation block's frames for its name.
+const BLOCK_TITLE: u32 = 26;
+/// The space between two postmen's wires into one deployment's frame.
+const WIRE_GAP: u32 = 18;
+/// A label's width per character, at most (11 px text).
+const LABEL_PX: u32 = 7;
+/// An outbox whose oldest message is older is warned about (decision note 83).
+const OUTBOX_OLD: jiff::SignedDuration = jiff::SignedDuration::from_hours(1);
 /// Processes side by side in a row of a frame, at most.
 const PER_ROW: usize = 3;
 /// A node's label, at most (characters; the rest is cut, the whole kept in its tooltip).
@@ -133,6 +149,8 @@ impl GraphNode {
 pub struct Frame {
     /// Its title.
     pub title: String,
+    /// Marks after its title: a deployment's fan-in and fan-out (decision note 54).
+    pub marks: String,
     /// Its top-left corner.
     pub x: u32,
     /// Its top.
@@ -172,6 +190,47 @@ pub struct Graph {
     pub edges: Vec<Edge>,
     /// The nodes.
     pub nodes: Vec<GraphNode>,
+    /// The federations: a block around the frames of the deployments whose postmen name one
+    /// (decision note 94).
+    pub blocks: Vec<Frame>,
+    /// The buses, thick lines along the top (decision notes 94 and 96).
+    pub buses: Vec<BusLine>,
+    /// The postmen's wires from a bus (or between their deployments) into each deployment.
+    pub wires: Vec<Wire>,
+}
+
+/// A bus: a thick line along the top.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusLine {
+    /// Its kind, brokers and prefix.
+    pub title: String,
+    /// Where it starts.
+    pub x1: u32,
+    /// Where it ends.
+    pub x2: u32,
+    /// Its height.
+    pub y: u32,
+}
+
+/// A postman's wire: its path, its label (its ID) and its panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wire {
+    /// The postman's ID, its label.
+    pub label: String,
+    /// What it joins, as its tooltip.
+    pub title: String,
+    /// Its SVG path.
+    pub path: String,
+    /// Where its label starts (none: unlabelled, another of its wires carries it); a label
+    /// runs up along its wire, so two postmen's side by side never overlap (agy's review of
+    /// M5.4f), unless it is its own line's, along it.
+    pub label_at: Option<(u32, u32)>,
+    /// The postman's panel.
+    pub anchor: String,
+    /// Drawn thick: a postman without a bus, its own line along the top.
+    pub own_line: bool,
+    /// How bad the postman's problems are: its colour.
+    pub level: Level,
 }
 
 /// A node's panel, shown when its node is clicked.
@@ -242,6 +301,10 @@ pub struct UiSide {
     pub user: String,
     /// Its configuration, masked.
     pub config: serde_json::Value,
+    /// Now, for the age of an outbox's oldest message and of a postman's report.
+    pub now: jiff::Timestamp,
+    /// A postman's report older than this is stale (decision note 94).
+    pub postman_stale: Duration,
 }
 
 /// A deployment as asked.
@@ -456,6 +519,7 @@ fn place(groups: Vec<Group>, x: u32, y: u32) -> (Vec<(Frame, Vec<GraphNode>)>, u
             let height = group.height();
             let frame = Frame {
                 title: group.title(),
+                marks: String::new(),
                 x: left,
                 y: top,
                 width: PROCESS_WIDTH,
@@ -516,6 +580,7 @@ fn path(from: (u32, u32), to: (u32, u32)) -> String {
 /// UI's connections and problems.
 #[derive(Default)]
 struct Gathered {
+    now: jiff::Timestamp,
     panels: Vec<NodePanel>,
     links: Vec<Link>,
     connections: Vec<ConnectionRow>,
@@ -550,13 +615,6 @@ impl Gathered {
             no_config: "",
             metrics: String::new(),
             connections: Vec::new(),
-        });
-        self.links.push(Link {
-            from: UI_ANCHOR.to_owned(),
-            to: ws_anchor.clone(),
-            kind: "http",
-            dashed: true,
-            title: format!("HTTP: `{}` unreachable", asked.name),
         });
         self.connections.push(ConnectionRow {
             name: asked.name.clone(),
@@ -613,20 +671,17 @@ impl Gathered {
                 ("It took the UI's requests as".to_owned(), view.user.clone()),
             ]);
         }
-        self.links.push(Link {
-            from: UI_ANCHOR.to_owned(),
-            to: ws_anchor,
-            kind: "http",
-            dashed: false,
-            title: format!("HTTP: the UI reads `{}`", asked.name),
-        });
     }
 }
 
 /// The graph and the nodes' panels for the UI (`ui`) and the deployments as asked.
 #[must_use]
 pub fn graph(ui: &UiSide, deployments: &[Asked]) -> (Graph, Vec<NodePanel>) {
-    let mut gathered = Gathered::default();
+    let mut gathered = Gathered {
+        now: ui.now,
+        ..Gathered::default()
+    };
+    let postmen = postmen::postmen(deployments, ui.now, ui.postman_stale);
     // The UI's node, in its own process unless it shares one with a webserver (standalone).
     let ui_home = deployments.iter().position(|d| {
         !ui.process_id.is_empty()
@@ -661,7 +716,9 @@ pub fn graph(ui: &UiSide, deployments: &[Asked]) -> (Graph, Vec<NodePanel>) {
         links,
         connections,
         ui_problems,
+        ..
     } = gathered;
+    panels.extend(postmen.drawn.iter().map(|p| p.panel.clone()));
     let ui_level = Level::of(&ui_problems);
     let mut ui_facts = vec![
         ("Signed in as".to_owned(), ui.user.clone()),
@@ -691,18 +748,25 @@ pub fn graph(ui: &UiSide, deployments: &[Asked]) -> (Graph, Vec<NodePanel>) {
         host: ui.host.clone(),
         nodes: vec![(0, ui_node)],
     });
-    let mut graph = lay_out(ui_group, deployment_groups, links);
+    let mut graph = lay_out(ui_group, deployment_groups, links, &postmen);
     if let Some(ui) = graph.nodes.iter_mut().find(|n| n.anchor == UI_ANCHOR) {
         ui.level = ui_level;
     }
     (graph, panels)
 }
 
-/// The graph laid out: the UI's own process (`ui`, when it has one) on top, the deployments'
-/// frames side by side below it, and the lines between nodes of different processes.
-fn lay_out(ui: Option<Group>, deployments: Vec<(String, Vec<Group>)>, links: Vec<Link>) -> Graph {
+/// The graph laid out (decision notes 94 and 96): the UI's own process (`ui`, when it has one)
+/// on top, linked to nothing; below it the buses, thick lines along the top, and a line of its
+/// own for each postman without a bus; then the deployments' frames side by side, a federation's
+/// together in a block, each hanging off its postmen's lines by a wire labelled with the
+/// postman's ID; and the lines between nodes of different processes.
+fn lay_out(
+    ui: Option<Group>,
+    deployments: Vec<(String, Vec<Group>)>,
+    links: Vec<Link>,
+    postmen: &postmen::Postmen,
+) -> Graph {
     let mut placed: Vec<(Frame, Vec<GraphNode>)> = Vec::new();
-    let mut frames = Vec::new();
     let mut top = ROW_GAP / 2;
     let mut width = 0;
     if let Some(group) = ui {
@@ -711,23 +775,61 @@ fn lay_out(ui: Option<Group>, deployments: Vec<(String, Vec<Group>)>, links: Vec
         width = width.max(w);
         top += h + ROW_GAP;
     }
-    let mut left = ROW_GAP / 2;
-    let mut bottom = top;
-    for (name, groups) in deployments {
-        let (mut processes, w, h) = place(groups, left + GAP, top + FRAME_TITLE);
-        let frame = Frame {
-            title: name,
-            x: left,
-            y: top,
-            width: w + 2 * GAP,
-            height: FRAME_TITLE + h + GAP,
-        };
-        left += frame.width + ROW_GAP;
-        bottom = bottom.max(frame.y + frame.height);
-        frames.push(frame);
-        placed.append(&mut processes);
+    // The band along the top: each bus once, then each postman without one.
+    let mut buses: Vec<&BusKey> = Vec::new();
+    for drawn in &postmen.drawn {
+        for bus in &drawn.buses {
+            if !buses.contains(&bus) {
+                buses.push(bus);
+            }
+        }
     }
+    let own_lines: Vec<usize> = (0..postmen.drawn.len())
+        .filter(|at| {
+            let drawn = &postmen.drawn[*at];
+            drawn.buses.is_empty() && !drawn.deployments.is_empty()
+        })
+        .collect();
+    let rows = u32::try_from(buses.len() + own_lines.len()).unwrap_or(0);
+    let band = top;
+    let row_y = move |row: usize| band + u32::try_from(row).unwrap_or(0) * BUS_GAP + BUS_GAP / 2;
+    // As tall as the longest label running up a wire below the last line (agy's second review
+    // of M5.4f: a long ID crossed the bus above it).
+    let longest = postmen
+        .drawn
+        .iter()
+        .filter(|d| !d.buses.is_empty())
+        .map(|d| u32::try_from(d.id.chars().count().min(LABEL_CHARS)).unwrap_or(0))
+        .max()
+        .unwrap_or(0);
+    if rows > 0 {
+        top += rows * BUS_GAP + DROP.max(longest * LABEL_PX + 2 * GAP);
+    }
+    let Placed {
+        frames,
+        frame_of,
+        blocks,
+        mut processes,
+        left,
+        bottom,
+    } = place_frames(deployments, postmen, top);
+    placed.append(&mut processes);
     width = width.max(left.saturating_sub(ROW_GAP / 2));
+    let (bus_lines, wires) = wire(postmen, (&buses, &own_lines), &frames, &frame_of, row_y);
+    // A postman's own line's label runs along it, maybe past its end.
+    for wire in wires.iter().filter(|w| w.own_line) {
+        if let Some((x, _)) = wire.label_at {
+            let chars = u32::try_from(wire.label.chars().count()).unwrap_or(u32::MAX);
+            width = width.max(x.saturating_add(chars.saturating_mul(LABEL_PX)));
+        }
+    }
+    // A bus's title may reach past its line (agy's review of M5.4f).
+    for line in &bus_lines {
+        let title = u32::try_from(line.title.chars().count()).unwrap_or(u32::MAX);
+        width = width
+            .max(line.x2)
+            .max(line.x1.saturating_add(title.saturating_mul(LABEL_PX)));
+    }
     let mut processes = Vec::new();
     let mut nodes = Vec::new();
     let mut at = HashMap::new();
@@ -758,7 +860,192 @@ fn lay_out(ui: Option<Group>, deployments: Vec<(String, Vec<Group>)>, links: Vec
         processes,
         edges,
         nodes,
+        blocks,
+        buses: bus_lines,
+        wires,
     }
+}
+
+/// The deployments' frames, placed side by side from `top`, with their federations' blocks.
+struct Placed {
+    frames: Vec<Frame>,
+    /// Each asked deployment's frame.
+    frame_of: HashMap<usize, usize>,
+    blocks: Vec<Frame>,
+    processes: Vec<(Frame, Vec<GraphNode>)>,
+    /// The right edge so far, and the bottom.
+    left: u32,
+    bottom: u32,
+}
+
+/// Places the deployments' frames from `top`: a federation's side by side in its block,
+/// those of none after; each frame marked with its fan.
+fn place_frames(
+    deployments: Vec<(String, Vec<Group>)>,
+    postmen: &postmen::Postmen,
+    top: u32,
+) -> Placed {
+    let mut placed: Vec<(Frame, Vec<GraphNode>)> = Vec::new();
+    // A federation's deployments side by side, in a block; those of none after.
+    let federation = |at: usize| postmen.federation.get(at).cloned().flatten();
+    let mut order: Vec<usize> = (0..deployments.len()).collect();
+    order.sort_by_key(|at| (federation(*at).is_none(), federation(*at)));
+    let mut slots: Vec<Option<(String, Vec<Group>)>> = deployments.into_iter().map(Some).collect();
+    let mut frames = Vec::new();
+    let mut frame_of = HashMap::new();
+    let mut blocks: Vec<Frame> = Vec::new();
+    let mut left = ROW_GAP / 2;
+    let mut bottom = top;
+    let mut previous: Option<Option<String>> = None;
+    for at in order {
+        let Some((name, groups)) = slots[at].take() else {
+            continue;
+        };
+        let fed = federation(at);
+        if previous.as_ref().is_some_and(|p| *p != fed) {
+            left += ROW_GAP;
+        }
+        if fed.is_some() {
+            left += GAP;
+        }
+        let (mut processes, w, h) = place(groups, left + GAP, top + FRAME_TITLE);
+        let (fan_in, fan_out) = postmen.fan.get(at).copied().unwrap_or_default();
+        let marks = [(fan_in, "⇣ in"), (fan_out, "⇡ out")]
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, mark)| *mark)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let frame = Frame {
+            title: name,
+            marks,
+            x: left,
+            y: top,
+            width: w + 2 * GAP,
+            height: FRAME_TITLE + h + GAP,
+        };
+        left += frame.width + ROW_GAP;
+        bottom = bottom.max(frame.y + frame.height);
+        if let Some(fed) = &fed {
+            match blocks.last_mut() {
+                Some(block) if previous.as_ref() == Some(&Some(fed.clone())) => {
+                    block.width = frame.x + frame.width + GAP - block.x;
+                    block.height = block.height.max(frame.height + 2 * GAP + BLOCK_TITLE);
+                }
+                _ => blocks.push(Frame {
+                    title: fed.clone(),
+                    marks: String::new(),
+                    x: frame.x - GAP,
+                    y: frame.y - GAP,
+                    width: frame.width + 2 * GAP,
+                    height: frame.height + 2 * GAP + BLOCK_TITLE,
+                }),
+            }
+            left += GAP;
+        }
+        previous = Some(fed);
+        frame_of.insert(at, frames.len());
+        frames.push(frame);
+        placed.append(&mut processes);
+    }
+    for block in &blocks {
+        bottom = bottom.max(block.y + block.height);
+    }
+    Placed {
+        frames,
+        frame_of,
+        blocks,
+        processes: placed,
+        left,
+        bottom,
+    }
+}
+
+/// The bus lines and the postmen's wires: from each of a postman's buses (or its own line)
+/// down into each of its deployments' frames, side by side when a frame has several postmen;
+/// one label per postman and deployment.
+fn wire(
+    postmen: &postmen::Postmen,
+    (buses, own_lines): (&[&BusKey], &[usize]),
+    frames: &[Frame],
+    frame_of: &HashMap<usize, usize>,
+    row_y: impl Fn(usize) -> u32,
+) -> (Vec<BusLine>, Vec<Wire>) {
+    let mut wires = Vec::new();
+    let mut spans: Vec<Option<(u32, u32)>> = vec![None; buses.len()];
+    let mut taken: HashMap<usize, u32> = HashMap::new();
+    for (index, drawn) in postmen.drawn.iter().enumerate() {
+        let anchor = postman_anchor(&drawn.id);
+        let rows: Vec<usize> = match own_lines.iter().position(|at| *at == index) {
+            Some(own) => vec![buses.len() + own],
+            None => drawn
+                .buses
+                .iter()
+                .filter_map(|bus| buses.iter().position(|b| *b == bus))
+                .collect(),
+        };
+        let own = own_lines.contains(&index);
+        let mut xs = Vec::new();
+        for deployment in &drawn.deployments {
+            let Some(frame) = frame_of.get(deployment).map(|at| &frames[*at]) else {
+                continue;
+            };
+            let slot = taken.entry(*deployment).or_default();
+            let x = frame.x + 2 * WIRE_GAP + *slot * WIRE_GAP;
+            *slot += 1;
+            xs.push(x);
+            for (n, row) in rows.iter().enumerate() {
+                let y = row_y(*row);
+                if let Some(span) = spans.get_mut(*row) {
+                    *span = Some(span.map_or((x, x), |(a, b)| (a.min(x), b.max(x))));
+                }
+                wires.push(Wire {
+                    label: cut(&drawn.id, LABEL_CHARS),
+                    title: format!("postman {} · {}", drawn.id, frame.title),
+                    path: format!("M{x} {y} V{}", frame.y),
+                    // Its own line carries the label of a postman without a bus.
+                    label_at: (n == 0 && !own)
+                        .then_some((x.saturating_sub(4), frame.y.saturating_sub(6))),
+                    anchor: anchor.clone(),
+                    own_line: false,
+                    level: drawn.level,
+                });
+            }
+        }
+        // Without a bus, its own line joins its deployments.
+        if let (Some(row), Some(first), Some(last)) =
+            (rows.first(), xs.iter().min(), xs.iter().max())
+            && rows.len() == 1
+            && *row >= buses.len()
+        {
+            let y = row_y(*row);
+            let (from, to) = (first.saturating_sub(WIRE_GAP), last + WIRE_GAP);
+            wires.push(Wire {
+                label: cut(&drawn.id, LABEL_CHARS),
+                title: format!("postman {}, no bus: its deployments joined", drawn.id),
+                path: format!("M{from} {y} H{to}"),
+                label_at: Some((from, y.saturating_sub(6))),
+                anchor,
+                own_line: true,
+                level: drawn.level,
+            });
+        }
+    }
+    let lines = buses
+        .iter()
+        .zip(spans)
+        .enumerate()
+        .filter_map(|(row, (bus, span))| {
+            let (a, b) = span?;
+            Some(BusLine {
+                title: bus.title(),
+                x1: a.saturating_sub(2 * WIRE_GAP),
+                x2: b + 2 * WIRE_GAP,
+                y: row_y(row),
+            })
+        })
+        .collect();
+    (lines, wires)
 }
 
 /// A process's key: its ID, or (an older node, which doesn't send it) one of its own.
@@ -779,26 +1066,26 @@ fn deployment_nodes(
     groups: &mut Groups,
     gathered: &mut Gathered,
 ) {
-    let Gathered { panels, links, .. } = gathered;
+    let Gathered {
+        panels, links, now, ..
+    } = gathered;
     let name = &asked.name;
     let ws_anchor = webserver_anchor(name);
     let ws = &view.webserver;
-    groups.add(
-        ws_key.to_owned(),
-        &ws.host,
-        1,
-        node(
-            ws_anchor.clone(),
-            "webserver",
-            "webserver",
-            &ws.schedr_version,
-        ),
+    let problems = outbox_problems(view.outbox_oldest, *now);
+    let mut ws_node = node(
+        ws_anchor.clone(),
+        "webserver",
+        "webserver",
+        &ws.schedr_version,
     );
+    ws_node.level = Level::of(&problems);
+    groups.add(ws_key.to_owned(), &ws.host, 1, ws_node);
     panels.push(NodePanel {
         anchor: ws_anchor.clone(),
         title: format!("Webserver · {name}"),
         facts: node_facts(ws),
-        problems: Vec::new(),
+        problems,
         config: pretty(&ws.config),
         no_config: NO_CONFIG,
         connections: Vec::new(),
@@ -835,6 +1122,24 @@ fn deployment_nodes(
     for worker in &view.workers {
         worker_node(name, view, worker, groups, (panels, links));
     }
+}
+
+/// The outbox's warning (decision note 83): its oldest message waited over an hour.
+fn outbox_problems(oldest: Option<jiff::Timestamp>, now: jiff::Timestamp) -> Vec<ProblemView> {
+    let Some(oldest) = oldest else {
+        return Vec::new();
+    };
+    let waited = now.duration_since(oldest);
+    if waited <= OUTBOX_OLD {
+        return Vec::new();
+    }
+    vec![ProblemView {
+        error: false,
+        message: format!(
+            "the outbox's oldest message has waited {} min: no postman is taking its messages",
+            waited.as_mins()
+        ),
+    }]
 }
 
 /// A worker's node in `groups`, its panel, and its line to its master.
@@ -1053,8 +1358,11 @@ impl StatusRow {
 
 /// The Status block: a line per deployment as asked, in their order (decision 462).
 #[must_use]
-pub fn status(deployments: &[Asked]) -> Vec<StatusRow> {
-    deployments.iter().map(status_row).collect()
+pub fn status(deployments: &[Asked], now: jiff::Timestamp) -> Vec<StatusRow> {
+    deployments
+        .iter()
+        .map(|asked| status_row(asked, now))
+        .collect()
 }
 
 /// One deployment's line.
@@ -1079,7 +1387,7 @@ fn memory_now(name: &str, totals: &MemoryTotals) -> Option<(String, String)> {
     Some((now, sparkline))
 }
 
-fn status_row(asked: &Asked) -> StatusRow {
+fn status_row(asked: &Asked, now: jiff::Timestamp) -> StatusRow {
     let name = &asked.name;
     let mut row = StatusRow {
         name: name.clone(),
@@ -1130,6 +1438,18 @@ fn status_row(asked: &Asked) -> StatusRow {
                 }),
         );
     }
+    // The outbox's warning, as its webserver shows it (agy's review of M5.4f).
+    let ws_href = format!("#{}", webserver_anchor(name));
+    row.problems.extend(
+        outbox_problems(view.outbox_oldest, now)
+            .into_iter()
+            .map(|p| StatusProblem {
+                error: p.error,
+                node: "webserver".to_owned(),
+                message: p.message,
+                href: ws_href.clone(),
+            }),
+    );
     let mut states: BTreeMap<usize, usize> = BTreeMap::new();
     for worker in &view.workers {
         let at = WORKER_STATES
@@ -1231,12 +1551,14 @@ pub async fn list<T: Transport + Send + Sync + 'static>(
         version: env!("CARGO_PKG_VERSION").to_owned(),
         user: schedr_client::current_user().unwrap_or_else(|| "anonymous".to_owned()),
         config: ui.config.clone(),
+        now: jiff::Timestamp::now(),
+        postman_stale: ui.timings.postman_stale,
     };
     let (graph, panels) = graph(&side, &asked);
     render(
         &DeploymentsPage {
             page,
-            status: status(&asked),
+            status: status(&asked, side.now),
             graph,
             panels,
         },

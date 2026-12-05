@@ -6,7 +6,7 @@ use super::*;
 
 use std::time::Duration;
 
-use crate::deployments::{Asked, Level, UiSide, graph, pretty};
+use crate::deployments::{Asked, Level, UiSide, Wire, graph, pretty};
 
 const LEADER: &str = "0190a0a0-0000-7000-8000-00000000000a";
 const STANDBY: &str = "0190a0a0-0000-7000-8000-00000000000b";
@@ -65,6 +65,8 @@ fn side(process_id: &str) -> UiSide {
         version: "1.0.0".to_owned(),
         user: "anna".to_owned(),
         config: json!({"ui": {"port": 8082, "docs_dir": null}}),
+        now: "2026-12-04T12:00:00Z".parse().unwrap(),
+        postman_stale: Duration::from_secs(120),
     }
 }
 
@@ -109,7 +111,7 @@ fn in_standalone_the_ui_is_drawn_inside_the_one_process_with_no_lines_in_it() {
 }
 
 #[test]
-fn a_distributed_deployment_is_drawn_in_rows_linked_by_http_database_and_grpc() {
+fn a_distributed_deployment_is_drawn_in_rows_linked_by_database_and_grpc() {
     let mut view = distributed();
     view["workers"]
         .as_array_mut()
@@ -147,9 +149,10 @@ fn a_distributed_deployment_is_drawn_in_rows_linked_by_http_database_and_grpc() 
             ("database", false),
             ("grpc", false),
             ("grpc", true),
-            ("http", false)
         ]
     );
+    // The UI linked to nothing (decision note 96).
+    assert!(graph.edges.iter().all(|e| e.kind != "http"));
     assert!(
         graph.edges[3]
             .title
@@ -198,12 +201,8 @@ fn an_unreachable_deployment_is_a_red_webserver_and_the_ui_says_so() {
             (true, "can't reach `ml`'s webserver: connection refused")
         ]
     );
-    let line = graph
-        .edges
-        .iter()
-        .find(|e| e.title.contains("`ml`"))
-        .unwrap();
-    assert!(line.dashed);
+    // No line from the UI to it (decision note 96): its webserver says it is unreachable.
+    assert!(graph.edges.iter().all(|e| !e.title.contains("`ml`")));
     // Its frames side by side.
     assert!(graph.frames[1].x >= graph.frames[0].x + graph.frames[0].width);
 }
@@ -493,8 +492,8 @@ fn no_two_nodes_share_an_anchor_whatever_their_names() {
     assert!(anchors.contains("node.prod.worker.a-webserver"));
     assert!(anchors.contains("node.prod-worker-a.webserver"));
     assert!(anchors.contains("node.prod.worker.a%2Eb%2Fc"));
-    // Each line found both of its ends: 2 HTTP, 4 database, 2 gRPC.
-    assert_eq!(graph.edges.len(), 8);
+    // Each line found both of its ends: 4 database, 2 gRPC.
+    assert_eq!(graph.edges.len(), 6);
 }
 
 #[tokio::test]
@@ -529,7 +528,7 @@ fn the_status_block_counts_each_deployments_masters_workers_slots_problems_and_v
         json!([{"error": false, "message": "disconnected: lost unless it comes back"}]);
     etl["masters"][1]["problems"] =
         json!([{"error": true, "message": "a round failed: postgres://u:hunter2@db/s"}]);
-    let rows = status(&[asked("etl", etl)]);
+    let rows = status(&[asked("etl", etl)], side("").now);
     let row = &rows[0];
     assert_eq!((row.leaders, row.standbys, row.leaderless()), (1, 1, false));
     assert_eq!(
@@ -593,7 +592,7 @@ fn the_status_block_warns_of_no_leader_mixed_versions_and_an_unreachable_deploym
         took: Duration::from_millis(1500),
         memory: None,
     };
-    let rows = status(&[asked("etl", etl), down]);
+    let rows = status(&[asked("etl", etl), down], side("").now);
     assert!(rows[0].leaderless());
     assert_eq!((rows[0].running, rows[0].slots), (0, 0));
     assert!(rows[0].mixed());
@@ -657,4 +656,359 @@ async fn the_status_blocks_no_leader_and_mixed_versions_are_marked() {
         texts(&html, "table.status-block td.mono"),
         ["mixed 1.0.0 (4), 1.1.0 (1)"]
     );
+}
+
+/// A deployment fetched by `postmen` (id, copy, federation), each with a report from that copy
+/// received at `received`, addressed to `to`, its buses `buses` (kind, broker, prefix).
+fn fetched(
+    to: &str,
+    postmen: &[(&str, &str, &str)],
+    received: &str,
+    buses: &[(&str, &str, &str)],
+    counts: &Value,
+) -> Value {
+    let mut view = standalone();
+    view["postmen"] = postmen
+        .iter()
+        .map(|(id, copy, fed)| {
+            json!({"postman": id, "holder": copy, "federation": fed, "version": "1.4.0",
+                   "seen_at": received})
+        })
+        .collect();
+    let listening: Vec<Value> = ["eu", "us", "asia"]
+        .iter()
+        .map(|d| json!({"deployment": d, "listening": [{"listened": "orders.", "messages": ["anyone"]}]}))
+        .collect();
+    view["postman_reports"] = postmen
+        .iter()
+        .map(|(id, copy, fed)| {
+            json!({"postman": id, "copy": copy, "received_at": received, "federation": fed,
+                   "version": "1.4.0", "report": {
+                "to": to, "deployments": [to],
+                "buses": buses.iter().map(|(kind, broker, prefix)| json!({
+                    "name": kind, "kind": kind, "brokers": [broker], "prefix": prefix}))
+                    .collect::<Vec<_>>(),
+                "peers": [{"name": "globex", "fingerprints": ["ab12cd34"]}],
+                // One copy's report names every deployment it serves.
+                "listening": listening,
+                "counts": counts, "unverified": []}})
+        })
+        .collect();
+    view
+}
+
+/// Decision notes 94 and 96: buses along the top, a bus its kind, brokers and prefix; each
+/// deployment hanging off them by its postman's wire; a federation's deployments in its block;
+/// a postman without a bus joining its own; the majority's buses, one differing warned; fan
+/// marks; the counts of a stale copy left out; a peer not heard from warned.
+#[test]
+fn the_postmen_draw_buses_wires_and_federations() {
+    let kafka = ("kafka", "k:9092", "schedr-");
+    let other_prefix = ("kafka", "k:9092", "acme-");
+    let now = "2026-12-04T12:00:00Z";
+    let sent =
+        json!([{"name": "orders.paid", "from_deployment": "eu", "taken": 4, "delivered": 0}]);
+    let none = json!([]);
+    let deployments = [
+        asked(
+            "eu",
+            fetched("eu", &[("p1", "c1", "acme")], now, &[kafka], &sent),
+        ),
+        asked(
+            "us",
+            fetched("us", &[("p1", "c1", "acme")], now, &[kafka], &none),
+        ),
+        // The minority: another prefix is another bus.
+        asked(
+            "asia",
+            fetched("asia", &[("p1", "c1", "acme")], now, &[other_prefix], &none),
+        ),
+        asked(
+            "lab",
+            fetched("lab", &[("p2", "c9", "globex")], now, &[], &none),
+        ),
+        asked("solo", standalone()),
+    ];
+    let (graph, panels) = graph(&side(""), &deployments);
+    // One bus line: the majority's; p2 has none and gets its own thin line.
+    let buses: Vec<&str> = graph.buses.iter().map(|b| b.title.as_str()).collect();
+    assert_eq!(buses, ["kafka k:9092 · schedr-"]);
+    let frame = |name: &str| graph.frames.iter().find(|f| f.title == name).unwrap();
+    let blocks: Vec<&str> = graph.blocks.iter().map(|b| b.title.as_str()).collect();
+    assert_eq!(blocks, ["acme", "globex"]);
+    let acme = &graph.blocks[0];
+    for name in ["eu", "us", "asia"] {
+        let f = frame(name);
+        assert!(
+            f.x > acme.x && f.x + f.width < acme.x + acme.width,
+            "{name} in acme"
+        );
+    }
+    assert!(
+        frame("solo").x > graph.blocks[1].x + graph.blocks[1].width,
+        "no federation last"
+    );
+    // A wire from the bus into each of p1's deployments, labelled once; p2's own line.
+    let p1: Vec<&Wire> = graph.wires.iter().filter(|w| w.label == "p1").collect();
+    assert_eq!(p1.len(), 3);
+    assert!(p1.iter().all(|w| w.label_at.is_some() && !w.own_line));
+    assert!(graph.buses[0].y < frame("eu").y);
+    let p2: Vec<&Wire> = graph.wires.iter().filter(|w| w.label == "p2").collect();
+    assert_eq!(p2.iter().filter(|w| w.own_line).count(), 1);
+    assert!(p2.iter().all(|w| w.anchor == "postman.p2"));
+    // The bus thicker than a wire is the stylesheet's; here, fan marks and the panel.
+    assert_eq!(frame("eu").marks, "⇣ in ⇡ out");
+    assert_eq!(frame("us").marks, "⇣ in");
+    assert_eq!(frame("solo").marks, "");
+    let panel = panels.iter().find(|p| p.anchor == "postman.p1").unwrap();
+    assert_eq!(panel.title, "Postman p1 · acme");
+    let messages: Vec<&str> = panel.problems.iter().map(|p| p.message.as_str()).collect();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("`asia` has postman p1 on buses [kafka k:9092 · acme-]")),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("trusted peer `globex`")),
+        "{messages:?}"
+    );
+    assert!(
+        panel
+            .facts
+            .iter()
+            .any(|(k, v)| k == "Last hour · orders.paid" && v == "taken 4 · delivered 0")
+    );
+    assert!(p1.iter().all(|w| w.level == Level::Warning));
+}
+
+/// Decision note 94: a copy's report older than the stale age is shown stale, its counts left
+/// out; decision note 83: an outbox's oldest message over an hour warns on its webserver.
+#[test]
+fn a_stale_report_is_left_out_and_an_old_outbox_warned() {
+    let sent = json!([{"name": "paid", "from_deployment": "eu", "taken": 4, "delivered": 0}]);
+    let mut eu = fetched(
+        "eu",
+        &[("p1", "c1", "acme")],
+        "2026-12-04T11:50:00Z",
+        &[],
+        &sent,
+    );
+    eu["outbox_oldest"] = json!("2026-12-04T10:30:00Z");
+    let eu_again = eu.clone();
+    let (graph, panels) = graph(&side(""), &[asked("eu", eu)]);
+    let panel = panels.iter().find(|p| p.anchor == "postman.p1").unwrap();
+    assert!(panel.problems.iter().any(|p| p.message.contains("stale")));
+    assert!(!panel.facts.iter().any(|(k, _)| k.starts_with("Last hour")));
+    assert_eq!(
+        graph.frames[0].marks, "",
+        "a stale report says nothing of now"
+    );
+    let ws = panels
+        .iter()
+        .find(|p| p.anchor == "node.eu.webserver")
+        .unwrap();
+    assert!(
+        ws.problems[0].message.contains("waited 90 min"),
+        "{:?}",
+        ws.problems
+    );
+    let node = graph
+        .nodes
+        .iter()
+        .find(|n| n.anchor == "node.eu.webserver")
+        .unwrap();
+    assert_eq!(node.level, Level::Warning);
+    // The Status block says it too (agy's review of M5.4f).
+    let rows = crate::deployments::status(&[asked("eu", eu_again)], side("").now);
+    let said: Vec<_> = rows[0]
+        .problems
+        .iter()
+        .map(|p| (p.node.as_str(), p.href.as_str()))
+        .collect();
+    assert_eq!(said, [("webserver", "#node.eu.webserver")]);
+    assert!(rows[0].problems[0].message.contains("waited 90 min"));
+}
+
+/// agy's review of M5.4f: a stale copy beside a fresh one (a restarted postman) is said, not
+/// warned; the buses are voted on by the fresh reports, a deployment whose report went stale
+/// on another bus outvoting no one.
+#[test]
+fn a_restarted_copy_isnt_warned_and_stale_reports_dont_vote() {
+    let kafka = ("kafka", "k:9092", "schedr-");
+    let old_bus = ("rabbitmq", "mq:5672/", "schedr-");
+    let none = json!([]);
+    let fresh = "2026-12-04T11:59:50Z";
+    let stale = "2026-12-04T11:30:00Z";
+    let mut eu = fetched("eu", &[("p1", "c2", "acme")], fresh, &[kafka], &none);
+    // The copy before the restart, on the bus it used then.
+    let before = fetched("eu", &[("p1", "c1", "acme")], stale, &[old_bus], &none);
+    eu["postman_reports"]
+        .as_array_mut()
+        .unwrap()
+        .push(before["postman_reports"][0].clone());
+    let gone = |name: &str| fetched(name, &[("p1", "c1", "acme")], stale, &[old_bus], &none);
+    let deployments = [
+        asked("eu", eu),
+        asked("old-1", gone("old-1")),
+        asked("old-2", gone("old-2")),
+    ];
+    let (graph, panels) = graph(&side(""), &deployments);
+    let panel = panels.iter().find(|p| p.anchor == "postman.p1").unwrap();
+    let messages: Vec<&str> = panel.problems.iter().map(|p| p.message.as_str()).collect();
+    assert!(
+        !messages.iter().any(|m| m.contains("stale")),
+        "{messages:?}"
+    );
+    let buses: Vec<&str> = graph.buses.iter().map(|b| b.title.as_str()).collect();
+    assert_eq!(
+        buses,
+        ["kafka k:9092 · schedr-"],
+        "eu's fresh report decides"
+    );
+    assert!(
+        panel
+            .facts
+            .iter()
+            .any(|(k, v)| k == "Copy c1" && v.contains("stale"))
+    );
+}
+
+/// agy's second review of M5.4f: a long postman ID's label runs up its wire between the last
+/// bus line and the frame, never across a line nor off the graph; one without a bus is
+/// labelled once, its label within the graph.
+#[test]
+fn long_postman_ids_fit_between_the_buses_and_the_frames() {
+    let kafka = ("kafka", "k:9092", "schedr-");
+    let none = json!([]);
+    let long = "acme-postman-in-the-eu-region";
+    let deployments = [
+        asked(
+            "eu",
+            fetched(
+                "eu",
+                &[(long, "c1", "acme")],
+                "2026-12-04T11:59:50Z",
+                &[kafka],
+                &none,
+            ),
+        ),
+        asked(
+            "lab",
+            fetched(
+                "lab",
+                &[("globex-postman-of-the-lab", "c9", "globex")],
+                "2026-12-04T11:59:50Z",
+                &[],
+                &none,
+            ),
+        ),
+    ];
+    let (graph, _) = graph(&side("p-ui"), &deployments);
+    let bus_bottom = graph.buses[0].y + 3;
+    let eu = graph.frames.iter().find(|f| f.title == "eu").unwrap();
+    let wire = graph
+        .wires
+        .iter()
+        .find(|w| w.label_at.is_some() && !w.own_line)
+        .unwrap();
+    let (_, y) = wire.label_at.unwrap();
+    let chars = u32::try_from(wire.label.chars().count()).unwrap();
+    assert_eq!(wire.label.chars().count(), 24, "cut: {}", wire.label);
+    assert!(
+        y - chars * 7 > bus_bottom,
+        "{y} - {chars}×7 crosses the bus at {bus_bottom}"
+    );
+    assert!(y < eu.y);
+    let lab: Vec<&Wire> = graph
+        .wires
+        .iter()
+        .filter(|w| w.anchor.contains("globex"))
+        .filter(|w| w.label_at.is_some())
+        .collect();
+    assert_eq!(lab.len(), 1, "labelled once, on its own line");
+    let (x, _) = lab[0].label_at.unwrap();
+    assert!(x + u32::try_from(lab[0].label.chars().count()).unwrap() * 7 <= graph.width);
+}
+
+/// agy's second review of M5.4f: two fresh copies of one postman on different buses are warned
+/// about, whichever reported last; the postman's version is its newest fetch's.
+#[test]
+fn copies_apart_are_warned_and_the_newest_version_shown() {
+    let k1 = ("kafka", "k1:9092", "schedr-");
+    let k2 = ("kafka", "k2:9092", "schedr-");
+    let none = json!([]);
+    let mut eu = fetched(
+        "eu",
+        &[("p1", "c1", "acme")],
+        "2026-12-04T11:59:40Z",
+        &[k1],
+        &none,
+    );
+    let other = fetched(
+        "eu",
+        &[("p1", "c2", "acme")],
+        "2026-12-04T11:59:50Z",
+        &[k2],
+        &none,
+    );
+    eu["postman_reports"]
+        .as_array_mut()
+        .unwrap()
+        .push(other["postman_reports"][0].clone());
+    eu["postmen"][0]["version"] = json!("1.5.0");
+    let mut old = fetched(
+        "old",
+        &[("p1", "c1", "acme")],
+        "2026-12-01T00:00:00Z",
+        &[k1],
+        &none,
+    );
+    old["postmen"][0]["version"] = json!("1.4.0");
+    old["postman_reports"] = json!([]);
+    let (_, panels) = graph(&side(""), &[asked("eu", eu), asked("old", old)]);
+    let panel = panels.iter().find(|p| p.anchor == "postman.p1").unwrap();
+    let messages: Vec<&str> = panel.problems.iter().map(|p| p.message.as_str()).collect();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("copy c1 of postman p1 is on buses [kafka k1:9092")),
+        "{messages:?}"
+    );
+    assert!(
+        panel
+            .facts
+            .iter()
+            .any(|(k, v)| k == "Version" && v == "1.5.0"),
+        "{:?}",
+        panel.facts
+    );
+}
+
+/// agy's third review of M5.4f: a deployment's federation is its newest fetch's: a postman it
+/// left, its lease row kept and its ID first in order, names none.
+#[test]
+fn a_deployments_federation_is_its_newest_postmans() {
+    let none = json!([]);
+    let mut eu = fetched(
+        "eu",
+        &[("a-old", "c1", "acme")],
+        "2026-12-01T00:00:00Z",
+        &[],
+        &none,
+    );
+    let now = fetched(
+        "eu",
+        &[("z-new", "c2", "globex")],
+        "2026-12-04T11:59:50Z",
+        &[],
+        &none,
+    );
+    eu["postmen"]
+        .as_array_mut()
+        .unwrap()
+        .push(now["postmen"][0].clone());
+    let (graph, _) = graph(&side(""), &[asked("eu", eu)]);
+    let blocks: Vec<&str> = graph.blocks.iter().map(|b| b.title.as_str()).collect();
+    assert_eq!(blocks, ["globex"]);
 }

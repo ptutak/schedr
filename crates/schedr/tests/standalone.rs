@@ -5696,6 +5696,30 @@ fn two_federations_exchange_messages_over(bus: &str) {
         (&json!("acme"), &json!("prod-eu"), &json!(false)),
         "{listed}"
     );
+    // Its postman's report kept by the deployment, for the Deployments page (decision notes 90,
+    // 94, 95): addressed to it by the postman's name for it, its bus and trusted peer.
+    let view = eu.get("/api/v1/deployment").expect("eu's deployment");
+    assert_eq!(view["postmen"][0]["postman"], "acme-postman", "{view}");
+    assert_eq!(view["postmen"][0]["federation"], "acme", "{view}");
+    let kept = &view["postman_reports"][0];
+    assert_eq!(kept["federation"], "acme", "{view}");
+    assert_eq!(kept["report"]["to"], "eu", "{view}");
+    let kind = kept["report"]["buses"][0]["kind"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(bus.contains(&format!("kind = \"{kind}\"")), "{view}");
+    assert_eq!(kept["report"]["buses"][0]["name"], "main", "{view}");
+    // Its configured peer alone, by its short fingerprint (agy's review of M5.4f).
+    assert_eq!(
+        kept["report"]["peers"].as_array().map(Vec::len),
+        Some(1),
+        "{view}"
+    );
+    assert_eq!(kept["report"]["peers"][0]["name"], "globex", "{view}");
+    let print = kept["report"]["peers"][0]["fingerprints"][0]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(print.len(), 12, "{view}");
 }
 
 /// A fresh name for a test's topics or routing keys, so a broker shared by tests (and runs)
@@ -5770,6 +5794,14 @@ impl schedr_postman::Mailbox for DiesBeforeAck {
         _unheard: &[String],
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Err("the postman died before its ack".to_owned()))
+    }
+
+    fn report(
+        &self,
+        target: &schedr_postman::Target,
+        report: &schedr_api::messages::PostmanReport,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        self.0.report(target, report)
     }
 }
 

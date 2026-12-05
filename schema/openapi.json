@@ -496,6 +496,35 @@
         ],
         "type": "object"
       },
+      "BusReport": {
+        "description": "A bus a postman publishes on and reads from: a bus is its kind, brokers and prefix (decision\nnote 94).",
+        "properties": {
+          "brokers": {
+            "default": [],
+            "description": "Its brokers, as configured, without credentials.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "default": "",
+            "description": "`kafka` or `rabbitmq`.",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "description": "Its name in the postman's config.",
+            "type": "string"
+          },
+          "prefix": {
+            "default": "",
+            "description": "Its prefix.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CheckConnectionsRequest": {
         "additionalProperties": false,
         "description": "Connections to check on a worker (`schedr connections check`).",
@@ -909,6 +938,25 @@
         ],
         "type": "object"
       },
+      "DeploymentListening": {
+        "description": "What one deployment listens to, as it told the postman.",
+        "properties": {
+          "deployment": {
+            "default": "",
+            "description": "The deployment, by its name in the postman's config.",
+            "type": "string"
+          },
+          "listening": {
+            "default": [],
+            "description": "Each name or prefix with its `messages=`.",
+            "items": {
+              "$ref": "#/components/schemas/ReportedListener"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "DeploymentView": {
         "description": "The deployment this webserver serves, as nodes (decisions 121-123): its own, its masters\n(leader and standbys) and its workers, each with its effective configuration, masked by the\nnode itself before it left its process (no secret in clear).",
         "properties": {
@@ -916,6 +964,28 @@
             "description": "The masters heard from lately: the leader (the lease's holder) first.",
             "items": {
               "$ref": "#/components/schemas/MasterView"
+            },
+            "type": "array"
+          },
+          "outbox_oldest": {
+            "description": "When its outbox's oldest message was sent; none while empty (decision note 83).",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "postman_reports": {
+            "description": "Each copy's latest report of its postman (decision notes 90 and 94).",
+            "items": {
+              "$ref": "#/components/schemas/PostmanReportView"
+            },
+            "type": "array"
+          },
+          "postmen": {
+            "description": "The postmen fetching its outbox (decision notes 80 and 94): the page links it to each.",
+            "items": {
+              "$ref": "#/components/schemas/PostmanSeenView"
             },
             "type": "array"
           },
@@ -1764,6 +1834,55 @@
         ],
         "type": "object"
       },
+      "MessageCount": {
+        "description": "Messages of one name and origin in the last hour.",
+        "properties": {
+          "delivered": {
+            "default": 0,
+            "description": "Delivered: messages a deployment's inbox took.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "federation": {
+            "default": null,
+            "description": "Their federation, when verified.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from_deployment": {
+            "default": null,
+            "description": "The deployment whose outbox they were taken from, by its name in the postman's config,\non a count of messages taken; none on a count of messages delivered.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "default": "",
+            "description": "Their name.",
+            "type": "string"
+          },
+          "sender": {
+            "default": null,
+            "description": "Their sender, when verified.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taken": {
+            "default": 0,
+            "description": "Taken from an outbox: every destination took them.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "NamedEventList": {
         "description": "Posted events.",
         "properties": {
@@ -2051,6 +2170,25 @@
         },
         "type": "object"
       },
+      "PeerReport": {
+        "description": "A peer a postman trusts, by name and its keys' short fingerprints, never the keys.",
+        "properties": {
+          "fingerprints": {
+            "default": [],
+            "description": "Its keys' fingerprints.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "default": "",
+            "description": "Its name: the federation it speaks for.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PostEventRequest": {
         "additionalProperties": false,
         "description": "An event to post (`POST /api/v1/events`, decision 354).",
@@ -2078,6 +2216,135 @@
         "required": [
           "name",
           "key"
+        ],
+        "type": "object"
+      },
+      "PostmanReport": {
+        "description": "A postman's report of itself (decision notes 90, 94 and 95), `POST /outbox/report` with the\nfetch's `postman`, `copy`, `version` and `federation`: what the Deployments page draws. Read\nleniently, a field it doesn't know ignored and a missing list empty: postmen, webservers\nand UIs of different versions pass it on (agy's review of M5.4f).",
+        "properties": {
+          "buses": {
+            "description": "Its buses.",
+            "items": {
+              "$ref": "#/components/schemas/BusReport"
+            },
+            "type": "array"
+          },
+          "counts": {
+            "description": "The last hour's messages, by name and origin.",
+            "items": {
+              "$ref": "#/components/schemas/MessageCount"
+            },
+            "type": "array"
+          },
+          "deployments": {
+            "description": "The deployments it serves, by their names in its config.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "listening": {
+            "description": "What each deployment listens to, as it last said.",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentListening"
+            },
+            "type": "array"
+          },
+          "peers": {
+            "description": "The peers it trusts.",
+            "items": {
+              "$ref": "#/components/schemas/PeerReport"
+            },
+            "type": "array"
+          },
+          "to": {
+            "description": "The deployment it was sent to, by its name in the postman's config: the page matches\nthe postman's names to its own by it.",
+            "type": "string"
+          },
+          "unverified": {
+            "description": "The last hour's messages read on a bus and delivered unverified, by why.",
+            "items": {
+              "$ref": "#/components/schemas/UnverifiedCount"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "PostmanReportView": {
+        "description": "A copy's latest report of its postman (decision notes 90, 94 and 95).",
+        "properties": {
+          "copy": {
+            "description": "The copy that sent it.",
+            "type": "string"
+          },
+          "federation": {
+            "description": "The postman's federation, as the copy said.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "postman": {
+            "description": "The postman's id.",
+            "type": "string"
+          },
+          "received_at": {
+            "description": "When it came.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "report": {
+            "$ref": "#/components/schemas/PostmanReport",
+            "description": "The report."
+          },
+          "version": {
+            "description": "The postman's version.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "postman",
+          "copy",
+          "received_at",
+          "version",
+          "report"
+        ],
+        "type": "object"
+      },
+      "PostmanSeenView": {
+        "description": "A postman fetching a deployment's outbox, as its lease says (decision note 80).",
+        "properties": {
+          "federation": {
+            "description": "Its federation, as it said.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "holder": {
+            "description": "The copy holding its lease.",
+            "type": "string"
+          },
+          "postman": {
+            "description": "Its id (`[postman] id`).",
+            "type": "string"
+          },
+          "seen_at": {
+            "description": "When it last fetched.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "description": "Its version, as it said.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "postman",
+          "holder",
+          "version",
+          "seen_at"
         ],
         "type": "object"
       },
@@ -2153,6 +2420,23 @@
           "roles",
           "points"
         ],
+        "type": "object"
+      },
+      "ReportedListener": {
+        "description": "A name or prefix a deployment listens to, as a report carries it: its `messages=` as JSON,\nnot read as rules, so a rule a newer version adds doesn't break an older reader (agy's\nsecond review of M5.4f).",
+        "properties": {
+          "listened": {
+            "default": "",
+            "description": "A name, or a prefix ending with `.`.",
+            "type": "string"
+          },
+          "messages": {
+            "default": [],
+            "description": "What it takes, as `GET /listening` says it: a list of rules (`\"trusted\"`, `\"anyone\"`,\n`\"own\"`, `{\"sender\": ...}`), any JSON to a reader, so a rule it doesn't know passes.",
+            "items": {},
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "ResourceList": {
@@ -3319,6 +3603,29 @@
           "state",
           "failures"
         ],
+        "type": "object"
+      },
+      "UnverifiedCount": {
+        "description": "Messages read on a bus and delivered unverified in the last hour, for one reason.",
+        "properties": {
+          "bus": {
+            "default": "",
+            "description": "The bus, by its name in the postman's config.",
+            "type": "string"
+          },
+          "count": {
+            "default": 0,
+            "description": "How many.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "why": {
+            "default": "",
+            "description": "Why: `unsigned`, `unknown_key`, `bad_signature`.",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "UsageView": {

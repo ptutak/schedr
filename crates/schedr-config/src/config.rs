@@ -114,6 +114,9 @@ pub struct Timings {
     /// The longest a bus may take to say it accepted what was published, or to connect.
     /// (`POSTMAN__BUS_TIMEOUT`)
     pub postman_bus_timeout: Duration,
+    /// The longest between two reports a `schedr-postman` copy sends a deployment (decision
+    /// note 95). (`POSTMAN__REPORT_EVERY`)
+    pub postman_report_every: Duration,
     /// The longest one write of timeline lines may take; past it, they are dropped, counted.
     /// (`MASTER__TIMELINE_WRITE_TIMEOUT`)
     pub timeline_write_timeout: Duration,
@@ -275,6 +278,9 @@ pub struct Timings {
     pub ui_relay_retry_first: Duration,
     /// The longest wait between a relay's tries.
     pub ui_relay_retry_max: Duration,
+    /// A postman's report older than this is shown stale on the Deployments page and its
+    /// counts not summed (decision note 94).
+    pub ui_postman_stale: Duration,
     /// Once a standalone's master failed, how long its worker gets to stop.
     pub worker_stop_after_failure: Duration,
     /// How long a listener waits after a failed accept (too many open files), instead of
@@ -358,6 +364,7 @@ impl Default for Timings {
             postman_out_first: Duration::from_secs(10),
             postman_out_most: Duration::from_mins(10),
             postman_bus_timeout: Duration::from_secs(30),
+            postman_report_every: Duration::from_secs(30),
             timeline_write_timeout: Duration::from_secs(2),
             timeline_prune_interval: Duration::from_mins(1),
             listen_retry: Duration::from_mins(30),
@@ -424,6 +431,7 @@ impl Default for Timings {
             ui_slow_read_wait: Duration::from_secs(5),
             ui_relay_retry_first: Duration::from_secs(1),
             ui_relay_retry_max: Duration::from_secs(30),
+            ui_postman_stale: Duration::from_secs(120),
             worker_stop_after_failure: Duration::from_secs(10),
             accept_retry: Duration::from_millis(100),
             trigger_restart_backoff: Duration::from_secs(5),
@@ -760,6 +768,9 @@ pub struct HiddenLimits {
     pub postman_bus_pending: usize,
     /// The most messages read from one bus in a round. (`POSTMAN__BUS_READ`)
     pub postman_bus_read: usize,
+    /// The most message names a postman counts apart in its report's hour; the rest are
+    /// summed as one (agy's review of M5.4f). (`POSTMAN__REPORT_NAMES`)
+    pub postman_report_names: usize,
     /// The changes a slow event stream may fall behind by before it gets `refresh`. (`WEBSERVER__EVENTS_BACKLOG`)
     pub webserver_events_backlog: usize,
     /// The changes a slow browser may fall behind by before it gets `refresh`. (`UI__EVENTS_BACKLOG`)
@@ -825,6 +836,7 @@ impl Default for HiddenLimits {
             postman_seen_ids: 100_000,
             postman_bus_pending: 10_000,
             postman_bus_read: 1_000,
+            postman_report_names: 1_000,
             mailbox_body: 64 * 1024 * 1024,
             webserver_events_backlog: 1024,
             ui_events_backlog: 1024,

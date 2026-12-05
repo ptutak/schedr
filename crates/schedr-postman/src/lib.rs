@@ -17,6 +17,7 @@ pub mod keys;
 pub mod metrics;
 #[cfg(feature = "rabbitmq")]
 pub mod rabbitmq;
+pub mod report;
 pub mod round;
 pub mod seen;
 
@@ -58,6 +59,9 @@ pub struct Plan {
     pub bus_most: (usize, usize),
     /// How long a bus may take to accept or connect.
     pub bus_timeout: Duration,
+    /// Its report's longest period, its buses as the report says them, and the most names it
+    /// counts apart (decision notes 94 and 95).
+    pub reporting: (Duration, Vec<schedr_api::messages::BusReport>, usize),
 }
 
 /// A bus as the postman will open it (`[[postman.buses]]`, its secrets read).
@@ -309,6 +313,11 @@ impl Plan {
                 config.limits.postman_bus_read,
             ),
             bus_timeout: timings.postman_bus_timeout,
+            reporting: (
+                timings.postman_report_every,
+                section.buses.iter().map(report::bus_report).collect(),
+                config.limits.postman_report_names,
+            ),
         })
     }
 }

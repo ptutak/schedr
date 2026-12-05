@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import sqlite3
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 from playwright.sync_api import Browser, BrowserContext, Page, Route, expect
@@ -416,6 +419,9 @@ def test_a_deployment_nodes_panel_opens_on_click_and_stays_open_across_a_refresh
             break
         assert time.monotonic() < deadline, f"no master or worker: {known}"
         page.wait_for_timeout(200)
+    # Reduced motion: the scroll to a panel instant, so positions read exactly (a smooth one
+    # still runs when they are read).
+    page.emulate_media(reduced_motion="reduce")
     page.goto(standalone["url"] + "/deployments")
     # Standalone: one process holding the UI, the webserver, the master and the worker.
     expect(page.locator("svg.deployment g.process")).to_have_count(1)
@@ -426,12 +432,18 @@ def test_a_deployment_nodes_panel_opens_on_click_and_stays_open_across_a_refresh
     expect(panel).to_have_count(0)
     worker.click()
     expect(panel.locator(".panel-head h2")).to_contain_text("Worker ")
-    # Beside the graph, the clicked node marked, its address in the URL.
+    # Under the graph (the user, 2026-12-05: beside it, the panel covered it), scrolled to if
+    # needed; the clicked node marked, its address in the URL.
+    expect(panel).to_be_in_viewport()
     graph = page.locator(".graph-scroll").bounding_box()
-    beside = panel.bounding_box()
+    below = panel.bounding_box()
     assert graph is not None
-    assert beside is not None
-    assert beside["x"] >= graph["x"] + graph["width"]
+    assert below is not None
+    assert below["y"] >= graph["y"] + graph["height"]
+    # The graph shrunk to fit the window, never past two-thirds of its height.
+    viewport = page.viewport_size
+    assert viewport is not None
+    assert graph["height"] <= viewport["height"] * 0.66
     expect(worker).to_have_class(re.compile(r"\bselected\b"))
     assert page.url.endswith("#node.default.worker.localhost")
     # Its configuration as TOML.
@@ -725,3 +737,89 @@ def test_a_dags_runs_and_timeline_show_20_rows_and_scroll_for_the_rest(
         assert 19.5 <= shown <= 20.5, (table, sizes)
         assert sizes["scroll"] > sizes["box"], (table, sizes)
         assert sizes["headAtTop"], (table, sizes)
+
+
+def _report(to: str, peers: list[dict[str, object]]) -> str:
+    """A postman's report as a deployment keeps it: on one Kafka bus, `to` listening."""
+    return json.dumps(
+        {
+            "federation": "acme",
+            "version": "1.4.0",
+            "report": {
+                "to": to,
+                "deployments": [to],
+                "buses": [
+                    {"name": "main", "kind": "kafka", "brokers": ["k:9092"], "prefix": "schedr-"}
+                ],
+                "peers": peers,
+                "listening": [
+                    {
+                        "deployment": to,
+                        "listening": [{"listened": "orders.", "messages": ["anyone"]}],
+                    }
+                ],
+                "counts": [
+                    {"name": "orders.paid", "from_deployment": to, "taken": 2, "delivered": 0}
+                ],
+                "unverified": [],
+            },
+        }
+    )
+
+
+def test_the_deployments_page_draws_a_federations_bus_and_each_of_its_postmen(
+    page: Page, standalone: dict[str, str]
+) -> None:
+    # Decision notes 94 and 96: two postmen of federation acme fetch this deployment, both on
+    # one Kafka bus; as the deployment keeps them (its lease rows and their reports).
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    peers = [{"name": "globex", "fingerprints": ["ab12cd34"]}]
+    with sqlite3.connect(standalone["db"], timeout=30) as db:
+        for postman, copy in [("p1", "c1"), ("p2", "c2")]:
+            db.execute(
+                "INSERT OR REPLACE INTO postman_leases (postman, holder, held_until, federation, "
+                "version, seen_at) VALUES (?, ?, ?, 'acme', '1.4.0', ?)",
+                (postman, copy, now, now),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO postman_reports (postman, copy, report, received_at) "
+                "VALUES (?, ?, ?, ?)",
+                (postman, copy, _report("default", peers), now),
+            )
+    try:
+        page.goto(standalone["url"] + "/deployments")
+        # One bus along the top, thicker than the postmen's wires.
+        bus = page.locator("svg.deployment g.bus line.bus-line")
+        expect(bus).to_have_count(1)
+        expect(page.locator("svg.deployment text.bus-label")).to_have_text("kafka k:9092 · schedr-")
+        # Read in the page as drawn (a live refresh may replace the graph between two calls).
+        page.wait_for_function(
+            """() => {
+                const bus = document.querySelector("svg.deployment line.bus-line");
+                const wire = document.querySelector("svg.deployment path.wire");
+                if (!bus || !wire) return false;
+                const width = (e) =>
+                    parseFloat(getComputedStyle(e).getPropertyValue("stroke-width"));
+                return width(bus) > width(wire);
+            }"""
+        )
+        # Two postmen, drawn as two: a wire each, labelled with its ID.
+        labels = page.locator("svg.deployment text.wire-label")
+        expect(labels).to_have_text(["p1", "p2"])
+        # The federation's block, and the frame's fan.
+        expect(page.locator("svg.deployment text.federation-label")).to_have_text("acme")
+        expect(page.locator("svg.deployment text.frame-label tspan.fan")).to_have_text("⇣ in ⇡ out")
+        # The UI linked to nothing; its panel still a click away.
+        expect(page.locator("svg.deployment path.edge.http")).to_have_count(0)
+        panel = page.locator("section.node-config.open")
+        page.locator("svg.deployment a.node.ui").click()
+        expect(panel.locator(".panel-head h2")).to_have_text("UI")
+        # A postman's ID opens its panel: its bus, its peer not heard from warned.
+        page.locator("svg.deployment text.wire-label", has_text="p2").click()
+        expect(panel.locator(".panel-head h2")).to_have_text("Postman p2 · acme")
+        expect(panel).to_contain_text("kafka k:9092 · schedr-")
+        expect(panel.locator("ul.problems")).to_contain_text("trusted peer `globex`")
+    finally:
+        with sqlite3.connect(standalone["db"], timeout=30) as db:
+            db.execute("DELETE FROM postman_reports")
+            db.execute("DELETE FROM postman_leases")

@@ -1,0 +1,31 @@
+title = "The Deployments page: a postman's counts summed over its copies, fan-out observed only for now, a postman without a bus joined by its wires, a bus its kind, brokers and prefix"
+date = 2026-12-04
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The postman's report says its copy, and its buses each with kind, brokers and prefix; the
+deployment keeps the latest per postman id and copy, and the Deployments page sums a postman's
+counts over its copies' latest reports, one older than 2 minutes (hidden) shown stale and not
+summed. A bus is its kind, brokers and prefix: two postmen on one broker with different prefixes
+draw two buses. A postman with no bus draws no line: its deployments sit in their federation
+block, joined by its wires. Fan-out is observed only (published in the last hour); declared
+fan-out, found at parse, comes after 1.4.0, and with it the warning on a name listened to that
+nothing sends on. The page's drawing of decision note 54 written as statements. Not chosen: the
+latest report per postman id only (one copy's counts shown as the postman's); declared fan-out
+now, by a scan of the DAG's code for `send` or by `@dag(sends=...)`; a dashed line for a postman
+with no bus.
+'''
+history = "JOURNAL.md#DN94"
+changes = ["messages/page/buses", "messages/page/counts", "messages/page/dead-edges", "messages/page/fan", "messages/page/no-bus", "messages/page/peers", "messages/page/postmen", "messages/postman/report"]
+diff = [
+  "+- `messages/page/buses` [decided M5.4f] (DN54, DN94): Each bus is a line along the top, left to right; a bus is its kind, its brokers and its prefix, so two postmen on one broker with different prefixes draw two buses. A deployment hangs off a bus line by its postman, a wire labelled with the postman's id; a postman's buses are the majority's among its deployments' reports, one that differs warned about.",
+  "+- `messages/page/counts` [decided M5.4f] (DN94): A postman's counts are the sum, over its copies, of each copy's latest report; a report older than 2 minutes (hidden) is shown stale and not summed.",
+  "+- `messages/page/dead-edges` [decided M5.4f] (DN54, DN94): Warned about: a trusted peer not heard from in the last hour, and the count of unsigned or unknown-key messages; a name listened to that nothing sends on waits for declared fan-out.",
+  "+- `messages/page/fan` [decided M5.4f] (DN54, DN94): Fan-in where a deployment listens to some name; fan-out where its messages were published in the last hour (observed); declared fan-out, found at parse, comes after 1.4.0.",
+  "+- `messages/page/no-bus` [decided M5.4f] (DN94): A postman with no bus draws no line: its deployments sit in their federation block, joined by the postman's wires, labelled with its id.",
+  "+- `messages/page/peers` [decided M5.4f] (DN54, DN94): Beside each postman, a bracket of the peers it trusts, by name and short fingerprint, never the key.",
+  "+- `messages/page/postmen` [decided M5.4f] (DN54, DN94): The Deployments page draws links from postman ids only (a deployment's `postman_leases` rows): deployments recording one id share one postman, one drawn per postman id; nodes whose reports carry one federation name sit in one federation block; the page shows what it sees, never a name's whole membership.",
+  "-- `messages/postman/report` [decided M5.4f] (DN90): With each fetch the postman sends its report, `POST /outbox/report` on the mailbox port: its federation and version, its deployments by name and its buses, its trusted peers by name and short fingerprint, what each deployment listens to with its DAGs' `messages=`, and per name and sender the messages delivered and taken in the last hour. The deployment keeps the latest per postman id, with when it came, in a `postman_reports` row (migration 0005); the Deployments page reads it.",
+  "+- `messages/postman/report` [decided M5.4f] (DN90, DN94): With each fetch the postman sends its report, `POST /outbox/report` on the mailbox port: its federation, version and copy, its deployments by name and its buses (each with its kind, its brokers and its prefix), its trusted peers by name and short fingerprint, what each deployment listens to with its DAGs' `messages=`, and per name and sender the messages delivered and taken in the last hour. The deployment keeps the latest per postman id and copy, with when it came, in a `postman_reports` row (migration 0005); the Deployments page reads it.",
+]

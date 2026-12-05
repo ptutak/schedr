@@ -30,7 +30,7 @@ a knowledge base in a database, queried by a tool (nothing the files can't do at
 history = "JOURNAL.md#D544"  # <a id="D544"></a> starts its JOURNAL.md entry
 step = "M5.4c2"  # the plan step that builds it; "later"; "n/a" for a rule
 code = ["scripts/spec.py", "scripts/records.py::spec_module", "spec/_map.toml"]
-checked = 2026-12-04
+checked = 2026-12-05
 changes = ["development/records/design-pages", "development/records/spec"]
 diff = [
   "-- `development/records/design-pages` [built] (D373): `make records` writes each design page whole from the decisions: Current (the active decisions' summaries by section), Replaced, code, Open and Details; the pages are the agent's, `docs/` the reader's.",

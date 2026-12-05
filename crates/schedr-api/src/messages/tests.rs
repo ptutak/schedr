@@ -701,3 +701,110 @@ async fn an_acks_unheard_repeated_counts_once() {
     assert_eq!(status, StatusCode::OK, "{acked}");
     assert_eq!(acked["acked"], 1);
 }
+
+/// Decision notes 90, 94 and 95: a postman's report kept per copy, its federation and version
+/// with it, and shown with the postmen fetching on the deployment's view; a report that isn't
+/// one, or names no postman, refused.
+#[tokio::test]
+async fn a_postmans_report_is_kept_per_copy_and_shown_on_the_deployment() {
+    let state = state(Some("prod-eu"), 10).await;
+    let api = router(state.clone());
+    let mail = mailbox(state);
+    let (status, _) = call(&mail, (Method::GET, FETCH), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let report = json!({
+        "to": "prod-eu",
+        "deployments": ["prod-eu", "prod-us"],
+        "buses": [{"name": "main", "kind": "kafka", "brokers": ["k:9092"], "prefix": "schedr-"}],
+        "peers": [{"name": "globex", "fingerprints": ["ab12cd34"]}],
+        "listening": [{"deployment": "prod-us", "listening": [{"listened": "orders.", "messages": ["anyone"]}]}],
+        "counts": [{"name": "orders.paid", "from_deployment": "prod-eu", "taken": 3, "delivered": 6}],
+        "unverified": [{"bus": "main", "why": "unsigned", "count": 1}],
+    });
+    let at = |copy: char| {
+        format!(
+            "/outbox/report?postman=p1&copy=00000000-0000-4000-8000-00000000000{copy}&version=1.4.0&federation=acme"
+        )
+    };
+    for copy in ['a', 'b'] {
+        let (status, body) = call(&mail, (Method::POST, &at(copy)), Some(&report), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    let (status, view) = call(&api, (Method::GET, "/api/v1/deployment"), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["postmen"][0]["postman"], "p1");
+    assert_eq!(view["postmen"][0]["federation"], "acme");
+    let reports = view["postman_reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 2, "one per copy");
+    assert_eq!(reports[0]["federation"], "acme");
+    assert_eq!(reports[0]["version"], "1.4.0");
+    assert_eq!(reports[0]["report"], report);
+    // A field another version adds is ignored, a list it leaves out empty (agy's review of
+    // M5.4f); a field of the wrong kind refused.
+    let (status, body) = call(
+        &mail,
+        (Method::POST, &at('c')),
+        Some(&json!({"surprise": 1})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let refused = [
+        (at('a'), json!({"deployments": "not a list"})),
+        (
+            "/outbox/report?copy=00000000-0000-4000-8000-00000000000a&version=1".to_owned(),
+            report.clone(),
+        ),
+    ];
+    for (uri, body) in refused {
+        let (status, answer) = call(&mail, (Method::POST, &uri), Some(&body), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}: {answer}");
+    }
+}
+
+/// agy's second review of M5.4f: a copy's report is kept the hour its counts cover, not the
+/// outbox's age: a copy gone (a restarted postman takes a new one) is forgotten when a report
+/// comes an hour later; one leniently read is shown.
+#[tokio::test]
+async fn a_gone_copys_report_is_forgotten_after_an_hour() {
+    let mut early = state(Some("prod-eu"), 10).await;
+    early.clock = || "2026-12-05T10:00:00Z".parse().unwrap();
+    let mut late = early.clone();
+    late.clock = || "2026-12-05T11:00:01Z".parse().unwrap();
+    let at = |copy: char| {
+        format!(
+            "/outbox/report?postman=p1&copy=00000000-0000-4000-8000-00000000000{copy}&version=1.4.0"
+        )
+    };
+    let lenient = json!({"to": "prod-eu", "surprise": 1});
+    let (status, _) = call(
+        &mailbox(early),
+        (Method::POST, &at('a')),
+        Some(&lenient),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let api = router(late.clone());
+    let (_, view) = call(&api, (Method::GET, "/api/v1/deployment"), None, None).await;
+    assert_eq!(
+        view["postman_reports"][0]["report"]["to"], "prod-eu",
+        "{view}"
+    );
+    let (status, _) = call(
+        &mailbox(late),
+        (Method::POST, &at('b')),
+        Some(&lenient),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, view) = call(&api, (Method::GET, "/api/v1/deployment"), None, None).await;
+    let copies: Vec<&str> = view["postman_reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["copy"].as_str())
+        .collect();
+    assert_eq!(copies, ["00000000-0000-4000-8000-00000000000b"], "{view}");
+}

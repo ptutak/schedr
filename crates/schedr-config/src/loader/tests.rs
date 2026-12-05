@@ -844,8 +844,10 @@ fn the_guide_names_every_fixed_timing_as_the_loader_knows_it() {
     // 138 with `MASTER__SLOW_TICK_LOG` (M5.3e); 142 with the mailbox's retry first and most,
     // its batch and its body (decision notes 58 and 67); 148 with the postman's lease, round,
     // seen IDs and their time, and its backoff's first and most (decision note 80); 151 with
-    // its buses' timeout, messages waiting and read per round (M5.4e).
-    assert_eq!(names.len(), 151, "{names:?}");
+    // its buses' timeout, messages waiting and read per round (M5.4e); 153 with its report's
+    // period and the UI's age of a stale one (decision notes 94 and 95); 154 with the names
+    // it counts apart (agy's review of M5.4f).
+    assert_eq!(names.len(), 154, "{names:?}");
     for name in names {
         // The lease at least four heartbeats (B226).
         // The lease at least four heartbeats (B226); the Metrics buckets final and the minute

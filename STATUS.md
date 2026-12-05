@@ -3,32 +3,33 @@
 
 Start here, then read only what the step needs: `PLAN.md` (the step's row), `DECISIONS.md` and `design/<topic>.md`, `BUGS.md`. Reasons are in `JOURNAL.md` (`archive/PROJECT.md` before D367). The notes below come from `status.toml`: edit that, then `make records`.
 
-## Now (2026-12-04)
+## Now (2026-12-05)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
-- **Next step:** M5.4f, The Deployments page per federation. Done when: the page draws a federation with a bus in a browser test, and a federation served by two postmen
-as two, each with its own deployments; the guide's UI page.
-- **Then:** M5.4g, M5.4h, R1.4, M5.5, M6.1.
+- **Next step:** M5.4g, The federated postman UI. Done when: a UI over two federations' postmen draws both and the trust between them, and a federation of
+two postmen as two, in a browser test.
+- **Then:** M5.4h, R1.4, M5.5, M6.1, M6.2.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 5; first: B315 (low/possible), B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
 
 ## Recent
 
+- DN96 (2026-12-04): The Deployments page: the UI a node linked to nothing, its configuration a click away; a bus line thicker than the postman's wires (corrects D128)
+- DN95 (2026-12-04): The postman's report sent with a fetch at most every 30 s, and at once when it changed, not with every fetch (adds to D543)
+- DN94 (2026-12-04): The Deployments page: a postman's counts summed over its copies, fan-out observed only for now, a postman without a bus joined by its wires, a bus its kind, brokers and prefix (adds to D543)
 - DN93 (2026-12-04): The federated postman UI draws no link from a deployment to its UI: showing the deployment already says it (corrects decision note 61) (corrects D543)
 - DN92 (2026-12-04): A bus reader gets what is published from when it joins: Kafka's first assignment committed, an unrouted RabbitMQ publish accepted and counted (adds to D543)
-- DN91 (2026-12-04): A message on a bus names its postman (a signed schedr-postman header); a postman's own is its key and its id (adds to D543)
-- DN90 (2026-12-04): The postman's report travels with each fetch; each deployment keeps the latest per postman (migration 0005) (adds to D543)
-- DN89 (2026-12-04): librdkafka built from source and linked statically into schedr-postman only; test brokers in podman (adds to D543)
+- M5.4f (2026-12-05): The Deployments page per federation
 - M5.4e (2026-12-04): The buses: Kafka through rdkafka, RabbitMQ through lapin
 - M5.4d2 (2026-12-04): `schedr-postman` in the chart: an optional component, off by default
-- M5.4d (2026-12-03): `schedr-postman` between deployments: stateless, a lease per source
 
 ## In progress
 
-- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4e done (M5.4e: the buses, Kafka and RabbitMQ; decisions DN86 to DN93). Next: M5.4f (the Deployments page's bus line, with the postman's report, DN90 and DN91), M5.4g (the postman UI as a map), M5.4h. M5.4f's first piece, the outbox's oldest age gauge, is committed (pushed with M5.4e).
+- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4f done (M5.4f: the postman's report and the Deployments page's buses, wires and federations; decisions DN94 to DN96; agy's three rounds). Next: M5.4g (the postman UI as a map), M5.4h (packaging, the stress scenario with latency and throughput over Kafka, RabbitMQ, the postman alone and bare deployments), R1.4, then M5.5 (replay from Kafka). Declared fan-out (found at parse) not planned yet (the user, 2026-12-04).
+- Kind failed on 2026-12-04 (run 47255341390): dispatched at cf7b40d8 with the old default 1.2.1, whose images don't know the chart's keys (fixed by f926b7b7). Dispatch it again once main's CI is green (M5.4f's push carries the docs fix that turns it green).
 - Left for the user (2026-12-04): Grok's third review of M5.4d2 found a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key (as the UI port's); overrule if wanted. Grok's second review of M5.4e: a new Kafka group's start is the log's end sampled a few broker calls after its first assignment, so a message published within those milliseconds is skipped (as Kafka's own `latest` does, a little wider); rejected under DN92; kept as it is (the user, 2026-12-04).
-- The user is freeing disk (2026-12-04): C: at about 23 GB free; podman volumes (about 31 GB) and images (about 14 GB) reclaimable when Claude pauses. Claude checks C: after each step and stops below 10 GB free; the user deletes.
+- Disk (2026-12-05): C: at about 137 GB free after the user's clean-up. Claude checks C: after each step and stops below 10 GB free; the user deletes.
 - To measure on CI, paired against v1.3.0rc1 (-f base=v1.3.0rc1 -f pairs=3): scenario 24 (rc2 was 16 % slower; fewer trigger reads, decision note 64's writer and the looks claimed only when needed were measured locally by profiling only), and 14 and 15b.
 - Scenario 14 (quiet DAGs) fails now and then in the quick profile only: the 2026-11-24 nightly 45394831223 (round ratio 6.2) and the 2026-12-01 nightly 46726358719 (4.4); every full run passes (about 1.25). Not logged as a bug (the user, 2026-12-01).
 - Older backup branches left from earlier steps (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5.
@@ -49,7 +50,7 @@ Nothing.
 
 ## Colleagues
 
-agy and Grok (2026-12-04): M5.4e in two rounds each, then agy's third on Grok's round-two fixes (agy 12 then 8 findings, Grok 8 then 3; Grok's round one brought DN91 and DN92, and found B316's cause). Usage logged in the skills' USAGE.md.
+agy (2026-12-05): M5.4f in three rounds, each a fresh conversation (10, 6, then 4 findings; the series ended on round three's, all 4 or less). Usage logged in the skill's USAGE.md.
 
 Resume this session with:
 

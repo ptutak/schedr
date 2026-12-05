@@ -4257,6 +4257,45 @@ mod messages {
         assert_eq!(left, ["p1"]);
     }
 
+    /// Decision notes 90 and 94: a copy's report replaced by its next, old ones forgotten.
+    #[tokio::test]
+    async fn postman_reports_are_kept_per_copy_on_postgres() {
+        let db = fresh().await;
+        let none = jiff::Timestamp::MIN;
+        for (copy, report, at) in [
+            ("a", r#"{"n":1}"#, "2026-12-04T10:00:00Z"),
+            ("b", r#"{"n":2}"#, "2026-12-04T10:00:05Z"),
+            ("a", r#"{"n":3}"#, "2026-12-04T10:00:30Z"),
+        ] {
+            db.keep_postman_report(("p1", copy), report, ts(at), none)
+                .await
+                .unwrap();
+        }
+        let (seen, reports) = db.postmen().await.unwrap();
+        assert_eq!(seen, []);
+        let kept: Vec<_> = reports
+            .iter()
+            .map(|r| (r.copy.as_str(), r.report.as_str(), r.received_at))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("a", r#"{"n":3}"#, ts("2026-12-04T10:00:30Z")),
+                ("b", r#"{"n":2}"#, ts("2026-12-04T10:00:05Z")),
+            ]
+        );
+        db.keep_postman_report(
+            ("p1", "a"),
+            "{}",
+            ts("2026-12-04T11:00:00Z"),
+            ts("2026-12-04T10:00:10Z"),
+        )
+        .await
+        .unwrap();
+        let (_, reports) = db.postmen().await.unwrap();
+        assert_eq!(reports.len(), 1);
+    }
+
     #[tokio::test]
     async fn the_outbox_sends_gives_out_acks_and_caps_on_postgres() {
         let db = fresh().await;

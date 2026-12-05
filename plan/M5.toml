@@ -1142,7 +1142,33 @@ done_when = '''
 the page draws a federation with a bus in a browser test, and a federation served by two postmen
 as two, each with its own deployments; the guide's UI page.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-05
+spec_changes = ["messages/page/buses", "messages/page/counts", "messages/page/dead-edges", "messages/page/fan", "messages/page/no-bus", "messages/page/peers", "messages/page/postmen", "messages/postman/introduction", "messages/postman/report", "messages/sending/oldest-age", "ui-cli/pages/deployments"]
+spec_diff = [
+  "-- `messages/page/buses` [decided M5.4f] (DN54, DN94, DN96): Each bus is a thick line along the top, left to right, thicker than the postman's wires; a bus is its kind, its brokers and its prefix, so two postmen on one broker with different prefixes draw two buses. A deployment hangs off a bus line by its postman, a thinner wire labelled with the postman's id; a postman's buses are the majority's among its deployments' reports, one that differs warned about.",
+  "+- `messages/page/buses` [built] (DN54, DN94, DN96): Each bus is a thick line along the top, left to right, thicker than the postman's wires; a bus is its kind, its brokers and its prefix, so two postmen on one broker with different prefixes draw two buses. A deployment hangs off a bus line by its postman, a thinner wire labelled with the postman's id; a postman's buses are the majority's among its deployments' reports, one that differs warned about.",
+  "-- `messages/page/counts` [decided M5.4f] (DN94): A postman's counts are the sum, over its copies, of each copy's latest report; a report older than 2 minutes (hidden) is shown stale and not summed.",
+  "+- `messages/page/counts` [built] (DN94): A postman's counts are the sum, over its copies, of each copy's latest report; a report older than 2 minutes (hidden) is shown stale and not summed.",
+  "-- `messages/page/dead-edges` [decided M5.4f] (DN54, DN94): Warned about: a trusted peer not heard from in the last hour, and the count of unsigned or unknown-key messages; a name listened to that nothing sends on waits for declared fan-out.",
+  "+- `messages/page/dead-edges` [built] (DN54, DN94): Warned about: a trusted peer not heard from in the last hour, and the count of unsigned or unknown-key messages; a name listened to that nothing sends on waits for declared fan-out.",
+  "-- `messages/page/fan` [decided M5.4f] (DN54, DN94): Fan-in where a deployment listens to some name; fan-out where its messages were published in the last hour (observed); declared fan-out, found at parse, comes after 1.4.0.",
+  "+- `messages/page/fan` [built] (DN54, DN94): Fan-in where a deployment listens to some name; fan-out where its messages were published in the last hour (observed); declared fan-out, found at parse, comes after 1.4.0.",
+  "-- `messages/page/no-bus` [decided M5.4f] (DN94): A postman with no bus draws no line: its deployments sit in their federation block, joined by the postman's wires, labelled with its id.",
+  "+- `messages/page/no-bus` [built] (DN94): A postman with no bus draws no line: its deployments sit in their federation block, joined by the postman's wires, labelled with its id.",
+  "-- `messages/page/peers` [decided M5.4f] (DN54, DN94): Beside each postman, a bracket of the peers it trusts, by name and short fingerprint, never the key.",
+  "+- `messages/page/peers` [built] (DN54, DN94): Beside each postman, a bracket of the peers it trusts, by name and short fingerprint, never the key.",
+  "-- `messages/page/postmen` [decided M5.4f] (DN54, DN94): The Deployments page draws links from postman ids only (a deployment's `postman_leases` rows): deployments recording one id share one postman, one drawn per postman id; nodes whose reports carry one federation name sit in one federation block; the page shows what it sees, never a name's whole membership.",
+  "+- `messages/page/postmen` [built] (DN54, DN94): The Deployments page draws links from postman ids only (a deployment's `postman_leases` rows): deployments recording one id share one postman, one drawn per postman id; nodes whose reports carry one federation name sit in one federation block; the page shows what it sees, never a name's whole membership.",
+  "-- `messages/postman/introduction` [decided M5.4f] (DN80, DN90): Each fetch also carries the postman's federation and version, and its report repeats them (`messages/postman/report`); the deployment keeps the latest of each per postman id.",
+  "+- `messages/postman/introduction` [built] (DN80, DN90): Each fetch also carries the postman's federation and version, and its report repeats them (`messages/postman/report`); the deployment keeps the latest of each per postman id.",
+  "-- `messages/postman/report` [decided M5.4f] (DN90, DN94, DN95): With a fetch, at most every 30 s (hidden `POSTMAN__REPORT_EVERY`) and at once when its content other than the counts changed, the postman sends its report, `POST /outbox/report` on the mailbox port: its federation, version and copy, its deployments by name and its buses (each with its kind, its brokers and its prefix), its trusted peers by name and short fingerprint, what each deployment listens to with its DAGs' `messages=`, and per name and sender the messages delivered and taken in the last hour. The deployment keeps the latest per postman id and copy, with when it came, in a `postman_reports` row (migration 0005); the Deployments page reads it.",
+  "+- `messages/postman/report` [built] (DN90, DN94, DN95): With a fetch, at most every 30 s (hidden `POSTMAN__REPORT_EVERY`) and at once when its content other than the counts changed, the postman sends its report, `POST /outbox/report` on the mailbox port: its federation, version and copy, its deployments by name and its buses (each with its kind, its brokers and its prefix), its trusted peers by name and short fingerprint, what each deployment listens to with its DAGs' `messages=`, and per name and sender the messages delivered and taken in the last hour. The deployment keeps the latest per postman id and copy, with when it came, in a `postman_reports` row (migration 0005); the Deployments page reads it.",
+  "-- `messages/sending/oldest-age` [decided M5.4f] (DN83): A deployment shows the age of its outbox's oldest message, as a gauge and as a warning on its page past an hour.",
+  "+- `messages/sending/oldest-age` [built] (DN83): A deployment shows the age of its outbox's oldest message, as a gauge and as a warning on its page past an hour.",
+  "-- `ui-cli/pages/deployments` [decided M5.4f] (D121, D128, D462, DN96): The Deployments page draws the UI as a node of its own, linked to nothing, its panel with its configuration a click away; its deployments, with links for the database and gRPC inside each; each deployment's buses and postmen as `messages/page/*` say; panels with details and configuration as TOML; and a Status block per deployment above it (masters, workers, slots, problems, versions, memory with a 24 h sparkline).",
+  "+- `ui-cli/pages/deployments` [built] (D121, D128, D462, DN96): The Deployments page draws the UI as a node of its own, linked to nothing, its panel with its configuration a click away; its deployments, with links for the database and gRPC inside each; each deployment's buses and postmen as `messages/page/*` say; panels with details and configuration as TOML; and a Status block per deployment above it (masters, workers, slots, problems, versions, memory with a 24 h sparkline).",
+]
 
 [[steps]]
 id = "M5.4g"
@@ -1155,7 +1181,11 @@ name-prefix filter (no link from a deployment to its UI, decision note 93); trus
 Postmen matched by id within a federation: one federation served by two postmen shows both,
 each linked to its own deployments, the links worked out from postman IDs only, and the nodes
 sharing a federation name inside one federation block (the user, 2026-12-04). An overview drawn
-as a map, unlike the Deployments page's bus line (the user, 2026-12-04).
+as a map, unlike the Deployments page's bus line (the user, 2026-12-04). The UI asks every postman
+it lists at once, as `schedr ui` asks its deployments, merges their views and lays the map out in
+its own process, the same picture each time (brokers a row in the middle, each federation's block
+around them, postmen inside with their deployments, trust edges between postmen); pan and zoom in
+a script of its own, no new dependency (Q38 A, the user, 2026-12-05).
 '''
 done_when = '''
 a UI over two federations' postmen draws both and the trust between them, and a federation of
@@ -1181,7 +1211,10 @@ releases without a UI of their own; federation A, standalones 1 and 2 with postm
 sending; federation B, standalone 3 with postman B, sending; standalone 4 with postman C, the
 fan-in, taking both federations' messages over Kafka, verifying A's and B's signatures; a
 `mode: ui` release over all four and the federated postman UI (M5.4g) drawing the three
-federations and the trust between them.
+federations and the trust between them. The demo's Kafka one pod from a small manifest
+(`apache/kafka` in KRaft mode, the image `make test-integration` uses; Q39 A, the user,
+2026-12-05). The stress scenario's Kafka and RabbitMQ started by the Stress workflow for that
+scenario only, as `make test-integration` starts them (Q40 A, the user, 2026-12-05).
 '''
 done_when = '''
 the chart's postman on kind delivers between two deployments; the stress scenario shows the round
@@ -1196,6 +1229,8 @@ title = "Release 1.4.0"
 scope = '''
 (the user, 2026-12-02) M5.4: messages between deployments, the postman, Kafka and RabbitMQ, the
 federation pages. A release candidate after M5.4d (migration 0005), another before the release.
+The first candidate wasn't cut after M5.4d: `v1.4.0rc1` right after M5.4h, migration 0005 final,
+the full Stress, chaos and kind on it; 1.4.0 on the user's word (Q41 A, the user, 2026-12-05).
 '''
 done_when = '''
 1.4.0 on PyPI and its images on ghcr.io; the chaos on kind passing on its commit.

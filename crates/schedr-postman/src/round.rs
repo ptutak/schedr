@@ -17,13 +17,15 @@ use std::time::{Duration, Instant};
 use futures_util::future::join_all;
 
 use schedr_api::messages::{
-    DeliveredMessage, Delivery, LeaseHeld, ListenerView, ListeningView, OutboxBatch,
+    DeliveredMessage, Delivery, DeploymentListening, LeaseHeld, ListenerView, ListeningView,
+    OutboxBatch, PeerReport, PostmanReport, ReportedListener,
 };
 use schedr_model::messages::Origin;
 
 use crate::bus::{Bus, NoBus, Peer};
 use crate::keys::Keys;
 use crate::metrics::Metrics;
+use crate::report::Reporting;
 use crate::seen::Seen;
 
 mod buses;
@@ -94,6 +96,12 @@ pub trait Mailbox {
         ids: &[String],
         unheard: &[String],
     ) -> impl Future<Output = Result<(), String>> + Send;
+    /// Sends `target` this copy's report (decision notes 90 and 95).
+    fn report(
+        &self,
+        target: &Target,
+        report: &PostmanReport,
+    ) -> impl Future<Output = Result<(), String>> + Send;
 }
 
 /// How a postman works, from `[postman]` and its hidden settings.
@@ -147,6 +155,9 @@ struct Known {
     /// Heard from this round: its listening is this round's (Grok's second review of M5.4d: a
     /// listening kept from before was acked from, a DAG listening since missing the message).
     fresh: bool,
+    /// Its outbox answered a fetch this round, this copy's or held by another: the report goes
+    /// with it (agy's review of M5.4f: a copy holding no lease, reading a bus, never reported).
+    fetched: bool,
     /// What happened to it this round, settled at the round's end.
     marks: Marks,
 }
@@ -204,6 +215,8 @@ pub struct Postman<M, B = NoBus> {
     unheard_said: HashMap<String, Instant>,
     buses: Vec<OnBus<B>>,
     carry: Carry,
+    /// Its report: the last hour's counts, and when each deployment last had it.
+    reporting: Reporting,
     /// The round's `now` and when, in real time, it started: what a call ending later counts
     /// from (agy's second review of M5.4e: a wait from the round's start was over before a
     /// call that timed out was).
@@ -235,6 +248,10 @@ const DELIVERY_AROUND: usize = 16;
 /// The deepest a message's data may nest: an inbox reads a delivery to 128 levels, the data
 /// three inside (`{"messages":[{"data":...}]}`); some room left.
 const MOST_DATA_DEPTH: usize = 100;
+/// The longest between two reports to one deployment unless set (`POSTMAN__REPORT_EVERY`).
+pub const REPORT_EVERY: Duration = Duration::from_secs(30);
+/// The most names counted apart unless set (`POSTMAN__REPORT_NAMES`).
+pub const REPORT_NAMES: usize = 1_000;
 /// How often a name with no listener is logged at most (decision note 68), and a deployment
 /// down (decision note 83).
 const UNHEARD_SAID: Duration = Duration::from_mins(1);
@@ -263,6 +280,7 @@ impl<M: Mailbox> Postman<M, NoBus> {
                 fetch_until: None,
                 fetch_wait: settings.out_first,
                 fresh: false,
+                fetched: false,
                 marks: Marks::default(),
             })
             .collect();
@@ -274,6 +292,7 @@ impl<M: Mailbox> Postman<M, NoBus> {
             unheard_said: HashMap::new(),
             buses: Vec::new(),
             carry: Carry::default(),
+            reporting: Reporting::new(REPORT_EVERY, Vec::new(), (Instant::now(), REPORT_NAMES)),
             clock: (Instant::now(), Instant::now()),
         }
     }
@@ -295,6 +314,7 @@ impl<M: Mailbox> Postman<M, NoBus> {
             known: self.known,
             metrics: self.metrics,
             unheard_said: self.unheard_said,
+            reporting: self.reporting,
             clock: self.clock,
             buses: buses
                 .into_iter()
@@ -306,6 +326,13 @@ impl<M: Mailbox> Postman<M, NoBus> {
 }
 
 impl<M: Mailbox, B: Bus> Postman<M, B> {
+    /// The same postman, reporting as `reporting` says (its period and buses).
+    #[must_use]
+    pub fn with_reporting(mut self, reporting: Reporting) -> Self {
+        self.reporting = reporting;
+        self
+    }
+
     /// One round at `now`: what was fetched, delivered and acked. Each phase's calls go to
     /// every deployment at once, so one slow mailbox holds back only its own work (agy's and
     /// Grok's reviews of M5.4d).
@@ -315,6 +342,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         let mut turned = Turned::default();
         for known in &mut self.known {
             known.fresh = false;
+            known.fetched = false;
             known.marks = Marks::default();
         }
         let batches = self.fetch_all(now, &mut turned).await;
@@ -334,6 +362,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         self.publish_all(&mut plan, &batches, now).await;
         self.ack_all(&batches, &plan, &mut turned).await;
         self.finish_read(&plan).await;
+        self.report_all().await;
         // Everything a round did counts from when it ended (agy's second and Grok's third
         // reviews of M5.4d).
         self.settle(now + started.elapsed());
@@ -362,6 +391,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
             match fetched {
                 Ok(Fetched::Batch(batch)) => {
                     let known = &mut self.known[at];
+                    known.fetched = true;
                     known.fresh = true;
                     known.listening = Some(batch.listening.clone());
                     known.tag = None;
@@ -376,6 +406,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                     tracing::debug!(deployment = %name, holder = %held.holder,
                         "another copy of this postman serves its outbox");
                     let known = &mut self.known[at];
+                    known.fetched = true;
                     known.fetch_until = None;
                     known.fetch_wait = first;
                 }
@@ -456,6 +487,18 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
             if !took.is_empty() {
                 for id in &took {
                     known.seen.insert(id, now);
+                }
+                if let Some(messages) = plan.deliveries.get(&dest) {
+                    for message in messages.iter().filter(|m| took.contains(&m.id)) {
+                        self.reporting.delivered(
+                            now,
+                            (
+                                message.name.clone(),
+                                message.federation.clone(),
+                                message.sender.clone(),
+                            ),
+                        );
+                    }
                 }
                 known.marks.took = true;
                 self.metrics.delivered(&known.target.name, took.len());
@@ -572,7 +615,12 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
 
     /// Acks, every source's at once: what every destination took, the unheard among them, none
     /// held back.
-    async fn ack_all(&self, batches: &[(usize, OutboxBatch)], plan: &Plan, turned: &mut Turned) {
+    async fn ack_all(
+        &mut self,
+        batches: &[(usize, OutboxBatch)],
+        plan: &Plan,
+        turned: &mut Turned,
+    ) {
         let mut acks = Vec::new();
         for (source, batch) in batches {
             let mut ids = Vec::new();
@@ -612,10 +660,101 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                     for name in unheard_names {
                         self.metrics.unheard(name);
                     }
+                    let batch = batches.iter().find(|(at, _)| at == source).map(|(_, b)| b);
+                    let deployment = self.known[*source].target.name.clone();
+                    for message in batch
+                        .into_iter()
+                        .flat_map(|b| &b.messages)
+                        .filter(|m| ids.contains(&m.id))
+                    {
+                        self.reporting
+                            .taken(self.clock.0, &deployment, &message.name, 1);
+                    }
                 }
                 Err(error) => tracing::warn!(deployment = %self.known[*source].target.name,
                     %error,
                     "its acks didn't go: those messages come again and their copies are dropped"),
+            }
+        }
+    }
+
+    /// Sends this copy's report with this round's fetches (decision notes 90 and 95): to each
+    /// deployment whose outbox answered a fetch, this copy's lease or another's, when due. One
+    /// not taken is tried again after the period.
+    async fn report_all(&mut self) {
+        let now = self.clock.0 + self.clock.1.elapsed();
+        // The peers configured: its own key, trusted beside them, isn't a peer (agy's review of
+        // M5.4f); each key by its short fingerprint (decision note 54).
+        let own = self
+            .carry
+            .keys
+            .as_ref()
+            .and_then(|k| crate::bus::key_id(&k.public()));
+        let peers: Vec<PeerReport> = self
+            .carry
+            .peers
+            .iter()
+            .filter_map(|peer| {
+                let fingerprints: Vec<String> = peer
+                    .keys
+                    .iter()
+                    .filter(|(id, _)| own.as_ref() != Some(id))
+                    .map(|(id, _)| crate::bus::short(id).to_owned())
+                    .collect();
+                (!fingerprints.is_empty()).then(|| PeerReport {
+                    name: peer.name.clone(),
+                    fingerprints,
+                })
+            })
+            .collect();
+        let deployments: Vec<String> = self.known.iter().map(|k| k.target.name.clone()).collect();
+        let listening: Vec<DeploymentListening> = self
+            .known
+            .iter()
+            .filter_map(|k| {
+                k.listening.as_ref().map(|l| DeploymentListening {
+                    deployment: k.target.name.clone(),
+                    listening: l.iter().map(ReportedListener::from).collect(),
+                })
+            })
+            .collect();
+        let shape = self.reporting.shape(&deployments, &peers, &listening);
+        let due: Vec<usize> = (0..self.known.len())
+            .filter(|at| self.known[*at].fetched)
+            .filter(|at| self.reporting.due(now, &self.known[*at].target.name, shape))
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        let report = self.reporting.report(now, deployments, peers, listening);
+        let addressed: Vec<PostmanReport> = due
+            .iter()
+            .map(|at| PostmanReport {
+                to: self.known[*at].target.name.clone(),
+                ..report.clone()
+            })
+            .collect();
+        // Each period counts from when its own call ended, as every wait here does: a call
+        // timing out may outlast it (agy's second review of M5.4f), and one slow deployment
+        // holds back no other's (agy's third).
+        let clock = self.clock;
+        let answers = join_all(due.iter().zip(&addressed).map(|(at, report)| {
+            let call = self.mailbox.report(&self.known[*at].target, report);
+            async move {
+                let answer = call.await;
+                (answer, clock.0 + clock.1.elapsed())
+            }
+        }))
+        .await;
+        for (at, (answer, ended)) in due.into_iter().zip(answers) {
+            let name = self.known[at].target.name.clone();
+            match answer {
+                Ok(()) => self.reporting.sent(ended, &name, shape),
+                Err(error) => {
+                    tracing::debug!(deployment = %name, %error,
+                        "its report didn't go: tried again after the period");
+                    self.reporting.failed(ended, &name);
+                }
             }
         }
     }

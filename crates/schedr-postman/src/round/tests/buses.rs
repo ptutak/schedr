@@ -896,3 +896,47 @@ async fn a_failing_bus_waits_from_when_its_call_ended_and_an_empty_read_resets_n
         "the wait doubled though its reads answered"
     );
 }
+
+/// agy's review of M5.4f: a copy holding no outbox's lease still reads its share of the bus;
+/// its report goes with its fetches, answered `409`, counting what it delivered, verified and
+/// not.
+#[tokio::test]
+async fn a_copy_holding_no_lease_reports_what_it_delivered_from_the_bus() {
+    let dir = tempfile::tempdir().unwrap();
+    let globex = keys(&dir, "globex");
+    let stranger = keys(&dir, "stranger");
+    let fake = Fake::default();
+    fake.with(|b| {
+        b.listening
+            .insert("eu".to_owned(), vec![listener("orders.paid", &["anyone"])]);
+        b.held.insert("eu".to_owned());
+        b.held.insert("us".to_owned());
+    });
+    let main = FakeBus::default();
+    let (topic, envelope) = sealed(&globex, "globex", "globex-eu", "m1", "orders.paid");
+    main.incoming(1, &topic, envelope);
+    let (topic, envelope) = sealed(&stranger, "beta", "beta-eu", "m2", "orders.paid");
+    main.incoming(2, &topic, envelope);
+    let peers = vec![Peer::new("globex", &[globex.public()])];
+    let mut postman = bus_postman(&fake, &[("main", &main)], keys(&dir, "own"), peers, 100);
+    postman.round(Instant::now()).await;
+    let reports = std::mem::take(&mut fake.0.lock().unwrap().reports);
+    let to: Vec<&str> = reports.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(to, ["eu", "us"], "both fetches answered 409");
+    let report = &reports[0].1;
+    let delivered: Vec<_> = report
+        .counts
+        .iter()
+        .map(|c| (c.federation.as_deref(), c.sender.as_deref(), c.delivered))
+        .collect();
+    assert_eq!(
+        delivered,
+        [(None, None, 1), (Some("globex"), Some("globex-eu"), 1)]
+    );
+    let unverified: Vec<_> = report
+        .unverified
+        .iter()
+        .map(|u| (u.bus.as_str(), u.why.as_str(), u.count))
+        .collect();
+    assert_eq!(unverified, [("main", "unknown_key", 1)]);
+}

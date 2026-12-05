@@ -5,7 +5,7 @@ use reqwest::StatusCode;
 use schedr_api::auth::POSTMAN_TOKEN_HEADER;
 use schedr_api::messages::{
     ACK_PATH, AckRequest, Acked, Delivered, Delivery, INBOX_PATH, LISTENING_PATH, LeaseHeld,
-    ListeningView, OUTBOX_PATH,
+    ListeningView, OUTBOX_PATH, PostmanReport, REPORT_PATH,
 };
 
 use crate::round::{Fetched, Listened, Mailbox, Target};
@@ -190,6 +190,28 @@ impl Mailbox for HttpMailbox {
             .map_err(|e| e.to_string())?;
         answered::<Acked>(response).await.map(|_| ())
     }
+
+    async fn report(&self, target: &Target, report: &PostmanReport) -> Result<(), String> {
+        let me = &self.introduction;
+        let response = self
+            .request(reqwest::Method::POST, target, REPORT_PATH)
+            .query(&[
+                ("postman", me.postman.as_str()),
+                ("copy", me.copy.as_str()),
+                ("federation", me.federation.as_str()),
+                ("version", me.version.as_str()),
+            ])
+            .json(report)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        // The mailbox's own answer only: a proxy's 200 page isn't one.
+        if response.status() == StatusCode::NO_CONTENT {
+            Ok(())
+        } else {
+            Err(refused(response).await)
+        }
+    }
 }
 
 /// The mailbox's own answer: `200` with its JSON. Any other `2xx`, or a body that isn't its
@@ -323,6 +345,65 @@ mod tests {
             assert!(delivered.is_err(), "{answer:?}: {delivered:?}");
             let acked = mailbox.ack(&us, &["1".to_owned()], &[]).await;
             assert!(acked.is_err(), "{answer:?}: {acked:?}");
+        }
+    }
+
+    /// agy's review of M5.4f: a report goes with the postman's introduction and token, and
+    /// only the mailbox's `204` takes it, never a proxy's page.
+    #[tokio::test]
+    async fn a_report_goes_with_the_introduction_and_only_a_204_takes_it() {
+        type Seen = Arc<std::sync::Mutex<Vec<(String, Option<String>, String)>>>;
+        async fn report_box(status: u16) -> (String, Seen) {
+            let seen: Seen = Arc::default();
+            let kept = seen.clone();
+            let app = axum::Router::new().route(
+                REPORT_PATH,
+                post(
+                    move |uri: axum::http::Uri, headers: axum::http::HeaderMap, body: String| {
+                        let kept = kept.clone();
+                        async move {
+                            let token = headers
+                                .get(POSTMAN_TOKEN_HEADER)
+                                .map(|t| t.to_str().unwrap().to_owned());
+                            kept.lock().unwrap().push((
+                                uri.query().unwrap_or_default().to_owned(),
+                                token,
+                                body,
+                            ));
+                            (
+                                axum::http::StatusCode::from_u16(status).unwrap(),
+                                "<html>sign in</html>",
+                            )
+                        }
+                    },
+                ),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            (url, seen)
+        }
+        let report = PostmanReport {
+            to: "us".to_owned(),
+            ..PostmanReport::default()
+        };
+        let mailbox = mailbox();
+        let (url, seen) = report_box(204).await;
+        mailbox.report(&target(url), &report).await.unwrap();
+        let (query, token, body) = seen.lock().unwrap()[0].clone();
+        assert_eq!(
+            query,
+            "postman=p1&copy=00000000-0000-4000-8000-00000000000a&federation=acme&version=test"
+        );
+        assert_eq!(token.as_deref(), Some("a-postman-token-long-enough"));
+        assert_eq!(
+            serde_json::from_str::<PostmanReport>(&body).unwrap(),
+            report
+        );
+        for status in [200, 404, 500] {
+            let (url, _) = report_box(status).await;
+            let sent = mailbox.report(&target(url), &report).await;
+            assert!(sent.is_err(), "{status}: {sent:?}");
         }
     }
 }

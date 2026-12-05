@@ -572,7 +572,7 @@ fn check_not_zero(config: &Config) -> Result<(), ConfigError> {
 }
 
 /// The `SCHEDR_HIDDEN__*` variables of [`HiddenLimits`], read by [`hidden_limits`].
-const HIDDEN_LIMITS: [&str; 50] = [
+const HIDDEN_LIMITS: [&str; 51] = [
     "MASTER__WORKER_REPORT_RECORDS",
     "MASTER__WORKER_REPORT_TEXT",
     "MASTER__NOTIFICATION_BODY",
@@ -623,6 +623,7 @@ const HIDDEN_LIMITS: [&str; 50] = [
     "POSTMAN__SEEN_IDS",
     "POSTMAN__BUS_PENDING",
     "POSTMAN__BUS_READ",
+    "POSTMAN__REPORT_NAMES",
 ];
 
 /// The hidden waiting queue's factor (decision 509): a fraction from 0 to 4, not a whole number.
@@ -737,6 +738,7 @@ fn limit_named<'a>(limits: &'a mut HiddenLimits, key: &str) -> Option<&'a mut us
         Some("POSTMAN__SEEN_IDS") => &mut limits.postman_seen_ids,
         Some("POSTMAN__BUS_PENDING") => &mut limits.postman_bus_pending,
         Some("POSTMAN__BUS_READ") => &mut limits.postman_bus_read,
+        Some("POSTMAN__REPORT_NAMES") => &mut limits.postman_report_names,
         Some("WEBSERVER__EVENTS_BACKLOG") => &mut limits.webserver_events_backlog,
         Some("UI__EVENTS_BACKLOG") => &mut limits.ui_events_backlog,
         Some("WEBSERVER__AUTH_REMEMBERED_MAX") => &mut limits.auth_remembered_max,
@@ -787,6 +789,7 @@ fn timing_named<'a>(timings: &'a mut Timings, key: &str) -> Option<&'a mut std::
         "POSTMAN__OUT_FIRST" => &mut timings.postman_out_first,
         "POSTMAN__OUT_MOST" => &mut timings.postman_out_most,
         "POSTMAN__BUS_TIMEOUT" => &mut timings.postman_bus_timeout,
+        "POSTMAN__REPORT_EVERY" => &mut timings.postman_report_every,
         "MASTER__TIMELINE_WRITE_TIMEOUT" => &mut timings.timeline_write_timeout,
         "MASTER__TIMELINE_PRUNE_INTERVAL" => &mut timings.timeline_prune_interval,
         "MASTER__LISTEN_RETRY" => &mut timings.listen_retry,
@@ -853,6 +856,7 @@ fn timing_named<'a>(timings: &'a mut Timings, key: &str) -> Option<&'a mut std::
         "UI__SLOW_READ_WAIT" => &mut timings.ui_slow_read_wait,
         "UI__RELAY_RETRY_FIRST" => &mut timings.ui_relay_retry_first,
         "UI__RELAY_RETRY_MAX" => &mut timings.ui_relay_retry_max,
+        "UI__POSTMAN_STALE" => &mut timings.ui_postman_stale,
         "STANDALONE__WORKER_STOP_AFTER_FAILURE" => &mut timings.worker_stop_after_failure,
         "TLS__ACCEPT_RETRY" => &mut timings.accept_retry,
         "MASTER__TRIGGER_RESTART_BACKOFF" => &mut timings.trigger_restart_backoff,

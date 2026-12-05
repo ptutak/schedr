@@ -1,0 +1,18 @@
+title = "The postman's report sent with a fetch at most every 30 s, and at once when it changed, not with every fetch"
+date = 2026-12-04
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+A copy of the postman sends its report with a fetch at most every 30 s (hidden
+`POSTMAN__REPORT_EVERY`), and at once when its content other than the last hour's counts
+changed (a bus, a peer, a deployment's listening): the round fetches every second, and a report
+with each fetch would write a row per deployment per second for a page that calls a report stale
+after 2 minutes. Not chosen: with every fetch (decision note 90's wording).
+'''
+history = "JOURNAL.md#DN95"
+changes = ["messages/postman/report"]
+diff = [
+  "-- `messages/postman/report` [decided M5.4f] (DN90, DN94): With each fetch the postman sends its report, `POST /outbox/report` on the mailbox port: its federation, version and copy, its deployments by name and its buses (each with its kind, its brokers and its prefix), its trusted peers by name and short fingerprint, what each deployment listens to with its DAGs' `messages=`, and per name and sender the messages delivered and taken in the last hour. The deployment keeps the latest per postman id and copy, with when it came, in a `postman_reports` row (migration 0005); the Deployments page reads it.",
+  "+- `messages/postman/report` [decided M5.4f] (DN90, DN94, DN95): With a fetch, at most every 30 s (hidden `POSTMAN__REPORT_EVERY`) and at once when its content other than the counts changed, the postman sends its report, `POST /outbox/report` on the mailbox port: its federation, version and copy, its deployments by name and its buses (each with its kind, its brokers and its prefix), its trusted peers by name and short fingerprint, what each deployment listens to with its DAGs' `messages=`, and per name and sender the messages delivered and taken in the last hour. The deployment keeps the latest per postman id and copy, with when it came, in a `postman_reports` row (migration 0005); the Deployments page reads it.",
+]

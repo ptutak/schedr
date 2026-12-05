@@ -1184,6 +1184,64 @@ async fn a_postman_not_seen_for_long_is_forgotten() {
     assert_eq!(left, ["p1", "recent"]);
 }
 
+/// Decision notes 90 and 94: each copy's latest report kept apart, a newer one replacing its
+/// copy's only, old ones forgotten; the postmen read with their leases.
+#[tokio::test]
+async fn each_copys_latest_report_is_kept_with_the_postmen_seen() {
+    let db = db().await;
+    let none = jiff::Timestamp::MIN;
+    let keep = async |copy: &str, report: &str, at: &str, forget: Timestamp| {
+        db.keep_postman_report(("p1", copy), report, ts(at), forget)
+            .await
+            .unwrap();
+    };
+    keep("a", r#"{"n":1}"#, "2026-12-04T10:00:00Z", none).await;
+    keep("b", r#"{"n":2}"#, "2026-12-04T10:00:05Z", none).await;
+    keep("a", r#"{"n":3}"#, "2026-12-04T10:00:30Z", none).await;
+    db.take_postman_lease(
+        "p1",
+        "a",
+        (Some("acme"), "1.4.0"),
+        ts("2026-12-04T10:00:31Z"),
+        (SignedDuration::from_secs(30), none),
+    )
+    .await
+    .unwrap();
+    let (seen, reports) = db.postmen().await.unwrap();
+    assert_eq!(
+        seen,
+        [PostmanSeen {
+            postman: "p1".to_owned(),
+            holder: "a".to_owned(),
+            federation: Some("acme".to_owned()),
+            version: "1.4.0".to_owned(),
+            seen_at: ts("2026-12-04T10:00:31Z"),
+        }]
+    );
+    let kept: Vec<_> = reports
+        .iter()
+        .map(|r| (r.copy.as_str(), r.report.as_str(), r.received_at))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("a", r#"{"n":3}"#, ts("2026-12-04T10:00:30Z")),
+            ("b", r#"{"n":2}"#, ts("2026-12-04T10:00:05Z")),
+        ]
+    );
+    // A report received before the cut forgets copy b's.
+    keep(
+        "a",
+        r#"{"n":4}"#,
+        "2026-12-04T11:00:00Z",
+        ts("2026-12-04T10:00:10Z"),
+    )
+    .await;
+    let (_, reports) = db.postmen().await.unwrap();
+    let copies: Vec<_> = reports.iter().map(|r| r.copy.as_str()).collect();
+    assert_eq!(copies, ["a"]);
+}
+
 /// Decision note 83: the outbox's oldest message, none while empty.
 #[tokio::test]
 async fn the_outbox_knows_its_oldest_message() {

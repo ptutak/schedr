@@ -391,6 +391,18 @@ svg.deployment text.mark.warning { fill: var(--waiting); }
 svg.deployment text.mark.error { fill: var(--failed); }
 svg.deployment .frame-box { fill: none; stroke: var(--edge); stroke-width: 1.2; stroke-dasharray: 6 4; }
 svg.deployment text.frame-label { fill: var(--text); font: 600 13px system-ui, sans-serif; }
+/* The postmen (decision notes 94 and 96): a bus a thick line, a postman's wire a thin one. */
+svg.deployment .federation-box { fill: var(--neutral-bg); fill-opacity: 0.35; stroke: var(--border); stroke-width: 1.2; }
+svg.deployment text.federation-label { fill: var(--dim); font: 600 12px system-ui, sans-serif; }
+svg.deployment .bus-line, .legend .bus-line { stroke: var(--link); stroke-width: 6; stroke-linecap: round; }
+svg.deployment text.bus-label { fill: var(--dim); font: 600 11px system-ui, sans-serif; }
+svg.deployment .wire, .legend .wire { fill: none; stroke: var(--edge); stroke-width: 1.5; }
+svg.deployment text.wire-label { fill: var(--text); font: 11px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+svg.deployment .postman-link:hover .wire { stroke: var(--link); stroke-width: 2.5; }
+svg.deployment .postman-link.warning .wire, svg.deployment .postman-link.warning text.wire-label { stroke: var(--waiting); fill: var(--waiting); }
+svg.deployment .postman-link.warning .wire { fill: none; }
+svg.deployment .postman-link.error .wire { stroke: var(--failed); }
+svg.deployment tspan.fan { fill: var(--dim); font-weight: 400; }
 .edge { fill: none; stroke: var(--edge); stroke-width: 1.6; }
 .edge.http { stroke: var(--link); }
 .edge.database { stroke-dasharray: 2 3; stroke-width: 2; }
@@ -408,15 +420,14 @@ table.status-block .worker-state.draining, table.status-block .worker-state.disc
 ul.problems { padding-left: 20px; }
 ul.problems li.warning { color: var(--waiting); }
 ul.problems li.error { color: var(--failed); }
-/* Deployments: the graph, and beside it the open node's panel, kept in view while scrolling. */
+/* Deployments: the graph, and under it the open node's panel, the graph's width (the user,
+   2026-12-05: beside it, the panel covered the graph). */
 .deploy-view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
-.deploy-view:has(.node-config.open) { grid-template-columns: minmax(0, 1fr) minmax(320px, max-content); }
-.node-panels { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; max-width: 560px; }
 .node-panels:not(:has(.node-config.open)) { display: none; }
-@media (max-width: 900px) {
-  .deploy-view:has(.node-config.open) { grid-template-columns: 1fr; }
-  .node-panels { position: static; max-height: none; max-width: none; }
-}
+/* The whole graph in view, shrunk to fit and never grown, so the panel under it shows without
+   scrolling (the user, 2026-12-05: the graph was too big). */
+.deploy-view .graph-scroll { overflow: visible; max-height: none; }
+svg.deployment { display: block; max-width: 100%; max-height: 65vh; width: auto; height: auto; }
 .node-config { display: none; border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-size: 13px; }
 .node-config.open { display: block; }
 .node-config h2 { font-size: 17px; }

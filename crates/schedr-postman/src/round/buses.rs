@@ -223,6 +223,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                 }
                 if let Some(why) = unverified {
                     self.metrics.unverified(name, why.label());
+                    self.reporting.unverified(self.clock.0, name, why.label());
                     tracing::debug!(bus = %name, %topic, id = %message.id,
                         claimed_federation = ?envelope.federation, claimed_sender = ?envelope.sender,
                         why = why.label(), "delivered unverified");

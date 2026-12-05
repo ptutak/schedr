@@ -10,7 +10,7 @@ approach) are in `plan/notes.md`. A step's decisions are those whose `step` name
 To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `done` with its
 `done` date and `commits` when it is committed), then `make records`.
 
-**Next:** M5.4f, The Deployments page per federation.
+**Next:** M5.4g, The federated postman UI.
 
 ## M0: Foundations
 
@@ -307,8 +307,8 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.4d (part of M5.4) | `schedr-postman` between deployments: stateless, a lease per source | done 2026-12-03 |  |
 | M5.4d2 (part of M5.4) | `schedr-postman` in the chart: an optional component, off by default | done 2026-12-04 |  |
 | M5.4e (part of M5.4) | The buses: Kafka through rdkafka, RabbitMQ through lapin | done 2026-12-04 |  |
-| M5.4f (part of M5.4) | The Deployments page per federation | **next** |  |
-| M5.4g (part of M5.4) | The federated postman UI | planned |  |
+| M5.4f (part of M5.4) | The Deployments page per federation | done 2026-12-05 |  |
+| M5.4g (part of M5.4) | The federated postman UI | **next** |  |
 | M5.4h (part of M5.4) | The postman packaged: the chart, the guide, a stress scenario | planned |  |
 | R1.4 | Release 1.4.0 | planned |  |
 | M5.5 | schedr-postman replays old messages from Kafka | planned |  |

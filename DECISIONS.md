@@ -33,6 +33,9 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN96 | 2026-12-04 | user | corrects D128 | The Deployments page: the UI a node linked to nothing, its configuration a click away; a bus line thicker than the postman's wires |
+| DN95 | 2026-12-04 | user | adds to D543 | The postman's report sent with a fetch at most every 30 s, and at once when it changed, not with every fetch |
+| DN94 | 2026-12-04 | user | adds to D543 | The Deployments page: a postman's counts summed over its copies, fan-out observed only for now, a postman without a bus joined by its wires, a bus its kind, brokers and prefix |
 | DN93 | 2026-12-04 | user | corrects D543 | The federated postman UI draws no link from a deployment to its UI: showing the deployment already says it (corrects decision note 61) |
 | DN92 | 2026-12-04 | user | adds to D543 | A bus reader gets what is published from when it joins: Kafka's first assignment committed, an unrouted RabbitMQ publish accepted and counted |
 | DN91 | 2026-12-04 | user | adds to D543 | A message on a bus names its postman (a signed schedr-postman header); a postman's own is its key and its id |

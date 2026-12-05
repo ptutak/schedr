@@ -1,0 +1,21 @@
+title = "The Deployments page: the UI a node linked to nothing, its configuration a click away; a bus line thicker than the postman's wires"
+date = 2026-12-04
+by = "user"  # user, claude
+on = "D128"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+The Deployments page still draws the UI as a node, so its configuration is a click away, but
+linked to nothing: the HTTP lines from the UI to each deployment's webserver go (correcting
+decision 128's links; an unreachable
+webserver is still a problem on its deployment's node). Each bus is a thick line along the top,
+thicker than the postman's wires its deployments hang off. Not chosen: keeping the UI's HTTP
+links; dropping the UI node.
+'''
+history = "JOURNAL.md#DN96"
+changes = ["messages/page/buses", "ui-cli/pages/deployments"]
+diff = [
+  "-- `messages/page/buses` [decided M5.4f] (DN54, DN94): Each bus is a line along the top, left to right; a bus is its kind, its brokers and its prefix, so two postmen on one broker with different prefixes draw two buses. A deployment hangs off a bus line by its postman, a wire labelled with the postman's id; a postman's buses are the majority's among its deployments' reports, one that differs warned about.",
+  "+- `messages/page/buses` [decided M5.4f] (DN54, DN94, DN96): Each bus is a thick line along the top, left to right, thicker than the postman's wires; a bus is its kind, its brokers and its prefix, so two postmen on one broker with different prefixes draw two buses. A deployment hangs off a bus line by its postman, a thinner wire labelled with the postman's id; a postman's buses are the majority's among its deployments' reports, one that differs warned about.",
+  "-- `ui-cli/pages/deployments` [built] (D121, D128, D462): The Deployments page is one graph of the UI and its deployments (links for HTTP, the database, gRPC; panels with details and configuration as TOML), with a Status block per deployment above it (masters, workers, slots, problems, versions, memory with a 24 h sparkline).",
+  "+- `ui-cli/pages/deployments` [decided M5.4f] (D121, D128, D462, DN96): The Deployments page draws the UI as a node of its own, linked to nothing, its panel with its configuration a click away; its deployments, with links for the database and gRPC inside each; each deployment's buses and postmen as `messages/page/*` say; panels with details and configuration as TOML; and a Status block per deployment above it (masters, workers, slots, problems, versions, memory with a 24 h sparkline).",
+]

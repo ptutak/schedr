@@ -30,6 +30,9 @@ struct Boxes {
     slow_refusal: Option<Duration>,
     /// Its outbox can't be fetched, though it answers otherwise.
     outbox_failing: BTreeSet<String>,
+    reports: Vec<(String, PostmanReport)>,
+    report_refused: BTreeSet<String>,
+    report_slow: BTreeSet<String>,
     /// Refuse deliveries once this many messages were taken.
     refuse_after: Option<usize>,
     inbox: BTreeMap<String, Vec<String>>,
@@ -132,6 +135,24 @@ impl Mailbox for Fake {
             },
             Some("tag".to_owned()),
         ))
+    }
+
+    async fn report(&self, target: &Target, report: &PostmanReport) -> Result<(), String> {
+        let slow = self.0.lock().unwrap().report_slow.contains(&target.name);
+        if slow {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            return Err("timed out".to_owned());
+        }
+        let mut boxes = self.0.lock().unwrap();
+        if boxes.down.contains(&target.name) {
+            return Err("connection refused".to_owned());
+        }
+        if boxes.report_refused.contains(&target.name) {
+            return Err("404 Not Found".to_owned());
+        }
+
+        boxes.reports.push((target.name.clone(), report.clone()));
+        Ok(())
     }
 
     async fn deliver(&self, target: &Target, delivery: &Delivery) -> Result<(), String> {
@@ -1111,3 +1132,164 @@ async fn an_unheard_message_counts_once_its_ack_went() {
 }
 
 mod buses;
+
+/// Decision notes 90, 94 and 95: the report goes with a fetch to each deployment whose outbox
+/// answered, one another copy holds too (agy's review of M5.4f), counting what was taken and
+/// delivered; not again before its period unless it changed.
+#[tokio::test]
+async fn the_report_goes_with_a_fetch_at_most_every_period_and_at_once_on_a_change() {
+    let fake = Fake::default();
+    fake.with(|b| {
+        b.sender.insert("eu".to_owned(), "prod-eu".to_owned());
+        b.outbox
+            .insert("eu".to_owned(), vec![message("1", "orders.paid", "a")]);
+        b.listening
+            .insert("us".to_owned(), vec![listener("orders.paid", &["own"])]);
+        b.held.insert("us".to_owned());
+    });
+    let mut postman = postman(&fake, 3);
+    let start = Instant::now();
+    postman.round(start).await;
+    let reports = std::mem::take(&mut fake.0.lock().unwrap().reports);
+    let to: Vec<_> = reports.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(
+        to,
+        ["eu", "us"],
+        "us's outbox is another copy's, its fetch answered"
+    );
+    assert_eq!(reports[1].1.to, "us");
+    let report = &reports[0].1;
+    assert_eq!(report.deployments, ["eu", "us"]);
+    assert_eq!(report.to, "eu");
+    let counts: Vec<_> = report
+        .counts
+        .iter()
+        .map(|c| {
+            (
+                c.name.as_str(),
+                c.from_deployment.as_deref(),
+                c.sender.as_deref(),
+                c.taken,
+                c.delivered,
+            )
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            ("orders.paid", Some("eu"), None, 1, 0),
+            ("orders.paid", None, Some("prod-eu"), 0, 1),
+        ]
+    );
+    assert_eq!(report.listening.len(), 2, "eu's from its fetch, us's asked");
+    // Within its period, only the counts changed: not sent.
+    fake.with(|b| {
+        b.outbox
+            .insert("eu".to_owned(), vec![message("2", "orders.paid", "b")]);
+    });
+    postman.round(start + Duration::from_secs(5)).await;
+    assert_eq!(fake.0.lock().unwrap().reports.len(), 0);
+    let to = |n: usize| -> Vec<String> {
+        let mut boxes = fake.0.lock().unwrap();
+        assert_eq!(boxes.reports.len(), n, "{:?}", boxes.reports);
+        std::mem::take(&mut boxes.reports)
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect()
+    };
+    // A listening changed: at once.
+    fake.with(|b| {
+        b.listening
+            .insert("eu".to_owned(), vec![listener("orders.", &["anyone"])]);
+    });
+    postman.round(start + Duration::from_secs(6)).await;
+    assert_eq!(
+        to(2),
+        ["eu", "us"],
+        "every deployment's report names eu's listening"
+    );
+    // A report refused waits out the period, the others go on.
+    fake.with(|b| {
+        b.report_refused.insert("us".to_owned());
+        b.listening
+            .insert("eu".to_owned(), vec![listener("orders.", &["own"])]);
+    });
+    postman.round(start + Duration::from_secs(7)).await;
+    assert_eq!(to(1), ["eu"]);
+    fake.with(|b| {
+        b.report_refused.clear();
+        b.listening
+            .insert("eu".to_owned(), vec![listener("orders.paid", &["own"])]);
+    });
+    postman.round(start + Duration::from_secs(8)).await;
+    assert_eq!(
+        to(1),
+        ["eu"],
+        "us waits its period out though the report changed"
+    );
+    postman
+        .round(start + REPORT_EVERY + Duration::from_secs(9))
+        .await;
+    assert_eq!(to(2), ["eu", "us"]);
+}
+
+/// Decision note 54, agy's review of M5.4f: the report names the peers configured, each key by
+/// its short fingerprint; the postman's own key, trusted beside them, isn't a peer.
+#[tokio::test]
+async fn the_report_names_the_peers_by_short_fingerprint_without_its_own_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = crate::keys::Keys::create(&dir.path().join("own.pem")).unwrap();
+    let peer = crate::keys::Keys::create(&dir.path().join("peer.pem")).unwrap();
+    let fake = Fake::default();
+    fake.with(|b| {
+        b.outbox.insert("eu".to_owned(), Vec::new());
+    });
+    let mut postman = postman(&fake, 3).with_buses(
+        Vec::<(String, NoBus)>::new(),
+        Carry {
+            id: "p1".to_owned(),
+            keys: Some(own),
+            peers: vec![Peer::new("globex", &[peer.public()])],
+            ..Carry::default()
+        },
+    );
+    postman.round(Instant::now()).await;
+    let reports = std::mem::take(&mut fake.0.lock().unwrap().reports);
+    let peers = &reports[0].1.peers;
+    let full = crate::bus::key_id(&peer.public()).unwrap();
+    assert_eq!(peers.len(), 1, "{peers:?}");
+    assert_eq!(peers[0].name, "globex");
+    assert_eq!(peers[0].fingerprints, [full[..12].to_owned()]);
+}
+
+/// agy's third review of M5.4f: each deployment's report period counts from its own call's
+/// end: one slow to refuse holds back no other's.
+#[tokio::test]
+async fn a_slow_report_holds_back_no_other_deployments() {
+    let fake = Fake::default();
+    fake.with(|b| {
+        b.outbox.insert("eu".to_owned(), Vec::new());
+        b.outbox.insert("us".to_owned(), Vec::new());
+        b.report_slow.insert("us".to_owned());
+    });
+    let every = Duration::from_millis(50);
+    let start = Instant::now();
+    let mut postman = postman(&fake, 3).with_reporting(crate::report::Reporting::new(
+        every,
+        Vec::new(),
+        (start, 100),
+    ));
+    postman.round(start).await;
+    let first: Vec<String> = std::mem::take(&mut fake.0.lock().unwrap().reports)
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect();
+    assert_eq!(first, ["eu"], "us refused, slowly");
+    // Its period over since eu's call ended, though not since us's.
+    postman.round(start + Duration::from_millis(60)).await;
+    let again: Vec<String> = std::mem::take(&mut fake.0.lock().unwrap().reports)
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect();
+    assert_eq!(again, ["eu"]);
+}

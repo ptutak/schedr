@@ -34,6 +34,8 @@ pub const ACK_PATH: &str = "/outbox/ack";
 pub const INBOX_PATH: &str = "/inbox";
 /// What this deployment listens to, for a postman's destinations (decision note 80).
 pub const LISTENING_PATH: &str = "/listening";
+/// A postman's report of itself, for the Deployments page (decision notes 90, 94 and 95).
+pub const REPORT_PATH: &str = "/outbox/report";
 
 impl From<&OutboxMessage> for SentMessageView {
     fn from(message: &OutboxMessage) -> Self {
@@ -135,7 +137,6 @@ pub struct OutboxBatch {
 
 /// A name or prefix a deployment listens to, with its `messages=` (decision note 80).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ListenerView {
     /// A name, or a prefix ending with `.`.
     pub listened: String,
@@ -154,6 +155,150 @@ pub struct ListeningView {
     pub inbox_max_messages: usize,
     /// The most bytes one delivery may carry.
     pub inbox_max_bytes: usize,
+}
+
+/// A postman's report of itself (decision notes 90, 94 and 95), `POST /outbox/report` with the
+/// fetch's `postman`, `copy`, `version` and `federation`: what the Deployments page draws. Read
+/// leniently, a field it doesn't know ignored and a missing list empty: postmen, webservers
+/// and UIs of different versions pass it on (agy's review of M5.4f).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct PostmanReport {
+    /// The deployment it was sent to, by its name in the postman's config: the page matches
+    /// the postman's names to its own by it.
+    #[serde(default)]
+    pub to: String,
+    /// The deployments it serves, by their names in its config.
+    #[serde(default)]
+    pub deployments: Vec<String>,
+    /// Its buses.
+    #[serde(default)]
+    pub buses: Vec<BusReport>,
+    /// The peers it trusts.
+    #[serde(default)]
+    pub peers: Vec<PeerReport>,
+    /// What each deployment listens to, as it last said.
+    #[serde(default)]
+    pub listening: Vec<DeploymentListening>,
+    /// The last hour's messages, by name and origin.
+    #[serde(default)]
+    pub counts: Vec<MessageCount>,
+    /// The last hour's messages read on a bus and delivered unverified, by why.
+    #[serde(default)]
+    pub unverified: Vec<UnverifiedCount>,
+}
+
+/// A bus a postman publishes on and reads from: a bus is its kind, brokers and prefix (decision
+/// note 94).
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    utoipa::ToSchema,
+)]
+#[serde(default)]
+pub struct BusReport {
+    /// Its name in the postman's config.
+    pub name: String,
+    /// `kafka` or `rabbitmq`.
+    pub kind: String,
+    /// Its brokers, as configured, without credentials.
+    pub brokers: Vec<String>,
+    /// Its prefix.
+    pub prefix: String,
+}
+
+/// A peer a postman trusts, by name and its keys' short fingerprints, never the keys.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
+pub struct PeerReport {
+    /// Its name: the federation it speaks for.
+    pub name: String,
+    /// Its keys' fingerprints.
+    pub fingerprints: Vec<String>,
+}
+
+/// What one deployment listens to, as it told the postman.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
+pub struct DeploymentListening {
+    /// The deployment, by its name in the postman's config.
+    pub deployment: String,
+    /// Each name or prefix with its `messages=`.
+    pub listening: Vec<ReportedListener>,
+}
+
+/// A name or prefix a deployment listens to, as a report carries it: its `messages=` as JSON,
+/// not read as rules, so a rule a newer version adds doesn't break an older reader (agy's
+/// second review of M5.4f).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
+pub struct ReportedListener {
+    /// A name, or a prefix ending with `.`.
+    pub listened: String,
+    /// What it takes, as `GET /listening` says it: a list of rules (`"trusted"`, `"anyone"`,
+    /// `"own"`, `{"sender": ...}`), any JSON to a reader, so a rule it doesn't know passes.
+    #[schema(value_type = Vec<serde_json::Value>)]
+    pub messages: serde_json::Value,
+}
+
+impl Default for ReportedListener {
+    /// No name, no rule: a list, as `messages` always is.
+    fn default() -> Self {
+        Self {
+            listened: String::new(),
+            messages: serde_json::Value::Array(Vec::new()),
+        }
+    }
+}
+
+impl From<&ListenerView> for ReportedListener {
+    fn from(listener: &ListenerView) -> Self {
+        Self {
+            listened: listener.listened.clone(),
+            messages: serde_json::to_value(&listener.messages).unwrap_or_default(),
+        }
+    }
+}
+
+/// Messages of one name and origin in the last hour.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
+pub struct MessageCount {
+    /// Their name.
+    pub name: String,
+    /// The deployment whose outbox they were taken from, by its name in the postman's config,
+    /// on a count of messages taken; none on a count of messages delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_deployment: Option<String>,
+    /// Their federation, when verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub federation: Option<String>,
+    /// Their sender, when verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
+    /// Taken from an outbox: every destination took them.
+    pub taken: u64,
+    /// Delivered: messages a deployment's inbox took.
+    pub delivered: u64,
+}
+
+/// Messages read on a bus and delivered unverified in the last hour, for one reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
+pub struct UnverifiedCount {
+    /// The bus, by its name in the postman's config.
+    pub bus: String,
+    /// Why: `unsigned`, `unknown_key`, `bad_signature`.
+    pub why: String,
+    /// How many.
+    pub count: u64,
 }
 
 /// The `409` of a fetch while another copy of the same postman holds the lease (decision note
@@ -263,6 +408,7 @@ pub fn mailbox_router(state: ApiState) -> Router {
     Router::new()
         .route(OUTBOX_PATH, get(outbox))
         .route(LISTENING_PATH, get(listening))
+        .route(REPORT_PATH, post(report))
         .route(ACK_PATH, post(ack))
         .route(INBOX_PATH, post(inbox))
         // Every mailbox request bounded alike (agy's second review: an ack of a large batch).
@@ -335,6 +481,53 @@ async fn outbox(
         listening: listeners(&state).await?,
     })
     .into_response())
+}
+
+/// `POST /outbox/report?postman=&copy=&version=[&federation=]`: a postman's report (decision
+/// notes 90 and 95), kept as its copy's latest for the Deployments page; `204`.
+async fn report(
+    State(state): State<ApiState>,
+    Query(query): Query<OutboxQuery>,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
+    let (postman, copy, version) = introduction(&query)?;
+    let report: PostmanReport = crate::routes::read_body(&body)
+        .map_err(|why| ApiError::BadRequest(format!("the report: {why}")))?;
+    let kept = KeptReport {
+        federation: query.federation.clone(),
+        version: version.to_owned(),
+        report,
+    };
+    let json = serde_json::to_string(&kept)
+        .map_err(|e| ApiError::Unavailable(format!("the report doesn't serialize: {e}")))?;
+    let now = (state.clock)();
+    state
+        .db
+        .keep_postman_report(
+            (postman, &copy),
+            &json,
+            now,
+            now.checked_sub(REPORT_KEPT).unwrap_or(jiff::Timestamp::MIN),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// How long a copy's report is kept: the hour its counts cover. A copy gone (a postman
+/// restarted takes a new one) is forgotten after it, not kept for the outbox's age (agy's
+/// review of M5.4f).
+const REPORT_KEPT: jiff::SignedDuration = jiff::SignedDuration::from_hours(1);
+
+/// A report as a deployment keeps it: with the federation and version its copy said.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeptReport {
+    /// The postman's federation.
+    pub federation: Option<String>,
+    /// The postman's version.
+    pub version: String,
+    /// The report.
+    pub report: PostmanReport,
 }
 
 /// A fetch's postman id, copy and version, checked: the id and the federation names as a

@@ -38,6 +38,18 @@ CREATE TABLE postman_leases (
 -- Postmen not seen for long are forgotten at each fetch.
 CREATE INDEX postman_leases_seen ON postman_leases (seen_at);
 
+-- Each copy's latest report of its postman (decision notes 90, 94 and 95): what it serves, its
+-- buses, trusted peers, each deployment's listening and the last hour's counts, as JSON, for the
+-- Deployments page; a copy not heard from for long is forgotten when a report comes.
+CREATE TABLE postman_reports (
+    postman      TEXT NOT NULL,
+    copy         TEXT NOT NULL,
+    report       TEXT NOT NULL,
+    received_at  TEXT NOT NULL,
+    PRIMARY KEY (postman, copy)
+);
+CREATE INDEX postman_reports_received ON postman_reports (received_at);
+
 -- Where an event came from (decision notes 57 and 65): `local`, posted in this deployment, set by
 -- the code that stores it and never from a message's headers; a message's federation (set only
 -- when its signature verified, or by its own federation's postman) and sender; its envelope ID,

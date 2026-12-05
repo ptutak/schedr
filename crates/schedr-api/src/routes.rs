@@ -181,6 +181,8 @@ pub async fn get_deployment(
             }
         })
         .collect();
+    let (postmen, postman_reports) = postmen(&state).await?;
+    let outbox_oldest = state.db.outbox_oldest().await?;
     Ok(Json(DeploymentView {
         // What it uses now (decision 463), read for each answer.
         webserver: NodeView {
@@ -190,7 +192,55 @@ pub async fn get_deployment(
         masters: masters.into_iter().map(MasterView::from).collect(),
         workers,
         user: user.0,
+        postmen,
+        postman_reports,
+        outbox_oldest,
     }))
+}
+
+/// The postmen fetching this deployment's outbox and their copies' reports (decision note 94);
+/// a report that doesn't read as one (written by another version) is left out, logged.
+async fn postmen(
+    state: &ApiState,
+) -> Result<
+    (
+        Vec<crate::views::PostmanSeenView>,
+        Vec<crate::views::PostmanReportView>,
+    ),
+    ApiError,
+> {
+    let (seen, reports) = state.db.postmen().await?;
+    let seen = seen
+        .into_iter()
+        .map(|p| crate::views::PostmanSeenView {
+            postman: p.postman,
+            holder: p.holder,
+            federation: p.federation,
+            version: p.version,
+            seen_at: p.seen_at,
+        })
+        .collect();
+    let reports = reports
+        .into_iter()
+        .filter_map(
+            |r| match serde_json::from_str::<crate::messages::KeptReport>(&r.report) {
+                Ok(kept) => Some(crate::views::PostmanReportView {
+                    postman: r.postman,
+                    copy: r.copy,
+                    received_at: r.received_at,
+                    federation: kept.federation,
+                    version: kept.version,
+                    report: kept.report,
+                }),
+                Err(error) => {
+                    tracing::warn!(postman = %r.postman, copy = %r.copy, %error,
+                        "a postman's report kept here doesn't read: left out of the page");
+                    None
+                }
+            },
+        )
+        .collect();
+    Ok((seen, reports))
 }
 
 /// A worker's problems now (decision 129): lost (an error), disconnected, what it reports wrong

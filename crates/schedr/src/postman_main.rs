@@ -201,7 +201,12 @@ async fn serve(config: &Config) -> Result<(), AppError> {
                 waiting_most: plan.bus_most.0,
                 read_most: plan.bus_most.1,
             },
-        );
+        )
+        .with_reporting(schedr_postman::report::Reporting::new(
+            plan.reporting.0,
+            plan.reporting.1,
+            (std::time::Instant::now(), plan.reporting.2),
+        ));
     ready.ready();
     schedr_postman::run(postman, plan.round, roles::until(stop)).await;
     tracing::info!("schedr-postman: stopped");

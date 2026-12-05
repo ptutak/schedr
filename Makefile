@@ -380,7 +380,7 @@ standalone-clean: ## Remove standalone's data (STANDALONE_DIR, .schedr/), its re
 	@if [ -d "$(STANDALONE_DIR)" ]; then chmod -R u+w "$(STANDALONE_DIR)" && rm -r "$(STANDALONE_DIR)"; fi
 
 standalone-separate-ui: SHELL := /bin/bash
-standalone-separate-ui: ## Run main (separate roles on SQLite: a master, a standby master, a webserver, a worker; DAGS) and second (a standalone with no UI; DAGS2), and one `schedr ui` over both, on 8082
+standalone-separate-ui: ## Run main (separate roles on SQLite: a master, a standby master, a webserver, a worker; DAGS) and second (a standalone with no UI; DAGS2), `schedr-postman` between them (main sends `orders.paid`, second takes it), and one `schedr ui` over both, on 8082
 	cargo build -p schedr
 	cargo build -p schedr-extension --example hello-plugin
 	$(STANDALONE_PREPARE); \
@@ -402,11 +402,28 @@ standalone-separate-ui: ## Run main (separate roles on SQLite: a master, a stand
 		SCHEDR_CONFIG__MASTER__GRPC_PORT=$$(($$3 + 70)) \
 		SCHEDR_CONFIG__WORKER__LOG_PORT=$$(($$3 + 81)) \
 		SCHEDR_CONFIG__OPS__PORT=$$(($$3 + 90)) \
+		SCHEDR_CONFIG__MESSAGES__SENDER="$$1" \
+		SCHEDR_CONFIG__WEBSERVER__MAILBOX_PORT=$$(($$3 + 83)) \
+		SCHEDR_CONFIG__WEBSERVER__MAILBOX_TOKEN_FILE="$$dir/$$1.token" \
 		$(EXT_ENV) SCHEDR_CONFIG__EXTENSIONS__DUMMY__VERSIONS='["1.0", "1.1"]' \
 		uv run --no-sync target/debug/schedr standalone --migrate --no-ui --listen $(LISTEN) & \
 		printf '[[ui.deployments]]\nname = "%s"\nurl = "http://127.0.0.1:%s"\n\n' "$$1" $$(($$3 + 80)) >> "$$dir/ui.toml"; \
 	}; \
 	mkdir -p "$$dir"; \
+	: "each mailbox's token, the postman's proof (no mTLS here)"; \
+	for name in main second; do printf '%s-postman-token-long-enough' "$$name" > "$$dir/$$name.token"; done; \
+	: "main sends orders.paid every minute once unpaused; second's DAG runs for each"; \
+	sending="$$dir/sending"; receiving="$$dir/receiving"; mkdir -p "$$sending" "$$receiving"; \
+	printf '%s\n' '"""Sends `orders.paid` to the other deployments, through the postman (decision 543)."""' '' \
+		'from schedr import Cron, Dag, dag_ctx, send, task' '' '' '@task' \
+		'def pay(run_id: str) -> None:' '    send("orders.paid", {"amount": 3}, key=run_id)' '' '' \
+		'with Dag("pay_orders", trigger=Cron("* * * * *"), description="Sends orders.paid every minute: unpause it, then watch ship_orders run on second and the postman on the Deployments page."):' \
+		'    pay(dag_ctx.run.id)' > "$$sending/pay_orders.py"; \
+	printf '%s\n' '"""Runs for each `orders.paid` main sends, carried by the postman (decision 543)."""' '' \
+		'from schedr import Dag, EventNamed, dag_ctx, task' '' '' '@task' \
+		'def ship(key: str, sender: str | None) -> None:' '    print("shipped", key, "from", sender)' '' '' \
+		'with Dag("ship_orders", trigger=EventNamed("orders.paid"), description="Runs for each orders.paid main sends: unpause it."):' \
+		'    ship(dag_ctx.event.key, dag_ctx.event.sender)' > "$$receiving/ship_orders.py"; \
 	printf '[ui]\nbind = "%s"\nport = %s\ndocs_dir = "%s"\n\n[ops]\nbind = "127.0.0.1"\nport = %s\n\n' \
 		"$(LISTEN)" $$ui "$(if $(wildcard site/index.html),$(abspath site))" $$ui_ops > "$$dir/ui.toml"; \
 	trap 'kill $$(jobs -p) 2>/dev/null; wait' EXIT INT TERM; \
@@ -417,6 +434,7 @@ standalone-separate-ui: ## Run main (separate roles on SQLite: a master, a stand
 		SCHEDR_CONFIG__DATABASE__URL="sqlite://$$m/schedr.db" \
 		SCHEDR_CONFIG_FILE="$(STANDALONE_CONFIG)" \
 		SCHEDR_CONFIG__TLS__MODE=mesh \
+		SCHEDR_CONFIG__MESSAGES__SENDER=main \
 		exec env "$$@"; \
 	}; \
 	( role SCHEDR_CONFIG__MASTER__GRPC_PORT=$$((main + 72)) SCHEDR_CONFIG__OPS__PORT=$$((main + 90)) \
@@ -425,9 +443,11 @@ standalone-separate-ui: ## Run main (separate roles on SQLite: a master, a stand
 	python3 scripts/master_proxy.py --listen $$((main + 70)) \
 		--master $$((main + 72)):$$((main + 90)) --master $$((main + 71)):$$((main + 91)) & \
 	( role SCHEDR_CONFIG__WEBSERVER__PORT=$$((main + 80)) SCHEDR_CONFIG__WEBSERVER__BIND=$(LISTEN) \
+		SCHEDR_CONFIG__WEBSERVER__MAILBOX_PORT=$$((main + 83)) \
+		SCHEDR_CONFIG__WEBSERVER__MAILBOX_TOKEN_FILE="$$dir/main.token" \
 		SCHEDR_CONFIG__OPS__PORT=$$((main + 93)) target/debug/schedr webserver ) & \
 	: "the worker reads the examples' secrets from the database: unsafe outside a try (decision 511)"; \
-	( role SCHEDR_DAG_PATH="$(abspath $(DAGS))" SCHEDR_CONFIG__WORKER__ID=main-worker \
+	( role SCHEDR_DAG_PATH="$(abspath $(DAGS)):$$sending" SCHEDR_CONFIG__WORKER__ID=main-worker \
 		SCHEDR_CONFIG__SECRET_STORAGE__DB__TYPE=db SCHEDR_CONFIG__SECRET_STORAGE__DEFAULT=db \
 		SCHEDR_CONFIG__WORKER__SLOTS=$(WORKER_SLOTS) \
 		SCHEDR_CONFIG__WORKER__MASTER_URL=http://127.0.0.1:$$((main + 70)) \
@@ -457,7 +477,15 @@ standalone-separate-ui: ## Run main (separate roles on SQLite: a master, a stand
 		'with Dag("extension_newer", trigger=Cron("*/2 * * * *"), description="Runs the dummy at 1.1 every 2 minutes: unpause it, then the Extensions page offers 1.0 and 1.1."):' \
 		'    ExtensionTask("simulated", name="dummy", version="1.1", payload=[{"metric": ["steps", 1, {"step": "simulate"}]}, {"simulate": 8}])' \
 		> "$$newer/dummy_newer.py"; \
-	run second "$(abspath $(DAGS2)):$$broken:$$newer" $$((8100 + $(PORT_OFFSET))); \
+	run second "$(abspath $(DAGS2)):$$broken:$$newer:$$receiving" $$((8100 + $(PORT_OFFSET))); \
+	: "the postman between main and second: one federation, no bus (decision notes 78 to 80)"; \
+	printf '[postman]\nid = "dev-postman"\nfederation = "dev"\n\n[ops]\nbind = "127.0.0.1"\nport = %s\n\n' \
+		$$((main + 96)) > "$$dir/postman.toml"; \
+	for at in "main $$main" "second $$((8100 + $(PORT_OFFSET)))"; do set -- $$at; \
+		printf '[[postman.deployments]]\nname = "%s"\nurl = "http://127.0.0.1:%s"\ntoken_file = "%s"\n\n' \
+			"$$1" $$(($$2 + 83)) "$$dir/$$1.token" >> "$$dir/postman.toml"; \
+	done; \
+	target/debug/schedr-postman --config "$$dir/postman.toml" & \
 	target/debug/schedr --config "$$dir/ui.toml" ui & \
 	: "every process, not the first to end: a master killed to see the standby take over"; \
 	wait

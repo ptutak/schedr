@@ -3,7 +3,7 @@
 {% block content %}
 <h1>Deployments</h1>
 <div id="live"{% if page.is_live() %} hx-get="{{ page.refresh }}" hx-trigger="live:change, every 15s" hx-disinherit="*" hx-sync="this:queue last" hx-select="#live" hx-swap="outerHTML"{% endif %}>
-<p class="dim">Everything this UI shows. Each frame is a deployment, each rectangle around nodes a process (in standalone one for all of them). Click a node for its panel beside the graph: its facts, its problems and its configuration. Secrets are never shown: each node masks its own configuration before it leaves its process.</p>
+<p class="dim">Everything this UI shows. Each frame is a deployment, each rectangle around nodes a process (in standalone one for all of them). Along the top, the buses its postmen use: each deployment hangs off them by its postman's wire, labelled with the postman's ID, and the deployments whose postmen name one federation sit in its block; ⇣ in: it listens to messages, ⇡ out: it sent some in the last hour. Click a node or a postman's ID for its panel under the graph: its facts, its problems and its configuration. Secrets are never shown: each node masks its own configuration before it leaves its process.</p>
 <table class="list status-block" aria-label="Each deployment's status">
   <thead>
     <tr><th>Deployment</th><th>Masters</th><th>Workers</th><th>Slots in use</th><th>Memory</th><th>Problems</th><th>Versions</th></tr>
@@ -29,7 +29,8 @@
   </tbody>
 </table>
 <p class="legend dim">
-  <svg width="28" height="10" aria-hidden="true"><line class="edge http" x1="0" y1="5" x2="28" y2="5"></line></svg> HTTP
+  <svg width="28" height="10" aria-hidden="true"><line class="bus-line" x1="0" y1="5" x2="28" y2="5"></line></svg> bus
+  <svg width="28" height="10" aria-hidden="true"><line class="wire" x1="0" y1="5" x2="28" y2="5"></line></svg> postman
   <svg width="28" height="10" aria-hidden="true"><line class="edge database" x1="0" y1="5" x2="28" y2="5"></line></svg> database
   <svg width="28" height="10" aria-hidden="true"><line class="edge grpc" x1="0" y1="5" x2="28" y2="5"></line></svg> gRPC
   <svg width="28" height="10" aria-hidden="true"><line class="edge grpc dashed" x1="0" y1="5" x2="28" y2="5"></line></svg> not connected
@@ -38,11 +39,29 @@
 <div class="deploy-view">
 <div class="graph-scroll">
 <svg class="deployment" width="{{ graph.width }}" height="{{ graph.height }}" viewBox="0 0 {{ graph.width }} {{ graph.height }}" role="img" aria-label="The UI, and each deployment's processes and nodes">
+{% for block in graph.blocks %}
+  <g class="federation">
+    <rect class="federation-box" x="{{ block.x }}" y="{{ block.y }}" width="{{ block.width }}" height="{{ block.height }}" rx="14"><title>federation {{ block.title }}</title></rect>
+    <text class="federation-label" x="{{ block.x + 12 }}" y="{{ block.y + block.height - 9 }}">{{ block.title }}</text>
+  </g>
+{% endfor %}
 {% for frame in graph.frames %}
   <g class="frame">
     <rect class="frame-box" x="{{ frame.x }}" y="{{ frame.y }}" width="{{ frame.width }}" height="{{ frame.height }}" rx="10"></rect>
-    <text class="frame-label" x="{{ frame.x + 10 }}" y="{{ frame.y + 20 }}">{{ frame.title }}</text>
+    <text class="frame-label" x="{{ frame.x + 10 }}" y="{{ frame.y + 20 }}">{{ frame.title }}{% if !frame.marks.is_empty() %} <tspan class="fan">{{ frame.marks }}</tspan>{% endif %}</text>
   </g>
+{% endfor %}
+{% for bus in graph.buses %}
+  <g class="bus">
+    <line class="bus-line" x1="{{ bus.x1 }}" y1="{{ bus.y }}" x2="{{ bus.x2 }}" y2="{{ bus.y }}"><title>bus {{ bus.title }}</title></line>
+    <text class="bus-label" x="{{ bus.x1 }}" y="{{ bus.y - 8 }}">{{ bus.title }}</text>
+  </g>
+{% endfor %}
+{% for wire in graph.wires %}
+  <a class="postman-link {{ wire.level.class() }}" href="#{{ wire.anchor }}">
+    <path class="wire{% if wire.own_line %} own-line{% endif %}" d="{{ wire.path }}"><title>{{ wire.title }}</title></path>
+    {% if let Some((x, y)) = wire.label_at %}<text class="wire-label" x="{{ x }}" y="{{ y }}"{% if !wire.own_line %} transform="rotate(-90 {{ x }} {{ y }})"{% endif %}>{{ wire.label }}</text>{% endif %}
+  </a>
 {% endfor %}
 {% for process in graph.processes %}
   <g class="process">
@@ -110,10 +129,10 @@
 </div>
 </div>
 <script>
-// A node's panel opens beside the graph without moving the page: a click sets the address's
-// fragment (so the panel can be linked to and comes back with Back) without navigating to it,
-// and a class shows the panel. A live refresh replaces the panels: the open one is marked
-// again, the page left where it was scrolled to.
+// A node's panel opens under the graph, the page scrolling briefly to it if needed: a click
+// sets the address's fragment (so the panel can be linked to and comes back with Back)
+// without navigating to it, and a class shows the panel. A live refresh replaces the panels:
+// the open one is marked again, the page left where it was scrolled to.
 (function () {
   function wanted() {
     var hash = location.hash.slice(1);
@@ -142,6 +161,13 @@
     event.preventDefault();
     history.pushState(null, "", href === "#" ? location.pathname + location.search : href);
     show();
+    // Only as far as needed, and smoothly unless reduced motion is asked for (the user,
+    // 2026-12-05: an instant jump confused; a brief scroll shows where the panel went).
+    var panel = wanted();
+    if (panel) {
+      var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      panel.scrollIntoView({ block: "nearest", behavior: still ? "auto" : "smooth" });
+    }
   });
   window.addEventListener("popstate", show);
   window.addEventListener("hashchange", show);

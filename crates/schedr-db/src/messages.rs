@@ -127,6 +127,35 @@ pub struct Listener {
     pub messages: schedr_model::messages::Accepts,
 }
 
+/// A postman fetching this outbox, as its lease row has it (decision note 80): the Deployments
+/// page draws a link from this deployment to it (decision note 94).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostmanSeen {
+    /// Its id (`[postman] id`).
+    pub postman: String,
+    /// The copy holding its lease.
+    pub holder: String,
+    /// Its federation, as it said.
+    pub federation: Option<String>,
+    /// Its version, as it said.
+    pub version: String,
+    /// When it last fetched.
+    pub seen_at: Timestamp,
+}
+
+/// A copy's latest report of its postman (decision notes 90, 94 and 95), as it came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredReport {
+    /// The postman's id.
+    pub postman: String,
+    /// The copy that sent it.
+    pub copy: String,
+    /// The report, JSON as the mailbox checked it.
+    pub report: String,
+    /// When it came.
+    pub received_at: Timestamp,
+}
+
 /// What a delivery did (decision note 54: what no DAG takes is dropped, counted).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Received {
@@ -593,6 +622,88 @@ impl Database {
                 })
             })
             .collect()
+    }
+
+    /// Keeps `report`, JSON, as copy `copy` of postman `postman`'s latest, received at `now`
+    /// (decision notes 90 and 95); reports received before `forget_before` are forgotten.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if a statement fails.
+    pub async fn keep_postman_report(
+        &self,
+        (postman, copy): (&str, &str),
+        report: &str,
+        now: Timestamp,
+        forget_before: Timestamp,
+    ) -> Result<(), DbError> {
+        const FORGET: &str = "DELETE FROM postman_reports WHERE received_at < $1{ts}";
+        const KEEP: &str = "INSERT INTO postman_reports (postman, copy, report, received_at) \
+            VALUES ($1, $2, $3, $4{ts}) ON CONFLICT (postman, copy) DO UPDATE SET \
+            report = excluded.report, received_at = excluded.received_at";
+        in_tx!(self, |tx, backend| {
+            crate::query::query(sql(backend, FORGET))
+                .bind(db_time(forget_before.max(Timestamp::UNIX_EPOCH)))
+                .execute(&mut *tx)
+                .await?;
+            crate::query::query(sql(backend, KEEP))
+                .bind(postman)
+                .bind(copy)
+                .bind(report)
+                .bind(db_time(now))
+                .execute(&mut *tx)
+                .await?;
+        });
+        Ok(())
+    }
+
+    /// The postmen fetching this outbox and every report kept (decision note 94), each by
+    /// postman and copy.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if a query fails or a time doesn't read.
+    pub async fn postmen(&self) -> Result<(Vec<PostmanSeen>, Vec<StoredReport>), DbError> {
+        const SEEN: &str = "SELECT postman, holder, federation, version, {ts<}seen_at{>ts} \
+            FROM postman_leases ORDER BY postman";
+        const REPORTS: &str = "SELECT postman, copy, report, {ts<}received_at{>ts} \
+            FROM postman_reports ORDER BY postman, copy";
+        type Seen = (String, String, Option<String>, String, String);
+        type Report = (String, String, String, String);
+        let seen: Vec<Seen> = on_pool!(self, |pool, backend| {
+            crate::query::query_as(sql(backend, SEEN))
+                .fetch_all(pool)
+                .await?
+        });
+        let reports: Vec<Report> = on_pool!(self, |pool, backend| {
+            crate::query::query_as(sql(backend, REPORTS))
+                .fetch_all(pool)
+                .await?
+        });
+        let seen = seen
+            .into_iter()
+            .map(|(postman, holder, federation, version, at)| {
+                Ok(PostmanSeen {
+                    postman,
+                    holder,
+                    federation,
+                    version,
+                    seen_at: parse_time("postman_leases.seen_at", &at)?,
+                })
+            })
+            .collect::<Result<_, DbError>>()?;
+        let reports = reports
+            .into_iter()
+            .map(|(postman, copy, report, at)| {
+                Ok(StoredReport {
+                    postman,
+                    copy,
+                    report,
+                    received_at: parse_time("postman_reports.received_at", &at)?,
+                })
+            })
+            .collect::<Result<_, DbError>>()?;
+        Ok((seen, reports))
     }
 
     /// When the outbox's oldest message was sent; none while it is empty (decision note 83: its

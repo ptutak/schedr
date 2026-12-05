@@ -1439,6 +1439,49 @@ pub struct DeploymentView {
     /// Who this request was made as, as the webserver sees it (`anonymous` without
     /// authentication; the person the web UI passed on, from the UI).
     pub user: String,
+    /// The postmen fetching its outbox (decision notes 80 and 94): the page links it to each.
+    #[serde(default)]
+    pub postmen: Vec<PostmanSeenView>,
+    /// Each copy's latest report of its postman (decision notes 90 and 94).
+    #[serde(default)]
+    pub postman_reports: Vec<PostmanReportView>,
+    /// When its outbox's oldest message was sent; none while empty (decision note 83).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbox_oldest: Option<Timestamp>,
+}
+
+/// A postman fetching a deployment's outbox, as its lease says (decision note 80).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PostmanSeenView {
+    /// Its id (`[postman] id`).
+    pub postman: String,
+    /// The copy holding its lease.
+    pub holder: String,
+    /// Its federation, as it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub federation: Option<String>,
+    /// Its version, as it said.
+    pub version: String,
+    /// When it last fetched.
+    pub seen_at: Timestamp,
+}
+
+/// A copy's latest report of its postman (decision notes 90, 94 and 95).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PostmanReportView {
+    /// The postman's id.
+    pub postman: String,
+    /// The copy that sent it.
+    pub copy: String,
+    /// When it came.
+    pub received_at: Timestamp,
+    /// The postman's federation, as the copy said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub federation: Option<String>,
+    /// The postman's version.
+    pub version: String,
+    /// The report.
+    pub report: crate::messages::PostmanReport,
 }
 
 /// A process of the deployment.

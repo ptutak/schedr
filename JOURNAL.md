@@ -4787,3 +4787,29 @@ value and would spoil the image; the deployment shown already says the UI shows 
 it as decision note 61's link from each deployment to its own UI, and the user confirmed. No
 statement of the spec carries decision note 61 yet. The plan's M5.4g drops `links`. Not chosen:
 keeping them.
+
+### <a id="DN94"></a>2026-12-04: The Deployments page: a postman's counts summed over its copies, fan-out observed only for now, a postman without a bus joined by its wires, a bus its kind, brokers and prefix (decision note 94; adds to D543)
+
+Designing M5.4f, Claude's questions: Q34 copies of one postman each count only what they
+delivered (A: the report says its copy, the page sums each copy's latest; B: the latest per
+postman id, as decision note 90); Q35 fan-out declared at parse (A: a scan of the DAG's code for
+`send("<literal>")`; B: `@dag(sends=...)`; C: observed only, declared after 1.4.0); Q36 a postman
+with no bus (A: the postman a dashed line; B: no line, the deployments joined by its wires). The
+user: 34 A, 35 C, 36 B; and two postmen with different prefixes are two buses; the report also
+carries each bus's prefix. Declared fan-out not planned as a step yet (the user). The spec's
+change: `messages/postman/report` changed; `messages/page/*` added. Not chosen: 34 B, 35 A and B,
+36 A.
+
+### <a id="DN95"></a>2026-12-04: The postman's report sent with a fetch at most every 30 s, and at once when it changed, not with every fetch (decision note 95; adds to D543)
+
+Building M5.4f, Claude's question Q37: the round fetches every outbox each second
+(`POSTMAN__ROUND`), so a report with each fetch writes a row per deployment and copy each second.
+A: at most every 30 s (hidden), at once on a change other than the counts; B: with every fetch,
+as decision note 90 says. The user: A. The spec's change: `messages/postman/report`. Not chosen: B.
+
+### <a id="DN96"></a>2026-12-04: The Deployments page: the UI a node linked to nothing, its configuration a click away; a bus line thicker than the postman's wires (decision note 96; corrects D128)
+
+Building M5.4f, the user: the UI square stays visible so that its configuration can be opened,
+but connected to nothing; the horizontal bus thicker than the postman's links to deployments.
+The spec's change: `ui-cli/pages/deployments`, `messages/page/buses`. Not chosen: keeping the
+UI's HTTP links; dropping the UI node.

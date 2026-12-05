@@ -55,6 +55,8 @@ pub struct UiTimings {
     pub retry_first: Duration,
     /// The longest one (`relay_retry_max`).
     pub retry_max: Duration,
+    /// A postman's report older than this is stale on the Deployments page (`postman_stale`).
+    pub postman_stale: Duration,
     /// The changes a slow browser may fall behind by before it gets `refresh`
     /// (`UI__EVENTS_BACKLOG`).
     pub backlog: usize,
@@ -72,11 +74,14 @@ impl Default for UiTimings {
             slow_read_wait: SLOW_READ_WAIT,
             retry_first: RETRY_FIRST,
             retry_max: RETRY_MAX,
+            postman_stale: POSTMAN_STALE,
             backlog: BACKLOG,
         }
     }
 }
 
+/// A postman's report older than this is stale (decision note 94).
+pub const POSTMAN_STALE: Duration = Duration::from_secs(120);
 /// How often a page's stream gets a `ping` (and the log tail a comment).
 pub const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
