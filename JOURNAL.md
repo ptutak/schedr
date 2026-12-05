@@ -4813,3 +4813,12 @@ Building M5.4f, the user: the UI square stays visible so that its configuration 
 but connected to nothing; the horizontal bus thicker than the postman's links to deployments.
 The spec's change: `ui-cli/pages/deployments`, `messages/page/buses`. Not chosen: keeping the
 UI's HTTP links; dropping the UI node.
+
+### <a id="DN97"></a>2026-12-05: The federated postman UI: each postman's view sums its copies' reports; the UI merges every postman's view and lays the map out itself (decision note 97; adds to D543)
+
+Before M5.4g, Claude's questions: Q38 where the map is laid out (A: in the UI's process, from
+every postman's view, the same picture each time; B: in the browser by a force-directed library);
+Q42 copies of one postman behind one URL (A: the view sums the copies' latest reports read from
+one of its deployments; B: the UI asks every copy; C: one copy's view). The user: Q38 A
+(asking which server computes it: the UI, never a postman), Q42 A; the statements agreed. The
+spec's change: `messages/postman-ui/*` added. Not chosen: Q38 B, Q42 B and C.

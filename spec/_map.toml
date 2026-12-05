@@ -65,4 +65,13 @@ edges = [
   ["messages/page/fan", "messages/postman/report"],
   ["messages/page/dead-edges", "messages/postman/report"],
   ["messages/page/dead-edges", "messages/bus/signatures"],
+  ["messages/postman-ui/view", "messages/postman/report"],
+  ["messages/postman-ui/view", "messages/sending/mailbox-port"],
+  ["messages/postman-ui/map", "messages/postman-ui/view"],
+  ["messages/postman-ui/config", "messages/postman-ui/view"],
+  ["messages/postman-ui/panel", "messages/postman-ui/map"],
+  ["messages/postman-ui/warnings", "messages/postman-ui/map"],
+  ["messages/postman-ui/freshness", "messages/postman-ui/map"],
+  ["messages/postman-ui/filter", "messages/postman-ui/map"],
+  ["messages/postman-ui/map", "messages/page/buses"],
 ]

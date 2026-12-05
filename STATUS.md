@@ -15,11 +15,11 @@ two postmen as two, in a browser test.
 
 ## Recent
 
+- DN97 (2026-12-05): The federated postman UI: each postman's view sums its copies' reports; the UI merges every postman's view and lays the map out itself (adds to D543)
 - DN96 (2026-12-04): The Deployments page: the UI a node linked to nothing, its configuration a click away; a bus line thicker than the postman's wires (corrects D128)
 - DN95 (2026-12-04): The postman's report sent with a fetch at most every 30 s, and at once when it changed, not with every fetch (adds to D543)
 - DN94 (2026-12-04): The Deployments page: a postman's counts summed over its copies, fan-out observed only for now, a postman without a bus joined by its wires, a bus its kind, brokers and prefix (adds to D543)
 - DN93 (2026-12-04): The federated postman UI draws no link from a deployment to its UI: showing the deployment already says it (corrects decision note 61) (corrects D543)
-- DN92 (2026-12-04): A bus reader gets what is published from when it joins: Kafka's first assignment committed, an unrouted RabbitMQ publish accepted and counted (adds to D543)
 - M5.4f (2026-12-05): The Deployments page per federation
 - M5.4e (2026-12-04): The buses: Kafka through rdkafka, RabbitMQ through lapin
 - M5.4d2 (2026-12-04): `schedr-postman` in the chart: an optional component, off by default
