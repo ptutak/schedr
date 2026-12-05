@@ -44,7 +44,7 @@ pub struct KafkaBus {
 }
 
 /// What librdkafka tells the consumer while it is polled: partitions taken away. Kept apart
-/// from [`Offsets`], applied after each poll.
+/// from the offsets the bus keeps, applied after each poll.
 #[derive(Default)]
 pub struct Tracking {
     events: Mutex<Vec<Event>>,
