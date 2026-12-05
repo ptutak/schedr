@@ -76,7 +76,7 @@ pub async fn list<T: Transport + Send + Sync + 'static>(
     State(ui): State<Arc<Ui<T>>>,
     headers: HeaderMap,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some());
+    let page = ui.page(&headers);
     let mut rows = Vec::new();
     let mut unavailable = Vec::new();
     for (index, answer) in ask_all(&ui).await {
@@ -136,7 +136,7 @@ pub async fn notice<T: Transport + Send + Sync + 'static>(
     State(ui): State<Arc<Ui<T>>>,
     headers: HeaderMap,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some());
+    let page = ui.page(&headers);
     let files = |n: usize| {
         if n == 1 {
             "1 file".to_owned()

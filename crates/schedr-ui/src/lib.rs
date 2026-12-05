@@ -11,6 +11,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::page::Page;
+
 use axum::Router;
 use axum::routing::{get, post};
 use schedr_client::{Client, Transport};
@@ -33,6 +35,8 @@ pub mod page;
 mod pager;
 mod pages;
 mod params_form;
+pub mod postman_map;
+mod postmen;
 mod runs;
 mod task_memory;
 mod trigger_log;
@@ -53,11 +57,37 @@ pub struct Deployment<T> {
     pub proof: &'static str,
 }
 
+impl<T> Ui<T> {
+    /// The context of a page this UI serves for a request with `headers`: its documentation
+    /// linked if it has it, its header the federated postman UI's where it lists postmen (agy's
+    /// review of M5.4g: a 404 there linked to the deployments' pages).
+    #[must_use]
+    pub fn page(&self, headers: &axum::http::HeaderMap) -> Page {
+        let mut page = Page::new(headers, self.docs_dir.is_some());
+        page.postmen = !self.postmen.is_empty();
+        page
+    }
+}
+
+/// A postman the federated postman UI shows (`[[ui.postmen]]`, decision note 97).
+#[derive(Debug)]
+pub struct Postman<T> {
+    /// Its name in the UI's config.
+    pub name: String,
+    /// How its view port is reached.
+    pub transport: T,
+    /// How the UI proves itself to it.
+    pub proof: &'static str,
+}
+
 /// What the UI serves.
 #[derive(Debug)]
 pub struct Ui<T> {
     /// The deployments it shows, in the order given (one the common case).
     pub deployments: Vec<Deployment<T>>,
+    /// The postmen it shows instead (`[[ui.postmen]]`, decision note 97): the federated postman
+    /// UI, its one page their map; never both.
+    pub postmen: Vec<Postman<T>>,
     /// Where the documentation site is (`[ui] docs_dir`); none: no `/docs`.
     pub docs_dir: Option<PathBuf>,
     /// Who the person using it is (`[ui.auth]`; standalone's: `[webserver.auth]`, one port).
@@ -133,6 +163,9 @@ fn action_routes<T: Transport + Send + Sync + 'static>() -> Router<Arc<Ui<T>>> {
 /// actions (POSTs, see `actions`), `/events`, `/time`, `/assets/...`, `/docs/...`.
 /// Every answer varies with `X-Forwarded-Prefix` (its links do), so a cache keeps them apart.
 pub fn router<T: Transport + Send + Sync + 'static>(ui: Ui<T>) -> Router {
+    if !ui.postmen.is_empty() {
+        return postmen_router(ui);
+    }
     let relays = Arc::new(live::Relays::new(ui.deployments.len()));
     let state = Arc::new(ui);
     Router::new()
@@ -210,6 +243,29 @@ pub fn router<T: Transport + Send + Sync + 'static>(ui: Ui<T>) -> Router {
         .with_state(state)
 }
 
+/// The federated postman UI's routes (decision note 97): its one page, the assets and the
+/// documentation, signed in as the usual pages are.
+fn postmen_router<T: Transport + Send + Sync + 'static>(ui: Ui<T>) -> Router {
+    let state = Arc::new(ui);
+    Router::new()
+        .route("/", get(postmen::page::<T>))
+        .route("/time", get(actions::time))
+        .route("/assets/style.css", get(assets::style))
+        .route("/assets/live.js", get(assets::live))
+        .route(assets::HTMX_PATH, get(assets::htmx))
+        .route("/docs", get(docs::to_index))
+        .route("/docs/", get(docs::index::<T>))
+        .route("/docs/{*path}", get(docs::file::<T>))
+        .fallback(pages::not_found::<T>)
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            signed_in::<T>,
+        ))
+        .layer(axum::middleware::from_fn(actions::guard))
+        .layer(axum::middleware::map_response(vary_on_prefix))
+        .with_state(state)
+}
+
 /// Who the person is, by the UI's `auth` (refused: 401, a sign-in prompt in `basic` mode),
 /// their name carried to the webservers with every call made for this request
 /// ([`schedr_client::USER`]). The stylesheet and scripts are served to anyone (the sign-in
@@ -226,7 +282,7 @@ async fn signed_in<T: Transport>(
     match ui.auth.user(request.headers(), false).await {
         Ok(user) => schedr_client::USER.scope(user, next.run(request)).await,
         Err(refused) => {
-            let page = page::Page::new(request.headers(), ui.docs_dir.is_some());
+            let page = ui.page(request.headers());
             let htmx = request.headers().contains_key("hx-request");
             ui.auth.refusal(&refused, |message| {
                 if htmx {

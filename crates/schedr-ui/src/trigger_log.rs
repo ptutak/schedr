@@ -17,7 +17,7 @@ use schedr_client::{ClientError, Transport, path_segment};
 use serde::Deserialize;
 
 use crate::live::{TAIL_READ, TailPart, tail_answer, tail_reader};
-use crate::page::{Page, prefix};
+use crate::page::prefix;
 use crate::pages::render;
 use crate::runs::{LONG_LAST_LINE, bytes, log_end};
 use crate::{Ui, ansi};
@@ -69,7 +69,7 @@ pub async fn log<T: Transport + Send + Sync + 'static>(
     let Some(deployment) = ui.deployments.iter().find(|d| d.name == deployment) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let page = Page::new(&headers, ui.docs_dir.is_some());
+    let page = ui.page(&headers);
     let base = format!(
         "{}/d/{}/dags/{}/trigger",
         page.base,

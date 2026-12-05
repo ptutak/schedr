@@ -158,6 +158,18 @@ impl Reporting {
         }
     }
 
+    /// The longest between two reports to one deployment.
+    #[must_use]
+    pub fn every(&self) -> Duration {
+        self.every
+    }
+
+    /// Its buses, as configured.
+    #[must_use]
+    pub fn buses(&self) -> &[BusReport] {
+        &self.buses
+    }
+
     /// `count` messages named `name` left `deployment`'s outbox at `now`.
     pub fn taken(&mut self, now: Instant, deployment: &str, name: &str, count: u64) {
         self.taken

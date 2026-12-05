@@ -1991,6 +1991,7 @@ async fn a_slow_read_makes_the_page_read_again_less_often() {
     );
     let slow = router(Ui {
         deployments: vec![deployment("etl", answers())],
+        postmen: Vec::new(),
         docs_dir: None,
         timings: crate::live::UiTimings {
             slow_read: Duration::ZERO,

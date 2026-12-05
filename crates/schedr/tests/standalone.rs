@@ -5598,11 +5598,14 @@ fn federated_postman_config(
 ) -> String {
     format!(
         "[ops]\nport = 0\n\
+         [tls]\nmode = \"mesh\"\n\
          [postman]\nid = \"{id}\"\nfederation = \"{federation}\"\nkey_file = \"{}\"\n\
+         view_port = 0\nview_token_file = \"{}\"\n\
          [[postman.deployments]]\nname = \"{}\"\nurl = \"{}\"\ntoken_file = \"{}\"\n\
          [[postman.peers]]\nname = \"{}\"\nkeys = [\"{}\"]\n\
          {bus}",
         key.display(),
+        key.with_file_name("view-token").display(),
         deployment.0,
         deployment.1,
         deployment.2.display(),
@@ -5620,6 +5623,8 @@ fn two_federations_exchange_messages_over(bus: &str) {
     let eu = messaging("prod-eu", dir.path());
     let us = messaging("prod-us", dir.path());
     let (acme_key, acme_public) = postman_key(dir.path(), "acme");
+    // The federated postman UI's token, each postman's view port taking it (decision note 97).
+    std::fs::write(dir.path().join("view-token"), VIEW_TOKEN).unwrap();
     let (globex_key, globex_public) = postman_key(dir.path(), "globex");
     let acme = PostmanProcess::start(
         dir.path(),
@@ -5720,6 +5725,119 @@ fn two_federations_exchange_messages_over(bus: &str) {
         .as_str()
         .unwrap_or_default();
     assert_eq!(print.len(), 12, "{view}");
+    federated_ui_draws(dir.path(), (&acme, &globex), &eu);
+}
+
+/// The token of the federated postman UI in these tests.
+const VIEW_TOKEN: &str = "the-federated-postman-ui-token";
+
+/// The port `postman`'s view is on, from its log.
+fn view_port(postman: &PostmanProcess) -> u16 {
+    let log = postman.log();
+    let line = log
+        .lines()
+        .find(|l| l.contains("its view for the federated postman UI on"))
+        .unwrap_or_else(|| panic!("no view port in the log:\n{log}"));
+    let after = line.split("UI on ").nth(1).unwrap_or_default();
+    let address = after.split_whitespace().next().unwrap_or_default();
+    address
+        .rsplit(':')
+        .next()
+        .unwrap_or_default()
+        .parse()
+        .unwrap()
+}
+
+/// Decision note 97: each postman's view, proven by the UI's token (refused without it), its
+/// counts its copies'; a `schedr ui` listing both postmen draws both federations, their bus
+/// and the trust between them.
+fn federated_ui_draws(
+    dir: &Path,
+    (acme, globex): (&PostmanProcess, &PostmanProcess),
+    eu: &Standalone,
+) {
+    let (acme_port, globex_port) = (view_port(acme), view_port(globex));
+    let view_url = format!("http://127.0.0.1:{acme_port}/view");
+    let refused = Command::new("curl")
+        .args(["-s", "-o", "/dev/null", "-w", "%{http_code}", &view_url])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&refused.stdout), "403");
+    let read = || -> Option<Value> {
+        let out = Command::new("curl")
+            .args([
+                "-sf",
+                "-H",
+                &format!("x-schedr-ui-token: {VIEW_TOKEN}"),
+                &view_url,
+            ])
+            .output()
+            .ok()?;
+        serde_json::from_slice(&out.stdout).ok()
+    };
+    let mut view = Value::Null;
+    acme.wait(eu, "acme's view summing its copies' reports", || {
+        view = read().unwrap_or(Value::Null);
+        view["counted"] == "copies"
+    });
+    assert_eq!(view["id"], "acme-postman", "{view}");
+    assert_eq!(view["federation"], "acme", "{view}");
+    assert_eq!(view["key"].as_str().map(str::len), Some(12), "{view}");
+    assert_eq!(view["peers"][0]["name"], "globex", "{view}");
+    assert_eq!(view["deployments"][0]["name"], "eu", "{view}");
+    assert_eq!(view["deployments"][0]["sender"], "prod-eu", "{view}");
+    // The federated UI over both.
+    let config = dir.join("federated-ui.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[ui]\nbind = \"127.0.0.1\"\nport = 0\n[ops]\nport = 0\n\
+             [[ui.postmen]]\nname = \"acme\"\nurl = \"http://127.0.0.1:{acme_port}\"\ntoken_file = \"{token}\"\n\
+             [[ui.postmen]]\nname = \"globex\"\nurl = \"http://127.0.0.1:{globex_port}\"\ntoken_file = \"{token}\"\n",
+            token = dir.join("view-token").display()
+        ),
+    )
+    .unwrap();
+    let log = dir.join("federated-ui.log");
+    let out = std::fs::File::create(&log).unwrap();
+    let mut ui = Command::new(env!("CARGO_BIN_EXE_schedr"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .args(["--config"])
+        .arg(&config)
+        .arg("ui")
+        .stdout(Stdio::from(out.try_clone().unwrap()))
+        .stderr(Stdio::from(out))
+        .spawn()
+        .unwrap();
+    let mut page = String::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && !page.contains("globex-postman") {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if let Some(url) = text
+            .split("schedr ui: on ")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+        {
+            let out = Command::new("curl").args(["-sf", url]).output().unwrap();
+            page = String::from_utf8_lossy(&out.stdout).into_owned();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = ui.kill();
+    let _ = ui.wait();
+    for drawn in [
+        "acme-postman",
+        "globex-postman",
+        "class=\"trust",
+        "federation-label",
+    ] {
+        assert!(
+            page.contains(drawn),
+            "{drawn} missing:\n{page}\n--- ui ---\n{}",
+            std::fs::read_to_string(&log).unwrap_or_default()
+        );
+    }
 }
 
 /// A fresh name for a test's topics or routing keys, so a broker shared by tests (and runs)

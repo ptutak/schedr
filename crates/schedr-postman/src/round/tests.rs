@@ -132,6 +132,7 @@ impl Mailbox for Fake {
                     .get(&target.name)
                     .copied()
                     .unwrap_or(1024 * 1024),
+                sender: boxes.sender.get(&target.name).cloned(),
             },
             Some("tag".to_owned()),
         ))
@@ -1292,4 +1293,58 @@ async fn a_slow_report_holds_back_no_other_deployments() {
         .map(|(t, _)| t)
         .collect();
     assert_eq!(again, ["eu"]);
+}
+
+/// agy's review of M5.4g: nothing is in the view before the first round ends; while it is
+/// served, the postman's own counts are made once a report period even when no deployment
+/// answers, as they are its view's counts exactly then.
+#[tokio::test]
+async fn the_views_own_counts_are_made_while_no_deployment_answers() {
+    let fake = Fake::default();
+    fake.with(|b| {
+        b.down.insert("eu".to_owned());
+        b.down.insert("us".to_owned());
+    });
+    let start = Instant::now();
+    let (view, seen) = tokio::sync::watch::channel(None);
+    let mut postman = postman(&fake, 3)
+        .with_reporting(crate::report::Reporting::new(
+            Duration::from_millis(50),
+            Vec::new(),
+            (start, 100),
+        ))
+        .with_view(view);
+    assert!(seen.borrow().is_none(), "nothing before the first round");
+    postman.round(start).await;
+    let snapshot = seen.borrow().clone().unwrap();
+    assert!(
+        snapshot.own.is_some(),
+        "its own counts, no deployment answering"
+    );
+    assert!(snapshot.deployments.iter().all(|d| d.down.is_some()));
+    assert!(fake.0.lock().unwrap().reports.is_empty(), "none sent");
+}
+
+/// agy's review of M5.4g: a copy that doesn't hold a deployment's outbox lease still knows the
+/// name it sends under, from what it listens to: its view said it sent nothing.
+#[tokio::test]
+async fn a_copy_not_holding_the_lease_knows_the_deployments_sender() {
+    let fake = Fake::default();
+    fake.with(|b| {
+        b.outbox.insert("eu".to_owned(), Vec::new());
+        b.outbox.insert("us".to_owned(), Vec::new());
+        b.held.insert("us".to_owned());
+        b.sender.insert("eu".to_owned(), "prod-eu".to_owned());
+        b.sender.insert("us".to_owned(), "prod-us".to_owned());
+    });
+    let (view, seen) = tokio::sync::watch::channel(None);
+    let mut postman = postman(&fake, 3).with_view(view);
+    postman.round(Instant::now()).await;
+    let snapshot = seen.borrow().clone().unwrap();
+    let senders: Vec<(&str, Option<&str>)> = snapshot
+        .deployments
+        .iter()
+        .map(|d| (d.name.as_str(), d.sender.as_deref()))
+        .collect();
+    assert_eq!(senders, [("eu", Some("prod-eu")), ("us", Some("prod-us"))]);
 }

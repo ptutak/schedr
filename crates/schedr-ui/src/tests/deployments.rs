@@ -415,6 +415,7 @@ async fn no_secret_a_node_sent_in_clear_is_shown() {
     view["webserver"]["config"] = json!({"webserver": {"secret": "hunter2"}});
     let app = router(Ui {
         deployments: vec![deployment("etl", with_deployment(view))],
+        postmen: Vec::new(),
         docs_dir: None,
         timings: crate::live::UiTimings::default(),
         auth: schedr_api::auth::Auth::default(),

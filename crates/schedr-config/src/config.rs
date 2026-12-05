@@ -1586,6 +1586,10 @@ pub struct UiSection {
     /// The deployments `schedr ui` shows, in this order: each a name (shown, and in the UI's
     /// URLs) and its webserver's URL.
     pub deployments: Vec<UiDeployment>,
+    /// The postmen `schedr ui` shows instead, as the federated postman UI (decision note 97):
+    /// each a name and its view port's URL; its one page their map. A UI lists postmen or
+    /// deployments, never both.
+    pub postmen: Vec<UiPostman>,
     /// The documentation site served at `/docs` (the image's); served only when the directory
     /// exists, `""` for none.
     pub docs_dir: PathBuf,
@@ -1600,10 +1604,26 @@ impl Default for UiSection {
             bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             port: 8082,
             deployments: Vec::new(),
+            postmen: Vec::new(),
             docs_dir: PathBuf::from("/usr/share/schedr/docs"),
             auth: AuthSection::default(),
         }
     }
+}
+
+/// A postman the federated postman UI shows (`[[ui.postmen]]`, decision note 97).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UiPostman {
+    /// Its name: letters, digits, `-` and `_`, shown while it doesn't answer.
+    pub name: String,
+    /// Its view port's URL, e.g. `http://acme-postman.messaging.svc:8085`; with `https://`,
+    /// over mTLS (this role's `[tls]` certificate, named `[tls] ui_name` for the postman).
+    pub url: String,
+    /// A file holding the token this UI presents to it (its `[postman] view_token_file`'s),
+    /// where there is no mTLS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<PathBuf>,
 }
 
 /// A deployment `schedr ui` shows (`[[ui.deployments]]`).
@@ -1965,11 +1985,20 @@ pub struct PostmanSection {
     /// The buses it publishes its federation's messages on and reads other federations' from
     /// (decision notes 58, 86): either, both or none.
     pub buses: Vec<PostmanBus>,
+    /// The port serving its view, read-only, to the federated postman UI (`schedr ui` with
+    /// `[[ui.postmen]]`, decision note 97), proven as the mailbox port is: in `[tls] mode =
+    /// "app"` over mTLS, by the UI's certificate naming `[tls] ui_name` (without this postman's
+    /// certificate, not served); in a mesh by `view_token_file`, else not served.
+    pub view_port: u16,
+    /// A file holding the token `schedr ui` presents (`X-Schedr-Ui-Token`) on `view_port` in
+    /// a mesh (`[tls] mode = "mesh"`; refused in `app` mode); mounted from a Secret.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_token_file: Option<PathBuf>,
 }
 
 impl Default for PostmanSection {
     /// No id, federation or key; a deployment left out after 3 refusals in a row; none to
-    /// carry between, no peers.
+    /// carry between, no peers; its view on 8085, served only with a proof.
     fn default() -> Self {
         Self {
             id: None,
@@ -1979,6 +2008,8 @@ impl Default for PostmanSection {
             deployments: Vec::new(),
             peers: Vec::new(),
             buses: Vec::new(),
+            view_port: 8085,
+            view_token_file: None,
         }
     }
 }

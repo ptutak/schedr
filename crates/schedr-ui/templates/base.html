@@ -370,6 +370,9 @@ function schedrTheme() {
 <header class="top">
   <a class="brand" href="{{ page.base }}/">schedr</a>
   <nav>
+    {% if page.postmen %}
+    <a href="{{ page.base }}/">Postmen</a>
+    {% else %}
     <a href="{{ page.base }}/">DAGs</a>
     <a href="{{ page.base }}/runs">Runs</a>
     <a href="{{ page.base }}/deployments">Deployments</a>
@@ -378,6 +381,7 @@ function schedrTheme() {
     <a href="{{ page.base }}/workers">Workers</a>
     <a href="{{ page.base }}/connections">Connections</a>
     <a href="{{ page.base }}/import-errors">Import errors <span hx-get="{{ page.base }}/import-errors/count" hx-trigger="load" hx-swap="outerHTML"></span></a>
+    {% endif %}
     {% if page.docs %}<a href="{{ page.base }}/docs/">Docs</a>{% endif %}
   </nav>
   <button class="theme" type="button" onclick="schedrTheme()" aria-label="Switch between light and dark">◐</button>

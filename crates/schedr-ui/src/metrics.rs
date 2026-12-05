@@ -835,7 +835,7 @@ pub async fn page<T: Transport + Send + Sync + 'static>(
     let Ok(Query(query)) = query else {
         return (StatusCode::BAD_REQUEST, "the page's address doesn't read").into_response();
     };
-    let mut page = Page::new(&headers, ui.docs_dir.is_some());
+    let mut page = ui.page(&headers);
     let Some(range) = Range::parse(query.range.as_deref().unwrap_or("24h")) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -935,7 +935,7 @@ pub async fn node_chart<T: Transport + Send + Sync + 'static>(
     headers: HeaderMap,
     query: Result<Query<MetricsQuery>, QueryRejection>,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some());
+    let page = ui.page(&headers);
     let Ok(Query(query)) = query else {
         return (StatusCode::BAD_REQUEST, "the address doesn't read").into_response();
     };

@@ -12,4 +12,4 @@ history = "archive/PROJECT.md#D28"
 step = "M3.1"
 also = ["development"]
 code = ["scripts/docs-dist.sh", "crates/schedr-ui/src/docs.rs::resolve"]
-checked = 2026-11-09
+checked = 2026-12-05

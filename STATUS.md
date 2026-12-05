@@ -6,9 +6,10 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 ## Now (2026-12-05)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
-- **Next step:** M5.4g, The federated postman UI. Done when: a UI over two federations' postmen draws both and the trust between them, and a federation of
-two postmen as two, in a browser test.
-- **Then:** M5.4h, R1.4, M5.5, M6.1, M6.2.
+- **Next step:** M5.4h, The postman packaged: the chart, the guide, a stress scenario. Done when: the chart's postman on kind delivers between two deployments; the stress scenario shows the round
+no slower than scenario 1's. The four paths' latency and throughput in the results table.
+; the demo runs end to end: standalone 4 runs a DAG for messages from 1, 2 and 3.
+- **Then:** R1.4, M5.5, M6.1, M6.2, M6.3.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 5; first: B315 (low/possible), B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
@@ -20,14 +21,14 @@ two postmen as two, in a browser test.
 - DN95 (2026-12-04): The postman's report sent with a fetch at most every 30 s, and at once when it changed, not with every fetch (adds to D543)
 - DN94 (2026-12-04): The Deployments page: a postman's counts summed over its copies, fan-out observed only for now, a postman without a bus joined by its wires, a bus its kind, brokers and prefix (adds to D543)
 - DN93 (2026-12-04): The federated postman UI draws no link from a deployment to its UI: showing the deployment already says it (corrects decision note 61) (corrects D543)
+- M5.4g (2026-12-05): The federated postman UI
 - M5.4f (2026-12-05): The Deployments page per federation
 - M5.4e (2026-12-04): The buses: Kafka through rdkafka, RabbitMQ through lapin
-- M5.4d2 (2026-12-04): `schedr-postman` in the chart: an optional component, off by default
 
 ## In progress
 
-- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4f done (M5.4f: the postman's report and the Deployments page's buses, wires and federations; decisions DN94 to DN96; agy's three rounds). Next: M5.4g (the postman UI as a map), M5.4h (packaging, the stress scenario with latency and throughput over Kafka, RabbitMQ, the postman alone and bare deployments), R1.4, then M5.5 (replay from Kafka). Declared fan-out (found at parse) not planned yet (the user, 2026-12-04).
-- Kind failed on 2026-12-04 (run 47255341390): dispatched at cf7b40d8 with the old default 1.2.1, whose images don't know the chart's keys (fixed by f926b7b7). Dispatch it again once main's CI is green (M5.4f's push carries the docs fix that turns it green).
+- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4g done (M5.4g: the postman's view port and the federated postman UI, a map of every postman; reviews: agy, Grok (security), agy's unfinished second round (quota) taken as leads, Codex's second to fourth rounds). Next: M5.4h (packaging: the chart's view port, the postman's certificate also a server's with its Service names (Grok's 4th finding on M5.4g), its key from a Secret; the guide's messages page; the stress scenario with latency and throughput over Kafka, RabbitMQ, the postman alone and bare deployments; the kind demo with the federated UI), then v1.4.0rc1 (the user, Q41 A), then M5.5 (replay from Kafka). Declared fan-out (found at parse) not planned yet (the user, 2026-12-04).
+- Kind on 0286f8b6 (run 47460872087): kind-distributed and kind-kill failed, the UI running the chart's default 1.3.0 image (B318, fixed by f213d928); dispatch Kind again after M5.4g's push.
 - Left for the user (2026-12-04): Grok's third review of M5.4d2 found a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key (as the UI port's); overrule if wanted. Grok's second review of M5.4e: a new Kafka group's start is the log's end sampled a few broker calls after its first assignment, so a message published within those milliseconds is skipped (as Kafka's own `latest` does, a little wider); rejected under DN92; kept as it is (the user, 2026-12-04).
 - Disk (2026-12-05): C: at about 137 GB free after the user's clean-up. Claude checks C: after each step and stops below 10 GB free; the user deletes.
 - To measure on CI, paired against v1.3.0rc1 (-f base=v1.3.0rc1 -f pairs=3): scenario 24 (rc2 was 16 % slower; fewer trigger reads, decision note 64's writer and the looks claimed only when needed were measured locally by profiling only), and 14 and 15b.
@@ -50,7 +51,7 @@ Nothing.
 
 ## Colleagues
 
-agy (2026-12-05): M5.4f in three rounds, each a fresh conversation (10, 6, then 4 findings; the series ended on round three's, all 4 or less). Usage logged in the skill's USAGE.md.
+agy (2026-12-05): M5.4f in three rounds (10, 6, 4 findings). M5.4g: agy's first round 12 findings; its second round stopped on its quota (resets about 2026-12-08), its five unfinished proofs taken as leads, all five real; Codex then reviewed (3 findings, then none, then the view-port change). Grok's independent security review of M5.4g: 9 findings, 4 new. Usage logged in each skill's USAGE.md.
 
 Resume this session with:
 

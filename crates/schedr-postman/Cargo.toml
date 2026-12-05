@@ -39,6 +39,7 @@ axum.workspace = true
 pretty_assertions.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
+schedr-tls = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

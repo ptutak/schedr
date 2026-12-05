@@ -12,4 +12,4 @@ history = "archive/PROJECT.md#D67"
 step = "M4.2c"
 also = ["code-delivery"]
 code = ["crates/schedr-ui/src/imports.rs::list"]
-checked = 2026-11-09
+checked = 2026-12-05

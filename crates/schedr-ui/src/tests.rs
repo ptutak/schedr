@@ -16,6 +16,7 @@ mod actions;
 mod connections;
 mod deployments;
 mod metrics;
+mod postmen;
 mod runs;
 
 /// A webserver's API answering from a script: path -> (status, body); anything else 404.
@@ -117,6 +118,7 @@ fn deployment(name: &str, transport: Scripted) -> Deployment<Scripted> {
 fn ui(deployments: Vec<Deployment<Scripted>>) -> axum::Router {
     router(Ui {
         deployments,
+        postmen: Vec::new(),
         docs_dir: None,
         timings: crate::live::UiTimings::default(),
         auth: schedr_api::auth::Auth::default(),
@@ -720,6 +722,7 @@ async fn the_documentation_is_served_from_its_directory_and_linked() {
     std::fs::write(site.path().join("_static/basic.css"), "body {}").unwrap();
     let app = router(Ui {
         deployments: vec![deployment("etl", etl())],
+        postmen: Vec::new(),
         docs_dir: Some(site.path().to_path_buf()),
         timings: crate::live::UiTimings::default(),
         auth: schedr_api::auth::Auth::default(),
@@ -1034,6 +1037,7 @@ async fn every_deployment_is_asked_at_once() {
     };
     let app = router(Ui {
         deployments: vec![slow("a"), slow("b"), slow("c")],
+        postmen: Vec::new(),
         docs_dir: None,
         timings: crate::live::UiTimings::default(),
         auth: schedr_api::auth::Auth::default(),
@@ -1058,6 +1062,7 @@ async fn every_answer_varies_with_the_prefix_and_docs_redirect_temporarily() {
     std::fs::write(site.path().join("index.html"), "docs").unwrap();
     let app = router(Ui {
         deployments: vec![deployment("etl", etl())],
+        postmen: Vec::new(),
         docs_dir: Some(site.path().to_path_buf()),
         timings: crate::live::UiTimings::default(),
         auth: schedr_api::auth::Auth::default(),
@@ -1122,6 +1127,7 @@ async fn the_ui_signs_people_in_and_passes_their_name_on() {
             client: Client::new(recording.clone(), Duration::ZERO, Duration::ZERO),
             proof: "none",
         }],
+        postmen: Vec::new(),
         docs_dir: None,
         timings: crate::live::UiTimings::default(),
         auth: schedr_api::auth::Auth::from_config(

@@ -82,6 +82,7 @@ fn app(streams: Streams) -> axum::Router {
             client: Client::new(streams, Duration::ZERO, Duration::ZERO),
             proof: "none",
         }],
+        postmen: Vec::new(),
         docs_dir: None,
         timings: UiTimings::default(),
         auth: schedr_api::auth::Auth::default(),

@@ -541,7 +541,7 @@ pub async fn dags<T: Transport + Send + Sync + 'static>(
     let remembered = crate::page::cookie(&headers, crate::page::DAGS_TRIGGER_COOKIE);
     let filters = Filters::of(asked, view.clone(), remembered);
     let refresh = format!("/?{}", filters.current());
-    let page = Page::new(&headers, ui.docs_dir.is_some()).live("kinds=dag", &refresh);
+    let page = ui.page(&headers).live("kinds=dag", &refresh);
     let mut asked = tokio::task::JoinSet::new();
     for index in 0..ui.deployments.len() {
         let ui = Arc::clone(&ui);
@@ -720,7 +720,7 @@ pub async fn dag<T: Transport>(
     Path((deployment, dag_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some()).live(
+    let page = ui.page(&headers).live(
         &format!(
             "deployment={}&dag={}",
             path_segment(&deployment),
@@ -829,7 +829,7 @@ pub async fn not_found<T>(
     if uri.path() == "/api" || uri.path().starts_with("/api/") {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let page = Page::new(&headers, ui.docs_dir.is_some());
+    let page = ui.page(&headers);
     not_found_page(&page, "There is no such page.")
 }
 

@@ -200,7 +200,7 @@ pub async fn get_deployment(
 
 /// The postmen fetching this deployment's outbox and their copies' reports (decision note 94);
 /// a report that doesn't read as one (written by another version) is left out, logged.
-async fn postmen(
+pub(crate) async fn postmen(
     state: &ApiState,
 ) -> Result<
     (

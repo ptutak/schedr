@@ -424,7 +424,7 @@ pub async fn list<T: Transport + Send + Sync + 'static>(
     uri: axum::http::Uri,
     headers: HeaderMap,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some());
+    let page = ui.page(&headers);
     let query = match query {
         Ok(Query(query)) => query.normalised(),
         Err(rejection) => return bad_request_page(&page, &rejection.body_text()),
@@ -924,11 +924,7 @@ pub async fn run<T: Transport>(
     query: Result<Query<RunQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
-    let page = live_run(
-        Page::new(&headers, ui.docs_dir.is_some()),
-        &deployment,
-        &run_id,
-    );
+    let page = live_run(ui.page(&headers), &deployment, &run_id);
     let query = match query {
         Ok(Query(query)) => query,
         Err(rejection) => return bad_request_page(&page, &rejection.body_text()),
@@ -2444,7 +2440,7 @@ pub async fn panel<T: Transport>(
     query: Result<Query<RunQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some());
+    let page = ui.page(&headers);
     // Asked for by htmx, every answer is a fragment for the panel, errors too.
     let from_htmx = headers.contains_key("hx-request");
     let failed = |failure: Failure| {
@@ -2909,7 +2905,7 @@ pub async fn log_download<T: Transport + Send + Sync + 'static>(
     query: Result<Query<LogDownloadQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some());
+    let page = ui.page(&headers);
     let query = match query {
         Ok(Query(query)) => query,
         Err(rejection) => return bad_request_page(&page, &rejection.body_text()),
@@ -2995,7 +2991,7 @@ pub async fn output_download<T: Transport>(
     query: Result<Query<RunQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some());
+    let page = ui.page(&headers);
     let map_index = match query {
         Ok(Query(query)) => query.map_index,
         Err(rejection) => return bad_request_page(&page, &rejection.body_text()),

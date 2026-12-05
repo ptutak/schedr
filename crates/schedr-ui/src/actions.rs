@@ -463,7 +463,7 @@ pub async fn command<T: Transport>(
     Query(query): Query<PollQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some());
+    let page = ui.page(&headers);
     let Some(deployment) = ui.deployments.iter().find(|d| d.name == deployment) else {
         return failed(
             query.what,

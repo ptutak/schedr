@@ -174,7 +174,7 @@ pub async fn list<T: Transport + Send + Sync + 'static>(
     State(ui): State<Arc<Ui<T>>>,
     headers: HeaderMap,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some()).live("kinds=workers", "/workers");
+    let page = ui.page(&headers).live("kinds=workers", "/workers");
     let mut asked = tokio::task::JoinSet::new();
     for index in 0..ui.deployments.len() {
         let ui = Arc::clone(&ui);

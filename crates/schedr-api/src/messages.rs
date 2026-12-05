@@ -36,6 +36,10 @@ pub const INBOX_PATH: &str = "/inbox";
 pub const LISTENING_PATH: &str = "/listening";
 /// A postman's report of itself, for the Deployments page (decision notes 90, 94 and 95).
 pub const REPORT_PATH: &str = "/outbox/report";
+/// The reports kept of a postman's copies, read back by it for its view (decision note 97).
+pub const REPORTS_PATH: &str = "/outbox/reports";
+/// A postman's view on its read-only view port, for the federated postman UI (decision note 97).
+pub const VIEW_PATH: &str = "/view";
 
 impl From<&OutboxMessage> for SentMessageView {
     fn from(message: &OutboxMessage) -> Self {
@@ -155,6 +159,11 @@ pub struct ListeningView {
     pub inbox_max_messages: usize,
     /// The most bytes one delivery may carry.
     pub inbox_max_bytes: usize,
+    /// The name it sends under (`[messages] sender`); none when it sends nothing. Said here too
+    /// so every copy of a postman knows it, not only the one holding its outbox's lease
+    /// (agy's review of M5.4g: the others said it sent nothing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
 }
 
 /// A postman's report of itself (decision notes 90, 94 and 95), `POST /outbox/report` with the
@@ -301,6 +310,70 @@ pub struct UnverifiedCount {
     pub count: u64,
 }
 
+/// A postman's view of itself (decision notes 61 and 97), `GET /view` on its view port: what
+/// the federated postman UI draws. Read leniently, as its report is. Never an address, a token
+/// or a key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PostmanView {
+    /// Its id (`[postman] id`).
+    pub id: String,
+    /// Its federation.
+    pub federation: String,
+    /// Its version.
+    pub version: String,
+    /// The copy that answered.
+    pub copy: String,
+    /// Its own key's short fingerprint, which its peers should trust it by; none without a
+    /// key (no bus).
+    pub key: Option<String>,
+    /// When the round it shows ended: its age is how far behind the postman is (a round stuck
+    /// in a call keeps its last snapshot; agy's and Grok's reviews of M5.4g).
+    pub at: Option<jiff::Timestamp>,
+    /// Its buses.
+    pub buses: Vec<BusReport>,
+    /// The peers it trusts, by short fingerprint.
+    pub peers: Vec<PeerReport>,
+    /// The deployments it serves.
+    pub deployments: Vec<ViewDeployment>,
+    /// The last hour's messages, summed over its copies' fresh reports (`counted` says).
+    pub counts: Vec<MessageCount>,
+    /// The last hour's messages read on a bus and delivered unverified.
+    pub unverified: Vec<UnverifiedCount>,
+    /// Its copies whose reports were summed, each with when its report came.
+    pub copies: Vec<ViewCopy>,
+    /// `copies`: summed over its copies' reports; `own`: the answering copy's alone, no
+    /// deployment having given the reports back (said so on the page).
+    pub counted: String,
+}
+
+/// A deployment as a postman's view says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewDeployment {
+    /// Its name in the postman's config.
+    pub name: String,
+    /// The name it sends under (`[messages] sender`), as its last batch said; none when it
+    /// sends nothing or wasn't fetched by this copy.
+    pub sender: Option<String>,
+    /// What it listens to, as it last said.
+    pub listening: Vec<ReportedListener>,
+    /// When this copy last fetched its outbox or heard what it listens to.
+    pub last_heard: Option<jiff::Timestamp>,
+    /// What fails with it now (it can't be reached, it refuses), if anything.
+    pub down: Option<String>,
+}
+
+/// A copy of a postman whose report a view summed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewCopy {
+    /// Its id.
+    pub copy: String,
+    /// When its report came.
+    pub received_at: Option<jiff::Timestamp>,
+}
+
 /// The `409` of a fetch while another copy of the same postman holds the lease (decision note
 /// 80): that copy serves this source until `until`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,6 +482,7 @@ pub fn mailbox_router(state: ApiState) -> Router {
         .route(OUTBOX_PATH, get(outbox))
         .route(LISTENING_PATH, get(listening))
         .route(REPORT_PATH, post(report))
+        .route(REPORTS_PATH, get(reports))
         .route(ACK_PATH, post(ack))
         .route(INBOX_PATH, post(inbox))
         // Every mailbox request bounded alike (agy's second review: an ack of a large batch).
@@ -513,6 +587,30 @@ async fn report(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Whose copies' reports `GET /outbox/reports` gives.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReportsQuery {
+    /// The postman's id.
+    pub postman: String,
+}
+
+/// `GET /outbox/reports?postman=`: the reports this deployment keeps of that postman's copies,
+/// for its view (decision note 97: one URL serves the whole postman, whichever copy answers).
+async fn reports(
+    State(state): State<ApiState>,
+    Query(query): Query<ReportsQuery>,
+) -> Result<Json<Vec<crate::views::PostmanReportView>>, ApiError> {
+    schedr_config::config::check_message_name("the query's `postman`", &query.postman)
+        .map_err(ApiError::BadRequest)?;
+    let (_, reports) = crate::routes::postmen(&state).await?;
+    Ok(Json(
+        reports
+            .into_iter()
+            .filter(|r| r.postman == query.postman)
+            .collect(),
+    ))
+}
+
 /// How long a copy's report is kept: the hour its counts cover. A copy gone (a postman
 /// restarted takes a new one) is forgotten after it, not kept for the outbox's age (agy's
 /// review of M5.4f).
@@ -595,6 +693,7 @@ async fn listening(
         listening: listeners(&state).await?,
         inbox_max_messages: state.messages.batch,
         inbox_max_bytes: state.messages.body,
+        sender: state.messages.sender.clone(),
     };
     let body = serde_json::to_vec(&view)
         .map_err(|e| ApiError::Unavailable(format!("the listening doesn't serialize: {e}")))?;

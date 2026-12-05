@@ -283,6 +283,24 @@ Run more than one copy of a postman for availability: copies with the same `[pos
 the deployments by a lease each takes when it fetches (30 s). A copy that finds another holding
 a deployment's lease leaves that outbox to it and still delivers there.
 
+**Its view, for the federated postman UI.** A postman serves what it knows of itself, read-only,
+on `[postman] view_port` (8085): its id, federation and version, its own key's short
+fingerprint, its buses and trusted peers, each deployment with the name it sends under, what it
+listens to and when it was last heard, and the last hour's counts. The counts are its copies',
+summed from the reports its deployments keep, so whichever copy answers speaks for the whole
+postman. Each copy reads them back once a report period (30 s), from the first deployment that
+holds its own latest report, those it reaches first; when none does, the counts are the
+answering copy's own, and the view says so. The view is as of the copy's last round, and says
+when that was: a copy whose rounds stopped shows its age. Until its first round ends it
+answers 503. It never shows an address, a token or a key. It is proven as the mailbox port
+is: in `[tls] mode = "app"` (the default) the port takes only `schedr ui`'s certificate (naming
+`[tls] ui_name`), so the postman needs its own certificate (`[tls] ca`, `cert`, `key`) to serve
+it, and refuses to start with a `[postman] view_token_file`; in a mesh it takes the token in
+`view_token_file`, the one `schedr ui` presents. Without either, it isn't served, and the
+postman runs on.
+`schedr ui` draws every postman's view on one map (see
+[The federated postman UI](../03-guide/12-ui.md#the-federated-postman-ui)).
+
 ## Between federations: Kafka and RabbitMQ
 
 A federation's postman carries messages between its own deployments. To reach another

@@ -1532,7 +1532,7 @@ pub async fn list<T: Transport + Send + Sync + 'static>(
     State(ui): State<Arc<Ui<T>>>,
     headers: HeaderMap,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some()).live("kinds=workers", "/deployments");
+    let page = ui.page(&headers).live("kinds=workers", "/deployments");
     let asked: Vec<Asked> = ui
         .deployments
         .iter()

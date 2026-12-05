@@ -78,7 +78,7 @@ pub async fn list<T: Transport + Send + Sync + 'static>(
     State(ui): State<Arc<Ui<T>>>,
     headers: HeaderMap,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some());
+    let page = ui.page(&headers);
     let lists = every_deployments(&ui).await;
     if let Some(first) = every_name(&lists).first() {
         let href = format!("{}/extensions/{}", page.base, path_segment(first));
@@ -206,7 +206,7 @@ pub async fn page<T: Transport + Send + Sync + 'static>(
     headers: HeaderMap,
     query: Result<Query<ExtensionQuery>, QueryRejection>,
 ) -> Response {
-    let page = Page::new(&headers, ui.docs_dir.is_some());
+    let page = ui.page(&headers);
     let Ok(Query(query)) = query else {
         return (StatusCode::BAD_REQUEST, "the page's address doesn't read").into_response();
     };

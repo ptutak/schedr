@@ -5,7 +5,7 @@ use reqwest::StatusCode;
 use schedr_api::auth::POSTMAN_TOKEN_HEADER;
 use schedr_api::messages::{
     ACK_PATH, AckRequest, Acked, Delivered, Delivery, INBOX_PATH, LISTENING_PATH, LeaseHeld,
-    ListeningView, OUTBOX_PATH, PostmanReport, REPORT_PATH,
+    ListeningView, OUTBOX_PATH, PostmanReport, REPORT_PATH, REPORTS_PATH,
 };
 
 use crate::round::{Fetched, Listened, Mailbox, Target};
@@ -106,15 +106,95 @@ fn build(timeouts: Timeouts, tls: Option<&schedr_tls::Tls>) -> reqwest::Client {
         .expect("the HTTP client builds with its timeouts and TLS configuration")
 }
 
-/// A response not 2xx, as an error naming the status and the server's words.
+impl HttpMailbox {
+    /// The reports `target` keeps of this postman's copies (decision note 97), for its view.
+    ///
+    /// # Errors
+    ///
+    /// What failed, the call or its answer.
+    pub async fn reports(
+        &self,
+        target: &Target,
+    ) -> Result<Vec<schedr_api::views::PostmanReportView>, String> {
+        let response = self
+            .request(reqwest::Method::GET, target, REPORTS_PATH)
+            .query(&[("postman", self.introduction.postman.as_str())])
+            .send()
+            .await
+            .map_err(|e| failed(&e))?;
+        answered(response).await
+    }
+
+    /// The reports of the first of `targets`, in order, whose answer is `current`; none when
+    /// none is.
+    pub async fn first_reports(
+        &self,
+        targets: &[&Target],
+        current: impl Fn(&[schedr_api::views::PostmanReportView]) -> bool,
+    ) -> Option<Vec<schedr_api::views::PostmanReportView>> {
+        for target in targets {
+            match self.reports(target).await {
+                Ok(reports) if current(&reports) => return Some(reports),
+                Ok(_) => tracing::debug!(deployment = %target.name,
+                    "its copies' reports there don't hold this copy's latest: the next \
+                     deployment asked"),
+                Err(error) => tracing::debug!(deployment = %target.name, %error,
+                    "its copies' reports can't be read there: the next deployment asked"),
+            }
+        }
+        None
+    }
+}
+
+/// A call that failed, said in fixed words naming only its kind: what it says goes on to the
+/// view the federated postman UI shows across federations (`messages/postman-ui/view`: never
+/// an address), and a cause's text may name one (a URL; a TLS error, the host its certificate
+/// was checked against; agy's reviews of M5.4g). The whole error goes to the debug log, here.
+fn failed(error: &reqwest::Error) -> String {
+    let mut causes = Vec::new();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        causes.push(cause.to_string());
+        source = cause.source();
+    }
+    tracing::debug!(%error, causes = ?causes, "a mailbox call failed");
+    let refused = std::iter::successors(std::error::Error::source(error), |c| c.source())
+        .filter_map(|c| c.downcast_ref::<std::io::Error>())
+        .any(|io| io.kind() == std::io::ErrorKind::ConnectionRefused);
+    let named = |words: &[&str]| {
+        causes
+            .iter()
+            .any(|c| words.iter().any(|w| c.to_lowercase().contains(w)))
+    };
+    let why = if error.is_timeout() {
+        "timed out"
+    } else if refused {
+        "connection refused"
+    } else if named(&["certificate", "tls", "handshake"]) {
+        "the TLS handshake failed (the debug log says why)"
+    } else if named(&["dns"]) {
+        "its name doesn't resolve"
+    } else if error.is_connect() {
+        "can't connect (the debug log says why)"
+    } else if error.is_decode() {
+        "its answer doesn't read"
+    } else if error.is_body() {
+        "its answer broke off"
+    } else {
+        "the call failed (the debug log says why)"
+    };
+    format!("error sending request: {why}")
+}
+
+/// A response not 2xx, as an error naming its status only: its body, the deployment's words
+/// or a proxy's page in front of it, goes to the debug log, as it may name an address (a
+/// proxy's upstream; Codex's review of M5.4g) and the error goes on to the view.
 async fn refused(response: reqwest::Response) -> String {
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
-    let said = serde_json::from_str::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|v| v["error"].as_str().map(str::to_owned))
-        .unwrap_or(body);
-    format!("{status}: {}", said.chars().take(300).collect::<String>())
+    let said: String = body.chars().take(300).collect();
+    tracing::debug!(%status, body = %said, "a mailbox call was refused");
+    format!("{status} (the debug log has its answer)")
 }
 
 impl Mailbox for HttpMailbox {
@@ -130,18 +210,18 @@ impl Mailbox for HttpMailbox {
             ])
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| failed(&e))?;
         match response.status() {
             StatusCode::OK => response
                 .json()
                 .await
                 .map(Fetched::Batch)
-                .map_err(|e| e.to_string()),
+                .map_err(|e| failed(&e)),
             StatusCode::CONFLICT => response
                 .json::<LeaseHeld>()
                 .await
                 .map(Fetched::Held)
-                .map_err(|e| e.to_string()),
+                .map_err(|e| failed(&e)),
             _ => Err(refused(response).await),
         }
     }
@@ -151,7 +231,7 @@ impl Mailbox for HttpMailbox {
         if let Some(tag) = tag {
             request = request.header(reqwest::header::IF_NONE_MATCH, tag);
         }
-        let response = request.send().await.map_err(|e| e.to_string())?;
+        let response = request.send().await.map_err(|e| failed(&e))?;
         match response.status() {
             // Unchanged only since a tag it gave (agy's second review of M5.4d).
             StatusCode::NOT_MODIFIED if tag.is_some() => Ok(Listened::Unchanged),
@@ -161,7 +241,7 @@ impl Mailbox for HttpMailbox {
                     .get(reqwest::header::ETAG)
                     .and_then(|t| t.to_str().ok())
                     .map(str::to_owned);
-                let view: ListeningView = response.json().await.map_err(|e| e.to_string())?;
+                let view: ListeningView = response.json().await.map_err(|e| failed(&e))?;
                 Ok(Listened::Changed(view, tag))
             }
             _ => Err(refused(response).await),
@@ -174,7 +254,7 @@ impl Mailbox for HttpMailbox {
             .json(delivery)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| failed(&e))?;
         answered::<Delivered>(response).await.map(|_| ())
     }
 
@@ -187,7 +267,7 @@ impl Mailbox for HttpMailbox {
             })
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| failed(&e))?;
         answered::<Acked>(response).await.map(|_| ())
     }
 
@@ -204,7 +284,7 @@ impl Mailbox for HttpMailbox {
             .json(report)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| failed(&e))?;
         // The mailbox's own answer only: a proxy's 200 page isn't one.
         if response.status() == StatusCode::NO_CONTENT {
             Ok(())
@@ -226,7 +306,7 @@ async fn answered<T: serde::de::DeserializeOwned>(
     response
         .json::<T>()
         .await
-        .map_err(|e| format!("200 without the mailbox's answer: {e}"))
+        .map_err(|e| format!("200 without the mailbox's answer: {}", failed(&e)))
 }
 
 #[cfg(test)]
@@ -275,10 +355,14 @@ mod tests {
     }
 
     fn mailbox() -> HttpMailbox {
+        mailbox_within(std::time::Duration::from_secs(5))
+    }
+
+    fn mailbox_within(wait: std::time::Duration) -> HttpMailbox {
         HttpMailbox::new(
             Timeouts {
-                connect: std::time::Duration::from_secs(5),
-                request: std::time::Duration::from_secs(5),
+                connect: wait,
+                request: wait,
             },
             None,
             Introduction {
@@ -298,6 +382,89 @@ mod tests {
                 "a-postman-token-long-enough".to_owned(),
             ))),
         }
+    }
+
+    /// agy's review of M5.4g: a deployment that can't be reached is said without its address,
+    /// which would otherwise reach the federated postman UI through the view; why stays.
+    #[tokio::test]
+    async fn a_failed_call_never_says_the_deployments_address() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let us = target(format!("http://{address}"));
+        let mailbox = mailbox_within(std::time::Duration::from_millis(500));
+        let fetched = mailbox.fetch(&us).await.err().unwrap();
+        let heard = mailbox.listening(&us, None).await.err().unwrap();
+        let reports = mailbox.reports(&us).await.err().unwrap();
+        for said in [&fetched, &heard, &reports] {
+            assert!(!said.contains("127.0.0.1"), "{said}");
+            assert!(!said.contains(&address.port().to_string()), "{said}");
+            // Why: refused, or timed out where a firewall drops it.
+            assert!(said.starts_with("error sending request: "), "{said}");
+        }
+    }
+
+    /// Codex's review of M5.4g: a refusal is said by its status only: its body, a proxy's page
+    /// naming its upstream, goes to the debug log, never on to the view.
+    #[tokio::test]
+    async fn a_refusal_never_says_what_a_proxy_answered() {
+        let page = r#"{"error": "upstream http://orders.internal:8123 is unavailable"}"#;
+        let (url, _) = serve((200, "{}"), (502, page)).await;
+        let said = mailbox()
+            .ack(&target(url), &["1".to_owned()], &[])
+            .await
+            .err()
+            .unwrap();
+        assert!(!said.contains("orders.internal"), "{said}");
+        assert!(said.starts_with("502 Bad Gateway"), "{said}");
+    }
+
+    /// agy's second review of M5.4g: a deployment whose certificate names another host is said
+    /// without that host (a TLS error's text names it).
+    #[tokio::test]
+    async fn a_refused_certificate_never_says_the_host() {
+        use schedr_tls::testing::TestCa;
+        let dir = tempfile::tempdir().unwrap();
+        let ca = TestCa::new("test-ca");
+        let names = schedr_tls::RoleNames::new("schedr-worker", "schedr-ui", "postman");
+        let server = schedr_tls::Tls::load(
+            ca.write(dir.path(), "server", &["secret-internal.corp.local"]),
+            &names,
+        )
+        .unwrap();
+        let client =
+            schedr_tls::Tls::load(ca.write(dir.path(), "postman", &["postman"]), &names).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let incoming = schedr_tls::incoming(
+            listener,
+            Some(server),
+            schedr_tls::Protocol::Postman,
+            std::time::Duration::from_millis(50),
+        )
+        .unwrap();
+        let app = axum::Router::new().route("/listening", axum::routing::get(|| async { "ok" }));
+        let serving = tokio::spawn(async move { axum::serve(incoming, app).await });
+        let mailbox = HttpMailbox::new(
+            Timeouts {
+                connect: std::time::Duration::from_secs(5),
+                request: std::time::Duration::from_secs(5),
+            },
+            Some(client),
+            mailbox().introduction,
+        );
+        let us = Target {
+            name: "us".to_owned(),
+            url: format!("https://{address}"),
+            token: None,
+        };
+        let said = mailbox.listening(&us, None).await.err().unwrap();
+        serving.abort();
+        assert!(
+            !said.contains("127.0.0.1") && !said.contains("secret-internal"),
+            "{said}"
+        );
+        assert!(said.contains("TLS handshake failed"), "{said}");
     }
 
     /// agy's second review of M5.4d: a 304 to a call that gave no tag is no answer.

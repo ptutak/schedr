@@ -42,6 +42,7 @@ fn defaults_match_the_documented_values() {
             bind: std::net::IpAddr::from([0, 0, 0, 0]),
             port: 8082,
             deployments: vec![],
+            postmen: vec![],
             docs_dir: "/usr/share/schedr/docs".into(),
             auth: AuthSection::default(),
         }

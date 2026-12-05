@@ -158,6 +158,12 @@ struct Known {
     /// Its outbox answered a fetch this round, this copy's or held by another: the report goes
     /// with it (agy's review of M5.4f: a copy holding no lease, reading a bus, never reported).
     fetched: bool,
+    /// The name it sends under, as its last batch said (for the postman's view).
+    sender: Option<String>,
+    /// When this copy last heard from it: a fetch or what it listens to.
+    last_heard: Option<jiff::Timestamp>,
+    /// What fails with it now, said in the postman's view; none while it works.
+    failing: Option<String>,
     /// What happened to it this round, settled at the round's end.
     marks: Marks,
 }
@@ -217,6 +223,13 @@ pub struct Postman<M, B = NoBus> {
     carry: Carry,
     /// Its report: the last hour's counts, and when each deployment last had it.
     reporting: Reporting,
+    /// The last report it made and when: its own counts for its view, made once a report
+    /// period while the view is served even when no deployment takes one (agy's review of
+    /// M5.4g: they are its view's counts exactly when no deployment answers).
+    last_report: Option<(Instant, PostmanReport)>,
+    /// Where each round's snapshot goes, for the view port (decision note 97); none: not
+    /// served. It holds `None` until the first round ends.
+    view: Option<tokio::sync::watch::Sender<Option<crate::view::Snapshot>>>,
     /// The round's `now` and when, in real time, it started: what a call ending later counts
     /// from (agy's second review of M5.4e: a wait from the round's start was over before a
     /// call that timed out was).
@@ -281,6 +294,9 @@ impl<M: Mailbox> Postman<M, NoBus> {
                 fetch_wait: settings.out_first,
                 fresh: false,
                 fetched: false,
+                sender: None,
+                last_heard: None,
+                failing: None,
                 marks: Marks::default(),
             })
             .collect();
@@ -293,6 +309,8 @@ impl<M: Mailbox> Postman<M, NoBus> {
             buses: Vec::new(),
             carry: Carry::default(),
             reporting: Reporting::new(REPORT_EVERY, Vec::new(), (Instant::now(), REPORT_NAMES)),
+            last_report: None,
+            view: None,
             clock: (Instant::now(), Instant::now()),
         }
     }
@@ -315,6 +333,8 @@ impl<M: Mailbox> Postman<M, NoBus> {
             metrics: self.metrics,
             unheard_said: self.unheard_said,
             reporting: self.reporting,
+            last_report: self.last_report,
+            view: self.view,
             clock: self.clock,
             buses: buses
                 .into_iter()
@@ -331,6 +351,51 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
     pub fn with_reporting(mut self, reporting: Reporting) -> Self {
         self.reporting = reporting;
         self
+    }
+
+    /// The same postman, sending a snapshot of itself to `view` after each round (decision
+    /// note 97).
+    #[must_use]
+    pub fn with_view(
+        mut self,
+        view: tokio::sync::watch::Sender<Option<crate::view::Snapshot>>,
+    ) -> Self {
+        self.view = Some(view);
+        self
+    }
+
+    /// Sends this round's snapshot to the view port, if served.
+    fn publish(&self) {
+        let Some(view) = &self.view else { return };
+        let deployments = self
+            .known
+            .iter()
+            .map(|k| schedr_api::messages::ViewDeployment {
+                name: k.target.name.clone(),
+                sender: k.sender.clone(),
+                listening: k
+                    .listening
+                    .iter()
+                    .flatten()
+                    .map(ReportedListener::from)
+                    .collect(),
+                last_heard: k.last_heard,
+                down: k.down().then(|| k.failing.clone()).flatten(),
+            })
+            .collect();
+        view.send_replace(Some(crate::view::Snapshot {
+            deployments,
+            buses: self.reporting.buses().to_vec(),
+            peers: self.peer_reports(),
+            own: self.last_report.as_ref().map(|(_, report)| report.clone()),
+            key: self
+                .carry
+                .keys
+                .as_ref()
+                .and_then(|k| crate::bus::key_id(&k.public()))
+                .map(|id| crate::bus::short(&id).to_owned()),
+            at: Some(jiff::Timestamp::now()),
+        }));
     }
 
     /// One round at `now`: what was fetched, delivered and acked. Each phase's calls go to
@@ -366,6 +431,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         // Everything a round did counts from when it ended (agy's second and Grok's third
         // reviews of M5.4d).
         self.settle(now + started.elapsed());
+        self.publish();
         turned
     }
 
@@ -393,6 +459,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                     let known = &mut self.known[at];
                     known.fetched = true;
                     known.fresh = true;
+                    known.sender.clone_from(&batch.sender);
                     known.listening = Some(batch.listening.clone());
                     known.tag = None;
                     known.most_messages = batch.inbox_max_messages.max(1);
@@ -446,6 +513,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                 Ok(Listened::Changed(view, tag)) => {
                     let known = &mut self.known[at];
                     known.fresh = true;
+                    known.sender.clone_from(&view.sender);
                     known.listening = Some(view.listening);
                     known.most_messages = view.inbox_max_messages.max(1);
                     known.most_bytes = view.inbox_max_bytes.max(1);
@@ -537,6 +605,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
             let marks = std::mem::take(&mut known.marks);
             let name = &known.target.name;
             if known.fresh {
+                known.last_heard = Some(jiff::Timestamp::now());
                 known.silent = 0;
                 known.calls_until = None;
                 known.calls_wait = settings.out_first;
@@ -572,6 +641,9 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                     known.out_wait = known.out_wait.saturating_mul(2).min(settings.out_most);
                 }
             }
+            if let Some((what, error)) = &marks.failure {
+                known.failing = Some(format!("{what}: {error}"));
+            }
             if known.down() {
                 let since = *known.down_since.get_or_insert(end);
                 if let Some((what, error)) = marks.failure {
@@ -601,6 +673,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                     }
                 }
             } else if let Some(since) = known.down_since.take() {
+                known.failing = None;
                 tracing::info!(deployment = %name,
                     down = ?end.saturating_duration_since(since), "it works again");
                 known.said_down = None;
@@ -678,20 +751,15 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         }
     }
 
-    /// Sends this copy's report with this round's fetches (decision notes 90 and 95): to each
-    /// deployment whose outbox answered a fetch, this copy's lease or another's, when due. One
-    /// not taken is tried again after the period.
-    async fn report_all(&mut self) {
-        let now = self.clock.0 + self.clock.1.elapsed();
-        // The peers configured: its own key, trusted beside them, isn't a peer (agy's review of
-        // M5.4f); each key by its short fingerprint (decision note 54).
+    /// The peers configured, each key by its short fingerprint (decision note 54): its own key,
+    /// trusted beside them, isn't a peer (agy's review of M5.4f).
+    fn peer_reports(&self) -> Vec<PeerReport> {
         let own = self
             .carry
             .keys
             .as_ref()
             .and_then(|k| crate::bus::key_id(&k.public()));
-        let peers: Vec<PeerReport> = self
-            .carry
+        self.carry
             .peers
             .iter()
             .filter_map(|peer| {
@@ -706,7 +774,15 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                     fingerprints,
                 })
             })
-            .collect();
+            .collect()
+    }
+
+    /// Sends this copy's report with this round's fetches (decision notes 90 and 95): to each
+    /// deployment whose outbox answered a fetch, this copy's lease or another's, when due. One
+    /// not taken is tried again after the period.
+    async fn report_all(&mut self) {
+        let now = self.clock.0 + self.clock.1.elapsed();
+        let peers = self.peer_reports();
         let deployments: Vec<String> = self.known.iter().map(|k| k.target.name.clone()).collect();
         let listening: Vec<DeploymentListening> = self
             .known
@@ -723,10 +799,19 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
             .filter(|at| self.known[*at].fetched)
             .filter(|at| self.reporting.due(now, &self.known[*at].target.name, shape))
             .collect();
-        if due.is_empty() {
+        let own_due = self.view.is_some()
+            && self
+                .last_report
+                .as_ref()
+                .is_none_or(|(at, _)| now.saturating_duration_since(*at) >= self.reporting.every());
+        if due.is_empty() && !own_due {
             return;
         }
         let report = self.reporting.report(now, deployments, peers, listening);
+        self.last_report = Some((now, report.clone()));
+        if due.is_empty() {
+            return;
+        }
         let addressed: Vec<PostmanReport> = due
             .iter()
             .map(|at| PostmanReport {

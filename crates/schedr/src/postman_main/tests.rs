@@ -88,3 +88,101 @@ fn an_https_deployment_without_a_certificate_is_refused_at_the_start() {
     );
     assert!(err.contains("use http:// in a mesh"), "{err}");
 }
+
+/// `messages/postman-ui/view`: the view port proven as the mailbox port is: in app mode by
+/// the UI's certificate, a token file refused (agy's review of M5.4g: ignored otherwise), and
+/// without a certificate not served, the postman still running; in a mesh by the token.
+#[test]
+fn the_view_port_is_proven_as_the_mailbox_port_is() {
+    let token = Path::new("/etc/schedr/view-token");
+    for tls in [Some(()), None] {
+        let Err(AppError::BadArgument(said)) = view_proof(true, tls, Some(token)) else {
+            panic!("a token taken in app mode");
+        };
+        assert!(said.contains("remove view_token_file"), "{said}");
+    }
+    assert!(matches!(
+        view_proof(true, Some(()), None),
+        Ok(ViewProof::Certificate(()))
+    ));
+    assert!(matches!(
+        view_proof(true, None::<()>, None),
+        Ok(ViewProof::None)
+    ));
+    assert!(matches!(
+        view_proof(false, None::<()>, Some(token)),
+        Ok(ViewProof::Token(_))
+    ));
+    assert!(matches!(
+        view_proof(false, None::<()>, None),
+        Ok(ViewProof::None)
+    ));
+}
+
+/// The body of `response`, as JSON.
+async fn json_of(response: axum::response::Response) -> serde_json::Value {
+    use http_body_util::BodyExt as _;
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// agy's review of M5.4g: the view port refuses a request without the UI's token in JSON,
+/// saying why (plain text read as `null` in the UI), and answers one with it.
+#[tokio::test]
+async fn the_view_port_refuses_without_the_token_saying_why() {
+    use tower::ServiceExt as _;
+    let token = std::sync::Arc::new(schedr_api::auth::Followed::fixed("the-token".to_owned()));
+    let routes = token_guarded(
+        axum::Router::new().route("/view", axum::routing::get(|| async { "seen" })),
+        token,
+    );
+    let ask = |token: Option<&str>| {
+        let mut request = axum::http::Request::get("/view");
+        if let Some(token) = token {
+            request = request.header("x-schedr-ui-token", token);
+        }
+        request.body(axum::body::Body::empty()).unwrap()
+    };
+    for wrong in [None, Some("another")] {
+        let refused = routes.clone().oneshot(ask(wrong)).await.unwrap();
+        assert_eq!(refused.status(), axum::http::StatusCode::FORBIDDEN);
+        let said = json_of(refused).await;
+        assert!(
+            said["error"]
+                .as_str()
+                .unwrap()
+                .contains("proven by its token"),
+            "{said}"
+        );
+    }
+    let answered = routes.oneshot(ask(Some("the-token"))).await.unwrap();
+    assert_eq!(answered.status(), axum::http::StatusCode::OK);
+}
+
+/// agy's review of M5.4g: before its first round ends, the view says the postman is starting
+/// (a 503), not that it serves nothing on no bus trusting no one.
+#[tokio::test]
+async fn the_view_before_the_first_round_says_it_is_starting() {
+    use axum::response::IntoResponse as _;
+    let (_snapshots, snapshot) = tokio::sync::watch::channel(None);
+    let (_reports, reports) = tokio::sync::watch::channel(None);
+    let view = View {
+        snapshot,
+        reports,
+        who: schedr_postman::view::Who::default(),
+        fresh_for: std::time::Duration::from_mins(2),
+    };
+    let Err(error) = answer_view(axum::extract::State(view)).await else {
+        panic!("a view before the first round");
+    };
+    let response = error.into_response();
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    let said = json_of(response).await;
+    assert!(
+        said["error"].as_str().unwrap().contains("starting"),
+        "{said}"
+    );
+}

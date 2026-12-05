@@ -20,6 +20,7 @@ pub mod rabbitmq;
 pub mod report;
 pub mod round;
 pub mod seen;
+pub mod view;
 
 pub use round::{Carry, Mailbox, Postman, Settings, Target, Turned};
 

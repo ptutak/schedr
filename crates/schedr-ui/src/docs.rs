@@ -9,7 +9,6 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 
 use crate::Ui;
-use crate::page::Page;
 use crate::pages::not_found_page;
 
 #[cfg(test)]
@@ -38,7 +37,7 @@ pub async fn file<T>(
 async fn serve<T>(ui: &Ui<T>, path: &str, headers: &HeaderMap) -> Response {
     let found = ui.docs_dir.as_deref().and_then(|root| resolve(root, path));
     let Some(file) = found else {
-        let page = Page::new(headers, ui.docs_dir.is_some());
+        let page = ui.page(headers);
         return not_found_page(&page, "That page isn't in the documentation.");
     };
     match tokio::fs::read(&file).await {

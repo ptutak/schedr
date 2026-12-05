@@ -30,6 +30,8 @@ pub struct Page {
     /// Where the page's live parts are read again from when something changed, with the
     /// prefix.
     pub refresh: String,
+    /// The federated postman UI's page (decision note 97): its header links to it alone.
+    pub postmen: bool,
 }
 
 impl Page {
@@ -42,6 +44,7 @@ impl Page {
             docs,
             events: String::new(),
             refresh: String::new(),
+            postmen: false,
         }
     }
 

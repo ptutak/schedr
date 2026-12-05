@@ -227,6 +227,16 @@ pub fn postman_token_matches(token: &UiToken, headers: &HeaderMap) -> bool {
             .is_some_and(|given| constant_time_eq(given.as_bytes(), token.as_bytes()))
 }
 
+/// Whether `headers` present `token` in [`UI_TOKEN_HEADER`] (compared in constant time; an
+/// empty token proves nothing): a postman's view port proving `schedr ui` (decision note 97).
+#[must_use]
+pub fn ui_token_matches(token: &UiToken, headers: &HeaderMap) -> bool {
+    let (token, _) = token.current();
+    !token.is_empty()
+        && single(headers, UI_TOKEN_HEADER)
+            .is_some_and(|given| constant_time_eq(given.as_bytes(), token.as_bytes()))
+}
+
 fn read_token(
     path: &Path,
     what: &'static str,

@@ -808,3 +808,47 @@ async fn a_gone_copys_report_is_forgotten_after_an_hour() {
         .collect();
     assert_eq!(copies, ["00000000-0000-4000-8000-00000000000b"], "{view}");
 }
+
+/// Decision note 97: a postman reads back its copies' reports from its deployment, only its own.
+#[tokio::test]
+async fn a_postman_reads_back_its_copies_reports() {
+    let state = state(Some("prod-eu"), 10).await;
+    let mail = mailbox(state);
+    let report = json!({"to": "prod-eu"});
+    for (postman, copy) in [("p1", 'a'), ("p1", 'b'), ("p2", 'c')] {
+        let uri = format!(
+            "/outbox/report?postman={postman}&copy=00000000-0000-4000-8000-00000000000{copy}&version=1.4.0"
+        );
+        let (status, _) = call(&mail, (Method::POST, &uri), Some(&report), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    let (status, read) = call(
+        &mail,
+        (Method::GET, "/outbox/reports?postman=p1"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    let copies: Vec<&str> = read
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["copy"].as_str())
+        .collect();
+    assert_eq!(
+        copies,
+        [
+            "00000000-0000-4000-8000-00000000000a",
+            "00000000-0000-4000-8000-00000000000b"
+        ]
+    );
+    let (status, _) = call(
+        &mail,
+        (Method::GET, "/outbox/reports?postman=a%20b"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
