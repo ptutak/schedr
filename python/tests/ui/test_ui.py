@@ -448,6 +448,14 @@ def test_a_deployment_nodes_panel_opens_on_click_and_stays_open_across_a_refresh
     assert page.url.endswith("#node.default.worker.localhost")
     # Its configuration as TOML.
     expect(panel.locator("pre.config")).to_contain_text("[worker]")
+    # The graph's navigation (decision note 98): a button zooms in, Fit shows it whole again.
+    shown = "() => document.querySelector('svg.deployment').style.transform"
+    page.wait_for_function(shown)
+    whole = page.evaluate(shown)
+    page.locator(".map-nav [data-zoom-in]").click()
+    page.wait_for_function(f"() => ({shown})() !== {whole!r}")
+    page.locator(".map-nav [data-fit]").click()
+    page.wait_for_function(f"() => ({shown})() === {whole!r}")
     # A live refresh replaces the panels: the open one is open again.
     with page.expect_response(re.compile(r"/deployments$")):
         page.evaluate("htmx.trigger(document.getElementById('live'), 'live:change')")
@@ -791,7 +799,9 @@ def test_the_deployments_page_draws_a_federations_bus_and_each_of_its_postmen(
         # One bus along the top, thicker than the postmen's wires.
         bus = page.locator("svg.deployment g.bus line.bus-line")
         expect(bus).to_have_count(1)
-        expect(page.locator("svg.deployment text.bus-label")).to_have_text("kafka k:9092 · schedr-")
+        # Each bus labelled with its prefix, in its broker's band (decision note 98).
+        expect(page.locator("svg.deployment text.bus-label")).to_have_text("schedr-")
+        expect(page.locator("svg.deployment text.bus-band-label")).to_have_text("kafka k:9092")
         # Read in the page as drawn (a live refresh may replace the graph between two calls).
         page.wait_for_function(
             """() => {

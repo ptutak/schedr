@@ -80,9 +80,12 @@ the trust between them. A migration (0005); the protocol stays 2.3.
 - **The federated postman UI** (M5.4g, decision note 97): `schedr-postman` serves a read-only
   view on `[postman] view_port`, proven as the mailbox port is (the UI's certificate in
   `tls.mode app`, `[postman] view_token_file` in a mesh). `schedr ui` given `[[ui.postmen]]`
-  (never together with deployments) asks every postman and draws one map of every federation,
-  the brokers between them and the trust between postmen, with pan and zoom, a warnings strip,
-  a name-prefix filter and each thing's details below.
+  (never together with deployments) asks every postman and draws one map of every federation:
+  each broker a band holding a thick line per bus (each prefix used on it), the same on the
+  Deployments page, federations trusting each other both ways inside one
+  outline (decision note 98), with a warnings strip, a name-prefix filter and each thing's
+  details below. The map and the Deployments page's graph pan and zoom: drag, the wheel, the
+  buttons zoom in, zoom out and fit, and the keys `+`, `-`, `0` and the arrows.
 
 - **Packaging the messages** (M5.4h): the chart's `postman.view` (port 8085 on the postman's
   Service; a token from `tokenSecret` in a mesh, mTLS in app mode, where the postman's

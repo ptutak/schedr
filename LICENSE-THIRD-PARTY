@@ -406,6 +406,7 @@ Vendored in the UI
 ------------------
 
 - htmx 2.0.11 (https://htmx.org), `crates/schedr-ui/assets/htmx.min.js`: 0BSD
+- Panzoom 4.6.2 (https://github.com/timmywil/panzoom), `crates/schedr-ui/assets/panzoom-4.6.2.min.js`: MIT
 
 Crates without a licence file
 -----------------------------

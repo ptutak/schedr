@@ -8,22 +8,30 @@
   <button type="submit">Filter</button>{% if !prefix.is_empty() %} <a href="{{ page.base }}/">clear</a>{% endif %}
 </form>
 <div id="live" hx-get="{{ page.base }}/{% if !prefix.is_empty() %}?prefix={{ prefix|urlencode }}{% endif %}" hx-trigger="every 15s" hx-disinherit="*" hx-sync="this:queue last" hx-select="#live" hx-swap="outerHTML">
-<p class="dim">Every postman this UI lists ({{ asked }}), asked for its view at once: the buses' brokers a row in the middle, each federation's block above or below it with its postmen and their deployments, a line from each postman to its brokers, and trust between postmen (from the one trusting). Drag to pan, scroll to zoom, double-click a federation to zoom to it, <button type="button" class="link" data-map-fit>fit all</button>. Click a box, a trust line or a name for its panel under the map.</p>
+<p class="dim">Every postman this UI lists ({{ asked }}), asked for its view at once: each broker a shaded band across the map holding a thick line per bus (each prefix used on it), each federation's block above or below with its postmen and their deployments, a wire from each postman to its buses; federations trusting each other both ways inside one shaded outline (who trusts whom is in each postman's panel). Drag to pan, scroll or use the buttons to zoom (keys + − 0 and the arrows over the map), double-click a federation to zoom to it. Click a box, a bus or a name for its panel under the map.</p>
 {% if !map.warnings.is_empty() %}
 <ul class="problems map-warnings">
 {% for warning in map.warnings %}<li class="{% if warning.error %}error{% else %}warning{% endif %}"><a href="#{{ warning.anchor }}" data-line="{{ warning.line }}">{% if warning.error %}Error{% else %}Warning{% endif %}: {{ warning.message }}</a></li>{% endfor %}
 </ul>
 {% endif %}
 <p class="legend dim">
-  <svg width="28" height="10" aria-hidden="true"><line class="bus" x1="0" y1="5" x2="28" y2="5"></line></svg> on a bus
+  <svg width="28" height="12" aria-hidden="true"><line class="busline" x1="5" y1="6" x2="23" y2="6"></line></svg> a bus
+  <svg width="28" height="10" aria-hidden="true"><line class="bus" x1="0" y1="5" x2="28" y2="5"></line></svg> a postman on it
   <svg width="28" height="10" aria-hidden="true"><line class="wire" x1="0" y1="5" x2="28" y2="5"></line></svg> carries a deployment's messages
-  <svg width="28" height="10" aria-hidden="true"><line class="trust" x1="0" y1="5" x2="28" y2="5"></line></svg> trusts
+  <svg width="28" height="14" aria-hidden="true"><rect class="trust-outline" x="1" y="1" width="26" height="12" rx="4"></rect></svg> trust both ways
   · <span class="swatch warning"></span> a warning <span class="swatch error"></span> an error
 </p>
 <div class="deploy-view">
 <div class="graph-scroll map-frame">
-<svg class="postman-map" viewBox="0 0 {{ map.width }} {{ map.height }}" data-width="{{ map.width }}" data-height="{{ map.height }}" role="img" aria-label="The postmen, their deployments, the buses and the trust between them">
-<defs><marker id="trusts" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z"></path></marker><marker id="trusts-warned" class="warned" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z"></path></marker></defs>
+<div class="map-nav"><button type="button" data-zoom-in title="Zoom in (+)" aria-label="Zoom in">+</button><button type="button" data-zoom-out title="Zoom out (−)" aria-label="Zoom out">−</button><button type="button" data-fit title="Fit the whole map (0)" aria-label="Fit the whole map">⤢</button></div>
+<svg class="postman-map" data-pan-zoom="postmen" viewBox="0 0 {{ map.width }} {{ map.height }}" data-width="{{ map.width }}" data-height="{{ map.height }}" role="img" aria-label="The postmen, their deployments and the buses, federations trusting each other both ways in one outline">
+{% for band in map.bands %}
+  <g class="bus-band"><rect x="{{ band.x }}" y="{{ band.y }}" width="{{ band.width }}" height="{{ band.height }}" rx="12"><title>broker {{ band.title }}</title></rect>
+  <text class="bus-band-label" x="{{ band.x + 12 }}" y="{{ band.y + 18 }}">{{ band.label }}</text></g>
+{% endfor %}
+{% for outline in map.outlines %}
+  <rect class="trust-outline" x="{{ outline.x }}" y="{{ outline.y }}" width="{{ outline.width }}" height="{{ outline.height }}" rx="20"><title>{{ outline.title }}</title></rect>
+{% endfor %}
 {% for block in map.blocks %}
   <g class="federation" data-zoom="{{ block.x }} {{ block.y }} {{ block.width }} {{ block.height }}">
     <rect class="federation-box" x="{{ block.x }}" y="{{ block.y }}" width="{{ block.width }}" height="{{ block.height }}" rx="14"><title>federation {{ block.title }}</title></rect>
@@ -32,14 +40,15 @@
 {% endfor %}
 {% for line in map.lines %}
   {% if line.anchor.is_empty() %}<path id="{{ line.id }}" class="{{ line.kind }}{% if line.warned %} warned{% endif %}" d="{{ line.path }}"><title>{{ line.title }}</title></path>
-  {% else %}<a href="#{{ line.anchor }}"><path id="{{ line.id }}" class="{{ line.kind }}{% if line.warned %} warned{% endif %}" d="{{ line.path }}"{% if line.kind == "trust" %} marker-end="url(#trusts{% if line.warned %}-warned{% endif %})"{% endif %}><title>{{ line.title }}</title></path></a>{% endif %}
+  {% else %}<a href="#{{ line.anchor }}"><path id="{{ line.id }}" class="{{ line.kind }}{% if line.warned %} warned{% endif %}" d="{{ line.path }}"><title>{{ line.title }}</title></path></a>{% endif %}
 {% endfor %}
 {% for node in map.nodes %}
   <a class="node {{ node.kind }}" href="#{{ node.anchor }}">
     <title>{{ node.tooltip }}</title>
     <rect class="box {{ node.level.class() }}" x="{{ node.x }}" y="{{ node.y }}" width="{{ node.width }}" height="{{ node.height }}" rx="6"></rect>
-    <text x="{{ node.x + 8 }}" y="{{ node.y + 16 }}">{{ node.label }}</text>
-    {% if node.height > 30 %}<text class="sub" x="{{ node.x + 8 }}" y="{{ node.y + 31 }}">{{ node.sub }}</text>{% endif %}
+    {% if node.height > 30 %}<text class="name" x="{{ node.x + 10 }}" y="{{ node.y + 21 }}">{{ node.label }}</text>
+    <text class="sub" x="{{ node.x + 10 }}" y="{{ node.y + 39 }}">{{ node.sub }}</text>
+    {% else %}<text class="name" x="{{ node.x + 8 }}" y="{{ node.y + 18 }}">{{ node.label }}</text>{% endif %}
   </a>
 {% endfor %}
 </svg>
@@ -67,75 +76,13 @@
 </aside>
 </div>
 </div>
+<script src="{{ page.base }}/assets/panzoom-4.6.2.min.js" defer></script>
+<script src="{{ page.base }}/assets/pan-zoom.js" defer></script>
 <script>
-// The map's pan and zoom (decision note 97), a script of its own: the whole map fitted at
-// first, drag to pan, the wheel to zoom about the pointer, a double-click on a federation to
-// zoom to it; kept across the page's refreshes while the map keeps its size, fitted again
-// when it changes (a postman answering again; Grok's review of M5.4g). A clicked thing's panel
-// opens under the map (its address in the URL), the page scrolling briefly to it if needed; a
-// warning's link also highlights its line.
+// A clicked thing's panel opens under the map (its address in the URL), the page scrolling
+// briefly to it if needed; a warning's link highlights what it is about. Pan and zoom are
+// assets/pan-zoom.js's (decision note 98).
 (function () {
-  var view = null, size = null;
-  function svg() { return document.querySelector("svg.postman-map"); }
-  function whole(map) { return [0, 0, Number(map.dataset.width), Number(map.dataset.height)]; }
-  function apply() {
-    var map = svg();
-    if (!map) return;
-    var now = map.dataset.width + "x" + map.dataset.height;
-    if (!view || size !== now || !view.every(isFinite)) view = whole(map);
-    size = now;
-    map.setAttribute("viewBox", view.join(" "));
-  }
-  // The map's box on screen; none while it isn't laid out (being swapped).
-  function measured(map) {
-    var box = map.getBoundingClientRect();
-    return box.width > 0 && box.height > 0 ? box : null;
-  }
-  function point(box, event) {
-    return [view[0] + (event.clientX - box.left) / box.width * view[2],
-            view[1] + (event.clientY - box.top) / box.height * view[3]];
-  }
-  document.addEventListener("wheel", function (event) {
-    var map = event.target.closest && event.target.closest("svg.postman-map");
-    var box = map && measured(map);
-    if (!box) return;
-    event.preventDefault();
-    var at = point(box, event), factor = event.deltaY > 0 ? 1.15 : 1 / 1.15;
-    view = [at[0] - (at[0] - view[0]) * factor, at[1] - (at[1] - view[1]) * factor,
-            view[2] * factor, view[3] * factor];
-    apply();
-  }, { passive: false });
-  var drag = null;
-  document.addEventListener("pointerdown", function (event) {
-    var map = event.target.closest && event.target.closest("svg.postman-map");
-    if (!map || event.target.closest("a")) return;
-    drag = { x: event.clientX, y: event.clientY, view: view.slice() };
-  });
-  document.addEventListener("pointermove", function (event) {
-    // The map read afresh: a refresh may have swapped it mid-drag (agy's review of M5.4g).
-    var map = drag && svg(), box = map && measured(map);
-    if (!box) return;
-    view = [drag.view[0] - (event.clientX - drag.x) / box.width * drag.view[2],
-            drag.view[1] - (event.clientY - drag.y) / box.height * drag.view[3],
-            drag.view[2], drag.view[3]];
-    apply();
-  });
-  document.addEventListener("pointerup", function () { drag = null; });
-  document.addEventListener("pointercancel", function () { drag = null; });
-  document.addEventListener("htmx:beforeSwap", function () { drag = null; });
-  document.addEventListener("dblclick", function (event) {
-    var block = event.target.closest && event.target.closest("g.federation");
-    if (!block) return;
-    var z = block.dataset.zoom.split(" ").map(Number), pad = 20;
-    view = [z[0] - pad, z[1] - pad, z[2] + 2 * pad, z[3] + 2 * pad];
-    apply();
-  });
-  document.addEventListener("click", function (event) {
-    if (event.target.closest && event.target.closest("[data-map-fit]")) {
-      var map = svg();
-      if (map) { view = whole(map); apply(); }
-    }
-  });
   function wanted() {
     var hash = location.hash.slice(1);
     if (!hash) return null;
@@ -172,8 +119,7 @@
   });
   window.addEventListener("popstate", show);
   window.addEventListener("hashchange", show);
-  document.addEventListener("htmx:afterSettle", function () { apply(); show(); });
-  apply();
+  document.addEventListener("htmx:afterSettle", show);
   show();
 })();
 </script>

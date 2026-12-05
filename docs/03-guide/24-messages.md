@@ -109,11 +109,12 @@ reads from any of them to its own deployments. It never relays from one bus to a
 ## What you see
 
 - **The Deployments page** draws each postman from what its deployments record: its id, its
-  buses as thick lines, a wire to each deployment it serves, its trusted peers and its last
-  hour's counts (see [Postmen and buses](12-ui.md#postmen-and-buses)).
+  buses as thick lines, a wire to each deployment it serves, federations trusting each other
+  both ways inside one outline, its trusted peers and its last hour's counts (see [Postmen and buses](12-ui.md#postmen-and-buses)).
 - **The federated postman UI** is a `schedr ui` listing postmen instead of deployments. It asks
-  each postman for its view and draws every federation, the brokers between them and the trust
-  between postmen on one map, with what is wrong listed above it (see
+  each postman for its view and draws every federation and the buses between them on one map,
+  federations trusting each other both ways inside one outline, with what is wrong listed
+  above it (see
   [The federated postman UI](12-ui.md#the-federated-postman-ui)).
 - **Metrics.** The postman's `schedr_postman_*` on its ops port: messages delivered, published
   on a bus and read from one; deliveries refused and fetches failed; deployments left out

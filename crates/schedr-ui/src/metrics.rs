@@ -604,7 +604,9 @@ fn parts_chart(
     let chart = chart::draw(&Spec {
         title: format!("Memory of {} by part", label(process)),
         unit: Unit::Bytes,
-        width: chart::NARROW,
+        // Drawn as wide as a page's chart, and shown no wider (the stylesheet): its text its
+        // own size in a wide panel (the user, 2026-12-05: too big when stretched).
+        width: chart::WIDTH,
         from: secs(list.from),
         to: secs(list.to),
         step: i64::from(list.step_s),

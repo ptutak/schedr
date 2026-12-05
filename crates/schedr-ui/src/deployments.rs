@@ -7,12 +7,14 @@
 //! as TOML. Every configuration was masked by the node it belongs to before it left that
 //! node's process, and is masked again before it is shown.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use askama::Template;
+
+use crate::postman_map::{Band, band_label, band_label_width};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
@@ -45,6 +47,10 @@ const ROW_GAP: u32 = 40;
 const PROCESS_WIDTH: u32 = NODE_WIDTH + 2 * GAP;
 /// The space between two bus lines (or a postman's own line, without a bus) along the top.
 const BUS_GAP: u32 = 34;
+/// A broker's band: room for its label above its lines, its margin, and between two bands.
+const BAND_TITLE: u32 = 22;
+const BAND_PAD: u32 = 8;
+const BAND_GAP: u32 = 14;
 /// The space between the last bus line and the federation blocks: the wires' labels.
 const DROP: u32 = 34;
 /// The room below a federation block's frames for its name.
@@ -193,8 +199,12 @@ pub struct Graph {
     /// The federations: a block around the frames of the deployments whose postmen name one
     /// (decision note 94).
     pub blocks: Vec<Frame>,
+    /// The outlines around federations trusting each other both ways (decision note 98).
+    pub outlines: Vec<Frame>,
     /// The buses, thick lines along the top (decision notes 94 and 96).
     pub buses: Vec<BusLine>,
+    /// Each broker's band around its buses' lines (decision note 98).
+    pub bands: Vec<Band>,
     /// The postmen's wires from a bus (or between their deployments) into each deployment.
     pub wires: Vec<Wire>,
 }
@@ -204,6 +214,10 @@ pub struct Graph {
 pub struct BusLine {
     /// Its kind, brokers and prefix.
     pub title: String,
+    /// Its label: its prefix (its broker's band names the broker, decision note 98).
+    pub label: String,
+    /// Its broker: its kind and brokers.
+    pub broker: String,
     /// Where it starts.
     pub x1: u32,
     /// Where it ends.
@@ -253,6 +267,26 @@ pub struct NodePanel {
     /// Its process on the Metrics page, as a query (`deployment=…&process=…`); empty when not
     /// known (M5.1j: the panel loads its 24 h chart from it).
     pub metrics: String,
+}
+
+impl NodePanel {
+    /// Its chart's element id, kept across the page's refreshes (`hx-preserve`): its anchor and
+    /// its process's query in hex, as htmx finds it by a CSS selector, where the anchor's dots
+    /// would read as classes; another process (a restart) another id, so a chart is never kept
+    /// for a process it isn't of (Codex's review of the blink fix).
+    #[must_use]
+    pub fn chart_id(&self) -> String {
+        chart_id(&self.anchor, &self.metrics)
+    }
+}
+
+/// A node's chart id from its panel's `anchor` and `metrics` query (see `NodePanel::chart_id`).
+pub(crate) fn chart_id(anchor: &str, metrics: &str) -> String {
+    let mut id = String::from("chart-");
+    for byte in anchor.bytes().chain([0]).chain(metrics.bytes()) {
+        let _ = write!(id, "{byte:02x}");
+    }
+    id
 }
 
 /// The Metrics page's query for `process` of `deployment`; empty without a process.
@@ -790,9 +824,9 @@ fn lay_out(
             drawn.buses.is_empty() && !drawn.deployments.is_empty()
         })
         .collect();
-    let rows = u32::try_from(buses.len() + own_lines.len()).unwrap_or(0);
+    let (offsets, rows) = bus_rows(&mut buses, own_lines.len());
     let band = top;
-    let row_y = move |row: usize| band + u32::try_from(row).unwrap_or(0) * BUS_GAP + BUS_GAP / 2;
+    let row_y = move |row: usize| band + offsets.get(row).copied().unwrap_or(0);
     // As tall as the longest label running up a wire below the last line (agy's second review
     // of M5.4f: a long ID crossed the bus above it).
     let longest = postmen
@@ -803,7 +837,7 @@ fn lay_out(
         .max()
         .unwrap_or(0);
     if rows > 0 {
-        top += rows * BUS_GAP + DROP.max(longest * LABEL_PX + 2 * GAP);
+        top += rows + DROP.max(longest * LABEL_PX + 2 * GAP);
     }
     let Placed {
         frames,
@@ -823,12 +857,16 @@ fn lay_out(
             width = width.max(x.saturating_add(chars.saturating_mul(LABEL_PX)));
         }
     }
-    // A bus's title may reach past its line (agy's review of M5.4f).
+    // A bus's label may reach past its line (agy's review of M5.4f).
     for line in &bus_lines {
-        let title = u32::try_from(line.title.chars().count()).unwrap_or(u32::MAX);
+        let title = u32::try_from(line.label.chars().count()).unwrap_or(u32::MAX);
         width = width
             .max(line.x2)
             .max(line.x1.saturating_add(title.saturating_mul(LABEL_PX)));
+    }
+    let bands = broker_bands(&bus_lines);
+    for band in &bands {
+        width = width.max(band.x + band.width);
     }
     let mut processes = Vec::new();
     let mut nodes = Vec::new();
@@ -853,6 +891,7 @@ fn lay_out(
             })
         })
         .collect();
+    let outlines = trust_outlines(&blocks, &postmen.trust_groups);
     Graph {
         width: width + ROW_GAP / 2,
         height: bottom + ROW_GAP / 2,
@@ -861,9 +900,113 @@ fn lay_out(
         edges,
         nodes,
         blocks,
+        outlines,
         buses: bus_lines,
+        bands,
         wires,
     }
+}
+
+/// The rows along the top: one broker's buses side by side in its band, the brokers in the order
+/// first seen (`buses` sorted so), room for each band's label above its lines (decision note 98),
+/// then `own` postmen's own lines. Each row's offset from the top, and their height.
+fn bus_rows(buses: &mut [&BusKey], own: usize) -> (Vec<u32>, u32) {
+    let mut brokers: Vec<(String, Vec<String>)> = Vec::new();
+    for bus in buses.iter() {
+        let broker = (bus.kind.clone(), bus.brokers.clone());
+        if !brokers.contains(&broker) {
+            brokers.push(broker);
+        }
+    }
+    buses.sort_by_key(|bus| {
+        brokers
+            .iter()
+            .position(|(kind, list)| *kind == bus.kind && *list == bus.brokers)
+    });
+    let mut offsets = Vec::with_capacity(buses.len() + own);
+    let mut at = 0;
+    for (i, bus) in buses.iter().enumerate() {
+        if i == 0 || buses[i - 1].kind != bus.kind || buses[i - 1].brokers != bus.brokers {
+            if i > 0 {
+                at += BAND_GAP;
+            }
+            at += BAND_TITLE;
+        }
+        offsets.push(at + BUS_GAP / 2);
+        at += BUS_GAP;
+    }
+    if !buses.is_empty() {
+        at += BAND_PAD;
+    }
+    for _ in 0..own {
+        offsets.push(at + BUS_GAP / 2);
+        at += BUS_GAP;
+    }
+    (offsets, at)
+}
+
+/// A band around each broker's buses' lines (decision note 98), its label above them.
+fn broker_bands(lines: &[BusLine]) -> Vec<Band> {
+    let mut bands: Vec<Band> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let x = line.x1.saturating_sub(BAND_PAD);
+        let right = line.x2 + BAND_PAD;
+        let bottom = line.y + BUS_GAP / 2;
+        if i > 0
+            && lines[i - 1].broker == line.broker
+            && let Some(band) = bands.last_mut()
+        {
+            let r = (band.x + band.width).max(right);
+            band.x = band.x.min(x);
+            band.width = r - band.x;
+            band.height = bottom - band.y;
+            continue;
+        }
+        let y = line.y.saturating_sub(BUS_GAP / 2 + BAND_TITLE);
+        bands.push(Band {
+            title: line.broker.clone(),
+            label: band_label(&line.broker),
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        });
+    }
+    // Each as wide as its label needs (Codex's fourth round: long broker addresses ran past it).
+    for band in &mut bands {
+        band.width = band.width.max(band_label_width(&band.label));
+    }
+    bands
+}
+
+/// An outline around each trust group's federation blocks, side by side (decision note 98), a
+/// little outside them.
+fn trust_outlines(blocks: &[Frame], groups: &[BTreeSet<String>]) -> Vec<Frame> {
+    const MARGIN: u32 = 6;
+    groups
+        .iter()
+        .filter_map(|group| {
+            let inside: Vec<&Frame> = blocks.iter().filter(|b| group.contains(&b.title)).collect();
+            if inside.len() < 2 {
+                return None;
+            }
+            let x = inside.iter().map(|b| b.x).min()?;
+            let y = inside.iter().map(|b| b.y).min()?;
+            let right = inside.iter().map(|b| b.x + b.width).max()?;
+            let bottom = inside.iter().map(|b| b.y + b.height).max()?;
+            Some(Frame {
+                title: format!(
+                    "trust both ways: {}",
+                    group.iter().cloned().collect::<Vec<_>>().join(", ")
+                ),
+                marks: String::new(),
+                x: x.saturating_sub(MARGIN),
+                y: y.saturating_sub(MARGIN),
+                width: right - x + 2 * MARGIN,
+                height: bottom - y + 2 * MARGIN,
+            })
+        })
+        .collect()
 }
 
 /// The deployments' frames, placed side by side from `top`, with their federations' blocks.
@@ -889,7 +1032,14 @@ fn place_frames(
     // A federation's deployments side by side, in a block; those of none after.
     let federation = |at: usize| postmen.federation.get(at).cloned().flatten();
     let mut order: Vec<usize> = (0..deployments.len()).collect();
-    order.sort_by_key(|at| (federation(*at).is_none(), federation(*at)));
+    // A trust group's federations side by side, inside its outline (decision note 98).
+    order.sort_by_key(|at| {
+        let fed = federation(*at);
+        let key = fed
+            .as_deref()
+            .map(|f| crate::trust::order_key(&postmen.trust_groups, f));
+        (fed.is_none(), key)
+    });
     let mut slots: Vec<Option<(String, Vec<Group>)>> = deployments.into_iter().map(Some).collect();
     let mut frames = Vec::new();
     let mut frame_of = HashMap::new();
@@ -1039,6 +1189,8 @@ fn wire(
             let (a, b) = span?;
             Some(BusLine {
                 title: bus.title(),
+                label: bus.prefix.clone(),
+                broker: format!("{} {}", bus.kind, bus.brokers.join(",")),
                 x1: a.saturating_sub(2 * WIRE_GAP),
                 x2: b + 2 * WIRE_GAP,
                 y: row_y(row),

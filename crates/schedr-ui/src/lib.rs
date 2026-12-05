@@ -40,6 +40,7 @@ mod postmen;
 mod runs;
 mod task_memory;
 mod trigger_log;
+mod trust;
 mod workers;
 
 #[cfg(test)]
@@ -228,6 +229,8 @@ pub fn router<T: Transport + Send + Sync + 'static>(ui: Ui<T>) -> Router {
         )
         .route("/assets/style.css", get(assets::style))
         .route("/assets/live.js", get(assets::live))
+        .route("/assets/pan-zoom.js", get(assets::pan_zoom))
+        .route(assets::PANZOOM_PATH, get(assets::panzoom))
         .route(assets::HTMX_PATH, get(assets::htmx))
         .route("/docs", get(docs::to_index))
         .route("/docs/", get(docs::index::<T>))
@@ -252,6 +255,8 @@ fn postmen_router<T: Transport + Send + Sync + 'static>(ui: Ui<T>) -> Router {
         .route("/time", get(actions::time))
         .route("/assets/style.css", get(assets::style))
         .route("/assets/live.js", get(assets::live))
+        .route("/assets/pan-zoom.js", get(assets::pan_zoom))
+        .route(assets::PANZOOM_PATH, get(assets::panzoom))
         .route(assets::HTMX_PATH, get(assets::htmx))
         .route("/docs", get(docs::to_index))
         .route("/docs/", get(docs::index::<T>))

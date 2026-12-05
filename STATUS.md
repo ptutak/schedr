@@ -17,11 +17,11 @@ federations' postmen and the trust between them.
 
 ## Recent
 
+- DN98 (2026-12-05): The federated postman map: buses as horizontal lines, trust as outlines around groups trusting both ways, navigation buttons (adds to D543)
 - DN97 (2026-12-05): The federated postman UI: each postman's view sums its copies' reports; the UI merges every postman's view and lays the map out itself (adds to D543)
 - DN96 (2026-12-04): The Deployments page: the UI a node linked to nothing, its configuration a click away; a bus line thicker than the postman's wires (corrects D128)
 - DN95 (2026-12-04): The postman's report sent with a fetch at most every 30 s, and at once when it changed, not with every fetch (adds to D543)
 - DN94 (2026-12-04): The Deployments page: a postman's counts summed over its copies, fan-out observed only for now, a postman without a bus joined by its wires, a bus its kind, brokers and prefix (adds to D543)
-- DN93 (2026-12-04): The federated postman UI draws no link from a deployment to its UI: showing the deployment already says it (corrects decision note 61) (corrects D543)
 - M5.4h (2026-12-05): The postman packaged: the chart, the guide, a stress scenario
 - M5.4g (2026-12-05): The federated postman UI
 - M5.4f (2026-12-05): The Deployments page per federation

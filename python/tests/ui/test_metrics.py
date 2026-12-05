@@ -210,3 +210,40 @@ def test_the_attempts_ended_and_their_start_latency_are_charted(
     _shot(page, "metrics-attempts-light")
     page.locator("html").evaluate("e => e.setAttribute('data-theme', 'dark')")
     _shot(page, "metrics-attempts-dark")
+
+
+def test_a_node_panels_chart_stays_through_a_refresh(page: Page, seeded: dict[str, str]) -> None:
+    # The user, 2026-12-05: the Deployments page's refreshes replaced a node panel's chart with
+    # "Loading…" and loaded it again, blinking; it is kept now (hx-preserve).
+    page.goto(seeded["url"] + "/deployments")
+    page.locator("svg.deployment a.node.master").first.click()
+    chart = page.locator("section.node-config.open .node-chart")
+    chart.scroll_into_view_if_needed()
+    expect(chart.locator("p.dim", has_text="Loading")).to_have_count(0, timeout=20000)
+    chart.evaluate(
+        "e => { e.dataset.kept = 'yes'; window._live = document.getElementById('live'); }"
+    )
+    page.evaluate("() => htmx.trigger('#live', 'live:change')")
+    page.wait_for_function("() => document.getElementById('live') !== window._live")
+    expect(page.locator("section.node-config.open .node-chart")).to_have_attribute(
+        "data-kept", "yes"
+    )
+    # Read again each minute once asked for: htmx takes the filter only when it is exactly true
+    # (Codex's review of the blink fix: an element passed for none).
+    trigger = chart.get_attribute("hx-trigger") or ""
+    condition = trigger[trigger.index("[") + 1 : trigger.rindex("]")]
+    assert chart.evaluate(f"e => (function () {{ return {condition}; }}).call(e)") is True
+
+
+def test_a_chart_whose_first_load_failed_is_tried_again(page: Page, seeded: dict[str, str]) -> None:
+    # Codex's review of the blink fix: a first request that failed left the chart "Loading…"
+    # for good, the minute's read waiting for a load that never came.
+    page.route("**/metrics/chart?*", lambda route: route.abort())
+    page.goto(seeded["url"] + "/deployments")
+    page.locator("svg.deployment a.node.master").first.click()
+    chart = page.locator("section.node-config.open .node-chart")
+    chart.scroll_into_view_if_needed()
+    expect(chart).to_have_attribute("data-asked", "1")
+    trigger = chart.get_attribute("hx-trigger") or ""
+    condition = trigger[trigger.index("[") + 1 : trigger.rindex("]")]
+    assert chart.evaluate(f"e => (function () {{ return {condition}; }}).call(e)") is True

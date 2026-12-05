@@ -4822,3 +4822,21 @@ Q42 copies of one postman behind one URL (A: the view sums the copies' latest re
 one of its deployments; B: the UI asks every copy; C: one copy's view). The user: Q38 A
 (asking which server computes it: the UI, never a postman), Q42 A; the statements agreed. The
 spec's change: `messages/postman-ui/*` added. Not chosen: Q38 B, Q42 B and C.
+
+### <a id="DN98"></a>2026-12-05: The federated postman map: buses as horizontal lines, trust as outlines around groups trusting both ways, navigation buttons (decision note 98; adds to D543)
+
+Looking at the kind demo's map before v1.4.0rc1, the user asked for navigation buttons and a
+"center" button for when the view is lost, a bus symbol other than a box (a vertical line from top
+to bottom), and no dashed trust lines, rather a shape around clusters that trust each other.
+Claude's options: the bus a horizontal line (A, as the Deployments page draws buses) or vertical
+(B, the user's) or a box with an icon (C); trust outlines around groups joined by trust both ways
+(A, never overlapping), around groups where every pair trusts (B, overlapping) or a tint (C). The
+user: the horizontal line, the outlines of A, buttons +, -, Fit with keys, before rc1; the
+statements agreed. The spec's change: `messages/postman-ui/map`, `messages/postman-ui/panel`,
+`messages/postman-ui/warnings`; then, the user: the bus at least twice as thick (Claude: four
+times), and the same on the Deployments page (the bus, the navigation, trust as outlines):
+`messages/page/buses`, `messages/page/peers`, `ui-cli/pages/deployments`; then, after Codex's
+three rounds on the pan-and-zoom script (3, 3, 6 findings), the user chose Panzoom, vendored
+(Not chosen: pointer capture in a script of our own; dragging only from empty space); and buses
+grouped by broker, a band per kind and brokers holding a line per prefix. Not chosen: a vertical
+bus line, a bus icon, all-pairs outlines, a tint, dashed trust lines.

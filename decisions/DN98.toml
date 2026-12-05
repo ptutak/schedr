@@ -1,0 +1,30 @@
+title = "The federated postman map: buses as horizontal lines, trust as outlines around groups trusting both ways, navigation buttons"
+date = 2026-12-05
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The federated postman map draws each bus as a thick horizontal line across the map (at least
+four times its wires; labelled with
+its kind, brokers and prefix; several buses parallel lines), the federations' blocks above or
+below, each postman with a wire to each bus it uses. No trust lines: federations joined by trust
+both ways, directly or through others, sit side by side inside one shaded outline; one-sided trust
+and a key not the peer's own stay warnings, which highlight what they are about; each postman's
+panel lists the peers it trusts and those trusting it. Navigation: buttons to zoom in, zoom out and
+fit the whole map, and the keys `+`, `-`, `0` and the arrows, beside dragging and the wheel.
+Buses grouped by broker (the user): each broker (kind and brokers) a shaded band holding a line
+per prefix used on it, labelled with its prefix, on both pages.
+The Deployments page alike (the user): its bus line at least four times its wires, trust as the
+same outlines in place of the peers' brackets, and the same navigation, with pan and zoom.
+Not chosen: a vertical bus line (the user's first idea; wide screens and many federations), a bus
+icon in a box; outlines around groups where every pair trusts each other (they overlap), a tint per
+group; trust as dashed lines (the user: not needed).
+'''
+history = "JOURNAL.md#DN98"
+changes = ["messages/page/buses", "messages/postman-ui/map"]
+diff = [
+  "-- `messages/page/buses` [built] (DN54, DN94, DN96, DN98): Each bus is a thick line along the top, left to right, at least four times as thick as the postman's wires; a bus is its kind, its brokers and its prefix, so two postmen on one broker with different prefixes draw two buses. A deployment hangs off a bus line by its postman, a thinner wire labelled with the postman's id; a postman's buses are the majority's among its deployments' reports, one that differs warned about.",
+  "+- `messages/page/buses` [decided M5.4h] (DN54, DN94, DN96, DN98): Each bus is a thick line along the top, left to right, at least four times as thick as the postman's wires; a bus is its kind, its brokers and its prefix, so two postmen on one broker with different prefixes draw two buses, which sit together in one shaded band labelled with the broker's kind and brokers, each line labelled with its prefix. A deployment hangs off a bus line by its postman, a thinner wire labelled with the postman's id; a postman's buses are the majority's among its deployments' reports, one that differs warned about.",
+  "-- `messages/postman-ui/map` [built] (DN61, DN93, DN97, DN98): The UI asks every postman it lists at once and merges their views: postmen sharing an id within a federation are one, buses matched by kind, brokers and prefix, trust edges by name and fingerprint, the nodes of one federation name in one block. It lays the map out in its own process, the same picture each time: each bus a thick horizontal line across the map, at least four times as thick as the postmen's wires, labelled with its kind, brokers and prefix (several buses parallel lines), each federation's block above or below them, postmen inside with their deployments and a wire from each postman to each bus it uses; no lines for trust: federations joined by trust both ways, directly or through others, sit side by side inside one shaded outline; pan and zoom in a script of its own: dragging and the wheel, buttons to zoom in, zoom out and fit the whole map in view, and the keys `+`, `-`, `0` and the arrows. No link from a deployment to its UI.",
+  "+- `messages/postman-ui/map` [decided M5.4h] (DN61, DN93, DN97, DN98): The UI asks every postman it lists at once and merges their views: postmen sharing an id within a federation are one, buses matched by kind, brokers and prefix, trust edges by name and fingerprint, the nodes of one federation name in one block. It lays the map out in its own process, the same picture each time: each broker (a kind and its brokers) a shaded band across the map labelled with them, holding a thick horizontal line for each of its buses (each prefix used on it), at least four times as thick as the postmen's wires, labelled with its prefix; several brokers' bands one under another, each federation's block above or below them, postmen inside with their deployments and a wire from each postman to each bus it uses; no lines for trust: federations joined by trust both ways, directly or through others, sit side by side inside one shaded outline; pan and zoom in a script of its own: dragging and the wheel, buttons to zoom in, zoom out and fit the whole map in view, and the keys `+`, `-`, `0` and the arrows. No link from a deployment to its UI.",
+]

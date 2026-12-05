@@ -34,13 +34,19 @@
   <svg width="28" height="10" aria-hidden="true"><line class="edge database" x1="0" y1="5" x2="28" y2="5"></line></svg> database
   <svg width="28" height="10" aria-hidden="true"><line class="edge grpc" x1="0" y1="5" x2="28" y2="5"></line></svg> gRPC
   <svg width="28" height="10" aria-hidden="true"><line class="edge grpc dashed" x1="0" y1="5" x2="28" y2="5"></line></svg> not connected
+  <svg width="28" height="14" aria-hidden="true"><rect class="trust-outline" x="1" y="1" width="26" height="12" rx="4"></rect></svg> federations trusting each other both ways
+  · drag to pan, scroll or the buttons to zoom (keys + − 0 and the arrows over the graph), double-click a federation to zoom to it
   · <span class="swatch warning"></span> a warning <span class="swatch error"></span> an error
 </p>
 <div class="deploy-view">
-<div class="graph-scroll">
-<svg class="deployment" width="{{ graph.width }}" height="{{ graph.height }}" viewBox="0 0 {{ graph.width }} {{ graph.height }}" role="img" aria-label="The UI, and each deployment's processes and nodes">
+<div class="graph-scroll map-frame">
+<div class="map-nav"><button type="button" data-zoom-in title="Zoom in (+)" aria-label="Zoom in">+</button><button type="button" data-zoom-out title="Zoom out (−)" aria-label="Zoom out">−</button><button type="button" data-fit title="Fit the whole graph (0)" aria-label="Fit the whole graph">⤢</button></div>
+<svg class="deployment" data-pan-zoom="deployments" data-width="{{ graph.width }}" data-height="{{ graph.height }}" style="height: min(65vh, {{ graph.height }}px)" viewBox="0 0 {{ graph.width }} {{ graph.height }}" role="img" aria-label="The UI, and each deployment's processes and nodes">
+{% for outline in graph.outlines %}
+  <rect class="trust-outline" x="{{ outline.x }}" y="{{ outline.y }}" width="{{ outline.width }}" height="{{ outline.height }}" rx="18"><title>{{ outline.title }}</title></rect>
+{% endfor %}
 {% for block in graph.blocks %}
-  <g class="federation">
+  <g class="federation" data-zoom="{{ block.x }} {{ block.y }} {{ block.width }} {{ block.height }}">
     <rect class="federation-box" x="{{ block.x }}" y="{{ block.y }}" width="{{ block.width }}" height="{{ block.height }}" rx="14"><title>federation {{ block.title }}</title></rect>
     <text class="federation-label" x="{{ block.x + 12 }}" y="{{ block.y + block.height - 9 }}">{{ block.title }}</text>
   </g>
@@ -51,10 +57,14 @@
     <text class="frame-label" x="{{ frame.x + 10 }}" y="{{ frame.y + 20 }}">{{ frame.title }}{% if !frame.marks.is_empty() %} <tspan class="fan">{{ frame.marks }}</tspan>{% endif %}</text>
   </g>
 {% endfor %}
+{% for band in graph.bands %}
+  <g class="bus-band"><rect x="{{ band.x }}" y="{{ band.y }}" width="{{ band.width }}" height="{{ band.height }}" rx="10"><title>broker {{ band.title }}</title></rect>
+  <text class="bus-band-label" x="{{ band.x + 10 }}" y="{{ band.y + 16 }}">{{ band.label }}</text></g>
+{% endfor %}
 {% for bus in graph.buses %}
   <g class="bus">
     <line class="bus-line" x1="{{ bus.x1 }}" y1="{{ bus.y }}" x2="{{ bus.x2 }}" y2="{{ bus.y }}"><title>bus {{ bus.title }}</title></line>
-    <text class="bus-label" x="{{ bus.x1 }}" y="{{ bus.y - 8 }}">{{ bus.title }}</text>
+    <text class="bus-label" x="{{ bus.x1 }}" y="{{ bus.y - 8 }}">{{ bus.label }}</text>
   </g>
 {% endfor %}
 {% for wire in graph.wires %}
@@ -96,7 +106,10 @@
   {% endif %}
   {% if !panel.metrics.is_empty() %}
   <h3>Memory over 24 h</h3>
-  <div class="node-chart" hx-get="{{ page.base }}/metrics/chart?{{ panel.metrics }}" hx-trigger="intersect once" hx-swap="innerHTML"><p class="dim">Loading…</p></div>
+  {#- Kept across the page's refreshes (they made it load again, blinking: the user, 2026-12-05);
+      once asked for (loaded or not: a failed first load is tried again, Codex's review), read
+      again in place each minute. #}
+  <div class="node-chart" id="{{ panel.chart_id() }}" hx-preserve="true" hx-get="{{ page.base }}/metrics/chart?{{ panel.metrics }}" hx-trigger="intersect once, every 60s [this.dataset.asked === '1']" hx-on::before-request="this.dataset.asked = '1'" hx-swap="innerHTML"><p class="dim">Loading…</p></div>
   <p><a href="{{ page.base }}/metrics?{{ panel.metrics }}#process-panel">Open in Metrics</a></p>
   {% endif %}
   {% if !panel.connections.is_empty() %}
@@ -128,6 +141,8 @@
 </aside>
 </div>
 </div>
+<script src="{{ page.base }}/assets/panzoom-4.6.2.min.js" defer></script>
+<script src="{{ page.base }}/assets/pan-zoom.js" defer></script>
 <script>
 // A node's panel opens under the graph, the page scrolling briefly to it if needed: a click
 // sets the address's fragment (so the panel can be linked to and comes back with Back)

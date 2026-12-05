@@ -33,6 +33,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN98 | 2026-12-05 | user | adds to D543 | The federated postman map: buses as horizontal lines, trust as outlines around groups trusting both ways, navigation buttons |
 | DN97 | 2026-12-05 | user | adds to D543 | The federated postman UI: each postman's view sums its copies' reports; the UI merges every postman's view and lays the map out itself |
 | DN96 | 2026-12-04 | user | corrects D128 | The Deployments page: the UI a node linked to nothing, its configuration a click away; a bus line thicker than the postman's wires |
 | DN95 | 2026-12-04 | user | adds to D543 | The postman's report sent with a fetch at most every 30 s, and at once when it changed, not with every fetch |

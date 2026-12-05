@@ -15,20 +15,28 @@ use crate::deployments::{BusKey, Level, NodePanel};
 #[cfg(test)]
 mod tests;
 
-/// A postman's box.
-const POSTMAN_W: u32 = 190;
-const POSTMAN_H: u32 = 44;
+/// A postman's box: its name in a larger font (decision note 98, the user).
+const POSTMAN_W: u32 = 250;
+const POSTMAN_H: u32 = 50;
 /// A deployment's box.
 const DEPLOYMENT_W: u32 = 170;
 const DEPLOYMENT_H: u32 = 28;
-/// A broker's box.
-const BROKER_W: u32 = 220;
-const BROKER_H: u32 = 40;
+/// A bus's label at its line's left end, in the postmen's larger font.
+const BUS_LABEL_W: u32 = 270;
+/// The space between two buses' lines.
+const BUS_GAP: u32 = 52;
+/// A broker's band: the room for its label above its lines, and its margin below them.
+const BAND_TITLE: u32 = 26;
+const BAND_PAD: u32 = 10;
+/// A bus's label (its prefix) at its line's left end.
+const BUS_PREFIX_H: u32 = 30;
+/// An outline's margin around its federations' blocks.
+const OUTLINE: u32 = 10;
 /// Space between boxes, and around them in a block.
 const GAP: u32 = 14;
 /// A block's title.
 const TITLE: u32 = 24;
-/// Between the blocks and the broker row.
+/// Between the blocks and the buses' lines.
 const ROW_GAP: u32 = 70;
 /// A label's characters, at most (the rest in its tooltip).
 const LABEL_CHARS: usize = 26;
@@ -67,6 +75,48 @@ pub struct Node {
     pub width: u32,
     /// Its height.
     pub height: u32,
+}
+
+/// A broker's band around its buses' lines (decision note 98), on both pages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Band {
+    /// Its broker: its kind and brokers, whole (the tooltip).
+    pub title: String,
+    /// Its label: the title cut to fit (Codex's fourth round: several long broker addresses ran
+    /// past the drawing).
+    pub label: String,
+    /// Where it is.
+    pub x: u32,
+    /// Where it is.
+    pub y: u32,
+    /// Its width.
+    pub width: u32,
+    /// Its height.
+    pub height: u32,
+}
+
+/// The most characters of a band's label, and the room its text takes: its inset, a character's
+/// width at its size (14 px monospace) and the margin after it.
+const BAND_LABEL_CHARS: usize = 60;
+const BAND_LABEL_INSET: u32 = 12;
+const BAND_LABEL_PX: u32 = 9;
+
+/// A band's label for a broker's `title`: cut to its most characters.
+pub(crate) fn band_label(title: &str) -> String {
+    if title.chars().count() <= BAND_LABEL_CHARS {
+        return title.to_owned();
+    }
+    let mut cut: String = title.chars().take(BAND_LABEL_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// The width a band needs for its `label`: its inset on both sides and the text.
+pub(crate) fn band_label_width(label: &str) -> u32 {
+    let chars = u32::try_from(label.chars().count()).unwrap_or(u32::MAX);
+    chars
+        .saturating_mul(BAND_LABEL_PX)
+        .saturating_add(2 * BAND_LABEL_INSET)
 }
 
 /// A federation's block.
@@ -137,6 +187,10 @@ pub struct Map {
     pub width: u32,
     /// Its size.
     pub height: u32,
+    /// The outlines around federations trusting each other both ways (decision note 98).
+    pub outlines: Vec<Block>,
+    /// The brokers' bands, each holding its buses' lines (decision note 98).
+    pub bands: Vec<Band>,
     /// The federations' blocks.
     pub blocks: Vec<Block>,
     /// The lines, drawn under the boxes.
@@ -344,7 +398,49 @@ fn buses_of(all: &[One], visible: &[usize]) -> Vec<(BusKey, BusReport)> {
             }
         }
     }
+    // One broker's buses (its prefixes) side by side, the brokers in the order first seen
+    // (decision note 98: a band per broker).
+    let mut brokers: Vec<(String, Vec<String>)> = Vec::new();
+    for (key, _) in &buses {
+        let broker = (key.kind.clone(), key.brokers.clone());
+        if !brokers.contains(&broker) {
+            brokers.push(broker);
+        }
+    }
+    buses.sort_by_key(|(key, _)| {
+        brokers
+            .iter()
+            .position(|(kind, list)| *kind == key.kind && *list == key.brokers)
+    });
     buses
+}
+
+/// Each bus's line's offset from the top of the buses' room, each broker's band (its label, its
+/// offset and height) and the room's height: a broker's buses one under another in its band, the
+/// bands one under another (decision note 98).
+fn bus_rows(buses: &[(BusKey, BusReport)]) -> (Vec<u32>, Vec<(String, u32, u32)>, u32) {
+    let mut offsets = Vec::with_capacity(buses.len());
+    let mut bands: Vec<(String, u32, u32)> = Vec::new();
+    let mut at = 0;
+    for (i, (key, _)) in buses.iter().enumerate() {
+        let new =
+            i == 0 || buses[i - 1].0.kind != key.kind || buses[i - 1].0.brokers != key.brokers;
+        if new {
+            if let Some(band) = bands.last_mut() {
+                band.2 = at + BAND_PAD - band.1;
+                at += BAND_PAD + GAP;
+            }
+            bands.push((format!("{} {}", key.kind, key.brokers.join(",")), at, 0));
+            at += BAND_TITLE;
+        }
+        offsets.push(at + BUS_GAP / 2);
+        at += BUS_GAP;
+    }
+    if let Some(band) = bands.last_mut() {
+        band.2 = at + BAND_PAD - band.1;
+        at += BAND_PAD;
+    }
+    (offsets, bands, at)
 }
 
 fn bus_key(bus: &BusReport) -> BusKey {
@@ -365,30 +461,83 @@ fn deployment_anchor(one: &One, name: &str) -> String {
     format!("{}.d.{}", one.anchor(), part(name))
 }
 
-/// The postmen's federations, in order: each with its visible postmen; one not answering in a
-/// block of its own at the end.
-fn federations(all: &[One], visible: &[usize]) -> Vec<(String, Vec<usize>)> {
-    let mut feds: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+/// What each answering postman's federation trusts, by name (its own left out).
+fn trusts_of(all: &[One]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut trusts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for view in all.iter().filter_map(|o| o.view.as_ref()) {
+        trusts.entry(view.federation.clone()).or_default().extend(
+            view.peers
+                .iter()
+                .filter(|p| p.name != view.federation)
+                .map(|p| p.name.clone()),
+        );
+    }
+    trusts
+}
+
+/// The postmen's federations, in order, a trust group's side by side (decision note 98): each
+/// with its visible postmen and its group's place; one not answering in a block of its own at
+/// the end.
+fn federations(all: &[One], visible: &[usize]) -> Vec<(String, Vec<usize>, Option<usize>)> {
+    let groups = crate::trust::groups(&trusts_of(all));
+    let mut feds: BTreeMap<(usize, String), Vec<usize>> = BTreeMap::new();
     let mut unanswered = Vec::new();
     for at in visible {
         if all[*at].view.is_some() {
-            feds.entry(all[*at].federation().to_owned())
+            feds.entry(crate::trust::order_key(&groups, all[*at].federation()))
                 .or_default()
                 .push(*at);
         } else {
             unanswered.push(*at);
         }
     }
-    let mut out: Vec<(String, Vec<usize>)> = feds.into_iter().collect();
+    let mut out: Vec<(String, Vec<usize>, Option<usize>)> = feds
+        .into_iter()
+        .map(|((group, name), postmen)| (name, postmen, (group < groups.len()).then_some(group)))
+        .collect();
     if !unanswered.is_empty() {
-        out.push(("not answering".to_owned(), unanswered));
+        out.push(("not answering".to_owned(), unanswered, None));
     }
     out
 }
 
-/// Places the blocks, boxes and lines: federations alternately above and below the broker
-/// row, left to right; in a block above, each postman at its bottom with its deployments
-/// stacked over it, below, at its top with them under it.
+/// The federations (indexes into `feds`) in runs kept together, a trust group's or one alone,
+/// each run in the row above or below the buses that is narrower so far (decision note 98).
+fn rows(
+    feds: &[(String, Vec<usize>, Option<usize>)],
+    block_width: impl Fn(&[usize]) -> u32,
+) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    for (i, (_, _, group)) in feds.iter().enumerate() {
+        match runs.last_mut() {
+            Some(run) if group.is_some() && feds[run[0]].2 == *group => run.push(i),
+            _ => runs.push(vec![i]),
+        }
+    }
+    let (mut above, mut below) = (Vec::new(), Vec::new());
+    let (mut above_w, mut below_w) = (0, 0);
+    for run in runs {
+        let width = run
+            .iter()
+            .map(|i| block_width(&feds[*i].1) + GAP)
+            .sum::<u32>()
+            + 2 * OUTLINE;
+        if above_w <= below_w {
+            above_w += width;
+            above.push(run);
+        } else {
+            below_w += width;
+            below.push(run);
+        }
+    }
+    (above, below)
+}
+
+/// Places the blocks, boxes and lines (decision note 98): each bus a thick line across the map,
+/// its label at the left; the federations' blocks above and below them, a trust group's side by
+/// side in one row (each group to the narrower row so far) inside its outline; in a block
+/// above, each postman at its bottom with its deployments stacked over it, below, at its top
+/// with them under it; a wire from each postman to each of its buses.
 fn lay_out(
     map: &mut Map,
     all: &[One],
@@ -410,53 +559,90 @@ fn lay_out(
             TITLE + GAP + POSTMAN_H + tallest * (DEPLOYMENT_H + GAP / 2) + 2 * GAP,
         )
     };
-    let (above, below): (Vec<_>, Vec<_>) = feds.iter().enumerate().partition(|(i, _)| i % 2 == 0);
-    let row_height = |row: &[(usize, &(String, Vec<usize>))]| {
+    let (above, below) = rows(&feds, |postmen| block_size(postmen).0);
+    let row_height = |row: &[Vec<usize>]| {
         row.iter()
-            .map(|(_, (_, p))| block_size(p).1)
+            .flat_map(|run| run.iter())
+            .map(|i| block_size(&feds[*i].1).1)
             .max()
             .unwrap_or(0)
     };
     let top_height = row_height(&above);
-    let broker_y = GAP + top_height + ROW_GAP;
-    let below_y = broker_y + BROKER_H + ROW_GAP;
+    let buses_y = GAP + OUTLINE + top_height + ROW_GAP;
+    let (offsets, bands, room) = bus_rows(buses);
+    let below_y = buses_y + room.max(BUS_GAP) + ROW_GAP;
+    let left = GAP + BUS_LABEL_W + 2 * GAP;
     let mut postman_at: BTreeMap<usize, (u32, u32)> = BTreeMap::new();
-    let mut right = GAP;
+    let mut right = left;
     for (row, top) in [(&above, true), (&below, false)] {
-        let mut x = GAP;
-        for (_, (title, postmen)) in row {
-            let (width, height) = block_size(postmen);
-            let y = if top {
-                GAP + top_height - height
-            } else {
-                below_y
-            };
-            map.blocks.push(Block {
-                title: title.clone(),
-                x,
-                y,
-                width,
-                height,
-            });
-            for (i, at) in postmen.iter().enumerate() {
-                let cx = x + GAP + u32::try_from(i).unwrap_or(0) * (column + GAP);
-                let py = if top {
-                    y + height - GAP - POSTMAN_H
+        let mut x = left;
+        for run in row {
+            let first_x = x;
+            x += OUTLINE;
+            let (mut lowest, mut highest) = (u32::MAX, 0);
+            for i in run {
+                let (title, postmen, _) = &feds[*i];
+                let (width, height) = block_size(postmen);
+                let y = if top {
+                    GAP + OUTLINE + top_height - height
                 } else {
-                    y + TITLE + GAP
+                    below_y
                 };
-                postman_at.insert(*at, (cx, py));
-                place_postman(map, &all[*at], &shown[*at], (cx, py), top);
+                lowest = lowest.min(y);
+                highest = highest.max(y + height);
+                map.blocks.push(Block {
+                    title: title.clone(),
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+                for (j, at) in postmen.iter().enumerate() {
+                    let cx = x + GAP + u32::try_from(j).unwrap_or(0) * (column + GAP);
+                    let py = if top {
+                        y + height - GAP - POSTMAN_H
+                    } else {
+                        y + TITLE + GAP
+                    };
+                    postman_at.insert(*at, (cx, py));
+                    place_postman(map, &all[*at], &shown[*at], (cx, py), top);
+                }
+                x += width + GAP;
             }
-            x += width + GAP;
+            if run.len() > 1 {
+                let names: Vec<&str> = run.iter().map(|i| feds[*i].0.as_str()).collect();
+                map.outlines.push(Block {
+                    title: format!("trust both ways: {}", names.join(", ")),
+                    x: first_x,
+                    y: lowest - OUTLINE,
+                    width: x - GAP + OUTLINE - first_x,
+                    height: highest - lowest + 2 * OUTLINE,
+                });
+            }
+            x += OUTLINE + GAP;
         }
         right = right.max(x);
     }
-    let (broker_at, width) = place_brokers(map, buses, right, broker_y);
-    bus_lines(map, all, buses, &postman_at, &broker_at);
-    trust_lines(map, all, &postman_at);
+    // As wide as each broker's band label needs too.
+    let width = bands
+        .iter()
+        .map(|(title, _, _)| band_label_width(&band_label(title)))
+        .fold(right.max(left + BUS_LABEL_W), u32::max);
+    let bus_y: Vec<u32> = offsets.iter().map(|o| buses_y + o).collect();
+    for (title, offset, height) in bands {
+        map.bands.push(Band {
+            label: band_label(&title),
+            title,
+            x: GAP / 2,
+            y: buses_y + offset,
+            width: width + GAP / 2,
+            height,
+        });
+    }
+    place_buses(map, buses, &bus_y, width);
+    bus_wires(map, all, buses, &postman_at, &bus_y);
     map.width = width + GAP;
-    map.height = below_y + row_height(&below) + GAP;
+    map.height = below_y + row_height(&below) + OUTLINE + GAP;
 }
 
 /// A postman's box at (`cx`, `py`) and its `shown` deployments stacked away from the brokers
@@ -526,165 +712,88 @@ fn place_postman(
     }
 }
 
-/// The brokers, a row at `broker_y` centred under the blocks reaching `right`: where each is,
-/// and the map's width.
-fn place_brokers(
-    map: &mut Map,
-    buses: &[(BusKey, BusReport)],
-    right: u32,
-    broker_y: u32,
-) -> (Vec<(u32, u32)>, u32) {
-    let count = u32::try_from(buses.len()).unwrap_or(0);
-    let row = if count == 0 {
-        0
-    } else {
-        count * (BROKER_W + GAP) - GAP
-    };
-    let width = right.max(row + 2 * GAP);
-    let start = (width - row) / 2;
-    let mut broker_at = Vec::new();
+/// Each bus a thick line across the map at its `bus_y`, in its broker's band, from its label
+/// (its prefix: the band names the broker) at the left to the map's `width` (decision note 98).
+fn place_buses(map: &mut Map, buses: &[(BusKey, BusReport)], bus_y: &[u32], width: u32) {
     for (i, (key, _)) in buses.iter().enumerate() {
-        let x = start + u32::try_from(i).unwrap_or(0) * (BROKER_W + GAP);
-        broker_at.push((x, broker_y));
+        let y = bus_y[i];
         let label = format!("{} {}", key.kind, key.brokers.join(","));
+        let prefix = if key.prefix.is_empty() {
+            "(no prefix)".to_owned()
+        } else {
+            key.prefix.clone()
+        };
+        map.lines.push(Line {
+            id: format!("line.busline.{i}"),
+            kind: "busline",
+            title: key.title(),
+            path: format!("M{} {y} H{width}", GAP + BUS_LABEL_W),
+            warned: false,
+            anchor: broker_anchor(i),
+        });
         map.nodes.push(Node {
             anchor: broker_anchor(i),
-            kind: "broker",
+            kind: "bus",
             tooltip: format!("{label}\nprefix {}", key.prefix),
-            label: cut(&label),
-            sub: format!("prefix {}", key.prefix),
+            label: cut(&prefix),
+            sub: String::new(),
             level: Level::Fine,
-            x,
-            y: broker_y,
-            width: BROKER_W,
-            height: BROKER_H,
+            x: GAP,
+            y: y - BUS_PREFIX_H / 2,
+            width: BUS_LABEL_W,
+            height: BUS_PREFIX_H,
         });
     }
-    (broker_at, width)
 }
 
-/// Each postman's line to each of its brokers.
-fn bus_lines(
+/// A count as a float, exact up to `u32::MAX` (a postman's buses are far fewer).
+fn float(n: usize) -> f64 {
+    u32::try_from(n).map_or(f64::from(u32::MAX), f64::from)
+}
+
+/// Each postman's wire to each of its buses: straight down (or up) from its box to the bus's
+/// line, a postman's wires side by side.
+fn bus_wires(
     map: &mut Map,
     all: &[One],
     buses: &[(BusKey, BusReport)],
     postman_at: &BTreeMap<usize, (u32, u32)>,
-    broker_at: &[(u32, u32)],
+    bus_y: &[u32],
 ) {
     for (at, (px, py)) in postman_at {
         let Some(view) = &all[*at].view else { continue };
-        for bus in &view.buses {
-            let key = bus_key(bus);
-            let Some(i) = buses.iter().position(|(k, _)| *k == key) else {
-                continue;
-            };
-            let (bx, by) = broker_at[i];
-            let (sx, sy) = (
-                px + POSTMAN_W / 2,
-                if *py < by { py + POSTMAN_H } else { *py },
-            );
-            let (ex, ey) = (bx + BROKER_W / 2, if *py < by { by } else { by + BROKER_H });
+        let mine: Vec<usize> = view
+            .buses
+            .iter()
+            .filter_map(|bus| {
+                let key = bus_key(bus);
+                buses.iter().position(|(k, _)| *k == key)
+            })
+            .collect();
+        // Side by side about its middle, 10 apart, closer when many wouldn't fit inside its box
+        // (Codex's review of decision note 98: they spread past it, then overflowed).
+        let room = f64::from(POSTMAN_W - 2 * GAP);
+        let count = mine.len();
+        let apart = if count > 1 {
+            (room / float(count - 1)).min(10.0)
+        } else {
+            0.0
+        };
+        let first = f64::from(px + POSTMAN_W / 2) - apart * float(count.saturating_sub(1)) / 2.0;
+        for (k, i) in mine.iter().enumerate() {
+            let x = first + apart * float(k);
+            let by = bus_y[*i];
+            let from = if *py < by { py + POSTMAN_H } else { *py };
             map.lines.push(Line {
                 id: format!("line.bus.{}.{i}", part(&all[*at].anchor())),
                 kind: "bus",
-                title: format!("{} on {}", view.id, key.title()),
-                path: format!(
-                    "M{sx} {sy} C{sx} {} {ex} {} {ex} {ey}",
-                    u32::midpoint(sy, ey),
-                    u32::midpoint(sy, ey)
-                ),
+                title: format!("{} on {}", view.id, buses[*i].0.title()),
+                path: format!("M{x:.0} {from} V{by}"),
                 warned: false,
-                anchor: broker_anchor(i),
+                anchor: broker_anchor(*i),
             });
         }
     }
-}
-
-/// Where a line from `from`, inside the box centred at `c` and `size` wide and high, towards
-/// `to` leaves the box, `past` further on: a line ending there ends outside it.
-fn border(
-    c: (f64, f64),
-    size: (f64, f64),
-    (from, to): ((f64, f64), (f64, f64)),
-    past: f64,
-) -> (f64, f64) {
-    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-    let length = dx.hypot(dy);
-    if length < f64::EPSILON {
-        return from;
-    }
-    // How far along the line each side of the box is, the nearest one ahead taken.
-    let along = |d: f64, at: f64, centre: f64, half: f64| {
-        if d.abs() < f64::EPSILON {
-            f64::INFINITY
-        } else {
-            (centre + half * d.signum() - at) / d
-        }
-    };
-    let t = along(dx, from.0, c.0, size.0 / 2.0).min(along(dy, from.1, c.1, size.1 / 2.0));
-    let t = t + past / length;
-    (from.0 + dx * t, from.1 + dy * t)
-}
-
-/// The trust edges: from a postman to each postman of a federation it trusts, on the map.
-/// Each runs from its box's border to the other's, the arrowhead outside the box it points
-/// at; the two directions between a pair lie on either side of the line joining them, one
-/// side each (agy's review of M5.4g: they were drawn on top of each other, inside the boxes).
-fn trust_lines(map: &mut Map, all: &[One], postman_at: &BTreeMap<usize, (u32, u32)>) {
-    let size = (f64::from(POSTMAN_W), f64::from(POSTMAN_H));
-    let centre = |(x, y): (u32, u32)| (f64::from(x) + size.0 / 2.0, f64::from(y) + size.1 / 2.0);
-    for (from, at_from) in postman_at {
-        let Some(view) = &all[*from].view else {
-            continue;
-        };
-        for peer in &view.peers {
-            if peer.name == view.federation {
-                continue;
-            }
-            for (to, at_to) in postman_at {
-                if all[*to].federation() != peer.name || all[*to].view.is_none() {
-                    continue;
-                }
-                let (a, b) = (centre(*at_from), centre(*at_to));
-                // The pair's normal, from the lower anchor's box to the higher's: the same for
-                // both directions, each taking its own side of it.
-                let first = all[*from].anchor() < all[*to].anchor();
-                let (low, high) = if first { (a, b) } else { (b, a) };
-                let (dx, dy) = (high.0 - low.0, high.1 - low.1);
-                let length = dx.hypot(dy).max(1.0);
-                let towards = if first { 1.0 } else { -1.0 };
-                let normal = (-dy / length * towards, dx / length * towards);
-                let shift = |p: (f64, f64), by: f64| (p.0 + normal.0 * by, p.1 + normal.1 * by);
-                // Each end where the shifted line leaves its box, the tip a little outside.
-                let (a2, b2) = (shift(a, 8.0), shift(b, 8.0));
-                let (sx, sy) = border(a, size, (a2, b2), 0.0);
-                let (ex, ey) = border(b, size, (b2, a2), 2.0);
-                let (qx, qy) = shift((f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1)), 40.0);
-                map.lines.push(Line {
-                    id: trust_id(&all[*from], &all[*to]),
-                    kind: "trust",
-                    title: format!(
-                        "{} ({}) trusts {} by {}",
-                        view.id,
-                        view.federation,
-                        peer.name,
-                        peer.fingerprints.join(", ")
-                    ),
-                    path: format!("M{sx:.0} {sy:.0} Q{qx:.0} {qy:.0} {ex:.0} {ey:.0}"),
-                    warned: false,
-                    anchor: trust_anchor(&all[*from], &all[*to]),
-                });
-            }
-        }
-    }
-}
-
-fn trust_id(from: &One, to: &One) -> String {
-    format!("line.trust.{}.{}", part(&from.anchor()), part(&to.anchor()))
-}
-
-fn trust_anchor(from: &One, to: &One) -> String {
-    format!("map.trust.{}.{}", part(&from.anchor()), part(&to.anchor()))
 }
 
 /// What the map marks: a postman not answering, its counts its own copy's only, a deployment
@@ -791,8 +900,8 @@ fn trust_warnings(warnings: &mut Vec<Warning>, all: &[One], one: &One, view: &Po
                         peer.fingerprints.join(", "),
                         theirs.id
                     ),
-                    anchor: trust_anchor(one, other),
-                    line: trust_id(one, other),
+                    anchor: one.anchor(),
+                    line: String::new(),
                 });
             }
             let back = theirs.peers.iter().any(|p| p.name == view.federation);
@@ -803,8 +912,8 @@ fn trust_warnings(warnings: &mut Vec<Warning>, all: &[One], one: &One, view: &Po
                         "`{}` trusts `{}`, but `{}`'s postman `{}` doesn't trust `{}`: its messages arrive there unverified",
                         view.federation, peer.name, peer.name, theirs.id, view.federation
                     ),
-                    anchor: trust_anchor(one, other),
-                    line: trust_id(one, other),
+                    anchor: one.anchor(),
+                    line: String::new(),
                 });
             }
         }
@@ -924,14 +1033,13 @@ fn panels(
             continue;
         };
         let titled = format!("Postman {} · {}", view.id, view.federation);
-        let facts = postman_facts(one, view, (prefix, now));
+        let facts = postman_facts(all, one, view, (prefix, now));
         map.panels
             .push(panel(one.anchor(), titled, facts, problems));
         for deployment in &view.deployments {
             map.panels
                 .push(deployment_panel(one, view, deployment, (prefix, now)));
         }
-        trust_panels(map, all, one, view);
     }
     let seen: Vec<&One> = visible.iter().map(|at| &all[*at]).collect();
     broker_panels(map, &seen, buses);
@@ -940,6 +1048,7 @@ fn panels(
 
 /// A postman's facts: who it is, its copies, buses, peers and the last hour's counts.
 fn postman_facts(
+    all: &[One],
     one: &One,
     view: &PostmanView,
     (prefix, now): (&str, jiff::Timestamp),
@@ -982,6 +1091,19 @@ fn postman_facts(
         .map(|p| format!("{} ({})", p.name, p.fingerprints.join(", ")))
         .collect();
     facts.push(("Trusts".to_owned(), listed(&peers)));
+    // Who trusts it: the federations whose postmen list its own (decision note 98).
+    let trusted_by: BTreeSet<String> = all
+        .iter()
+        .filter_map(|o| o.view.as_ref())
+        .filter(|v| {
+            v.federation != view.federation && v.peers.iter().any(|p| p.name == view.federation)
+        })
+        .map(|v| v.federation.clone())
+        .collect();
+    facts.push((
+        "Trusted by".to_owned(),
+        listed(&trusted_by.into_iter().collect::<Vec<_>>()),
+    ));
     let mut by_name: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
     for count in view.counts.iter().filter(|c| covers(prefix, &c.name)) {
         let entry = by_name.entry(count.name.as_str()).or_default();
@@ -1039,31 +1161,6 @@ fn deployment_panel(
         facts,
         problems,
     )
-}
-
-/// The panels of `one`'s trust edges to the postmen of the federations it trusts.
-fn trust_panels(map: &mut Map, all: &[One], one: &One, view: &PostmanView) {
-    for peer in &view.peers {
-        for other in all.iter().filter(|o| o.federation() == peer.name) {
-            let Some(theirs) = &other.view else { continue };
-            let anchor = trust_anchor(one, other);
-            let problems = warned_about(map, &anchor);
-            let facts = vec![
-                ("By fingerprints".to_owned(), peer.fingerprints.join(", ")),
-                ("Their postman".to_owned(), theirs.id.clone()),
-                (
-                    "It signs with".to_owned(),
-                    theirs.key.clone().unwrap_or_else(|| "no key".to_owned()),
-                ),
-            ];
-            map.panels.push(panel(
-                anchor,
-                format!("{} trusts {}", view.federation, peer.name),
-                facts,
-                problems,
-            ));
-        }
-    }
 }
 
 /// Each broker's panel: its bus and the postmen on it.

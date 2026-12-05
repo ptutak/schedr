@@ -34,7 +34,11 @@ TARGETS = (
 )
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|UNLICENSE)", re.IGNORECASE)
 # Vendored into crates/schedr-ui/assets (archive/PROJECT.md, Libraries); 0BSD asks for no notice.
-VENDORED = ("htmx 2.0.11 (https://htmx.org), `crates/schedr-ui/assets/htmx.min.js`: 0BSD",)
+VENDORED = (
+    "htmx 2.0.11 (https://htmx.org), `crates/schedr-ui/assets/htmx.min.js`: 0BSD",
+    "Panzoom 4.6.2 (https://github.com/timmywil/panzoom),"
+    " `crates/schedr-ui/assets/panzoom-4.6.2.min.js`: MIT",
+)
 # C libraries a crate builds from its own sources and links in (decision note 89: librdkafka,
 # with OpenSSL, zstd and zlib, into schedr-postman): their licences, under the crate's directory,
 # go with the crate's own.

@@ -1013,3 +1013,154 @@ fn a_deployments_federation_is_its_newest_postmans() {
     let blocks: Vec<&str> = graph.blocks.iter().map(|b| b.title.as_str()).collect();
     assert_eq!(blocks, ["globex"]);
 }
+
+/// Decision note 98: federations trusting each other both ways, as the reports show, sit in one
+/// outline; trust on one side only is warned about on the trusting postman, and no outline.
+#[test]
+fn federations_trusting_both_ways_share_an_outline_and_one_way_is_warned() {
+    let kafka = ("kafka", "k:9092", "schedr-");
+    let now = "2026-12-04T12:00:00Z";
+    let none = json!([]);
+    // Every report trusts globex; globex's own trusts `back`.
+    let with = |back: Value| {
+        let mut lab = fetched("lab", &[("p2", "c9", "globex")], now, &[kafka], &none);
+        lab["postman_reports"][0]["report"]["peers"] = back;
+        [
+            asked(
+                "eu",
+                fetched("eu", &[("p1", "c1", "acme")], now, &[kafka], &none),
+            ),
+            asked("lab", lab),
+        ]
+    };
+    let (one_way, panels) = graph(&side(""), &with(json!([])));
+    assert!(one_way.outlines.is_empty(), "one way only");
+    let p1 = panels.iter().find(|p| p.anchor == "postman.p1").unwrap();
+    assert!(
+        p1.problems.iter().any(|p| p
+            .message
+            .contains("`acme` trusts `globex`, but `globex`'s postmen don't trust `acme`")),
+        "{:?}",
+        p1.problems
+    );
+    let (both, panels) = graph(
+        &side(""),
+        &with(json!([{"name": "acme", "fingerprints": ["ee11"]}])),
+    );
+    assert_eq!(both.outlines.len(), 1);
+    let outline = &both.outlines[0];
+    assert_eq!(outline.title, "trust both ways: acme, globex");
+    for block in &both.blocks {
+        assert!(
+            outline.x <= block.x
+                && block.x + block.width <= outline.x + outline.width
+                && outline.y <= block.y
+                && block.y + block.height <= outline.y + outline.height,
+            "{} inside",
+            block.title
+        );
+    }
+    let p1 = panels.iter().find(|p| p.anchor == "postman.p1").unwrap();
+    assert!(
+        !p1.problems
+            .iter()
+            .any(|p| p.message.contains("don't trust")),
+        "{:?}",
+        p1.problems
+    );
+}
+
+/// Decision note 98 (the user): one broker's buses (its prefixes) in one band named by it, each
+/// line labelled with its prefix; another broker a band of its own.
+#[test]
+fn one_brokers_buses_sit_in_its_band_each_line_its_prefix() {
+    let now = "2026-12-04T12:00:00Z";
+    let none = json!([]);
+    let deployments = [
+        asked(
+            "eu",
+            fetched(
+                "eu",
+                &[("p1", "c1", "acme")],
+                now,
+                &[("kafka", "k:9092", "acme-")],
+                &none,
+            ),
+        ),
+        asked(
+            "lab",
+            fetched(
+                "lab",
+                &[("p2", "c9", "globex")],
+                now,
+                &[
+                    ("kafka", "k:9092", "globex-"),
+                    ("rabbitmq", "r:5672", "schedr-"),
+                ],
+                &none,
+            ),
+        ),
+    ];
+    let (graph, _) = graph(&side(""), &deployments);
+    let bands: Vec<&str> = graph.bands.iter().map(|b| b.title.as_str()).collect();
+    assert_eq!(bands, ["kafka k:9092", "rabbitmq r:5672"]);
+    let labels: Vec<&str> = graph.buses.iter().map(|b| b.label.as_str()).collect();
+    assert_eq!(labels, ["acme-", "globex-", "schedr-"]);
+    for (bus, band) in graph.buses.iter().zip([0, 0, 1]) {
+        let b = &graph.bands[band];
+        assert!(
+            b.y < bus.y && bus.y < b.y + b.height && b.x <= bus.x1 && bus.x2 <= b.x + b.width,
+            "{} in {}",
+            bus.label,
+            b.title
+        );
+    }
+}
+
+/// Codex's fourth round on decision note 98: a broker named by long addresses: its band's label
+/// cut, the band as wide as the label, the graph as wide as the band.
+#[test]
+fn a_long_brokers_band_label_is_cut_and_fits_the_graph() {
+    let now = "2026-12-04T12:00:00Z";
+    let none = json!([]);
+    let brokers = "kafka-0.kafka-headless.production.svc.cluster.local:9092,kafka-1.kafka-headless.production.svc.cluster.local:9092";
+    let deployments = [asked(
+        "eu",
+        fetched(
+            "eu",
+            &[("p1", "c1", "acme")],
+            now,
+            &[("kafka", brokers, "acme-")],
+            &none,
+        ),
+    )];
+    let (graph, _) = graph(&side(""), &deployments);
+    let band = &graph.bands[0];
+    assert_eq!(band.label.chars().count(), 60);
+    assert!(band.label.ends_with('…'));
+    assert!(band.width >= crate::postman_map::band_label_width(&band.label));
+    assert!(
+        band.x + band.width <= graph.width,
+        "{} past {}",
+        band.x + band.width,
+        graph.width
+    );
+}
+
+/// The user, 2026-12-05 (the panel's chart blinked at each refresh): its element kept across
+/// refreshes by an id htmx can find with a CSS selector (no dots), one per node.
+#[test]
+fn a_node_panels_chart_id_is_a_plain_css_id() {
+    use crate::deployments::chart_id;
+    let id = chart_id("node.s1.webserver", "deployment=s1&process=a");
+    assert_eq!(
+        id,
+        "chart-6e6f64652e73312e7765627365727665720064657\
+         06c6f796d656e743d73312670726f636573733d61"
+            .replace(char::is_whitespace, "")
+    );
+    assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    assert_ne!(id, chart_id("node.s1.master", "deployment=s1&process=a"));
+    // A restart, another process: another chart, never the old one kept (Codex's review).
+    assert_ne!(id, chart_id("node.s1.webserver", "deployment=s1&process=b"));
+}

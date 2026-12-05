@@ -122,12 +122,25 @@ fn two_federations_and_their_trust_on_one_bus() {
     let map = map(&asked, "", (now(), Duration::from_mins(2)));
     let blocks: Vec<&str> = map.blocks.iter().map(|b| b.title.as_str()).collect();
     assert_eq!(blocks, ["acme", "globex"]);
-    let broker = map.nodes.iter().find(|n| n.kind == "broker").unwrap();
+    // Trusting each other both ways: one row, one outline around both (decision note 98).
+    let label = map.nodes.iter().find(|n| n.kind == "bus").unwrap();
+    let bus_y = label.y + label.height / 2;
     assert!(
-        map.blocks[0].y + map.blocks[0].height < broker.y,
-        "acme above"
+        map.blocks.iter().all(|b| b.y + b.height < bus_y),
+        "both above the bus line"
     );
-    assert!(map.blocks[1].y > broker.y + broker.height, "globex below");
+    assert_eq!(map.outlines.len(), 1);
+    let outline = &map.outlines[0];
+    assert_eq!(outline.title, "trust both ways: acme, globex");
+    for block in &map.blocks {
+        assert!(
+            outline.x < block.x
+                && block.x + block.width < outline.x + outline.width
+                && outline.y < block.y
+                && block.y + block.height < outline.y + outline.height,
+            "{block:?} inside {outline:?}"
+        );
+    }
     let postmen: Vec<&str> = map
         .nodes
         .iter()
@@ -136,9 +149,23 @@ fn two_federations_and_their_trust_on_one_bus() {
         .collect();
     assert_eq!(postmen, ["acme-1", "acme-2", "globex-p"]);
     let buses = map.lines.iter().filter(|l| l.kind == "bus").count();
-    assert_eq!(buses, 3);
-    let trust = map.lines.iter().filter(|l| l.kind == "trust").count();
-    assert_eq!(trust, 4, "each acme postman to globex's, and back");
+    assert_eq!(buses, 3, "a wire from each postman to the bus");
+    assert!(
+        map.lines.iter().all(|l| l.kind != "trust"),
+        "no trust lines"
+    );
+    let acme = map
+        .panels
+        .iter()
+        .find(|p| p.title == "Postman acme-1 · acme")
+        .unwrap();
+    assert!(
+        acme.facts
+            .iter()
+            .any(|(term, value)| term == "Trusted by" && value == "globex"),
+        "{:?}",
+        acme.facts
+    );
     assert_eq!(map.warnings, []);
     let deployments: Vec<&str> = map
         .nodes
@@ -207,7 +234,16 @@ fn a_wrong_key_one_sided_trust_and_silence_are_warned() {
         messages.iter().any(|m| m.contains("doesn't trust `acme`")),
         "{messages:?}"
     );
-    assert!(map.lines.iter().any(|l| l.kind == "trust" && l.warned));
+    // No trust lines: a trust warning points at the trusting postman (decision note 98).
+    let acme = map.nodes.iter().find(|n| n.label == "acme-p").unwrap();
+    assert_eq!(acme.level, Level::Error);
+    assert!(
+        map.warnings
+            .iter()
+            .filter(|w| w.message.contains("trusts"))
+            .all(|w| w.anchor == acme.anchor && w.line.is_empty())
+    );
+    assert!(map.outlines.is_empty(), "no trust both ways");
     let initech = map.nodes.iter().find(|n| n.label == "initech").unwrap();
     assert_eq!(initech.level, Level::Error);
     assert!(map.blocks.iter().any(|b| b.title == "not answering"));
@@ -253,62 +289,6 @@ fn the_prefix_filter_keeps_what_is_under_it() {
     assert_eq!(blocks, ["acme"], "globex has nothing under the prefix");
     let names: Vec<&str> = map.names.iter().map(|n| n.name.as_str()).collect();
     assert_eq!(names, ["orders.", "orders.paid"]);
-}
-
-/// The point a path `M sx sy Q qx qy ex ey` ends at, and its control point.
-fn ends(path: &str) -> ((i64, i64), (i64, i64), (i64, i64)) {
-    let numbers: Vec<i64> = path
-        .split(|c: char| !(c.is_ascii_digit() || c == '-'))
-        .filter(|n| !n.is_empty())
-        .map(|n| n.parse().unwrap())
-        .collect();
-    (
-        (numbers[0], numbers[1]),
-        (numbers[2], numbers[3]),
-        (numbers[4], numbers[5]),
-    )
-}
-
-/// agy's review of M5.4g: the two directions between a pair of postmen are drawn apart, each
-/// ending outside the box it points at (its arrowhead seen), the warned one on top.
-#[test]
-fn trust_both_ways_is_two_lines_apart_ending_outside_the_boxes() {
-    let asked = [
-        asked(
-            "acme",
-            view("acme-p", "acme", "aaaa", &[("globex", "zzzz")], vec![]),
-        ),
-        asked(
-            "globex",
-            view("globex-p", "globex", "bbbb", &[("acme", "aaaa")], vec![]),
-        ),
-    ];
-    let map = map(&asked, "", (now(), Duration::from_mins(2)));
-    let trust: Vec<&Line> = map.lines.iter().filter(|l| l.kind == "trust").collect();
-    assert_eq!(trust.len(), 2);
-    let (a, b) = (ends(&trust[0].path), ends(&trust[1].path));
-    assert_ne!(a.1, b.1, "the two directions bow apart");
-    for (line, (_, _, end)) in trust.iter().zip([a, b]) {
-        let pointed = map
-            .nodes
-            .iter()
-            .find(|n| {
-                n.kind == "postman"
-                    && line
-                        .title
-                        .contains(&format!("trusts {}", n.sub.split(' ').next().unwrap()))
-            })
-            .unwrap();
-        let inside = |(x, y): (i64, i64)| {
-            x > i64::from(pointed.x)
-                && x < i64::from(pointed.x + pointed.width)
-                && y > i64::from(pointed.y)
-                && y < i64::from(pointed.y + pointed.height)
-        };
-        assert!(!inside(end), "{} ends inside {}", line.path, pointed.label);
-    }
-    // acme trusts globex by a key not its own: that line is warned, drawn last.
-    assert!(trust[1].warned && !trust[0].warned);
 }
 
 /// Grok's and agy's reviews of M5.4g: under a filter, the warnings and names are those of what
@@ -414,39 +394,6 @@ fn a_postmans_own_warnings_colour_it_and_an_old_view_is_an_error() {
     );
 }
 
-/// agy's second review of M5.4g: trust lines running across, between blocks of different
-/// widths, still end outside the boxes they point at.
-#[test]
-fn trust_across_blocks_ends_outside_every_box() {
-    let asked = [
-        asked(
-            "acme-1",
-            view("acme-1", "acme", "aaaa", &[("globex", "bbbb")], vec![]),
-        ),
-        asked(
-            "globex-1",
-            view("globex-1", "globex", "bbbb", &[("acme", "aaaa")], vec![]),
-        ),
-        asked(
-            "globex-2",
-            view("globex-2", "globex", "bbbb", &[("acme", "aaaa")], vec![]),
-        ),
-    ];
-    let map = map(&asked, "", (now(), Duration::from_mins(2)));
-    let trust: Vec<&Line> = map.lines.iter().filter(|l| l.kind == "trust").collect();
-    assert_eq!(trust.len(), 4);
-    for line in trust {
-        let (_, _, end) = ends(&line.path);
-        for node in map.nodes.iter().filter(|n| n.kind == "postman") {
-            let inside = end.0 > i64::from(node.x)
-                && end.0 < i64::from(node.x + node.width)
-                && end.1 > i64::from(node.y)
-                && end.1 < i64::from(node.y + node.height);
-            assert!(!inside, "{} ends inside {}", line.path, node.label);
-        }
-    }
-}
-
 /// agy's second review of M5.4g: a postman whose clock is ahead of the UI's isn't taken for
 /// one whose rounds stopped.
 #[test]
@@ -492,5 +439,237 @@ fn panels_under_a_filter_list_only_its_names() {
         map.panels
             .iter()
             .any(|p| p.facts.iter().any(|(t, _)| t == "Listens to orders.paid"))
+    );
+}
+
+#[test]
+fn each_bus_is_a_line_across_the_map_with_its_postmens_wires() {
+    // Decision note 98: a bus a thick horizontal line across the map, labelled at its left, a
+    // wire from each postman on it straight to the line; two buses two lines.
+    let mut on_both = view("acme-p", "acme", "aaaa", &[], vec![deployment("eu", &[])]);
+    on_both.buses.push(BusReport {
+        name: "backup".to_owned(),
+        kind: "rabbitmq".to_owned(),
+        brokers: vec!["amqp://rabbit:5672".to_owned()],
+        prefix: "schedr-".to_owned(),
+    });
+    let asked = [
+        asked("acme", on_both),
+        asked(
+            "globex",
+            view(
+                "globex-p",
+                "globex",
+                "bbbb",
+                &[],
+                vec![deployment("lab", &[])],
+            ),
+        ),
+    ];
+    let map = map(&asked, "", (now(), Duration::from_mins(2)));
+    let lines: Vec<&Line> = map.lines.iter().filter(|l| l.kind == "busline").collect();
+    assert_eq!(lines.len(), 2, "one line a bus");
+    for line in &lines {
+        assert!(
+            line.path.ends_with(&format!(" H{}", map.width - GAP)),
+            "across the map: {}",
+            line.path
+        );
+    }
+    let labels: Vec<&Node> = map.nodes.iter().filter(|n| n.kind == "bus").collect();
+    assert_eq!(labels.len(), 2);
+    assert!(labels.iter().all(|l| l.x == GAP), "labelled at the left");
+    let acme = map.nodes.iter().find(|n| n.label == "acme-p").unwrap();
+    let wires: Vec<&Line> = map
+        .lines
+        .iter()
+        .filter(|l| l.kind == "bus" && l.id.contains("acme"))
+        .collect();
+    assert_eq!(wires.len(), 2, "acme's postman on both buses");
+    assert_ne!(wires[0].path, wires[1].path, "its wires side by side");
+    for wire in &wires {
+        assert!(wire.path.contains(" V"), "straight: {}", wire.path);
+        let x: u32 = wire.path[1..].split(' ').next().unwrap().parse().unwrap();
+        assert!(x > acme.x && x < acme.x + acme.width, "from its box");
+    }
+    // No trust either way: no outline, each federation alone.
+    assert_eq!(map.outlines, []);
+}
+
+#[test]
+fn a_trust_group_sits_together_in_one_outline_and_one_way_trust_stays_out() {
+    // Decision note 98: acme and globex trust each other, globex and initech too: one group of
+    // three, side by side in one row and one outline; umbrella trusts acme, unreturned: alone.
+    let asked = [
+        asked(
+            "acme",
+            view(
+                "acme-p",
+                "acme",
+                "aaaa",
+                &[("globex", "bbbb")],
+                vec![deployment("a", &[])],
+            ),
+        ),
+        asked(
+            "globex",
+            view(
+                "globex-p",
+                "globex",
+                "bbbb",
+                &[("acme", "aaaa"), ("initech", "cccc")],
+                vec![deployment("g", &[])],
+            ),
+        ),
+        asked(
+            "initech",
+            view(
+                "initech-p",
+                "initech",
+                "cccc",
+                &[("globex", "bbbb")],
+                vec![deployment("i", &[])],
+            ),
+        ),
+        asked(
+            "umbrella",
+            view(
+                "umbrella-p",
+                "umbrella",
+                "dddd",
+                &[("acme", "aaaa")],
+                vec![deployment("u", &[])],
+            ),
+        ),
+    ];
+    let map = map(&asked, "", (now(), Duration::from_mins(2)));
+    assert_eq!(map.outlines.len(), 1);
+    assert_eq!(
+        map.outlines[0].title,
+        "trust both ways: acme, globex, initech"
+    );
+    let block = |name: &str| map.blocks.iter().find(|b| b.title == name).unwrap();
+    let (a, g, i, u) = (
+        block("acme"),
+        block("globex"),
+        block("initech"),
+        block("umbrella"),
+    );
+    assert!(a.y == g.y && g.y == i.y, "one row");
+    assert!(a.x < g.x && g.x < i.x, "side by side, in name order");
+    let outline = &map.outlines[0];
+    assert!(
+        !(u.x >= outline.x
+            && u.x + u.width <= outline.x + outline.width
+            && u.y >= outline.y
+            && u.y + u.height <= outline.y + outline.height),
+        "umbrella outside"
+    );
+    assert!(
+        map.warnings
+            .iter()
+            .any(|w| w.message.contains("`umbrella` trusts `acme`, but")),
+        "one-way trust warned"
+    );
+}
+
+#[test]
+fn a_postman_on_many_buses_keeps_its_wires_on_its_box() {
+    // Codex's review of decision note 98: wires 10 apart each spread past the box with many
+    // buses, and with about 94 the arithmetic overflowed.
+    let mut many = view("acme-p", "acme", "aaaa", &[], vec![deployment("eu", &[])]);
+    many.buses = (0..100)
+        .map(|n| BusReport {
+            name: format!("bus-{n}"),
+            kind: "kafka".to_owned(),
+            brokers: vec![format!("k{n}:9092")],
+            prefix: "schedr-".to_owned(),
+        })
+        .collect();
+    let map = map(&[asked("acme", many)], "", (now(), Duration::from_mins(2)));
+    let acme = map.nodes.iter().find(|n| n.label == "acme-p").unwrap();
+    let wires: Vec<&Line> = map.lines.iter().filter(|l| l.kind == "bus").collect();
+    assert_eq!(wires.len(), 100);
+    for wire in wires {
+        let x: u32 = wire.path[1..].split(' ').next().unwrap().parse().unwrap();
+        assert!(
+            x > acme.x && x < acme.x + acme.width,
+            "{} off its box",
+            wire.path
+        );
+    }
+}
+
+#[test]
+fn one_brokers_buses_sit_in_its_band_each_line_its_prefix() {
+    // Decision note 98 (the user): two postmen on one Kafka with different prefixes are on two
+    // buses, gathered in one band named by the broker; another broker a band of its own.
+    let on = |prefix: &str, kind: &str, broker: &str| BusReport {
+        name: "main".to_owned(),
+        kind: kind.to_owned(),
+        brokers: vec![broker.to_owned()],
+        prefix: prefix.to_owned(),
+    };
+    let mut acme = view("acme-p", "acme", "aaaa", &[], vec![deployment("a", &[])]);
+    acme.buses = vec![on("acme-", "kafka", "k:9092")];
+    let mut globex = view(
+        "globex-p",
+        "globex",
+        "bbbb",
+        &[],
+        vec![deployment("g", &[])],
+    );
+    globex.buses = vec![
+        on("globex-", "kafka", "k:9092"),
+        on("schedr-", "rabbitmq", "r:5672"),
+    ];
+    let map = map(
+        &[asked("acme", acme), asked("globex", globex)],
+        "",
+        (now(), Duration::from_mins(2)),
+    );
+    let bands: Vec<&str> = map.bands.iter().map(|b| b.title.as_str()).collect();
+    assert_eq!(bands, ["kafka k:9092", "rabbitmq r:5672"]);
+    let labels: Vec<(&str, u32)> = map
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "bus")
+        .map(|n| (n.label.as_str(), n.y + n.height / 2))
+        .collect();
+    assert_eq!(
+        labels.iter().map(|(l, _)| *l).collect::<Vec<_>>(),
+        ["acme-", "globex-", "schedr-"],
+        "each line its prefix, a broker's together"
+    );
+    let inside = |band: &Band, y: u32| band.y < y && y < band.y + band.height;
+    assert!(inside(&map.bands[0], labels[0].1) && inside(&map.bands[0], labels[1].1));
+    assert!(inside(&map.bands[1], labels[2].1) && !inside(&map.bands[0], labels[2].1));
+    assert_eq!(map.lines.iter().filter(|l| l.kind == "busline").count(), 3);
+}
+
+#[test]
+fn a_long_brokers_band_label_is_cut_and_fits_the_map() {
+    // Codex's fourth round on decision note 98: three long bootstrap addresses ran past the map.
+    let brokers: Vec<String> = (0..3)
+        .map(|n| format!("kafka-{n}.kafka-headless.production.svc.cluster.local:9092"))
+        .collect();
+    let mut acme = view("acme-p", "acme", "aaaa", &[], vec![deployment("a", &[])]);
+    acme.buses = vec![BusReport {
+        name: "main".to_owned(),
+        kind: "kafka".to_owned(),
+        brokers: brokers.clone(),
+        prefix: "schedr-".to_owned(),
+    }];
+    let map = map(&[asked("acme", acme)], "", (now(), Duration::from_mins(2)));
+    let band = &map.bands[0];
+    assert_eq!(band.title, format!("kafka {}", brokers.join(",")));
+    assert_eq!(band.label.chars().count(), 60);
+    assert!(band.label.ends_with('…'));
+    assert!(band.width >= band_label_width(&band.label));
+    assert!(
+        band.x + band.width <= map.width,
+        "{} past {}",
+        band.x + band.width,
+        map.width
     );
 }

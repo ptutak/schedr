@@ -49,6 +49,10 @@ pub struct Drawn {
     pub deployments: Vec<usize>,
     /// Its buses: the majority's among its deployments' reports.
     pub buses: Vec<BusKey>,
+    /// Its federation, as its newest fetch said.
+    pub federation: Option<String>,
+    /// The federations it trusts, by its fresh reports (its own left out).
+    pub trusts: BTreeSet<String>,
     /// How bad its problems are.
     pub level: super::Level,
     /// Its panel.
@@ -65,6 +69,8 @@ pub struct Postmen {
     /// Each asked deployment's fan-in (it listens to some name) and fan-out (its messages were
     /// taken in the last hour), as its postmen's reports say.
     pub fan: Vec<(bool, bool)>,
+    /// The federations joined by trust both ways, as the page's reports show (decision note 98).
+    pub trust_groups: Vec<BTreeSet<String>>,
 }
 
 /// A postman's anchor on the Deployments page.
@@ -117,7 +123,7 @@ pub fn postmen(asked: &[Asked], now: Timestamp, stale: Duration) -> Postmen {
     let stale = jiff::SignedDuration::try_from(stale).unwrap_or(jiff::SignedDuration::MAX);
     let fresh_after = now.checked_sub(stale).unwrap_or(Timestamp::MIN);
     let mut fan = vec![(false, false); asked.len()];
-    let drawn = by_id
+    let mut drawn: Vec<Drawn> = by_id
         .into_iter()
         .map(|(id, (deployments, fed, version, _))| {
             let reports = kept.remove(id).unwrap_or_default();
@@ -130,10 +136,52 @@ pub fn postmen(asked: &[Asked], now: Timestamp, stale: Duration) -> Postmen {
             )
         })
         .collect();
+    let trusts = trusts_of(&drawn);
+    one_sided(&mut drawn, &trusts);
     Postmen {
         drawn,
         federation,
         fan,
+        trust_groups: crate::trust::groups(&trusts),
+    }
+}
+
+/// What each federation on the page trusts, by its postmen's fresh reports.
+fn trusts_of(drawn: &[Drawn]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut trusts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for one in drawn {
+        if let Some(federation) = &one.federation {
+            trusts
+                .entry(federation.clone())
+                .or_default()
+                .extend(one.trusts.iter().cloned());
+        }
+    }
+    trusts
+}
+
+/// Trust on one side only, warned about on the trusting postman (decision note 98): a peer the
+/// page sees whose postmen don't trust this one's federation back.
+fn one_sided(drawn: &mut [Drawn], trusts: &BTreeMap<String, BTreeSet<String>>) {
+    for one in drawn.iter_mut() {
+        let Some(federation) = one.federation.clone() else {
+            continue;
+        };
+        for peer in &one.trusts {
+            let Some(theirs) = trusts.get(peer) else {
+                continue;
+            };
+            if !theirs.contains(&federation) {
+                one.panel.problems.push(ProblemView {
+                    error: false,
+                    message: format!(
+                        "`{federation}` trusts `{peer}`, but `{peer}`'s postmen don't trust \
+                         `{federation}`: its messages arrive there unverified"
+                    ),
+                });
+            }
+        }
+        one.level = super::Level::of(&one.panel.problems);
     }
 }
 
@@ -217,6 +265,12 @@ fn drawn(
     };
     facts.push(("Buses".to_owned(), shown));
     peers_and_counts(federation.as_deref(), &fresh, &mut facts, &mut problems);
+    let trusts: BTreeSet<String> = fresh
+        .iter()
+        .flat_map(|r| &r.peers)
+        .map(|p| p.name.clone())
+        .filter(|name| Some(name) != federation.as_ref())
+        .collect();
     let level = super::Level::of(&problems);
     let panel = NodePanel {
         anchor: postman_anchor(id),
@@ -235,6 +289,8 @@ fn drawn(
         id: id.to_owned(),
         deployments,
         buses,
+        federation,
+        trusts,
         level,
         panel,
     }
