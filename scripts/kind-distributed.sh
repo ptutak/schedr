@@ -68,6 +68,9 @@ values=(
     --set master.image.pullPolicy=Never
     --set webserver.image.repository="${SERVER_IMAGE%:*}" --set webserver.image.tag="${SERVER_IMAGE##*:}"
     --set webserver.image.pullPolicy=Never
+    # The UI this commit's too: the chart's default release image refuses its newer keys (B318).
+    --set ui.image.repository="${SERVER_IMAGE%:*}" --set ui.image.tag="${SERVER_IMAGE##*:}"
+    --set ui.image.pullPolicy=Never
     --set database.postgres.host=postgres --set database.postgres.name=postgres
     --set database.postgres.existingSecret=schedr-pg
     --set terminationGracePeriodSeconds=60

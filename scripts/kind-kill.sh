@@ -499,6 +499,8 @@ h upgrade --install schedr "$ROOT/charts/schedr" "${image_set[@]}" "${fit[@]}" \
     --set master.image.pullPolicy=Never \
     --set webserver.image.repository="${SERVER_IMAGE%:*}" \
     --set webserver.image.tag="${SERVER_IMAGE##*:}" --set webserver.image.pullPolicy=Never \
+    --set ui.image.repository="${SERVER_IMAGE%:*}" \
+    --set ui.image.tag="${SERVER_IMAGE##*:}" --set ui.image.pullPolicy=Never \
     --set database.postgres.host=postgres --set database.postgres.name=schedr \
     --set database.postgres.existingSecret=schedr-pg \
     --set mode=distributed --set tls.mode=app \
