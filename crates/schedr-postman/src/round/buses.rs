@@ -322,20 +322,37 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
             return;
         }
         let publish = std::mem::take(&mut plan.publish);
-        // Every bus at once; on one bus in turn, stopping at its first failure, so a bus that
-        // doesn't answer costs a round its timeout once (agy's review of M5.4e).
+        // Every bus at once; on one bus its messages together (each sent before any is waited
+        // for, not a broker round trip each), so a bus that doesn't answer costs a round its
+        // timeout once (agy's review of M5.4e). What it accepted counts, whatever it refused.
         let answers = join_all((0..self.buses.len()).map(|at| {
             let bus = &self.buses[at].bus;
             let mine: Vec<_> = publish.iter().filter(|p| p.0 == at).collect();
             async move {
+                let items: Vec<bus::Publish<'_>> = mine
+                    .iter()
+                    .map(|(_, _, topic, key, envelope)| bus::Publish {
+                        topic,
+                        key,
+                        envelope,
+                    })
+                    .collect();
                 let mut accepted = Vec::new();
-                for (_, id, topic, key, envelope) in mine {
-                    match bus.publish(topic, key, envelope).await {
+                let mut failed = None;
+                if items.is_empty() {
+                    return (accepted, failed);
+                }
+                for ((_, id, topic, _, _), answer) in
+                    mine.iter().zip(bus.publish_many(&items).await)
+                {
+                    match answer {
                         Ok(published) => accepted.push((id.clone(), topic.clone(), published)),
-                        Err(e) => return (accepted, Some(e)),
+                        Err(e) => {
+                            failed.get_or_insert(e);
+                        }
                     }
                 }
-                (accepted, None)
+                (accepted, failed)
             }
         }))
         .await;

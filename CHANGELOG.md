@@ -68,7 +68,8 @@ the trust between them. A migration (0005); the protocol stays 2.3.
   signed with its key, and delivers what it reads to its deployments; a message signed by a
   trusted peer keeps its federation and sender, any other arrives unverified. A Kafka offset is
   committed, a RabbitMQ delivery acked, only once every listening deployment took it; a message
-  leaves its outbox only once every bus accepted it. librdkafka is linked into `schedr-postman`
+  leaves its outbox only once every bus accepted it. A round's messages go on a bus together,
+  each sent before any acknowledgement is waited for. librdkafka is linked into `schedr-postman`
   only.
 
 - **The Deployments page per federation** (M5.4f, decision notes 94 to 96): each postman from
@@ -94,6 +95,9 @@ the trust between them. A migration (0005); the protocol stays 2.3.
 - **An `EventNamed` or `RunOf` DAG stores a pass's runs together** (B319): one transaction for
   each run held such a DAG to about 35 new runs a second, so a burst of messages faster than that
   waited seconds to start its runs (stress scenario 26 saw 6 to 10 s over a bus).
+
+- **The inbox stores a delivery in statements of many rows**, not one each: a 500-message
+  delivery took 2.4 times less on Postgres, what it keeps, drops and counts as before.
 
 - **An `@trigger(wait_for=EventNamed(...))` is woken by a post of its name** (B310): it waited for
   the next tick's look.

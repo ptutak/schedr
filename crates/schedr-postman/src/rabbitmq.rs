@@ -248,6 +248,55 @@ impl RabbitBus {
     }
 }
 
+/// A message's AMQP properties: its envelope's headers, JSON, kept on disk.
+fn properties(envelope: &Envelope) -> BasicProperties {
+    let mut headers = FieldTable::default();
+    for (name, value) in envelope.headers() {
+        headers.insert(name.into(), AMQPValue::LongString(LongString::from(value)));
+    }
+    BasicProperties::default()
+        .with_headers(headers)
+        .with_content_type("application/json".into())
+        .with_delivery_mode(2)
+}
+
+/// Each confirm's answer, in their order, each waited for until `deadline` at most: one that
+/// doesn't come by then fails alone, saying `timeout`.
+async fn confirmations<'a, F>(
+    deadline: tokio::time::Instant,
+    timeout: Duration,
+    confirms: impl IntoIterator<Item = (&'a str, F)>,
+) -> Vec<Result<bus::Published, String>>
+where
+    F: std::future::Future<Output = Result<lapin::Confirmation, String>>,
+{
+    futures_util::future::join_all(confirms.into_iter().map(|(topic, confirm)| async move {
+        match tokio::time::timeout_at(deadline, confirm).await {
+            Ok(confirm) => confirmed(topic, confirm),
+            Err(_) => Err(format!(
+                "publishing on {topic}: no confirm within {timeout:?}"
+            )),
+        }
+    }))
+    .await
+}
+
+/// What the broker's confirm of a publish on `topic` says: kept, taken by no queue (decision
+/// note 92), or refused.
+fn confirmed(
+    topic: &str,
+    confirm: Result<lapin::Confirmation, String>,
+) -> Result<bus::Published, String> {
+    match confirm? {
+        lapin::Confirmation::Ack(returned) => Ok(if returned.is_some() {
+            bus::Published::Unrouted
+        } else {
+            bus::Published::Kept
+        }),
+        _ => Err(format!("the broker refused what was published on {topic}")),
+    }
+}
+
 /// Whether `url`'s user part holds a password (`user:password@`).
 fn url_has_password(url: &str) -> bool {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
@@ -284,46 +333,88 @@ impl Bus for RabbitBus {
     async fn publish(
         &self,
         topic: &str,
-        _key: &str,
+        key: &str,
         envelope: &Envelope,
     ) -> Result<bus::Published, String> {
-        let mut headers = FieldTable::default();
-        for (name, value) in envelope.headers() {
-            headers.insert(name.into(), AMQPValue::LongString(LongString::from(value)));
-        }
-        let properties = BasicProperties::default()
-            .with_headers(headers)
-            .with_content_type("application/json".into())
-            .with_delivery_mode(2);
-        self.on_link(async move |_: &Self, link: &mut Link| {
-            let confirm = link
-                .publishing
-                .basic_publish(
-                    EXCHANGE.into(),
-                    topic.into(),
-                    // Returned with its confirm when no queue takes it (decision note 92).
-                    BasicPublishOptions {
-                        mandatory: true,
-                        ..BasicPublishOptions::default()
-                    },
-                    &envelope.payload,
-                    properties,
-                )
-                .await
-                .map_err(|e| format!("publishing on {topic} failed: {e}"))?
-                .await
-                .map_err(|e| format!("publishing on {topic} failed: {e}"))?;
-            if let lapin::Confirmation::Ack(returned) = confirm {
-                Ok(if returned.is_some() {
-                    bus::Published::Unrouted
-                } else {
-                    bus::Published::Kept
-                })
-            } else {
-                Err(format!("the broker refused what was published on {topic}"))
-            }
-        })
+        self.publish_many(&[bus::Publish {
+            topic,
+            key,
+            envelope,
+        }])
         .await
+        .pop()
+        .unwrap_or_else(|| Err(format!("publishing on {topic}: no answer")))
+    }
+
+    /// Each published on the channel before any confirm is waited for, then the confirms
+    /// together, outside the connection's lock: a round's messages one broker round trip in all,
+    /// not one each. Each confirm waits to one deadline for the batch, so one that never comes
+    /// fails alone, those confirmed before it kept (Codex's review of the batching). A publish the
+    /// channel refuses ends there (the rest not tried); any failure drops the connection, as one
+    /// alone does.
+    async fn publish_many(
+        &self,
+        items: &[bus::Publish<'_>],
+    ) -> Vec<Result<bus::Published, String>> {
+        let Some(first) = items.first() else {
+            return Vec::new();
+        };
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        // Kept outside the call on the connection: if sending stalls past its time or the
+        // connection fails, what was published before still has its confirm waited for (Codex's
+        // second round on the batching), and the one it stopped at fails, the rest not tried.
+        let mut confirms = Vec::with_capacity(items.len());
+        let mut refused = None;
+        let sent = self
+            .on_link(async |_: &Self, link: &mut Link| {
+                for item in items {
+                    match link
+                        .publishing
+                        .basic_publish(
+                            EXCHANGE.into(),
+                            item.topic.into(),
+                            // Returned with its confirm when no queue takes it (decision note 92).
+                            BasicPublishOptions {
+                                mandatory: true,
+                                ..BasicPublishOptions::default()
+                            },
+                            &item.envelope.payload,
+                            properties(item.envelope),
+                        )
+                        .await
+                    {
+                        Ok(confirm) => confirms.push((item.topic, confirm)),
+                        Err(e) => {
+                            refused = Some(format!("publishing on {} failed: {e}", item.topic));
+                            break;
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(e) = sent {
+            let stopped = items.get(confirms.len()).unwrap_or(first);
+            refused.get_or_insert(format!("publishing on {} failed: {e}", stopped.topic));
+        }
+        let mut answers = confirmations(
+            deadline,
+            self.timeout,
+            confirms.into_iter().map(|(topic, confirm)| {
+                (
+                    topic,
+                    confirm
+                        .map(move |c| c.map_err(|e| format!("publishing on {topic} failed: {e}"))),
+                )
+            }),
+        )
+        .await;
+        answers.extend(refused.map(Err));
+        if answers.iter().any(Result::is_err) {
+            // As `on_link` does with a failure: the next call connects again.
+            *self.link.lock().await = None;
+        }
+        answers
     }
 
     async fn read(&self, most: usize) -> Result<Vec<Received>, String> {

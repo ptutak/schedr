@@ -1254,3 +1254,63 @@ async fn the_outbox_knows_its_oldest_message() {
         Some(ts("2026-12-02T10:00:00Z"))
     );
 }
+
+#[tokio::test]
+async fn a_large_delivery_is_stored_as_one_by_one_whatever_it_repeats() {
+    // The inbox writes a delivery in statements of many rows: what it stores, drops and counts
+    // stays as row by row, across statements, the first copy of a sender's key kept.
+    let db = db().await;
+    listen(&db, "ship", "orders.", &json!(["anyone"])).await;
+    let (first, second) = (json!({"copy": 1}), json!({"copy": 2}));
+    let keys: Vec<String> = (0..1200).map(|n| format!("o{n}")).collect();
+    let ids: Vec<String> = (0..1203).map(|_| Uuid::now_v7().to_string()).collect();
+    let verified = Sender::Verified {
+        federation: "acme-eu",
+        sender: "prod-eu",
+        own: false,
+    };
+    let mut delivered: Vec<InboxMessage<'_>> = keys
+        .iter()
+        .zip(&ids)
+        .map(|(key, id)| InboxMessage {
+            id,
+            event: event(key, &first),
+            from: verified,
+        })
+        .collect();
+    // The same envelope twice in one delivery; the sender's key again under another envelope,
+    // other data; a name no DAG listens to.
+    delivered.push(InboxMessage {
+        id: &ids[0],
+        event: event("o0", &first),
+        from: verified,
+    });
+    delivered.push(InboxMessage {
+        id: &ids[1201],
+        event: event("o700", &second),
+        from: verified,
+    });
+    let mut unheard = event("o9", &first);
+    unheard.name = "billing.paid";
+    delivered.push(InboxMessage {
+        id: &ids[1202],
+        event: unheard,
+        from: verified,
+    });
+    let received = db
+        .receive_messages(
+            &delivered,
+            ts("2026-12-02T10:00:09Z"),
+            std::num::NonZeroU64::new(10_000).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (received.stored, received.repeated, received.unaccepted),
+        (1200, 2, 1)
+    );
+    let stored: Vec<NamedEvent> = db.named_events(Some("orders.paid"), 2000).await.unwrap();
+    assert_eq!(stored.len(), 1200);
+    let o700 = stored.iter().find(|e| e.key == "o700").unwrap();
+    assert_eq!(o700.data, first, "the first copy kept");
+}

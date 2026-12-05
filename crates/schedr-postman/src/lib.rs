@@ -159,6 +159,12 @@ impl bus::Bus for Driver {
     ) -> Result<bus::Published, String> {
         on_driver!(self, b => b.publish(topic, key, envelope).await)
     }
+    async fn publish_many(
+        &self,
+        items: &[bus::Publish<'_>],
+    ) -> Vec<Result<bus::Published, String>> {
+        on_driver!(self, b => b.publish_many(items).await)
+    }
     async fn read(&self, most: usize) -> Result<Vec<bus::Received>, String> {
         on_driver!(self, b => b.read(most).await)
     }

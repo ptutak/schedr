@@ -206,6 +206,72 @@ pub struct InboxMessage<'a> {
     pub from: Sender<'a>,
 }
 
+/// What some DAG takes of `messages`, in their order (decision note 54: a name or prefix
+/// listened to, its stamp taken by that `EventNamed`'s `messages=`): each with its new event's
+/// ID and the names and prefixes listened to that take it.
+fn taken_of<'m, 'l>(
+    messages: &'m [InboxMessage<'m>],
+    listeners: &'l [(schedr_model::task::EventOf, schedr_model::messages::Accepts)],
+) -> Vec<(
+    String,
+    &'m InboxMessage<'m>,
+    Vec<&'l schedr_model::task::EventOf>,
+)> {
+    let mut taken = Vec::new();
+    for message in messages {
+        let (federation, sender, own) = message.from.columns();
+        let origin = schedr_model::messages::Origin {
+            local: false,
+            federation,
+            sender,
+            own,
+        };
+        let name = message.event.name;
+        let taking: Vec<&schedr_model::task::EventOf> = listeners
+            .iter()
+            .filter(|(of, accepts)| of.matches(name) && accepts.takes(&origin))
+            .map(|(of, _)| of)
+            .collect();
+        if !taking.is_empty() {
+            taken.push((Uuid::now_v7().to_string(), message, taking));
+        }
+    }
+    taken
+}
+
+/// The statement storing `rows` delivered messages as events, 13 values each, the first copy of
+/// an envelope or of a sender's key kept; it returns the IDs of the rows it stored.
+fn delivered_insert(rows: usize) -> String {
+    let values: Vec<String> = (0..rows)
+        .map(|i| {
+            let n = i * 13;
+            format!(
+                "(${}{{uuid}}, ${}, ${}, ${}{{json}}, ${}{{ts}}, ${}{{ts}}, ${}, NULL, ${}, ${}, \
+                 ${}, ${}, ${}, ${}{{uuid}})",
+                n + 1,
+                n + 2,
+                n + 3,
+                n + 4,
+                n + 5,
+                n + 6,
+                n + 7,
+                n + 8,
+                n + 9,
+                n + 10,
+                n + 11,
+                n + 12,
+                n + 13
+            )
+        })
+        .collect();
+    format!(
+        "INSERT INTO named_events (id, name, key, data, at, posted_at, posted_by, request_key, \
+         announced, local, federation, sender, own, envelope_id) VALUES {} ON CONFLICT DO NOTHING \
+         RETURNING id{{text}}",
+        values.join(", ")
+    )
+}
+
 /// Who sent a message, as the delivering postman stamps it (decision note 75).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sender<'a> {
@@ -779,10 +845,9 @@ impl Database {
         per_sender: std::num::NonZeroU64,
     ) -> Result<Received, DbError> {
         const LISTENERS: &str = "SELECT listened, messages{text} FROM event_listeners";
-        const INSERT: &str = "INSERT INTO named_events (id, name, key, data, at, posted_at, \
-            posted_by, request_key, announced, local, federation, sender, own, envelope_id) \
-            VALUES ($1{uuid}, $2, $3, $4{json}, $5{ts}, $6{ts}, $7, NULL, $8, $9, $10, $11, $12, \
-            $13{uuid}) ON CONFLICT DO NOTHING";
+        // Many rows a statement, not one each (the user, 2026-12-05); 13 values a row keeps a
+        // statement within SQLite's and Postgres's limits on them.
+        const ROWS_PER_STATEMENT: usize = 500;
         // Never 0, so the cutoff is a row (agy's third review of M5.4c: `OFFSET -1`).
         let cap = i64::try_from(per_sender.get()).unwrap_or(i64::MAX);
         if messages.is_empty() {
@@ -802,53 +867,50 @@ impl Database {
             let mut names = std::collections::BTreeSet::new();
             // Each name and sender's cap, and each listened prefix and sender's (decision note 76).
             let mut groups = std::collections::BTreeSet::new();
-            for message in messages {
-                let (federation, sender, own) = message.from.columns();
-                let origin = schedr_model::messages::Origin {
-                    local: false,
-                    federation,
-                    sender,
-                    own,
-                };
-                let name = message.event.name;
-                let taking: Vec<&schedr_model::task::EventOf> = listeners
-                    .iter()
-                    .filter(|(of, accepts)| of.matches(name) && accepts.takes(&origin))
-                    .map(|(of, _)| of)
-                    .collect();
-                if taking.is_empty() {
-                    received.unaccepted += 1;
+            let taken = taken_of(messages, &listeners);
+            received.unaccepted = u64::try_from(messages.len() - taken.len()).unwrap_or(u64::MAX);
+            // In the delivery's order, a statement at a time, so the first copy of an envelope
+            // or of a sender's key is the one kept, as row by row; the IDs it returns are the
+            // rows it stored, the rest repeats.
+            let mut inserted = std::collections::HashSet::new();
+            for chunk in taken.chunks(ROWS_PER_STATEMENT) {
+                let text = delivered_insert(chunk.len());
+                let mut insert = crate::query::query_scalar(sql_text(backend, &text));
+                for (id, message, _) in chunk {
+                    let (federation, sender, own) = message.from.columns();
+                    insert = insert
+                        .bind(id.as_str())
+                        .bind(message.event.name)
+                        .bind(message.event.key)
+                        .bind(to_json(message.event.data))
+                        .bind(db_time(message.event.at))
+                        .bind(db_time(now))
+                        .bind(message.from.posted_by())
+                        // Announced by the master's round (EVENT_POSTED, M5.2i8), as a posted one.
+                        .bind(false)
+                        .bind(false)
+                        .bind(federation)
+                        .bind(sender)
+                        .bind(own)
+                        .bind(message.id);
+                }
+                let ids: Vec<String> = insert.fetch_all(&mut *tx).await?;
+                inserted.extend(ids);
+            }
+            for (id, message, taking) in &taken {
+                if !inserted.contains(id) {
+                    received.repeated += 1;
                     continue;
                 }
-                let inserted = crate::query::query(sql(backend, INSERT))
-                    .bind(Uuid::now_v7().to_string())
-                    .bind(message.event.name)
-                    .bind(message.event.key)
-                    .bind(to_json(message.event.data))
-                    .bind(db_time(message.event.at))
-                    .bind(db_time(now))
-                    .bind(message.from.posted_by())
-                    // Announced by the master's round (EVENT_POSTED, M5.2i8), as a posted one.
-                    .bind(false)
-                    .bind(false)
-                    .bind(federation)
-                    .bind(sender)
-                    .bind(own)
-                    .bind(message.id)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                if inserted == 1 {
-                    received.stored += 1;
-                    names.insert(message.event.name);
-                    groups.insert(((name, false), federation, sender));
-                    for of in taking {
-                        if let schedr_model::task::EventOf::Prefix(prefix) = of {
-                            groups.insert(((prefix.as_str(), true), federation, sender));
-                        }
+                let (federation, sender, _) = message.from.columns();
+                let name = message.event.name;
+                received.stored += 1;
+                names.insert(name);
+                groups.insert(((name, false), federation, sender));
+                for of in taking {
+                    if let schedr_model::task::EventOf::Prefix(prefix) = of {
+                        groups.insert(((prefix.as_str(), true), federation, sender));
                     }
-                } else {
-                    received.repeated += 1;
                 }
             }
             for ((of, prefix), federation, sender) in groups {

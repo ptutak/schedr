@@ -363,9 +363,20 @@ pub struct Received {
     pub envelope: Envelope,
 }
 
+/// One message to publish: its topic (or routing key), its event's key and its envelope.
+#[derive(Debug, Clone, Copy)]
+pub struct Publish<'a> {
+    /// Its topic (Kafka) or routing key (RabbitMQ).
+    pub topic: &'a str,
+    /// Its event's key.
+    pub key: &'a str,
+    /// What it carries.
+    pub envelope: &'a Envelope,
+}
+
 /// The calls a postman makes on a bus; the drivers in [`crate::kafka`] and
 /// [`crate::rabbitmq`], a fake in tests.
-pub trait Bus {
+pub trait Bus: Sync {
     /// What every topic or routing key starts with.
     fn prefix(&self) -> &str;
     /// Where a message named `name` is published, and what its signature covers.
@@ -384,6 +395,27 @@ pub trait Bus {
         key: &str,
         envelope: &Envelope,
     ) -> impl Future<Output = Result<Published, String>> + Send;
+    /// Publishes `items` together: each sent before any is waited for where the bus can (a
+    /// round's messages, not one broker round trip each), the answers in their order. This
+    /// default publishes them in turn and stops at the first failure: the answers then end
+    /// there, the rest not tried.
+    fn publish_many(
+        &self,
+        items: &[Publish<'_>],
+    ) -> impl Future<Output = Vec<Result<Published, String>>> + Send {
+        async move {
+            let mut answers = Vec::with_capacity(items.len());
+            for item in items {
+                let answer = self.publish(item.topic, item.key, item.envelope).await;
+                let failed = answer.is_err();
+                answers.push(answer);
+                if failed {
+                    break;
+                }
+            }
+            answers
+        }
+    }
     /// What was published since, `most` at most; with 0 (full), its reading paused meanwhile.
     fn read(&self, most: usize) -> impl Future<Output = Result<Vec<Received>, String>> + Send;
     /// Done with `handles`: committed (Kafka, once everything before is) or acked (RabbitMQ).

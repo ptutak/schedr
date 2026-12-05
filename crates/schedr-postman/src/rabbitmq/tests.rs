@@ -93,3 +93,25 @@ async fn amqps_has_a_tls_backend() {
     let error = bus.read(1).await.unwrap_err();
     assert!(!error.contains("requires a TLS backend"), "{error}");
 }
+
+#[tokio::test]
+async fn a_confirm_that_never_comes_fails_alone() {
+    // Codex's review of the batching: one deadline over the whole batch threw away the confirms
+    // that had come, so what the broker took counted as refused and went out again.
+    let timeout = Duration::from_millis(200);
+    let deadline = tokio::time::Instant::now() + timeout;
+    let came = futures_util::future::ready(Ok(lapin::Confirmation::Ack(None))).boxed();
+    let never = futures_util::future::pending::<Result<lapin::Confirmation, String>>().boxed();
+    let answers = confirmations(deadline, timeout, [("schedr-a", came), ("schedr-b", never)]).await;
+    assert_eq!(answers.len(), 2);
+    assert!(
+        matches!(answers[0], Ok(bus::Published::Kept)),
+        "{answers:?}"
+    );
+    assert!(
+        answers[1]
+            .as_ref()
+            .is_err_and(|e| e.contains("no confirm within")),
+        "{answers:?}"
+    );
+}

@@ -10,14 +10,27 @@ fn bus_on(
     cluster: &MockCluster<'_, rdkafka::producer::DefaultProducerContext>,
     group: &str,
 ) -> KafkaBus {
-    let properties = BTreeMap::from([
+    bus_with(cluster, group, &[], Duration::from_secs(10))
+}
+
+/// [`bus_on`] with `more` properties and its calls' `timeout`.
+fn bus_with(
+    cluster: &MockCluster<'_, rdkafka::producer::DefaultProducerContext>,
+    group: &str,
+    more: &[(&str, &str)],
+    timeout: Duration,
+) -> KafkaBus {
+    let mut properties = BTreeMap::from([
         ("bootstrap.servers".to_owned(), cluster.bootstrap_servers()),
         ("auto.offset.reset".to_owned(), "earliest".to_owned()),
         // The mock cluster rebalances after a member left only once the session timeout,
         // less a second, has passed (a real broker at once).
         ("session.timeout.ms".to_owned(), "6000".to_owned()),
     ]);
-    KafkaBus::new(&properties, "schedr-", group, Duration::from_secs(10)).unwrap()
+    for (key, value) in more {
+        properties.insert((*key).to_owned(), (*value).to_owned());
+    }
+    KafkaBus::new(&properties, "schedr-", group, timeout).unwrap()
 }
 
 fn envelope(n: u8) -> Envelope {
@@ -598,4 +611,99 @@ async fn a_commit_refused_for_a_stale_member_epoch_is_asked_again() {
     );
     bus.done(&[read[0].handle]).await.unwrap();
     confirmed(&bus, 1).await;
+}
+
+#[tokio::test]
+async fn a_batch_is_published_together_and_read_back_whole() {
+    // A round's messages sent before any is waited for: each accepted, all read back.
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_on(&cluster, "batch");
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]))
+        .await
+        .unwrap();
+    let envelopes: Vec<Envelope> = (0..50).map(envelope).collect();
+    let items: Vec<bus::Publish<'_>> = envelopes
+        .iter()
+        .map(|envelope| bus::Publish {
+            topic: "schedr-orders",
+            key: "k",
+            envelope,
+        })
+        .collect();
+    let answers = bus.publish_many(&items).await;
+    assert_eq!(answers.len(), 50);
+    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    assert_eq!(read_all(&bus, 50).await.len(), 50);
+}
+
+#[tokio::test]
+async fn a_batch_keeps_its_order_when_the_producers_queue_is_full() {
+    // Codex's review of the batching: each send retrying a full queue on its own put later
+    // messages of one key before earlier ones; they are queued in order, one waiting for room.
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_with(
+        &cluster,
+        "order",
+        &[("queue.buffering.max.messages", "1")],
+        Duration::from_secs(10),
+    );
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]))
+        .await
+        .unwrap();
+    let envelopes: Vec<Envelope> = (0..50).map(envelope).collect();
+    let items: Vec<bus::Publish<'_>> = envelopes
+        .iter()
+        .map(|envelope| bus::Publish {
+            topic: "schedr-orders",
+            key: "k",
+            envelope,
+        })
+        .collect();
+    let answers = bus.publish_many(&items).await;
+    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    let read: Vec<u8> = read_all(&bus, 50)
+        .await
+        .iter()
+        .map(|r| r.envelope.payload[0] - b'0')
+        .collect();
+    assert_eq!(read, (0..50).collect::<Vec<u8>>(), "in the order given");
+}
+
+#[tokio::test]
+async fn a_batch_answers_within_one_timeout_when_the_broker_goes() {
+    // Codex's review of the batching: a message waiting for room in the producer's queue
+    // started its own delivery wait, so a batch took longer than one timeout; one deadline.
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    cluster
+        .broker_round_trip_time(1, Duration::from_secs(2))
+        .unwrap();
+    let bus = bus_with(
+        &cluster,
+        "deadline",
+        &[("queue.buffering.max.messages", "1")],
+        Duration::from_secs(3),
+    );
+    let envelopes: Vec<Envelope> = (0..2).map(envelope).collect();
+    let items: Vec<bus::Publish<'_>> = envelopes
+        .iter()
+        .map(|envelope| bus::Publish {
+            topic: "schedr-orders",
+            key: "k",
+            envelope,
+        })
+        .collect();
+    let start = Instant::now();
+    let (answers, ()) = tokio::join!(bus.publish_many(&items), async {
+        tokio::time::sleep(Duration::from_millis(2400)).await;
+        cluster.broker_down(1).unwrap();
+    });
+    let took = start.elapsed();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert!(
+        took < Duration::from_millis(3500),
+        "{took:?} for a 3 s timeout: {answers:?}"
+    );
 }

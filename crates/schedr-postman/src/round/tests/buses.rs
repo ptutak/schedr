@@ -28,6 +28,10 @@ struct Wire {
     done: Vec<u64>,
     /// It doesn't answer: every call fails.
     refusing: bool,
+    /// The size of each `publish_many` call.
+    batches: Vec<usize>,
+    /// It refuses what is published under these event keys, accepting the rest.
+    refused_keys: BTreeSet<String>,
 }
 
 impl FakeBus {
@@ -96,6 +100,9 @@ impl Bus for FakeBus {
                 w.asked += 1;
                 return Err("broker down".to_owned());
             }
+            if w.refused_keys.contains(key) {
+                return Err(format!("{key} refused"));
+            }
             w.published
                 .push((topic.to_owned(), key.to_owned(), envelope.clone()));
             Ok(if w.unrouted {
@@ -104,6 +111,19 @@ impl Bus for FakeBus {
                 bus::Published::Kept
             })
         })
+    }
+
+    /// As a driver batching: every one tried, whatever another's answer.
+    async fn publish_many(
+        &self,
+        items: &[bus::Publish<'_>],
+    ) -> Vec<Result<bus::Published, String>> {
+        self.with(|w| w.batches.push(items.len()));
+        let mut answers = Vec::new();
+        for item in items {
+            answers.push(self.publish(item.topic, item.key, item.envelope).await);
+        }
+        answers
     }
 
     async fn read(&self, most: usize) -> Result<Vec<Received>, String> {
@@ -220,6 +240,54 @@ async fn a_message_fetched_goes_on_each_bus_and_is_acked_once_each_accepted() {
         "acked once every bus took it, and never counted unheard"
     );
     assert_eq!(fake.inbox("us").len(), 1, "us took it once");
+}
+
+#[tokio::test]
+async fn a_rounds_messages_go_on_a_bus_together_and_one_refused_waits_alone() {
+    // A round's messages published in one call per bus, not one broker round trip each; one the
+    // bus refused stays in its outbox, the others it accepted acked, the bus waited out.
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    fake.with(|b| {
+        b.sender.insert("eu".to_owned(), "prod-eu".to_owned());
+        b.outbox.insert(
+            "eu".to_owned(),
+            vec![
+                message("1", "orders.paid", "a"),
+                message("2", "orders.paid", "b"),
+                message("3", "orders.paid", "c"),
+            ],
+        );
+    });
+    let main = FakeBus::default();
+    main.with(|w| {
+        w.refused_keys.insert("b".to_owned());
+    });
+    let mut postman = bus_postman(&fake, &[("main", &main)], keys(&dir, "own"), vec![], 100);
+    let start = Instant::now();
+    postman.round(start).await;
+    assert_eq!(
+        main.with(|w| w.batches.clone()),
+        [3],
+        "one call for the round's three"
+    );
+    assert_eq!(main.published_ids(), ["1", "3"]);
+    assert_eq!(
+        fake.acked(),
+        [(
+            "eu".to_owned(),
+            vec!["1".to_owned(), "3".to_owned()],
+            vec![]
+        )],
+        "what it accepted acked, the refused one kept"
+    );
+    main.with(|w| w.refused_keys.clear());
+    postman.round(start + Duration::from_secs(5)).await;
+    assert_eq!(
+        main.with(|w| w.batches.len()),
+        1,
+        "within its wait: not called"
+    );
 }
 
 /// Decision note 68 with a bus: a message no deployment here listens to still goes on the

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer as _, ConsumerContext, Rebalance};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::message::{Header, Headers as _, Message as _, OwnedHeaders};
@@ -41,6 +42,21 @@ pub struct KafkaBus {
     busy: Mutex<Option<tokio::task::AbortHandle>>,
     /// The operator set `auto.offset.reset = earliest`: a new group starts at the log's start.
     earliest: bool,
+}
+
+/// How long a publish waits for room in a full producer queue before trying again.
+const QUEUE_FULL_WAIT: Duration = Duration::from_millis(10);
+
+/// An envelope's headers as Kafka record headers.
+fn headers(envelope: &Envelope) -> OwnedHeaders {
+    let mut headers = OwnedHeaders::new();
+    for (name, value) in envelope.headers() {
+        headers = headers.insert(Header {
+            key: name,
+            value: Some(value),
+        });
+    }
+    headers
 }
 
 /// What librdkafka tells the consumer while it is polled: partitions taken away. Kept apart
@@ -584,22 +600,66 @@ impl Bus for KafkaBus {
         key: &str,
         envelope: &Envelope,
     ) -> Result<bus::Published, String> {
-        let mut headers = OwnedHeaders::new();
-        for (name, value) in envelope.headers() {
-            headers = headers.insert(Header {
-                key: name,
-                value: Some(value),
-            });
+        self.publish_many(&[bus::Publish {
+            topic,
+            key,
+            envelope,
+        }])
+        .await
+        .pop()
+        .unwrap_or_else(|| Err(format!("publishing on {topic}: no answer")))
+    }
+
+    /// Queued in their order, each before any is waited for: librdkafka sends them in batches
+    /// of its own, every acknowledgement (`acks=all`) then waited for together. A full queue
+    /// holds the next message until there is room, never letting a later one pass it (Codex's
+    /// review of the batching: one key's messages came out of order); the whole batch answers
+    /// within the bus's timeout, what was acknowledged by then kept.
+    async fn publish_many(
+        &self,
+        items: &[bus::Publish<'_>],
+    ) -> Vec<Result<bus::Published, String>> {
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        let mut deliveries = Vec::with_capacity(items.len());
+        let mut stopped = None;
+        'items: for item in items {
+            let mut record = FutureRecord::to(item.topic)
+                .payload(&item.envelope.payload)
+                .key(item.key)
+                .headers(headers(item.envelope));
+            loop {
+                match self.producer.send_result(record) {
+                    Ok(delivery) => {
+                        deliveries.push((item.topic, delivery));
+                        break;
+                    }
+                    Err((KafkaError::MessageProduction(RDKafkaErrorCode::QueueFull), back))
+                        if tokio::time::Instant::now() < deadline =>
+                    {
+                        record = back;
+                        tokio::time::sleep(QUEUE_FULL_WAIT).await;
+                    }
+                    Err((e, _)) => {
+                        stopped = Some(format!("publishing on {} failed: {e}", item.topic));
+                        break 'items;
+                    }
+                }
+            }
         }
-        let record = FutureRecord::to(topic)
-            .payload(&envelope.payload)
-            .key(key)
-            .headers(headers);
-        self.producer
-            .send(record, self.timeout)
-            .await
-            .map(|_| bus::Published::Kept)
-            .map_err(|(e, _)| format!("publishing on {topic} failed: {e}"))
+        let timeout = self.timeout;
+        let mut answers = join_all(deliveries.into_iter().map(|(topic, delivery)| async move {
+            match tokio::time::timeout_at(deadline, delivery).await {
+                Ok(Ok(Ok(_))) => Ok(bus::Published::Kept),
+                Ok(Ok(Err((e, _)))) => Err(format!("publishing on {topic} failed: {e}")),
+                Ok(Err(_)) => Err(format!("publishing on {topic}: the producer dropped it")),
+                Err(_) => Err(format!(
+                    "publishing on {topic}: no answer within {timeout:?}"
+                )),
+            }
+        }))
+        .await;
+        answers.extend(stopped.map(Err));
+        answers
     }
 
     async fn read(&self, most: usize) -> Result<Vec<Received>, String> {
