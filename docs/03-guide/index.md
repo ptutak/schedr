@@ -35,4 +35,5 @@ Read [Overview](01-overview.md) first; the other pages each go into one part.
 21-extensions
 22-plugin-protocol
 23-trust
+24-messages
 ```

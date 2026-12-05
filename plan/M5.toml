@@ -1253,7 +1253,7 @@ annotations don't apply; ztunnel carries the mTLS (the workers' DestinationRule 
 enforces the port and principal rules; the JWT rules (requestAuthentication, requireJwt,
 claims) need a waypoint, the policies bound to it by `targetRefs`. To design first: the values
 (e.g. `istio.mode: ambient | sidecar`), whether the chart makes the waypoint, what a cluster
-without ambient sees. When: after `v1.4.0rc1` (whether before 1.4.0 is the user's word).
+without ambient sees. When: after `v1.4.0rc1`, before 1.4.0 (the user, 2026-12-05).
 '''
 done_when = '''
 a kind cluster with Istio in ambient mode runs the distributed release with its policies
