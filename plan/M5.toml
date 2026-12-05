@@ -1268,12 +1268,32 @@ annotations don't apply; ztunnel carries the mTLS (the workers' DestinationRule 
 enforces the port and principal rules; the JWT rules (requestAuthentication, requireJwt,
 claims) need a waypoint, the policies bound to it by `targetRefs`. To design first: the values
 (e.g. `istio.mode: ambient | sidecar`), whether the chart makes the waypoint, what a cluster
-without ambient sees. When: after `v1.4.0rc1`, before 1.4.0 (the user, 2026-12-05).
+without ambient sees. When: after `v1.4.0rc1`, before 1.4.0 (the user, 2026-12-05). Decided
+(the user, 2026-12-06): `istio.mode: ambient` (the default) or `sidecar`; with JWT rules in
+ambient mode the chart makes the waypoint (a Gateway of class `istio-waypoint`), the JWT
+policies bound to it by `targetRefs`, or uses one the cluster has (`istio.waypoint.create:
+false` and its name); a cluster without ambient is warned of in NOTES.txt and the guide (no
+lookup). Istio's ambient profile may be installed into a local kind cluster for the test.
 '''
 done_when = '''
 a kind cluster with Istio in ambient mode runs the distributed release with its policies
 enforced (a caller not allowed refused, a JWT checked by the waypoint); the sidecar mode's kind
 test still passes.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.4j"
+title = "The DAG view's graph navigation"
+scope = '''
+(the user, 2026-12-05) The DAG view's graph pans and zooms as the postman map and the Deployments
+page do (decision note 98): Panzoom with the same glue (assets/pan-zoom.js), the buttons zoom in,
+zoom out and fit, the keys over it. It makes a graph too wide to read (B39) navigable, but fixes
+neither B38 (an edge drawn through a group's box) nor B39's layout: both stay open. When: after
+`v1.4.0rc1`, with the work before 1.4.0.
+'''
+done_when = '''
+the DAG view's graph pans, zooms and fits by drag, wheel, buttons and keys; a browser test.
 '''
 status = "planned"
 
@@ -1284,7 +1304,10 @@ scope = '''
 (the user, 2026-12-02) M5.4: messages between deployments, the postman, Kafka and RabbitMQ, the
 federation pages. A release candidate after M5.4d (migration 0005), another before the release.
 The first candidate wasn't cut after M5.4d: `v1.4.0rc1` right after M5.4h, migration 0005 final,
-the full Stress, chaos and kind on it; 1.4.0 on the user's word (Q41 A, the user, 2026-12-05).
+the full Stress, chaos and kind on it; 1.4.0 on the user's word (Q41 A, the user, 2026-12-05). The word given (the user, 2026-12-06):
+after `v1.4.0rc1` passes, M5.4i and M5.4j, then a second candidate only if a migration changed
+after rc1, else 1.4.0, the tags pushed by Claude once CI, Stress, chaos and kind pass; every bug
+found on the way fixed first, B38, B39, B306, B314 and B315 left open.
 '''
 done_when = '''
 1.4.0 on PyPI and its images on ghcr.io; the chaos on kind passing on its commit.

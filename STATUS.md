@@ -3,14 +3,14 @@
 
 Start here, then read only what the step needs: `PLAN.md` (the step's row), `DECISIONS.md` and `design/<topic>.md`, `BUGS.md`. Reasons are in `JOURNAL.md` (`archive/PROJECT.md` before D367). The notes below come from `status.toml`: edit that, then `make records`.
 
-## Now (2026-12-05)
+## Now (2026-12-06)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
 - **Next step:** M5.4, schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka and RabbitMQ) (decisions D543). Done when: M5.4a to M5.4h done: two deployments exchange messages through a postman, duplicates dropped, an
 outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
 each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
 federations' postmen and the trust between them.
-- **Then:** M5.4i, R1.4, M5.5, M6.1, M6.2.
+- **Then:** M5.4i, M5.4j, R1.4, M5.5, M6.1.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 5; first: B315 (low/possible), B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
@@ -28,8 +28,8 @@ federations' postmen and the trust between them.
 
 ## In progress
 
-- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4h done. M5.4h: the chart's view port and ui.postmen, the postman's certificate naming its Service (no name another role's), make standalone-separate-ui's federated postman UI, stress scenario 26, make demo-kind-postman; reviews: Codex (5 findings, then none), Grok's security review (3, then 1); B319 fixed (an EventNamed or RunOf DAG stores a pass's runs together), its own Codex review. Next: v1.4.0rc1 (the user, Q41 A, 2026-12-05: continue until the rc passes Stress, chaos and kind, then stop), then M5.4i (Istio ambient mode, the default, sidecar an option, on OpenShift Service Mesh 3.0) before 1.4.0 (the user, 2026-12-05), likely with an rc2, then M5.5 (replay from Kafka). Declared fan-out (found at parse) not planned yet (the user, 2026-12-04).
-- Before v1.4.0rc1 (the user, 2026-12-05): the postman publishes a round's messages on a bus together (Bus::publish_many; Codex in three rounds: four findings fixed, two rejected as low and rare: Kafka retries reordering two same-key messages of one round, a lock wait with two calls on one bus), and the inbox stores a delivery in multi-row inserts (Codex: none). Not chosen: a batch send (`send_many`) for tasks: one message per call limits a task's output, so one task can't flood the cluster (the user, 2026-12-05).
+- 1.4.0 under way (the user, 2026-12-02): M5.4a to M5.4h done, with the batched bus publishing and inbox insert and decision note 98 (the postman map's bus bands and trust outlines, Panzoom on both maps, no blinking at refreshes); next `v1.4.0rc1` (push, CI, tag, Stress full, chaos, kind), then M5.4i and M5.4j, then rc2 only if a migration changed after rc1, else 1.4.0.
+- Unattended to 1.4.0 (the user, 2026-12-06): no stop after rc1; M5.4i's design decided (plan); Istio ambient in a local kind cluster allowed; Claude pushes the release tags once CI, Stress, chaos and kind pass; every new bug fixed before 1.4.0.
 - Left for the user (2026-12-04): Grok's third review of M5.4d2 found a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key (as the UI port's); overrule if wanted. Grok's second review of M5.4e: a new Kafka group's start is the log's end sampled a few broker calls after its first assignment, so a message published within those milliseconds is skipped (as Kafka's own `latest` does, a little wider); rejected under DN92; kept as it is (the user, 2026-12-04).
 - Small decisions of M5.4h, the user may overrule: `[postman] bind` (the view port's address, all interfaces by default), the view on port 8085, make standalone-separate-ui's ports (UI + 2 for the postman UI, main + 97 and + 98), scenario 26's warm-up message left out of the numbers, its load beside each bus path alike.
 - Disk (2026-12-05): C: at about 89 GB free. Claude checks C: after each step and stops below 10 GB free; the user deletes.

@@ -311,6 +311,7 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.4g (part of M5.4) | The federated postman UI | done 2026-12-05 |  |
 | M5.4h (part of M5.4) | The postman packaged: the chart, the guide, a stress scenario | done 2026-12-05 |  |
 | M5.4i | The chart in Istio's ambient mode, the sidecar an option | planned |  |
+| M5.4j | The DAG view's graph navigation | planned |  |
 | R1.4 | Release 1.4.0 | planned |  |
 | M5.5 | schedr-postman replays old messages from Kafka | planned |  |
 
