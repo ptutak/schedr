@@ -452,31 +452,41 @@ impl MasterCore {
             .db
             .named_events_unseen(&wanted, id, since, room)
             .await?;
-        let mut last_planned_for = self.db.trigger(id).await?.and_then(|r| r.last_planned_for);
+        if found.is_empty() {
+            return Ok(());
+        }
+        let last_planned_for = self.db.trigger(id).await?.and_then(|r| r.last_planned_for);
+        // Every one found is new (its name and key not in the DAG's events, one copy each): their
+        // runs stored together, in one transaction (B319: one each held a DAG to about 35 runs a
+        // second, a burst of messages waiting seconds to start), each run's window from the one
+        // before as one by one.
+        let mut keys = BTreeSet::new();
+        let events: Vec<(RunEvent, bool)> = found
+            .iter()
+            .map(|posted| {
+                let event = RunEvent {
+                    key: posted.key.clone(),
+                    // Outside JSON, never schedr's tags: a dict shaped like one is escaped
+                    // (Codex's review), as the waiting node's value is.
+                    data: schedr_model::params::escape_tags(&posted.data),
+                    at: Some(posted.at),
+                    name: Some(posted.name.clone()),
+                    message: posted.origin.message(),
+                };
+                let new = keys.insert((posted.name.as_str(), posted.key.as_str()));
+                (event, new)
+            })
+            .collect();
+        self.scheduler
+            .event_runs(dag, &events, last_planned_for, now)
+            .await?;
         let mut last = seen.filter(|seen| seen.at >= live);
         let mut moved = false;
-        for posted in found {
-            let event = RunEvent {
-                key: posted.key.clone(),
-                // Outside JSON, never schedr's tags: a dict shaped like one is escaped (Codex's
-                // review), as the waiting node's value is.
-                data: schedr_model::params::escape_tags(&posted.data),
-                at: Some(posted.at),
-                name: Some(posted.name.clone()),
-                message: posted.origin.message(),
-            };
-            let started = self
-                .scheduler
-                .event_run(dag, &event, last_planned_for, now)
-                .await?;
-            // A repeat starts none and leaves the window as it was (Codex's review).
-            if started.is_some() {
-                last_planned_for = Some(posted.at);
-            }
+        for posted in &found {
             if last.as_ref().is_none_or(|last| posted.posted_at > last.at) {
                 last = Some(RunOfSeen {
                     at: posted.posted_at,
-                    run: posted.id,
+                    run: posted.id.clone(),
                 });
                 moved = true;
             }
@@ -526,40 +536,45 @@ impl MasterCore {
             .db
             .succeeded_since((run_of.dag.as_str(), task), id, from, room)
             .await?;
-        let mut last_planned_for = self.db.trigger(id).await?.and_then(|r| r.last_planned_for);
-        let mut last = None;
-        for (other, planned_for, ended) in found {
-            let at = run_of.lag_ms.and_then(|lag| {
-                planned_for
-                    .checked_add(SignedDuration::from_millis(lag))
-                    .ok()
-            });
-            let event = RunEvent {
-                key: other.clone(),
-                data: json!({
-                    "run_id": other,
-                    "dag_id": run_of.dag.as_str(),
-                    "planned_for": planned_for.to_string(),
-                }),
-                at,
-                ..Default::default()
-            };
-            let started = self
-                .scheduler
-                .event_run(dag, &event, last_planned_for, now)
-                .await?;
-            // A repeat starts none and leaves the window as it was (Codex's review of M4.11e).
-            if started.is_some() {
-                last_planned_for = Some(at.unwrap_or(now));
-            }
-            last = Some(RunOfSeen {
-                at: ended,
-                run: other,
-            });
-        }
-        if let Some(last) = last {
-            self.db.set_run_of_seen(id, &source, &last).await?;
-        }
+        let Some((last_run, _, last_ended)) = found.last() else {
+            return Ok(());
+        };
+        let last = RunOfSeen {
+            at: *last_ended,
+            run: last_run.clone(),
+        };
+        let last_planned_for = self.db.trigger(id).await?.and_then(|r| r.last_planned_for);
+        // Their runs stored together, as `EventNamed`'s (B319): a run already started for is a
+        // repeat, which starts none and leaves the window as it was (Codex's review of M4.11e).
+        let keys: Vec<&str> = found.iter().map(|(other, _, _)| other.as_str()).collect();
+        let seen_keys = self.db.seen_event_keys(id, &keys).await?;
+        let mut new_keys = BTreeSet::new();
+        let events: Vec<(RunEvent, bool)> = found
+            .iter()
+            .map(|(other, planned_for, _)| {
+                let at = run_of.lag_ms.and_then(|lag| {
+                    planned_for
+                        .checked_add(SignedDuration::from_millis(lag))
+                        .ok()
+                });
+                let event = RunEvent {
+                    key: other.clone(),
+                    data: json!({
+                        "run_id": other,
+                        "dag_id": run_of.dag.as_str(),
+                        "planned_for": planned_for.to_string(),
+                    }),
+                    at,
+                    ..Default::default()
+                };
+                let new = !seen_keys.contains(other) && new_keys.insert(other.as_str());
+                (event, new)
+            })
+            .collect();
+        self.scheduler
+            .event_runs(dag, &events, last_planned_for, now)
+            .await?;
+        self.db.set_run_of_seen(id, &source, &last).await?;
         Ok(())
     }
 

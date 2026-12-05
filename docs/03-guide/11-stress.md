@@ -79,6 +79,7 @@ are in the report.
 | 23b | Plain pokes (`23b_plain_pokes`): 100 plain `def` pokes on one worker, each call blocking 1 s as a blocking client does, every 5 s (decision 489) | how soon each ends once the file is there, at most 7 s at p99 (its `every` and its call): on Python's default pool of at most 32 threads their calls would queue and overrun; every one succeeds |
 | 24 | Many triggers (`24_many_triggers`, M5.2f): idle `@trigger.poke`s filling the watcher slots (each reporting with every heartbeat) and `@trigger`s firing 100 events a second in all (each for 15 s, 60 s in the full profile; 20 a second before M5.2h2), each event a run of one task, beside scenario 1's kind of load | how long trigger messages hold the master's lock, events a second, an event to its run and to its task's start, tasks a second, each trigger's own pace and how far apart they started (the pokes are switched on first, then the firing triggers all at once), how long the master took to apply the unpauses; `SCHEDR_STRESS_POKES` and `SCHEDR_STRESS_FIRING` set the counts (0: none) |
 | 25 | Extension tasks (`25_extension_throughput`, M5.2i12): scenario 1's shape, in the full profile at a quarter of its size (5,000 tasks a part), run plain first (`25_extension_throughput_plain`), then with every task an extension task, half the dummy's Python plugin (a status, a link, a metric point and a notification, a call to its service, a 0.1 s sleep), half a shell script through `schedr extension shell` doing the same through `schedr task-ctx` | tasks a second beside the plain run's (`tasks_per_s_vs_plain`), the master's extension queries (`query_<name>_p99_s`, `_total_s`), what it stored of the reports (`reports_per_s`, `statuses_stored`, `sample_rows`), the reports dropped (`dropped_<reason>`), and the extension page's reads under that load |
+| 26 | Messages (`26_messages`, M5.4h): tasks on one deployment send messages to another, each starting a run there, beside scenario 1's load (a quarter of it in the full profile) on the sending one; over four paths in turn: an event posted on the taking deployment (the baseline), one postman between the two, and Kafka and RabbitMQ between two federations (signed and verified) | from a send to the run it starts, p50, p95 and p99, and the messages a second, per path; the sending master's rounds within scenario 1's 7 s |
 
 Masters are reached through a small proxy that sends new connections to whichever master is
 ready, as a Kubernetes Service would; the database stall is the same proxy holding everything
@@ -166,6 +167,24 @@ assigned to started (`assigned_to_started_p99_without_s`,
 `assigned_to_started_p99_with_s`), the `run` events per run
 (`run_events_with_per_run`), and each of the four runs (`run1_without_round_mean_ms`,
 `run2_with_tasks_per_s`, and the same for the other runs).
+
+**Scenario 26** measures messages between two deployments (M5.4h). Two distributed
+deployments run on databases of their own: `a` sends, `b` takes. Each path sends the same
+number of messages (200 quick, 2,000 full): command tasks on the sender, each sending in a loop
+(`schedr task-ctx messages send`, or `events post` for the baseline), the time it sent in the
+data. On `b` an `EventNamed` DAG per path starts a run per message, so a message's latency is
+its run's `triggered_at` less the time it was sent, and the path's rate is its messages over
+the time from the first sent to the last run started. The paths run one after another, each
+with only its own postmen running, as another postman's lease would carry its messages too:
+`bare` (an event posted on `b`, no postman), `postman` (one postman serving both), `kafka` and
+`rabbitmq` (two federations, a postman each, signing what it publishes and verifying what it
+reads; the taking postman reads its bus before anything is sent). Each path first sends one
+message alone and waits for it, left out of the numbers: what a path takes to start (a postman
+connecting to its bus) isn't its steady latency. Each path through a postman runs beside a
+run of scenario 1's load on `a`, the same for each, which ends before the next path starts. The report has `<path>_messages`, `<path>_latency_p50_s`,
+`_p95_s`, `_p99_s` and `<path>_messages_per_s`, and the results page a table of them. Kafka and
+RabbitMQ are started for this scenario alone, by `make stress` (when its filter takes it) and
+by the Stress workflow, as `make test-integration` starts them.
 
 ## Running it
 

@@ -452,6 +452,15 @@ ui:
   #     tokenSecret: {name: schedr-ui-tokens, key: etl}
   # mode distributed adds the release's own webserver first, as `default`.
   deployments: []
+  # mode ui: the postmen it shows instead, as the federated postman UI (decision note 97): one
+  # page, a map of every postman; never with deployments. Each: name (letters, digits, - and
+  # _), url (its view port, postman.view.port: https:// over mTLS with tls.mode app and the
+  # UI's certificate, from the CA the postman's comes from; http:// in a mesh), and
+  # tokenSecret (that postman's postman.view.tokenSecret, in a mesh), e.g.
+  #   - name: acme
+  #     url: http://schedr-postman.acme.svc.cluster.local:8085
+  #     tokenSecret: {name: schedr-postman-view, key: token}
+  postmen: []
   # Who the person using it is, as in webserver.auth. mode empty: webserver.auth's (one
   # sign-in for the release). With mode distributed only the same mode as the webserver's, or
   # any with the webserver's none (its API kept internal; decision 41A).
@@ -514,6 +523,16 @@ postman:
   #     url: http://schedr.eu.svc.cluster.local:8084
   #     tokenSecret: {name: schedr-postman-tokens, key: eu}
   deployments: []
+  # Its view for the federated postman UI (decision note 97: a UI release's ui.postmen), read-only
+  # on its own port, proven as the mailbox port is: in tls.mode app by the UI's certificate,
+  # over mTLS with the postman's own (its cert-manager certificate also serves, naming the
+  # postman's Service; one in tls.existingSecrets.postman must too, with server auth); in a mesh
+  # by the token in tokenSecret (empty: not served).
+  view:
+    port: 8085
+    tokenSecret:
+      name: ""
+      key: token
   # Its Ed25519 key pair (decision note 87), needed with buses: an existing Secret holding the
   # private key `schedr-postman keys new <file>` writes (PKCS#8 PEM); what it publishes is
   # signed with it, and the other federations' postmen list its public key as a peer's.

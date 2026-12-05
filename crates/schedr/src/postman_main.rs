@@ -436,10 +436,7 @@ async fn view_server(
             return Ok(None);
         }
     };
-    let address = std::net::SocketAddr::new(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-        config.postman.view_port,
-    );
+    let address = view_address(config);
     let listener = roles::listen(address).await?;
     let bound = listener.local_addr().unwrap_or(address);
     tracing::info!("schedr-postman: its view for the federated postman UI on {bound} ({how})");
@@ -456,6 +453,12 @@ async fn view_server(
         stop,
         grace,
     )))
+}
+
+/// Where the view port listens: `[postman] bind` and `view_port` (Grok's security review of
+/// M5.4h: it listened on every interface whatever the config said).
+fn view_address(config: &Config) -> std::net::SocketAddr {
+    std::net::SocketAddr::new(config.postman.bind, config.postman.view_port)
 }
 
 /// Starts the view port, if served (decision note 97), its server and its reports' reader on

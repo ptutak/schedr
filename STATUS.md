@@ -6,10 +6,11 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 ## Now (2026-12-05)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
-- **Next step:** M5.4h, The postman packaged: the chart, the guide, a stress scenario. Done when: the chart's postman on kind delivers between two deployments; the stress scenario shows the round
-no slower than scenario 1's. The four paths' latency and throughput in the results table.
-; the demo runs end to end: standalone 4 runs a DAG for messages from 1, 2 and 3.
-- **Then:** R1.4, M5.5, M6.1, M6.2, M6.3.
+- **Next step:** M5.4, schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka and RabbitMQ) (decisions D543). Done when: M5.4a to M5.4h done: two deployments exchange messages through a postman, duplicates dropped, an
+outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
+each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
+federations' postmen and the trust between them.
+- **Then:** M5.4i, R1.4, M5.5, M6.1, M6.2.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 5; first: B315 (low/possible), B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
@@ -21,16 +22,17 @@ no slower than scenario 1's. The four paths' latency and throughput in the resul
 - DN95 (2026-12-04): The postman's report sent with a fetch at most every 30 s, and at once when it changed, not with every fetch (adds to D543)
 - DN94 (2026-12-04): The Deployments page: a postman's counts summed over its copies, fan-out observed only for now, a postman without a bus joined by its wires, a bus its kind, brokers and prefix (adds to D543)
 - DN93 (2026-12-04): The federated postman UI draws no link from a deployment to its UI: showing the deployment already says it (corrects decision note 61) (corrects D543)
+- M5.4h (2026-12-05): The postman packaged: the chart, the guide, a stress scenario
 - M5.4g (2026-12-05): The federated postman UI
 - M5.4f (2026-12-05): The Deployments page per federation
-- M5.4e (2026-12-04): The buses: Kafka through rdkafka, RabbitMQ through lapin
 
 ## In progress
 
-- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4g done (M5.4g: the postman's view port and the federated postman UI, a map of every postman; reviews: agy, Grok (security), agy's unfinished second round (quota) taken as leads, Codex's second to fourth rounds). Next: M5.4h (packaging: the chart's view port, the postman's certificate also a server's with its Service names (Grok's 4th finding on M5.4g), its key from a Secret; the guide's messages page; the stress scenario with latency and throughput over Kafka, RabbitMQ, the postman alone and bare deployments; the kind demo with the federated UI), then v1.4.0rc1 (the user, Q41 A), then M5.5 (replay from Kafka). Declared fan-out (found at parse) not planned yet (the user, 2026-12-04).
-- Kind on 0286f8b6 (run 47460872087): kind-distributed and kind-kill failed, the UI running the chart's default 1.3.0 image (B318, fixed by f213d928); dispatch Kind again after M5.4g's push.
+- 1.4.0 under way (M5.4a to M5.4h, the user, 2026-12-02): M5.4a to M5.4h done. M5.4h: the chart's view port and ui.postmen, the postman's certificate naming its Service (no name another role's), make standalone-separate-ui's federated postman UI, stress scenario 26, make demo-kind-postman; reviews: Codex (5 findings, then none), Grok's security review (3, then 1); B319 fixed (an EventNamed or RunOf DAG stores a pass's runs together), its own Codex review. Next: v1.4.0rc1 (the user, Q41 A, 2026-12-05: continue until the rc passes Stress, chaos and kind, then stop), then M5.4i (Istio ambient mode, the default, sidecar an option, on OpenShift Service Mesh 3.0) and M5.5 (replay from Kafka). Declared fan-out (found at parse) not planned yet (the user, 2026-12-04).
+- The guide's new page docs/03-guide/24-messages.md (723184c3, with a paragraph of f96c035e) stays unpushed until the user has read it: kept on a local commit after the pushed ones.
 - Left for the user (2026-12-04): Grok's third review of M5.4d2 found a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key (as the UI port's); overrule if wanted. Grok's second review of M5.4e: a new Kafka group's start is the log's end sampled a few broker calls after its first assignment, so a message published within those milliseconds is skipped (as Kafka's own `latest` does, a little wider); rejected under DN92; kept as it is (the user, 2026-12-04).
-- Disk (2026-12-05): C: at about 137 GB free after the user's clean-up. Claude checks C: after each step and stops below 10 GB free; the user deletes.
+- Small decisions of M5.4h, the user may overrule: `[postman] bind` (the view port's address, all interfaces by default), the view on port 8085, make standalone-separate-ui's ports (UI + 2 for the postman UI, main + 97 and + 98), scenario 26's warm-up message left out of the numbers, its load beside each bus path alike.
+- Disk (2026-12-05): C: at about 89 GB free. Claude checks C: after each step and stops below 10 GB free; the user deletes.
 - To measure on CI, paired against v1.3.0rc1 (-f base=v1.3.0rc1 -f pairs=3): scenario 24 (rc2 was 16 % slower; fewer trigger reads, decision note 64's writer and the looks claimed only when needed were measured locally by profiling only), and 14 and 15b.
 - Scenario 14 (quiet DAGs) fails now and then in the quick profile only: the 2026-11-24 nightly 45394831223 (round ratio 6.2) and the 2026-12-01 nightly 46726358719 (4.4); every full run passes (about 1.25). Not logged as a bug (the user, 2026-12-01).
 - Older backup branches left from earlier steps (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5.
@@ -42,7 +44,7 @@ Nothing.
 ## Rules in force
 
 - Each plan step is pushed by Claude once done and checked (review ended, make check, records, squash, undone gate); anything else waits for the user's word (the user, 2026-12-02).
-- Before a release, every bug found is fixed, none logged, but B306, B38 and B39 (the user, 2026-12-02).
+- Before a release, every bug found is fixed, none logged, but B306, B38, B39, B314 and B315 (the user, 2026-12-02 and 2026-12-05).
 - Profiling runs locally (stress scenarios with timers or statement counts on one build); a comparison of versions is a paired run on CI, never local (the user, 2026-12-01).
 - The spec says what is true now (decision 544, the user, 2026-12-03, in AI_INSTRUCTIONS.md): read the area's statements before claiming anything; a decision names the statements it changes, agreed first, then `spec.py decide`; the map's edges are added as steps touch an area (option A: shared decisions stand in meanwhile).
 - Reading a review (the user, 2026-12-03, in AI_INSTRUCTIONS.md): each finding's problem first, my own solution, then the reviewer's; every option says whose it is.
@@ -51,7 +53,7 @@ Nothing.
 
 ## Colleagues
 
-agy (2026-12-05): M5.4f in three rounds (10, 6, 4 findings). M5.4g: agy's first round 12 findings; its second round stopped on its quota (resets about 2026-12-08), its five unfinished proofs taken as leads, all five real; Codex then reviewed (3 findings, then none, then the view-port change). Grok's independent security review of M5.4g: 9 findings, 4 new. Usage logged in each skill's USAGE.md.
+agy is out of quota until about 2026-12-08: M5.4h was reviewed by Codex (then Grok for security). agy (2026-12-05): M5.4f in three rounds (10, 6, 4 findings). M5.4g: agy's first round 12 findings; its second round stopped on its quota (resets about 2026-12-08), its five unfinished proofs taken as leads, all five real; Codex then reviewed (3 findings, then none, then the view-port change). Grok's independent security review of M5.4g: 9 findings, 4 new. Usage logged in each skill's USAGE.md.
 
 Resume this session with:
 

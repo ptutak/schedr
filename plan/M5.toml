@@ -1239,6 +1239,27 @@ the chart's postman on kind delivers between two deployments; the stress scenari
 no slower than scenario 1's. The four paths' latency and throughput in the results table.
 ; the demo runs end to end: standalone 4 runs a DAG for messages from 1, 2 and 3.
 '''
+status = "done"
+done = 2026-12-05
+
+[[steps]]
+id = "M5.4i"
+title = "The chart in Istio's ambient mode, the sidecar an option"
+scope = '''
+(the user, 2026-12-05) An option for Istio's ambient mode, on OpenShift Service Mesh 3.0 (which
+supports it), the default; the sidecar mode kept as the other option. Ambient: the pods join the
+mesh by `istio.io/dataplane-mode: ambient`, not a sidecar, so the sidecar's start and drain
+annotations don't apply; ztunnel carries the mTLS (the workers' DestinationRule not needed) and
+enforces the port and principal rules; the JWT rules (requestAuthentication, requireJwt,
+claims) need a waypoint, the policies bound to it by `targetRefs`. To design first: the values
+(e.g. `istio.mode: ambient | sidecar`), whether the chart makes the waypoint, what a cluster
+without ambient sees. When: after `v1.4.0rc1` (whether before 1.4.0 is the user's word).
+'''
+done_when = '''
+a kind cluster with Istio in ambient mode runs the distributed release with its policies
+enforced (a caller not allowed refused, a JWT checked by the waypoint); the sidecar mode's kind
+test still passes.
+'''
 status = "planned"
 
 [[steps]]

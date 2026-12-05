@@ -15,6 +15,7 @@ mod chaos;
 mod check;
 mod cuts;
 mod load;
+mod messages;
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -132,6 +133,13 @@ fn stress_01_throughput() {
         Load::whole,
         7.0,
     );
+}
+
+/// Scenario 26 (M5.4h): messages between two deployments beside scenario 1's load; the four
+/// paths' latency and throughput (see [`messages`]).
+#[test]
+fn stress_26_messages() {
+    messages::messages("26_messages", messages::scenario_1_dags);
 }
 
 /// Scenario 1c (M5.2e, decision 509): short tasks and long ones together, the long ones in

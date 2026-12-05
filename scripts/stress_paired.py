@@ -32,9 +32,13 @@ HEADLINE = [
     "assigned_to_started_p99_s",
     "round_p99_s",
     "wall_s",
+    # Scenario 26's message paths (M5.4h): each one's p99 from a send to its run, and rate.
+    *(
+        f"{path}_{what}"
+        for path in ("bare", "postman", "kafka", "rabbitmq")
+        for what in ("latency_p99_s", "messages_per_s")
+    ),
 ]
-#: Higher is better for these; lower for every time (`*_s`).
-HIGHER_IS_BETTER = {"tasks_per_s"}
 #: A change below this, in percent, is noise whatever the pairs say.
 DEFAULT_THRESHOLD = 5.0
 #: Times under this many seconds aren't judged: a millisecond's jitter is a large share of them.
@@ -105,9 +109,14 @@ def percent(base: float, new: float) -> float:
     return (new - base) / base * 100
 
 
+def higher_is_better(key: str) -> bool:
+    """Whether more of `key` is better: a rate (`*_per_s`); less for every time (`*_s`)."""
+    return key.endswith("_per_s")
+
+
 def worse(key: str, change: float) -> bool:
     """Whether a change of `key` by `change` percent is for the worse."""
-    return change < 0 if key in HIGHER_IS_BETTER else change > 0
+    return change < 0 if higher_is_better(key) else change > 0
 
 
 def compare(key: str, runs: list[Pair], threshold: float) -> Change | None:
@@ -141,7 +150,7 @@ def compare(key: str, runs: list[Pair], threshold: float) -> Change | None:
 
 def shown(value: float, key: str) -> str:
     """A metric's value as people read it."""
-    if key == "tasks_per_s":
+    if higher_is_better(key):
         return f"{value:.1f}"
     if key.endswith("_s"):
         return f"{value * 1000:.1f} ms" if value < MILLISECONDS_BELOW else f"{value:.2f} s"

@@ -473,7 +473,11 @@ change the code it runs; to delete a worker's `data_dir` by hand, make it writab
 deployments of both kinds. `main` runs as separate roles on the DAGs of `DAGS`, and `second`
 as a standalone with `--no-ui` on those of `DAGS2` (`examples/docs` by default). A folder's
 subfolders are scanned too, so `main`, on `examples/`, has the DAGs under `examples/docs` as
-well. A `schedr ui` in a process of its own serves both, at `http://<address>:8082/`.
+well. A `schedr ui` in a process of its own serves both, at `http://<address>:8082/`. A
+`schedr-postman` carries messages between them, and a second `schedr ui` listing it is the
+federated postman UI, at `http://<address>:8084/` (see
+[The federated postman UI](12-ui.md#the-federated-postman-ui)): the postman serves its view on
+8097, proven by a token as in a mesh.
 
 `main` is four schedr processes on one SQLite file, the links plain (`[tls] mode = "mesh"`)
 as they are on this machine: a master, a standby master started once the API answers, a
@@ -603,8 +607,33 @@ distributed release in `tls.mode: app` refuses `mailbox.enabled` over generated 
 their CA's key isn't kept, so no postman could get a certificate it trusts.
 
 Copies (`postman.replicas`) split the deployments by a lease each. The postman's Service
-serves only its ops port: `/healthz`, `/readyz` and its metrics (`schedr_postman_left_out`,
-`schedr_postman_down_seconds`; alert on the latter).
+serves its ops port: `/healthz`, `/readyz` and its metrics (`schedr_postman_left_out`,
+`schedr_postman_down_seconds`; alert on the latter). It also serves its view for the federated
+postman UI where it can prove the UI (`postman.view.port`, 8085; see
+[The federated postman UI](12-ui.md#the-federated-postman-ui)):
+
+| Postman release | Its view port | Values |
+|---|---|---|
+| `tls.mode: app` | Over mTLS: the UI's certificate, naming `tls.uiName`, from the CA the postman's comes from. The postman's cert-manager certificate also serves, naming its Service; one in `tls.existingSecrets.postman` must do the same (server auth, the Service's DNS names) | none |
+| `tls.mode: mesh` | A token, from a Secret | `postman.view.tokenSecret` |
+| `tls.mode: mesh`, no token | Not served | |
+
+The federated postman UI is a release of its own, `mode: ui` with `ui.postmen` (never with
+`ui.deployments`):
+
+```yaml
+# federated-postman-ui-values.yaml
+mode: ui
+tls: {mode: mesh}
+ui:
+  postmen:
+    - name: acme
+      url: http://acme-schedr-postman.msg.svc.cluster.local:8085
+      tokenSecret: {name: postman-view, key: acme}
+    - name: globex
+      url: http://globex-schedr-postman.msg.svc.cluster.local:8085
+      tokenSecret: {name: postman-view, key: globex}
+```
 
 To reach other federations, give the postman release its key, the peers it trusts and its buses
 (see [Between federations](../02-dags/22-events.md#between-federations-kafka-and-rabbitmq)):

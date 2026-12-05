@@ -34,9 +34,11 @@ k delete pvc data-eu-schedr-0 data-us-schedr-0 --ignore-not-found --wait >/dev/n
 
 say "the mailbox tokens: one Secret, read by each standalone and by the postman"
 k delete secret mailbox-tokens --ignore-not-found >/dev/null
+# Each token from a file of the script's own directory, never on a command line other users
+# could read (Grok's security review of M5.4h).
+for at in eu us; do (umask 077; head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$WORK/token-$at"); done
 k create secret generic mailbox-tokens \
-    --from-literal=eu="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
-    --from-literal=us="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >/dev/null
+    --from-file=eu="$WORK/token-eu" --from-file=us="$WORK/token-us" >/dev/null
 
 # The DAGs on both: `ship` for orders.paid, `invoice` for orders.packed, any sender of the
 # federation (their default, trusted).

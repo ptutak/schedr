@@ -186,3 +186,17 @@ async fn the_view_before_the_first_round_says_it_is_starting() {
         "{said}"
     );
 }
+
+#[test]
+fn the_view_port_listens_where_the_config_says() {
+    // Grok's security review of M5.4h: on every interface whatever `[postman] bind` said.
+    let mut config = Config::default();
+    assert_eq!(
+        view_address(&config).to_string(),
+        "0.0.0.0:8085",
+        "every interface by default, as in a pod behind its Service"
+    );
+    config.postman.bind = "127.0.0.1".parse().unwrap();
+    config.postman.view_port = 9097;
+    assert_eq!(view_address(&config).to_string(), "127.0.0.1:9097");
+}

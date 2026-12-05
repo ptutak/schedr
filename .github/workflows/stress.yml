@@ -209,6 +209,40 @@ jobs:
           until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres; do sleep 1; done
       - run: uv sync --python 3.14
       - run: echo "SCHEDR_TEST_PYTHON=$(uv run python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+      # Scenario 26 (messages, Q40 A, the user, 2026-12-05): Kafka and RabbitMQ, for that
+      # scenario only, as `make stress` starts them.
+      - name: Kafka and RabbitMQ
+        if: contains(matrix.scenario, 'messages')
+        run: |
+          docker run -d --rm --name kafka -p 127.0.0.1:9092:9092 \
+            -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
+            -e KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 \
+            -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:9092 \
+            -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+            -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+            -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
+            -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
+            docker.io/apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+          docker run -d --rm --name rabbitmq -p 127.0.0.1:5672:5672 \
+            -e RABBITMQ_DEFAULT_USER=schedr -e RABBITMQ_DEFAULT_PASS=schedr \
+            docker.io/library/rabbitmq:4.4.1-alpine@sha256:c71e1fed771e837b535e8dc6f54f09b6048190b71e85003d02afc07e6542f0df
+          for i in $(seq 60); do
+            docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:9092 --list >/dev/null 2>&1 && break
+            [ "$i" -lt 60 ] || { echo "::error::Kafka not ready"; exit 1; }
+            sleep 2
+          done
+          for i in $(seq 60); do
+            docker exec rabbitmq rabbitmq-diagnostics -q ping >/dev/null 2>&1 && break
+            [ "$i" -lt 60 ] || { echo "::error::RabbitMQ not ready"; exit 1; }
+            sleep 2
+          done
+          printf schedr > "$RUNNER_TEMP/rabbitmq-password"
+          {
+            echo "SCHEDR_TEST_KAFKA=127.0.0.1:9092"
+            echo "SCHEDR_TEST_RABBITMQ=amqp://schedr@127.0.0.1:5672/%2f"
+            echo "SCHEDR_TEST_RABBITMQ_PASSWORD_FILE=$RUNNER_TEMP/rabbitmq-password"
+          } >> "$GITHUB_ENV"
       # A scenario whose timing limits alone failed while the runner stalled on I/O reports
       # `noisy_runner` and passes: run once more, its second report the one kept (the user,
       # 2026-11-24); stalled again, a warning on the run, not a failure.
@@ -332,6 +366,40 @@ jobs:
           docker exec ${{ job.services.postgres.id }} psql -U postgres -c "ALTER SYSTEM SET max_connections = 500"
           docker restart ${{ job.services.postgres.id }}
           until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres; do sleep 1; done
+      # Scenario 26 (messages, Q40 A, the user, 2026-12-05): Kafka and RabbitMQ, for that
+      # scenario only, as `make stress` starts them.
+      - name: Kafka and RabbitMQ
+        if: contains(matrix.scenario, 'messages')
+        run: |
+          docker run -d --rm --name kafka -p 127.0.0.1:9092:9092 \
+            -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
+            -e KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 \
+            -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:9092 \
+            -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+            -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+            -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
+            -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
+            docker.io/apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+          docker run -d --rm --name rabbitmq -p 127.0.0.1:5672:5672 \
+            -e RABBITMQ_DEFAULT_USER=schedr -e RABBITMQ_DEFAULT_PASS=schedr \
+            docker.io/library/rabbitmq:4.4.1-alpine@sha256:c71e1fed771e837b535e8dc6f54f09b6048190b71e85003d02afc07e6542f0df
+          for i in $(seq 60); do
+            docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:9092 --list >/dev/null 2>&1 && break
+            [ "$i" -lt 60 ] || { echo "::error::Kafka not ready"; exit 1; }
+            sleep 2
+          done
+          for i in $(seq 60); do
+            docker exec rabbitmq rabbitmq-diagnostics -q ping >/dev/null 2>&1 && break
+            [ "$i" -lt 60 ] || { echo "::error::RabbitMQ not ready"; exit 1; }
+            sleep 2
+          done
+          printf schedr > "$RUNNER_TEMP/rabbitmq-password"
+          {
+            echo "SCHEDR_TEST_KAFKA=127.0.0.1:9092"
+            echo "SCHEDR_TEST_RABBITMQ=amqp://schedr@127.0.0.1:5672/%2f"
+            echo "SCHEDR_TEST_RABBITMQ_PASSWORD_FILE=$RUNNER_TEMP/rabbitmq-password"
+          } >> "$GITHUB_ENV"
       # Both built before any run, so a pair measures runs only; each with its own Python.
       - name: Both builds
         run: |

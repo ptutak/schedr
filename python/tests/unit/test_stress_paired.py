@@ -93,3 +93,15 @@ def test_the_threshold_is_read_from_the_arguments(tmp_path: Path) -> None:
     assert paired().main(["x", str(tmp_path)]) == 0
     assert paired().main(["x", str(tmp_path), "--threshold", "2"]) == 1
     assert paired().main(["x"]) == 2
+
+
+def test_a_message_path_slower_to_arrive_or_fewer_a_second_is_slower(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for run, (base, new) in enumerate([(40.0, 30.0), (41.0, 31.0), (39.0, 30.5)], 1):
+        write(tmp_path, "base", run, {"kafka_messages_per_s": base, "kafka_latency_p99_s": 1.0})
+        write(tmp_path, "new", run, {"kafka_messages_per_s": new, "kafka_latency_p99_s": 1.6})
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    assert paired().main(["x", str(tmp_path)]) == 1
+    assert "**Slower:** `kafka_latency_p99_s`, `kafka_messages_per_s`" in summary.read_text()

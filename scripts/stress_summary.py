@@ -15,6 +15,7 @@ import math
 import os
 import sys
 from pathlib import Path
+from typing import cast
 
 #: The columns after the scenario and its result: a title and the metric shown.
 COLUMNS = [
@@ -25,6 +26,16 @@ COLUMNS = [
     ("Start p99", "assigned_to_started_p99_s"),
     ("Round p99", "round_p99_s"),
     ("Wall", "wall_s"),
+]
+
+#: Scenario 26's message paths (M5.4h), in its order, and the columns of their table.
+PATHS = ["bare", "postman", "kafka", "rabbitmq"]
+MESSAGE_COLUMNS = [
+    ("Messages", "messages"),
+    ("p50", "latency_p50_s"),
+    ("p95", "latency_p95_s"),
+    ("p99", "latency_p99_s"),
+    ("Messages/s", "messages_per_s"),
 ]
 
 #: Under this many seconds a time is shown in milliseconds.
@@ -42,9 +53,9 @@ def number(value: object, key: str) -> str:
     """
     if not isinstance(value, int | float) or isinstance(value, bool) or math.isnan(value):
         return ""
-    if key == "tasks":
+    if key == "tasks" or key.endswith("messages"):
         return f"{value:,.0f}"
-    if key == "tasks_per_s":
+    if key.endswith("_per_s"):
         return f"{value:.1f}"
     if 0 < value < MILLISECONDS_BELOW:
         return f"{value * 1000:.1f} ms"
@@ -92,7 +103,7 @@ def every_number(report: dict[str, object]) -> str:
         "|---|---:|",
     ]
     for key, value in sorted(metrics.items()):
-        if key.endswith("_s") or key in ("tasks", "tasks_per_s"):
+        if key.endswith("_s") or key == "tasks" or key.endswith("messages"):
             shown = number(value, key)
         elif isinstance(value, float):
             shown = f"{value:,.3g}"
@@ -101,6 +112,43 @@ def every_number(report: dict[str, object]) -> str:
         lines.append(f"| `{key}` | {cell(shown)} |")
     lines += ["", "</details>"]
     return "\n".join(lines)
+
+
+def metrics_of(report: dict[str, object]) -> dict[str, object]:
+    """A report's metrics by name; none when it has none."""
+    metrics = report.get("metrics")
+    if not isinstance(metrics, dict):
+        return {}
+    # JSON's object: its keys are strings; isinstance can't say so of the values.
+    return {str(key): value for key, value in cast("dict[object, object]", metrics).items()}
+
+
+def messages_table(reports: list[dict[str, object]]) -> list[str]:
+    """Scenario 26's message paths, a row each (M5.4h); nothing when no report has them.
+
+    From a send to the run it starts (p50, p95, p99), and the messages a second.
+    """
+    rows: list[str] = []
+    for report in reports:
+        metrics = metrics_of(report)
+        for path in PATHS:
+            if f"{path}_messages_per_s" not in metrics:
+                continue
+            cells = [number(metrics.get(f"{path}_{key}"), key) for _, key in MESSAGE_COLUMNS]
+            rows.append(f"| `{report.get('scenario', '?')}` | {path} | " + " | ".join(cells) + " |")
+    if not rows:
+        return []
+    return [
+        "### Messages",
+        "",
+        "From a task's send to the run it starts on the other deployment; "
+        + "bare is an event posted on that deployment, the baseline.",
+        "",
+        "| Scenario | Path | " + " | ".join(title for title, _ in MESSAGE_COLUMNS) + " |",
+        "|---|---|" + "---:|" * len(MESSAGE_COLUMNS),
+        *rows,
+        "",
+    ]
 
 
 def table(directory: Path) -> str:
@@ -131,6 +179,7 @@ def table(directory: Path) -> str:
         "|---|---|" + "---:|" * len(COLUMNS),
         *(row(r) for r in reports),
         "",
+        *messages_table(reports),
         "### All numbers",
         "",
         *(part for r in reports if (part := every_number(r))),
@@ -158,6 +207,22 @@ def check() -> None:
     assert "| `parses` | 12 |" in folded, folded
     assert "| `round_mean_ratio` | 1.05 |" in folded, folded
     assert every_number({"scenario": "z", "metrics": {}}) == ""
+    assert number(1200.0, "kafka_messages") == "1,200"
+    assert number(41.25, "kafka_messages_per_s") == "41.2"
+    paths = messages_table(
+        [
+            {
+                "scenario": "26_messages",
+                "metrics": {
+                    "kafka_messages": 400,
+                    "kafka_latency_p99_s": 1.5,
+                    "kafka_messages_per_s": 41.25,
+                },
+            }
+        ]
+    )
+    assert "| `26_messages` | kafka | 400 |  |  | 1.50 s | 41.2 |" in paths, paths
+    assert messages_table([{"scenario": "x", "metrics": {"tasks": 1}}]) == []
 
 
 def main(argv: list[str]) -> int:

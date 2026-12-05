@@ -382,4 +382,68 @@ render -f "$WORK/buses.yaml" -f "$WORK/numbers.yaml"
 has '"message.max.bytes" = "10000000"' "a large whole number written out"
 has '"linger.ms" = "0.5"' "a fraction as given"
 echo "ok: the key, peers and buses"
+
+# Its view for the federated postman UI (decision note 97), proven as the mailbox port is: in a
+# mesh by a token from its Secret, on a port of its own; in app mode by the UI's certificate,
+# the postman's own also a server's naming its Service; a token there refused; neither: none.
+MESH_EU=("${POSTMAN[@]}" --set tls.mode=mesh "${EU[@]}" --set 'postman.deployments[0].url=http://eu:8084')
+render "${MESH_EU[@]}"
+lacks "http-view" "a mesh postman without a view token"
+has "view_port = 8085" "the view port configured"
+render "${MESH_EU[@]}" --set postman.view.tokenSecret.name=view --set postman.view.tokenSecret.key=ui
+has 'view_token_file = "/etc/schedr/postman-view/ui"' "the view token's file"
+has "mountPath: /etc/schedr/postman-view" "the view token mounted"
+[ "$(count "name: http-view")" = 2 ] || fail "the view port on the container and the Service"
+refused "leave tokenSecret out" "${POSTMAN[@]}" "${EU[@]}" --set 'postman.deployments[0].url=https://eu:8084' \
+    --set tls.certManager.issuerRef.name=shared-ca --set postman.view.tokenSecret.name=view
+refused "postman.view.port" "${MESH_EU[@]}" --set postman.view.port=70000
+render "${POSTMAN[@]}" "${EU[@]}" --set 'postman.deployments[0].url=https://eu:8084' \
+    --set tls.certManager.issuerRef.name=shared-ca --set tls.certManager.issuerRef.kind=ClusterIssuer
+[ "$(count "name: tls-view")" = 2 ] || fail "app mode: the view port over mTLS"
+has '"server auth"' "the postman's certificate a server's too"
+has '"t-schedr-postman.ns.svc"' "the postman's certificate naming its Service"
+lacks "view_token_file" "app mode: no token"
+echo "ok: the view port"
+
+# Codex's review of M5.4h: every name the postman's certificate carries, its Service's too, is
+# no other role's, as TLS matches names (case aside): it would pass as the UI on its own view
+# port, or as a worker; its Service's full name under clusterDomain; the view port let through
+# Istio's policy wherever it is served.
+APP_EU=("${POSTMAN[@]}" "${EU[@]}" --set 'postman.deployments[0].url=https://eu:8084'
+    --set tls.certManager.issuerRef.name=shared-ca)
+refused "the UI's" "${APP_EU[@]}" --namespace ns --set tls.uiName=T-schedr-postman.ns.svc
+refused "a worker's own" "${APP_EU[@]}" --namespace ns --set tls.workerName=ns.svc
+render "${APP_EU[@]}" --set clusterDomain=corp.internal
+has '"t-schedr-postman.ns.svc.corp.internal"' "the Service's full name under clusterDomain"
+lacks "svc.cluster.local" "no other cluster domain"
+render "${MESH_EU[@]}" "${ISTIO[@]}" --set postman.view.tokenSecret.name=view
+has 'ports: \["8085"\]' "the view port through Istio in a mesh"
+render "${APP_EU[@]}" "${ISTIO[@]}"
+has 'ports: \["8085"\]' "the view port through Istio in app mode"
+render "${MESH_EU[@]}" "${ISTIO[@]}"
+lacks 'ports: \["8085"\]' "no view port, none let through"
+echo "ok: Codex's review of M5.4h"
+
+# A mode ui release over postmen: the federated postman UI, never with deployments.
+UI=(--set mode=ui --set tls.mode=mesh)
+render "${UI[@]}" --set 'ui.postmen[0].name=acme' --set 'ui.postmen[0].url=http://p.acme:8085' \
+    --set 'ui.postmen[0].tokenSecret.name=acme-view' --set 'ui.postmen[0].tokenSecret.key=token'
+has "\[\[ui.postmen\]\]" "the postmen in its configuration"
+has 'token_file = "/etc/schedr/ui-postman-tokens/0/token"' "a postman's token file"
+lacks "\[\[ui.deployments\]\]" "no deployments with postmen"
+refused "run one release for each" "${UI[@]}" --set 'ui.postmen[0].name=a' --set 'ui.postmen[0].url=http://p:8085' \
+    --set 'ui.deployments[0].name=d' --set 'ui.deployments[0].url=http://d:8080'
+refused "listed twice" "${UI[@]}" --set 'ui.postmen[0].name=a' --set 'ui.postmen[0].url=http://p:8085' \
+    --set 'ui.postmen[1].name=a' --set 'ui.postmen[1].url=http://q:8085'
+refused "needs tls.mode app" "${UI[@]}" --set 'ui.postmen[0].name=a' --set 'ui.postmen[0].url=https://p:8085'
+refused "a mode ui release of its own" "${DIST[@]}" --set 'ui.postmen[0].name=a' --set 'ui.postmen[0].url=http://p:8085'
+# Grok's security review of M5.4h: a UI's URLs hold no credential (a user, a password, a query,
+# a fragment): it would sit in the ConfigMap and go out with every request. A path stays.
+for url in 'http://reader:secret@p:8085' 'http://p:8085/?token=secret' 'http://p:8085/#secret'; do
+    refused "no user, password, query or fragment" "${UI[@]}" --set 'ui.postmen[0].name=a' --set "ui.postmen[0].url=$url"
+    refused "no user, password, query or fragment" "${UI[@]}" --set 'ui.deployments[0].name=d' --set "ui.deployments[0].url=$url"
+done
+render "${UI[@]}" --set 'ui.deployments[0].name=d' --set 'ui.deployments[0].url=http://gw:80/service/d'
+has 'url = "http://gw:80/service/d"' "a gateway's path prefix kept"
+echo "ok: the federated postman UI"
 echo "test-postman.sh: all passed"

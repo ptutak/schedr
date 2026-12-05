@@ -313,7 +313,8 @@ spec:
 {{- end }}
 {{- if $postman }}
 ---
-# The postman's pods: they serve only their ops port; their calls go out.
+# The postman's pods: they serve their ops port and, where served, their view port; their calls
+# go out.
 apiVersion: {{ include "schedr.istioApi" (list "security" $) }}
 kind: AuthorizationPolicy
 metadata:
@@ -328,6 +329,12 @@ spec:
   rules:
     {{- with include "schedr.istioSameNamespaceRule" $ | trim }}
     {{- . | nindent 4 }}
+    {{- end }}
+    {{- if include "schedr.postmanViewServed" $ }}
+    # Its view port (decision note 97): for everyone, the UI proven by its {{ ternary "certificate" "token" (eq $.Values.tls.mode "app") }} there.
+    - to:
+        - operation:
+            ports: [{{ $.Values.postman.view.port | int64 | quote }}]
     {{- end }}
     {{- include "schedr.istioOpsRule" $ | trim | nindent 4 }}
 {{- end }}

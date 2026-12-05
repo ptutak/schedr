@@ -1018,8 +1018,8 @@ pub async fn serve_master(
 /// # Errors
 ///
 /// [`AppError::BadArgument`] for none, a name that isn't letters, digits, `-` and `_`, a name
-/// given twice, an unreadable token file, or an `https://` URL (a webserver's UI port, over
-/// mTLS) without `tls`.
+/// given twice, a URL holding a credential, an unreadable token file, or an `https://` URL (a
+/// webserver's UI port, over mTLS) without `tls`.
 pub fn ui_deployments(
     config: &Config,
     tls: Option<&Tls>,
@@ -1053,6 +1053,7 @@ pub fn ui_deployments(
                     d.name
                 )));
             }
+            ui_target("deployments", &d.name, &d.url)?;
             let mut transport =
                 schedr_client::HttpTransport::new(&d.url, schedr_client::Auth::None)
                     .with_timeouts(client_timeouts(config));
@@ -1096,12 +1097,35 @@ pub fn ui_deployments(
         .collect()
 }
 
+/// A URL a UI calls (`[[ui.deployments]]`, `[[ui.postmen]]`): `http://` or `https://`, a path
+/// allowed (a gateway's prefix), but no user, password, query or fragment, which would sit in
+/// the configuration and go out with every request (Grok's security review of M5.4h).
+fn ui_target(list: &str, name: &str, url: &str) -> Result<(), AppError> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    let authority = rest.map(|rest| rest.split('/').next().unwrap_or(rest));
+    let plain = authority.is_some_and(|a| !a.is_empty() && !a.contains('@'))
+        && !url.contains('?')
+        && !url.contains('#');
+    if plain {
+        Ok(())
+    } else {
+        Err(AppError::BadArgument(format!(
+            "[ui] {list}: `{name}`'s url {url:?} is `http://` or `https://`, a host, a port and \
+             a path at most, with no user, password, query or fragment: its token goes in \
+             token_file"
+        )))
+    }
+}
+
 /// The postmen of `[ui] postmen` (decision note 97), each with its view port's transport.
 ///
 /// # Errors
 ///
 /// [`AppError::BadArgument`] for a name that isn't letters, digits, `-` and `_`, a name given
-/// twice, an unreadable token file, or an `https://` URL without `tls`.
+/// twice, a URL holding a credential, an unreadable token file, or an `https://` URL without
+/// `tls`.
 pub fn ui_postmen(
     config: &Config,
     tls: Option<&Tls>,
@@ -1128,6 +1152,7 @@ pub fn ui_postmen(
                     p.name
                 )));
             }
+            ui_target("postmen", &p.name, &p.url)?;
             let mut transport =
                 schedr_client::HttpTransport::new(&p.url, schedr_client::Auth::None)
                     .with_timeouts(client_timeouts(config));

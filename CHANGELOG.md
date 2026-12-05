@@ -40,6 +40,55 @@ schema and protocol changed in place (decision 156).
   again keeps its origin; a key a prefix stored under several names needs `--event-name`.
   A database upgraded to 0005 has what its DAGs listen to rebuilt when migrating.
 
+- **`schedr-postman`, carrying messages between deployments** (M5.4d, decision notes 79 to 84):
+  a separate binary in the wheel and the images, beside `schedr`, keeping no database. It
+  fetches each deployment's outbox on its mailbox port, learns what each listens to, delivers
+  to every deployment whose DAGs take a message (the sender's own included) and acks it once
+  all took it. Copies of one postman share its `[postman] id` and split the deployments by a
+  lease each. A deployment refusing `[postman] refusals_before_out` deliveries in a row (3) is
+  left out and retried with a backoff; one down is warned about and timed in
+  `schedr_postman_down_seconds`. Its config: `[postman] id`, `federation`, `key_file` (an
+  Ed25519 key; `schedr-postman keys new` makes one), `[[postman.deployments]]` and
+  `[[postman.peers]]`. Every message it delivers is stamped with its federation and sender.
+
+- **The chart's postman** (M5.4d2, decision note 85): `mode: postman`, a release of its own
+  over `postman.deployments`, standalone and distributed releases alike; `mailbox.enabled` puts
+  a deployment's mailbox port on its Service, proven by a token, the mesh, or in `tls.mode app`
+  the postman's certificate (`tls.postmanName`).
+
+- **Buses between federations: Kafka and RabbitMQ** (M5.4e, decision notes 86 to 93): each
+  `[[postman.buses]]` entry (`kind`, `prefix`, and librdkafka's own properties or RabbitMQ's
+  `url`; secrets from files). A postman publishes its federation's messages on its buses,
+  signed with its key, and delivers what it reads to its deployments; a message signed by a
+  trusted peer keeps its federation and sender, any other arrives unverified. A Kafka offset is
+  committed, a RabbitMQ delivery acked, only once every listening deployment took it; a message
+  leaves its outbox only once every bus accepted it. librdkafka is linked into `schedr-postman`
+  only.
+
+- **The Deployments page per federation** (M5.4f, decision notes 94 to 96): each postman from
+  its reports, its buses as thick lines, a wire to each deployment it serves, the peers it
+  trusts and its last hour's counts; unheard peers and unverified traffic warned about. The
+  master's `schedr_outbox_oldest_seconds` gives the outbox's oldest message's age.
+
+- **The federated postman UI** (M5.4g, decision note 97): `schedr-postman` serves a read-only
+  view on `[postman] view_port`, proven as the mailbox port is (the UI's certificate in
+  `tls.mode app`, `[postman] view_token_file` in a mesh). `schedr ui` given `[[ui.postmen]]`
+  (never together with deployments) asks every postman and draws one map of every federation,
+  the brokers between them and the trust between postmen, with pan and zoom, a warnings strip,
+  a name-prefix filter and each thing's details below.
+
+- **Packaging the messages** (M5.4h): the chart's `postman.view` (port 8085 on the postman's
+  Service; a token from `tokenSecret` in a mesh, mTLS in app mode, where the postman's
+  certificate also names its Service) and a `mode: ui` release over postmen (`ui.postmen`).
+  `make standalone-separate-ui` runs the federated postman UI too, on 8084;
+  `make demo-kind-postman` runs three federations over Kafka on a local kind cluster. Stress
+  scenario 26 measures a message's latency and the messages a second over four paths: an event
+  posted locally, one postman, Kafka and RabbitMQ.
+
+- **An `EventNamed` or `RunOf` DAG stores a pass's runs together** (B319): one transaction for
+  each run held such a DAG to about 35 new runs a second, so a burst of messages faster than that
+  waited seconds to start its runs (stress scenario 26 saw 6 to 10 s over a bus).
+
 - **An `@trigger(wait_for=EventNamed(...))` is woken by a post of its name** (B310): it waited for
   the next tick's look.
 

@@ -157,7 +157,7 @@ the package: standalone and workers, the base for your own image), `ghcr.io/ptut
 
 ```sh
 make standalone   # schedr standalone on the DAGs of examples/, SQLite in .schedr/, API on :8080
-make standalone-separate-ui   # main as separate roles (two masters, a webserver, a worker) and second as a standalone, one `schedr ui` over both, on :8082
+make standalone-separate-ui   # main as separate roles (two masters, a webserver, a worker) and second as a standalone, one `schedr ui` over both, on :8082; the federated postman UI on :8084
 ```
 
 Then, from another shell: `schedr dags list`, `schedr dags unpause sync_customers`,

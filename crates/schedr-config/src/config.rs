@@ -1990,6 +1990,9 @@ pub struct PostmanSection {
     /// "app"` over mTLS, by the UI's certificate naming `[tls] ui_name` (without this postman's
     /// certificate, not served); in a mesh by `view_token_file`, else not served.
     pub view_port: u16,
+    /// The address `view_port` listens on (all interfaces by default, as in a pod behind its
+    /// Service; 127.0.0.1 keeps it to this machine).
+    pub bind: IpAddr,
     /// A file holding the token `schedr ui` presents (`X-Schedr-Ui-Token`) on `view_port` in
     /// a mesh (`[tls] mode = "mesh"`; refused in `app` mode); mounted from a Secret.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2009,6 +2012,7 @@ impl Default for PostmanSection {
             peers: Vec::new(),
             buses: Vec::new(),
             view_port: 8085,
+            bind: IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
             view_token_file: None,
         }
     }

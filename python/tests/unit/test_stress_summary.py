@@ -72,3 +72,31 @@ def test_a_directory_of_reports_is_one_table_failures_first_in_their_row(
 
 def test_no_reports_says_so(tmp_path: Path) -> None:
     assert "No scenario reports in" in summary().table(tmp_path)
+
+
+def test_scenario_26s_message_paths_are_a_table_of_their_own(tmp_path: Path) -> None:
+    metrics = {"tasks": 900.0, "messages_each_path": 200.0}
+    for path, p99, rate in [("bare", 0.6, 40.0), ("postman", 1.4, 30.0), ("kafka", 2.2, 25.0)]:
+        metrics |= {
+            f"{path}_messages": 200.0,
+            f"{path}_latency_p50_s": p99 / 2,
+            f"{path}_latency_p95_s": p99 * 0.9,
+            f"{path}_latency_p99_s": p99,
+            f"{path}_messages_per_s": rate,
+        }
+    (tmp_path / "26_messages.json").write_text(
+        json.dumps({"scenario": "26_messages", "failures": [], "metrics": metrics})
+    )
+    text = summary().table(tmp_path)
+    assert "### Messages" in text
+    assert "| `26_messages` | bare | 200 | 0.30 s | 0.54 s | 0.60 s | 40.0 |" in text
+    assert "| `26_messages` | kafka | 200 | 1.10 s | 1.98 s | 2.20 s | 25.0 |" in text
+    assert "rabbitmq" not in text.split("### All numbers")[0], "a path not measured has no row"
+    assert text.index("### Messages") < text.index("### All numbers")
+
+
+def test_no_message_paths_no_messages_table(tmp_path: Path) -> None:
+    (tmp_path / "01_throughput.json").write_text(
+        json.dumps({"scenario": "01_throughput", "failures": [], "metrics": {"tasks": 1.0}})
+    )
+    assert "### Messages" not in summary().table(tmp_path)

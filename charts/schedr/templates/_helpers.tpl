@@ -36,8 +36,8 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- if not (has .Values.mode (list "standalone" "distributed" "ui" "postman")) -}}
 {{- fail (printf "mode %q isn't one of \"standalone\", \"distributed\", \"ui\", \"postman\"" .Values.mode) -}}
 {{- end -}}
-{{- if and (eq .Values.mode "ui") (not .Values.ui.deployments) -}}
-{{- fail "mode ui shows deployments: list them in ui.deployments (name, url, and tokenSecret where there is no mTLS)" -}}
+{{- if and (eq .Values.mode "ui") (not .Values.ui.deployments) (not .Values.ui.postmen) -}}
+{{- fail "mode ui shows deployments: list them in ui.deployments (name, url, and tokenSecret where there is no mTLS), or postmen as the federated postman UI in ui.postmen" -}}
 {{- end -}}
 {{- if not (regexMatch "^[0-9]+$" (printf "%v" .Values.master.replicas)) -}}
 {{- fail (printf "master.replicas is a whole number, 0 or more, not `%v`" .Values.master.replicas) -}}
@@ -244,9 +244,50 @@ parse as gRPC or HTTP.
 
 {{/* The master's host names (its Service), which its certificate names. */}}
 {{- define "schedr.masterHosts" -}}
-{{- $name := printf "%s-master" (include "schedr.fullname" .) -}}
-{{- $ns := .Release.Namespace -}}
-{{- toJson (list $name (printf "%s.%s" $name $ns) (printf "%s.%s.svc" $name $ns) (printf "%s.%s.svc.%s" $name $ns .Values.clusterDomain)) -}}
+{{- include "schedr.serviceHosts" (list . (printf "%s-master" (include "schedr.fullname" .))) -}}
+{{- end -}}
+
+{{/* A Service's host names (the argument: the root context and its name): the name, with its
+namespace, under .svc and in full under clusterDomain. A JSON array. */}}
+{{- define "schedr.serviceHosts" -}}
+{{- $ctx := index . 0 -}}
+{{- $name := index . 1 -}}
+{{- $ns := $ctx.Release.Namespace -}}
+{{- toJson (list $name (printf "%s.%s" $name $ns) (printf "%s.%s.svc" $name $ns) (printf "%s.%s.svc.%s" $name $ns $ctx.Values.clusterDomain)) -}}
+{{- end -}}
+
+{{/* The names the postman's certificate carries in tls.mode app: tls.postmanName, a client's
+to the mailbox ports, and its Service's, a server's for its view port (decision note 97). A JSON
+array. */}}
+{{- define "schedr.postmanCertificateNames" -}}
+{{- toJson (prepend (fromJsonArray (include "schedr.serviceHosts" (list . (printf "%s-postman" (include "schedr.fullname" .))))) .Values.tls.postmanName) -}}
+{{- end -}}
+
+{{/*
+Each name the postman's certificate carries is no other role's (agy's fourth review of M5.4d2;
+its Service's too, Codex's review of M5.4h), as TLS matches names (ASCII case aside): not the
+UI's, which alone may read its view, nor the workers' or a worker's own `<pod>.<workerName>`.
+*/}}
+{{- define "schedr.checkPostmanCertificate" -}}
+{{- $ui := lower .Values.tls.uiName -}}
+{{- $worker := lower .Values.tls.workerName -}}
+{{- range $name := include "schedr.postmanCertificateNames" . | fromJsonArray -}}
+{{- if eq (lower $name) $ui -}}
+{{- fail (printf "%q, a name the postman's certificate carries, is another role's name, the UI's (tls.uiName, case aside): it would pass as the UI on the postman's view port; give each its own" $name) -}}
+{{- end -}}
+{{- if eq (lower $name) $worker -}}
+{{- fail (printf "%q, a name the postman's certificate carries, is another role's name, the workers' (tls.workerName, case aside): give each its own" $name) -}}
+{{- end -}}
+{{- if hasSuffix (printf ".%s" $worker) (lower $name) -}}
+{{- fail (printf "%q, a name the postman's certificate carries, is a worker's own certificate name (<pod>.%s): give each its own" $name $.Values.tls.workerName) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Whether mode postman serves its view port (decision note 97): in tls.mode app over mTLS, in
+a mesh with its token. "true" or empty. */}}
+{{- define "schedr.postmanViewServed" -}}
+{{- if and (eq .Values.mode "postman") (or (eq .Values.tls.mode "app") (and .Values.postman.view.tokenSecret .Values.postman.view.tokenSecret.name)) -}}true{{- end -}}
 {{- end -}}
 
 {{/* The TLS settings of one role (the argument: the root context and the role), as env. */}}

@@ -1815,3 +1815,34 @@ fn the_mailbox_port_in_the_mesh_is_refused_in_app_mode() {
     config.tls.mode = TlsMode::Mesh;
     assert!(check_mailbox_port(&config).is_ok());
 }
+
+#[test]
+fn a_uis_urls_hold_no_credentials() {
+    // Grok's security review of M5.4h: a token as a URL's user, password or query sat in the
+    // configuration and went out with every request. A path stays (a gateway's prefix).
+    let ok = ui_deployments(&ui_config(&[("etl", "http://gw:80/service/etl")]), None);
+    assert!(ok.is_ok(), "a path prefix: {:?}", ok.err());
+    for url in [
+        "http://reader:secret@etl:8080",
+        "http://etl:8080/?token=secret",
+        "http://etl:8080/#secret",
+        "ftp://etl:8080",
+    ] {
+        let error = ui_deployments(&ui_config(&[("etl", url)]), None).unwrap_err();
+        assert!(
+            error.to_string().contains("its token goes in token_file"),
+            "{url}: {error}"
+        );
+        let mut config = config();
+        config.ui.postmen = vec![schedr_config::config::UiPostman {
+            name: "acme".to_owned(),
+            url: url.to_owned(),
+            token_file: None,
+        }];
+        let error = ui_postmen(&config, None).err().unwrap();
+        assert!(
+            error.to_string().contains("its token goes in token_file"),
+            "{url}: {error}"
+        );
+    }
+}

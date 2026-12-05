@@ -10,7 +10,7 @@ endif
 # the integration tests run the binary installed in the environment, rebuilt by the sync.
 unexport UV_NO_SYNC
 
-.PHONY: demo-kind demo-kind-down distributed standalone-clean image-slim image-alpine image-slim-alpine server-image-alpine demo demo-image demo-check demo-down demo-clean help setup fmt fmt-check lint schema schema-check bugs bugs-check undone-check records records-check third-party third-party-check docs docs-dist docs-serve test test-rust test-python test-integration test-ui upgrade-check stressstandalone standalone-separate-ui showcase smoke smoke-musl image server-image image-requirements chart-check pin-check check clean target-size
+.PHONY: demo-kind demo-kind-down demo-kind-postman demo-kind-postman-down distributed standalone-clean image-slim image-alpine image-slim-alpine server-image-alpine demo demo-image demo-check demo-down demo-clean help setup fmt fmt-check lint schema schema-check bugs bugs-check undone-check records records-check third-party third-party-check docs docs-dist docs-serve test test-rust test-python test-integration test-ui upgrade-check stressstandalone standalone-separate-ui showcase smoke smoke-musl image server-image image-requirements chart-check pin-check check clean target-size
 
 help:            ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-12s %s\n",$$1,$$2}'
@@ -380,7 +380,7 @@ standalone-clean: ## Remove standalone's data (STANDALONE_DIR, .schedr/), its re
 	@if [ -d "$(STANDALONE_DIR)" ]; then chmod -R u+w "$(STANDALONE_DIR)" && rm -r "$(STANDALONE_DIR)"; fi
 
 standalone-separate-ui: SHELL := /bin/bash
-standalone-separate-ui: ## Run main (separate roles on SQLite: a master, a standby master, a webserver, a worker; DAGS) and second (a standalone with no UI; DAGS2), `schedr-postman` between them (main sends `orders.paid`, second takes it), and one `schedr ui` over both, on 8082
+standalone-separate-ui: ## Run main (separate roles on SQLite: a master, a standby master, a webserver, a worker; DAGS) and second (a standalone with no UI; DAGS2), `schedr-postman` between them (main sends `orders.paid`, second takes it), one `schedr ui` over both, on 8082, and the federated postman UI over the postman, on 8084
 	cargo build -p schedr
 	cargo build -p schedr-extension --example hello-plugin
 	$(STANDALONE_PREPARE); \
@@ -479,14 +479,24 @@ standalone-separate-ui: ## Run main (separate roles on SQLite: a master, a stand
 		> "$$newer/dummy_newer.py"; \
 	run second "$(abspath $(DAGS2)):$$broken:$$newer:$$receiving" $$((8100 + $(PORT_OFFSET))); \
 	: "the postman between main and second: one federation, no bus (decision notes 78 to 80)"; \
-	printf '[postman]\nid = "dev-postman"\nfederation = "dev"\n\n[ops]\nbind = "127.0.0.1"\nport = %s\n\n' \
-		$$((main + 96)) > "$$dir/postman.toml"; \
+	: "its view for the federated postman UI, proven by a token as in a mesh (decision note 97)"; \
+	: "a token of its own, readable by this user only, on loopback (Grok's security review of M5.4h)"; \
+	: "made private before the token goes in: an earlier run's file keeps its mode (Grok's second round)"; \
+	(umask 077; : >> "$$dir/view.token"; chmod 600 "$$dir/view.token"; \
+		head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$$dir/view.token"); \
+	printf '[postman]\nid = "dev-postman"\nfederation = "dev"\nbind = "127.0.0.1"\nview_port = %s\nview_token_file = "%s"\n\n[tls]\nmode = "mesh"\n\n[ops]\nbind = "127.0.0.1"\nport = %s\n\n' \
+		$$((main + 97)) "$$dir/view.token" $$((main + 96)) > "$$dir/postman.toml"; \
 	for at in "main $$main" "second $$((8100 + $(PORT_OFFSET)))"; do set -- $$at; \
 		printf '[[postman.deployments]]\nname = "%s"\nurl = "http://127.0.0.1:%s"\ntoken_file = "%s"\n\n' \
 			"$$1" $$(($$2 + 83)) "$$dir/$$1.token" >> "$$dir/postman.toml"; \
 	done; \
 	target/debug/schedr-postman --config "$$dir/postman.toml" & \
 	target/debug/schedr --config "$$dir/ui.toml" ui & \
+	: "the federated postman UI over the postman: a second schedr ui (a UI lists postmen or deployments)"; \
+	printf '[ui]\nbind = "%s"\nport = %s\ndocs_dir = "%s"\n\n[ops]\nbind = "127.0.0.1"\nport = %s\n\n[[ui.postmen]]\nname = "dev"\nurl = "http://127.0.0.1:%s"\ntoken_file = "%s"\n' \
+		"$(LISTEN)" $$((ui + 2)) "$(if $(wildcard site/index.html),$(abspath site))" $$((main + 98)) \
+		$$((main + 97)) "$$dir/view.token" > "$$dir/postman-ui.toml"; \
+	target/debug/schedr --config "$$dir/postman-ui.toml" ui & \
 	: "every process, not the first to end: a master killed to see the standby take over"; \
 	wait
 
@@ -642,6 +652,12 @@ demo-kind:       ## The Kubernetes extension on a local kind cluster (M5.2i7): t
 demo-kind-down:  ## Remove what demo-kind started but the cluster (DELETE_CLUSTER=1 deletes it too)
 	CONTAINER=$(CONTAINER) scripts/demo-kind.sh down
 
+demo-kind-postman: image server-image ## Messages between three federations on a local kind cluster (M5.4h): four standalones, three postmen, Kafka, a UI over the standalones on 8082 and the federated postman UI on 8083
+	CONTAINER=$(CONTAINER) scripts/demo-kind-postman.sh up
+
+demo-kind-postman-down: ## Remove what demo-kind-postman started but the cluster (DELETE_CLUSTER=1 deletes it too)
+	CONTAINER=$(CONTAINER) scripts/demo-kind-postman.sh down
+
 # The stress suite (crates/schedr/tests/stress, PLAN.md 2.10b): Postgres and a PgBouncer in
 # transaction pooling in front of it (any database name passed through), on a network of their
 # own; one scenario at a time. `STRESS_PROFILE=full` for the large one, `STRESS=<name>` for some
@@ -666,8 +682,9 @@ stress:          ## Run the stress suite (STRESS_PROFILE=quick|full, STRESS=<fil
 	cargo nextest run -p schedr --test stress --ignore-default-filter $(STRESS_CARGO) --no-run; \
 	sync -f .; \
 	net=schedr-stress-$$$$; pg=schedr-stress-pg-$$$$; bouncer=schedr-stress-bouncer-$$$$; \
+	kafka=schedr-stress-kafka-$$$$; rabbit=schedr-stress-rabbitmq-$$$$; buskeys=$$(mktemp -d); \
 	$(CONTAINER) network create $$net >/dev/null; \
-	trap '$(CONTAINER) rm -f '$$pg' '$$bouncer' >/dev/null; $(CONTAINER) network rm '$$net' >/dev/null' EXIT; \
+	trap '$(CONTAINER) rm -f '$$pg' '$$bouncer' '$$kafka' '$$rabbit' >/dev/null 2>&1; $(CONTAINER) network rm '$$net' >/dev/null; rm -f '$$buskeys'/rabbitmq-password; rmdir '$$buskeys'' EXIT; \
 	$(CONTAINER) run -d --rm --name $$pg --network $$net -e POSTGRES_PASSWORD=schedr \
 		-p 127.0.0.1::5432 $(if $(STRESS_TMPFS),--tmpfs /var/lib/postgresql/data:rw$(comma)size=2g) \
 		$(POSTGRES_IMAGE) -c max_connections=500 \
@@ -686,6 +703,33 @@ stress:          ## Run the stress suite (STRESS_PROFILE=quick|full, STRESS=<fil
 	export SCHEDR_TEST_PYTHON=$$(uv run python -c 'import sys; print(sys.executable)'); \
 	export SCHEDR_STRESS_PROFILE=$(STRESS_PROFILE); \
 	test -x "$$SCHEDR_TEST_PYTHON"; \
+	: "Kafka and RabbitMQ for scenario 26 (messages; Q40 A): only when the filter takes it"; \
+	case "$(STRESS)" in ''|*messages*|*26*) \
+		kafka_port=$$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'); \
+		$(CONTAINER) run -d --rm --name $$kafka -p 127.0.0.1:$$kafka_port:$$kafka_port \
+			-e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
+			-e KAFKA_LISTENERS=PLAINTEXT://:$$kafka_port,CONTROLLER://:9093 \
+			-e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:$$kafka_port \
+			-e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+			-e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+			-e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+			-e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
+			-e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
+			$(KAFKA_IMAGE) >/dev/null; \
+		$(CONTAINER) run -d --rm --name $$rabbit -p 127.0.0.1::5672 \
+			-e RABBITMQ_DEFAULT_USER=schedr -e RABBITMQ_DEFAULT_PASS=schedr $(RABBITMQ_IMAGE) >/dev/null; \
+		tries=0; until $(CONTAINER) exec $$kafka /opt/kafka/bin/kafka-topics.sh \
+			--bootstrap-server 127.0.0.1:$$kafka_port --list >/dev/null 2>&1; do \
+			tries=$$((tries + 1)); [ $$tries -lt 60 ] || { echo "Kafka not ready after 60 tries" >&2; exit 1; }; \
+			sleep 1; done; \
+		tries=0; until $(CONTAINER) exec $$rabbit rabbitmq-diagnostics -q ping >/dev/null 2>&1; do \
+			tries=$$((tries + 1)); [ $$tries -lt 120 ] || { echo "RabbitMQ not ready after 120 tries" >&2; exit 1; }; \
+			sleep 1; done; \
+		printf schedr > $$buskeys/rabbitmq-password; \
+		export SCHEDR_TEST_KAFKA=127.0.0.1:$$kafka_port; \
+		export SCHEDR_TEST_RABBITMQ="amqp://schedr@127.0.0.1:$$($(CONTAINER) port $$rabbit 5672/tcp | head -1 | sed 's/.*://')/%2f"; \
+		export SCHEDR_TEST_RABBITMQ_PASSWORD_FILE=$$buskeys/rabbitmq-password;; \
+	esac; \
 	$(if $(STRESS_TMPFS),TMPDIR=$$(mktemp -d /dev/shm/schedr-stress.XXXXXX); export TMPDIR;) \
 	rc=0; cargo nextest run -p schedr --test stress --ignore-default-filter $(STRESS_CARGO) --test-threads 1 --no-fail-fast \
 		--no-capture $(if $(STRESS),-E 'test(/$(STRESS)/)') || rc=$$?; \

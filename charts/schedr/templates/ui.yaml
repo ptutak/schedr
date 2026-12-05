@@ -23,16 +23,34 @@
 {{- if has .name $names }}{{ fail (printf "ui.deployments: `%s` is listed twice%s" .name (ternary " (mode distributed shows the release's own webserver as `default`)" "" (eq .name "default"))) }}{{ end }}
 {{- $names = append $names .name }}
 {{- end }}
+{{- /* Or the postmen it shows, as the federated postman UI (decision note 97): a mode ui
+release of its own, never with deployments. */}}
+{{- $postmen := $u.postmen | default list }}
+{{- if $postmen }}
+{{- if $distributed }}{{ fail "ui.postmen: the federated postman UI is a mode ui release of its own (mode distributed shows the release's own webserver)" }}{{ end }}
+{{- if $u.deployments }}{{ fail "ui.postmen and ui.deployments: a UI shows deployments, or postmen as the federated postman UI; run one release for each" }}{{ end }}
+{{- end }}
+{{- $postmanNames := list }}
+{{- range $postmen }}
+{{- if not (and .name .url) }}{{ fail "every ui.postmen item needs a name and a url (its view port)" }}{{ end }}
+{{- if has .name $postmanNames }}{{ fail (printf "ui.postmen: `%s` is listed twice" .name) }}{{ end }}
+{{- $postmanNames = append $postmanNames .name }}
+{{- end }}
 {{- $mtls := false }}
-{{- range $deployments }}
+{{- range concat $deployments $postmen }}
 {{- if not (and .name .url) }}{{ fail "every ui.deployments item needs a name and a url" }}{{ end }}
 {{- if hasPrefix "https://" .url }}{{ $mtls = true }}{{ end }}
+{{- /* No credential in a URL, which would sit in the ConfigMap and go out with every request
+(Grok's security review of M5.4h); a path stays (a gateway's prefix). */}}
+{{- if not (regexMatch "^https?://[^/?#@]+(/[^?#]*)?$" .url) }}
+{{- fail (printf "ui.deployments or ui.postmen: %s's url %q is http:// or https://, a host, a port and a path at most, with no user, password, query or fragment (its token goes in tokenSecret)" .name .url) }}
+{{- end }}
 {{- end }}
 {{- if and $mtls (ne .Values.tls.mode "app") }}
-{{- fail "ui.deployments: an https:// url is a webserver's UI port over mTLS: it needs tls.mode app and the UI's certificate" }}
+{{- fail "ui.deployments or ui.postmen: an https:// url is a UI port (a webserver's, a postman's view port) over mTLS: it needs tls.mode app and the UI's certificate" }}
 {{- end }}
 {{- if and $mtls (not $distributed) (not .Values.tls.existingSecrets.ui) }}
-{{- fail "mode ui with an https:// deployment needs the UI's certificate: tls.existingSecrets.ui (keys ca.crt, tls.crt, tls.key; naming tls.uiName)" }}
+{{- fail "mode ui with an https:// deployment or postman needs the UI's certificate: tls.existingSecrets.ui (keys ca.crt, tls.crt, tls.key; naming tls.uiName)" }}
 {{- end }}
 ---
 # `schedr ui`'s configuration: the deployments it shows (lists can't be environment
@@ -51,6 +69,14 @@ data:
     url = {{ $d.url | quote }}
     {{- if and $d.tokenSecret $d.tokenSecret.name }}
     token_file = {{ printf "/etc/schedr/ui-tokens/%d/%s" $i (include "schedr.tokenKey" $d.tokenSecret.key) | quote }}
+    {{- end }}
+    {{- end }}
+    {{- range $i, $m := $postmen }}
+    [[ui.postmen]]
+    name = {{ $m.name | quote }}
+    url = {{ $m.url | quote }}
+    {{- if and $m.tokenSecret $m.tokenSecret.name }}
+    token_file = {{ printf "/etc/schedr/ui-postman-tokens/%d/%s" $i (include "schedr.tokenKey" $m.tokenSecret.key) | quote }}
     {{- end }}
     {{- end }}
 ---
@@ -77,7 +103,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- /* A new configuration rolls the pods. */}}
-      {{- $annotations := merge (dict "checksum/config" (toJson $deployments | sha256sum)) (deepCopy ($u.podAnnotations | default dict)) }}
+      {{- $annotations := merge (dict "checksum/config" (toJson (list $deployments $postmen) | sha256sum)) (deepCopy ($u.podAnnotations | default dict)) }}
       {{- with include "schedr.podAnnotations" (list . $annotations) | trim }}
       {{- . | nindent 6 }}
       {{- end }}
@@ -144,6 +170,13 @@ spec:
               readOnly: true
             {{- end }}
             {{- end }}
+            {{- range $i, $m := $postmen }}
+            {{- if and $m.tokenSecret $m.tokenSecret.name }}
+            - name: postman-token-{{ $i }}
+              mountPath: /etc/schedr/ui-postman-tokens/{{ $i }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
             {{- if $mtls }}
             - name: tls
               mountPath: /etc/schedr/tls
@@ -157,6 +190,11 @@ spec:
         {{- range $i, $d := $deployments }}
         {{- if and $d.tokenSecret $d.tokenSecret.name }}
         {{- include "schedr.tokenVolume" (list (printf "token-%d" $i) $d.tokenSecret.name $d.tokenSecret.key) | nindent 8 }}
+        {{- end }}
+        {{- end }}
+        {{- range $i, $m := $postmen }}
+        {{- if and $m.tokenSecret $m.tokenSecret.name }}
+        {{- include "schedr.tokenVolume" (list (printf "postman-token-%d" $i) $m.tokenSecret.name $m.tokenSecret.key) | nindent 8 }}
         {{- end }}
         {{- end }}
         {{- if $mtls }}

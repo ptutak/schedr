@@ -96,6 +96,15 @@ ConfigMap (agy's review of M5.4e). */}}
 {{- range $p.peers }}
 {{- if not (and .name .keys) }}{{ fail "every postman.peers item needs a name and keys (their public keys, base64)" }}{{ end }}
 {{- end }}
+{{- /* The view port proven as the mailbox port is (messages/postman-ui/view): one proof. */}}
+{{- $viewToken := and $p.view.tokenSecret $p.view.tokenSecret.name }}
+{{- $viewServed := include "schedr.postmanViewServed" . }}
+{{- if and $app $viewToken }}
+{{- fail "postman.view.tokenSecret: in tls.mode app the view port takes only the UI's certificate, as the mailbox port does: leave tokenSecret out (or tls.mode mesh)" }}
+{{- end }}
+{{- if not (and (ge (int $p.view.port) 1) (le (int $p.view.port) 65535)) }}
+{{- fail "postman.view.port: a port, 1 to 65535" }}
+{{- end }}
 {{- /* Decision note 85: a certificate the deployments trust, so not one generated here (each
 release's generated CA is its own). */}}
 {{- /* Its own name, a DNS name and no other role's (agy's fourth review of M5.4d2). */}}
@@ -104,9 +113,7 @@ release's generated CA is its own). */}}
 {{- if not (regexMatch "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$" $name) }}
 {{- fail (printf "tls.postmanName %q is a DNS name: letters, digits, - and dots" .Values.tls.postmanName) }}
 {{- end }}
-{{- if has $name (list (lower .Values.tls.workerName) (lower .Values.tls.uiName)) }}
-{{- fail (printf "tls.postmanName %q is another role's name (tls.workerName or tls.uiName, case aside): give the postman its own" .Values.tls.postmanName) }}
-{{- end }}
+{{- include "schedr.checkPostmanCertificate" . }}
 {{- end }}
 {{- if and $app (not .Values.tls.existingSecrets.postman) (not .Values.tls.certManager.issuerRef.name) }}
 {{- fail "mode postman, tls.mode app: the postman's certificate must come from the CA the deployments it serves trust: tls.existingSecrets.postman (keys ca.crt, tls.crt, tls.key; naming tls.postmanName), or tls.certManager.issuerRef an issuer they share. One generated here has a CA of its own, which no deployment trusts" }}
@@ -126,6 +133,10 @@ data:
     id = {{ $p.id | quote }}
     federation = {{ $p.federation | quote }}
     refusals_before_out = {{ $p.refusalsBeforeOut | int64 }}
+    view_port = {{ $p.view.port | int64 }}
+    {{- if $viewToken }}
+    view_token_file = {{ printf "/etc/schedr/postman-view/%s" (include "schedr.tokenKey" $p.view.tokenSecret.key) | quote }}
+    {{- end }}
     {{- if $p.keySecret.name }}
     key_file = "/run/schedr/postman-key/postman.key"
     {{- end }}
@@ -200,7 +211,7 @@ spec:
         {{- end }}
       {{- /* A new configuration rolls the pods. */}}
       {{- /* What config.toml holds only: scaling (replicas) adds a copy, it rolls none. */}}
-      {{- $annotations := merge (dict "checksum/config" (toJson (pick $p "id" "federation" "refusalsBeforeOut" "deployments" "keySecret" "peers" "buses") | sha256sum)) (deepCopy ($p.podAnnotations | default dict)) }}
+      {{- $annotations := merge (dict "checksum/config" (toJson (pick $p "id" "federation" "refusalsBeforeOut" "deployments" "keySecret" "peers" "buses" "view") | sha256sum)) (deepCopy ($p.podAnnotations | default dict)) }}
       {{- with include "schedr.podAnnotations" (list . $annotations) | trim }}
       {{- . | nindent 6 }}
       {{- end }}
@@ -254,6 +265,11 @@ spec:
           ports:
             - name: http-ops
               containerPort: {{ .Values.service.opsPort }}
+            {{- /* Served with its certificate in app mode, its token in a mesh (else not). */}}
+            {{- if $viewServed }}
+            - name: {{ ternary "tls-view" "http-view" $app }}
+              containerPort: {{ $p.view.port | int64 }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /readyz
@@ -290,6 +306,11 @@ spec:
             {{- if $p.keySecret.name }}
             - name: postman-key
               mountPath: /run/schedr/postman-key
+              readOnly: true
+            {{- end }}
+            {{- if $viewToken }}
+            - name: view-token
+              mountPath: /etc/schedr/postman-view
               readOnly: true
             {{- end }}
             {{- range $i, $b := $p.buses }}
@@ -333,6 +354,9 @@ spec:
         {{- include "schedr.tokenVolume" (list (printf "bus-%d" $i) $b.passwordSecret.name $b.passwordSecret.key) | nindent 8 }}
         {{- end }}
         {{- end }}
+        {{- if $viewToken }}
+        {{- include "schedr.tokenVolume" (list "view-token" $p.view.tokenSecret.name $p.view.tokenSecret.key) | nindent 8 }}
+        {{- end }}
         {{- with $p.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -349,7 +373,8 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
 ---
-# The postman's ops port: its health and metrics (schedr_postman_*), for a ServiceMonitor.
+# The postman's ops port: its health and metrics (schedr_postman_*), for a ServiceMonitor; its
+# view port, for the federated postman UI (decision note 97), where served.
 apiVersion: v1
 kind: Service
 metadata:
@@ -364,4 +389,9 @@ spec:
     - name: http-ops
       port: {{ .Values.service.opsPort }}
       targetPort: http-ops
+    {{- if $viewServed }}
+    - name: {{ ternary "tls-view" "http-view" $app }}
+      port: {{ $p.view.port | int64 }}
+      targetPort: {{ ternary "tls-view" "http-view" $app }}
+    {{- end }}
 {{- end }}

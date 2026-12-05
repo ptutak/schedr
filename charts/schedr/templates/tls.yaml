@@ -92,9 +92,13 @@ metadata:
 spec:
   secretName: {{ include "schedr.tlsSecret" (list . "postman") }}
   commonName: {{ $tls.postmanName | quote }}
+  {{- /* A client's to the mailbox ports, naming tls.postmanName; a server's too, for its view
+  port (decision note 97): `schedr ui` checks it against the Service's name it reaches. */}}
   dnsNames:
-    - {{ $tls.postmanName | quote }}
-  usages: ["client auth", "digital signature", "key encipherment"]
+    {{- range include "schedr.postmanCertificateNames" . | fromJsonArray }}
+    - {{ . | quote }}
+    {{- end }}
+  usages: ["client auth", "server auth", "digital signature", "key encipherment"]
   issuerRef:
     {{- toYaml $tls.certManager.issuerRef | nindent 4 }}
 {{- end }}

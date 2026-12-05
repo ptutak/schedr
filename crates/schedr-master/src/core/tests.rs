@@ -4668,6 +4668,69 @@ async fn a_dag_started_by_named_events_starts_once_per_key_posted_while_live() {
 }
 
 #[tokio::test]
+async fn a_pass_stores_its_named_events_runs_together() {
+    // B319: one transaction for each event's run held an `EventNamed` DAG to about 35 runs a
+    // second, so a burst of messages waited seconds to start; a pass's runs are stored at once.
+    let mut core = with_dag_of(&event_named_file()).await;
+    let sync = DagId::new("sync").unwrap();
+    core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
+    core.tick(later(1)).await.unwrap();
+    let before = core.db.writes_ended();
+    core.tick(later(2)).await.unwrap();
+    let idle = core.db.writes_ended() - before;
+    for n in 0..40 {
+        post(&core, &format!("o-{n}"), later(3), later(3)).await;
+    }
+    let before = core.db.writes_ended();
+    core.tick(later(4)).await.unwrap();
+    let busy = core.db.writes_ended() - before;
+    assert_eq!(sync_runs(&core).await.len(), 40, "a run for each key");
+    assert!(
+        busy <= idle + 5,
+        "40 events' runs took {busy} write transactions, an idle tick {idle}"
+    );
+}
+
+#[tokio::test]
+async fn a_pass_stores_its_run_of_runs_together() {
+    // B319's rule for `RunOf` too: a pass's runs stored at once, not one transaction each.
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    let mut core = MasterCore::new(db, Settings::default());
+    let (_, outgoing) = core
+        .register(&register("w1", "i1", vec![]), ts(NOW))
+        .await
+        .unwrap();
+    let master_message::Message::AssignParse(job) = message(&outgoing[0]) else {
+        panic!("expected AssignParse")
+    };
+    let file = run_of_file(&json!({"dag": "orders"}));
+    core.upload(upload_of(&job.parse_job_id, &file), ts(NOW))
+        .await
+        .unwrap();
+    core.db
+        .set_paused_at(&DagId::new("sync").unwrap(), false, later(1))
+        .await
+        .unwrap();
+    core.tick(later(1)).await.unwrap();
+    let before = core.db.writes_ended();
+    core.tick(later(2)).await.unwrap();
+    let idle = core.db.writes_ended() - before;
+    for minute in 0..40 {
+        let planned_for = ts(&format!("2026-10-21T00:{minute:02}:00Z"));
+        orders_succeeded(&core, planned_for, later(3)).await;
+    }
+    let before = core.db.writes_ended();
+    core.tick(later(4)).await.unwrap();
+    let busy = core.db.writes_ended() - before;
+    assert_eq!(sync_runs(&core).await.len(), 40, "a run for each");
+    assert!(
+        busy <= idle + 5,
+        "40 runs' runs took {busy} write transactions, an idle tick {idle}"
+    );
+}
+
+#[tokio::test]
 async fn a_dag_started_by_runs_of_another_queues_no_more_than_the_limit_in_one_pass() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     db.migrate().await.unwrap();
