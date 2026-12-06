@@ -398,7 +398,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         }));
     }
 
-    /// One round at `now`: what was fetched, delivered and acked. Each phase's calls go to
+    /// One round at `now`: what was fetched, delivered, acked and done with on a bus. Each phase's calls go to
     /// every deployment at once, so one slow mailbox holds back only its own work (agy's and
     /// Grok's reviews of M5.4d).
     pub async fn round(&mut self, now: Instant) -> Turned {
@@ -426,7 +426,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         self.deliver_all(&mut plan, now, &mut turned).await;
         self.publish_all(&mut plan, &batches, now).await;
         self.ack_all(&batches, &plan, &mut turned).await;
-        self.finish_read(&plan).await;
+        turned.completed = self.finish_read(&plan).await;
         self.report_all().await;
         // Everything a round did counts from when it ended (agy's second and Grok's third
         // reviews of M5.4d).
@@ -1010,6 +1010,8 @@ pub struct Turned {
     pub delivered: usize,
     /// Messages acked.
     pub acked: usize,
+    /// Messages read on a bus and done with there (committed or acked on it), delivered or not.
+    pub completed: usize,
 }
 
 /// A message planned in a round: one fetched from a deployment's outbox, or one read on a bus.

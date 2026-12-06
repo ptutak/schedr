@@ -418,6 +418,11 @@ pub trait Bus: Sync {
     }
     /// What was published since, `most` at most; with 0 (full), its reading paused meanwhile.
     fn read(&self, most: usize) -> impl Future<Output = Result<Vec<Received>, String>> + Send;
+    /// What arrived meanwhile, `most` at most, taken from memory alone: never connecting,
+    /// joining or committing, so it can't wait on the broker (an idle postman's look, plan
+    /// step M5.4m; Codex's review). Nothing when the bus isn't ready to give it so; a failure
+    /// is left for the round's [`Bus::read`] to meet.
+    fn received(&self, most: usize) -> Vec<Received>;
     /// Done with `handles`: committed (Kafka, once everything before is) or acked (RabbitMQ).
     fn done(&self, handles: &[u64]) -> impl Future<Output = Result<(), String>> + Send;
 }
@@ -454,6 +459,9 @@ impl Bus for NoBus {
         match *self {}
     }
     async fn read(&self, _: usize) -> Result<Vec<Received>, String> {
+        match *self {}
+    }
+    fn received(&self, _: usize) -> Vec<Received> {
         match *self {}
     }
     async fn done(&self, _: &[u64]) -> Result<(), String> {

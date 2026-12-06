@@ -246,6 +246,38 @@ impl RabbitBus {
         }
         result
     }
+
+    /// `deliveries` handed over, each under a handle of its own, its acker kept for `done`.
+    fn handed(&self, deliveries: Vec<lapin::message::Delivery>) -> Result<Vec<Received>, String> {
+        let mut ackers = self.ackers.lock().map_err(|_| "poisoned".to_owned())?;
+        let mut next = self.next.lock().map_err(|_| "poisoned".to_owned())?;
+        Ok(deliveries
+            .into_iter()
+            .map(|delivery| {
+                let mut envelope = Envelope {
+                    payload: delivery.data.clone(),
+                    ..Envelope::default()
+                };
+                if let Some(headers) = delivery.properties.headers() {
+                    for (name, value) in headers.inner() {
+                        if let AMQPValue::LongString(value) = value
+                            && let Ok(value) = std::str::from_utf8(value.as_bytes())
+                        {
+                            envelope.set_header(name.as_str(), value.to_owned());
+                        }
+                    }
+                }
+                let handle = *next;
+                *next += 1;
+                ackers.insert(handle, delivery.acker.clone());
+                Received {
+                    handle,
+                    topic: delivery.routing_key.to_string(),
+                    envelope,
+                }
+            })
+            .collect())
+    }
 }
 
 /// A message's AMQP properties: its envelope's headers, JSON, kept on disk.
@@ -436,34 +468,31 @@ impl Bus for RabbitBus {
                 Ok(out)
             })
             .await?;
-        let mut ackers = self.ackers.lock().map_err(|_| "poisoned".to_owned())?;
-        let mut next = self.next.lock().map_err(|_| "poisoned".to_owned())?;
-        Ok(deliveries
-            .into_iter()
-            .map(|delivery| {
-                let mut envelope = Envelope {
-                    payload: delivery.data.clone(),
-                    ..Envelope::default()
-                };
-                if let Some(headers) = delivery.properties.headers() {
-                    for (name, value) in headers.inner() {
-                        if let AMQPValue::LongString(value) = value
-                            && let Ok(value) = std::str::from_utf8(value.as_bytes())
-                        {
-                            envelope.set_header(name.as_str(), value.to_owned());
-                        }
-                    }
+        self.handed(deliveries)
+    }
+
+    fn received(&self, most: usize) -> Vec<Received> {
+        // A call holding the connection (one connecting among them) is left alone.
+        let Ok(mut link) = self.link.try_lock() else {
+            return Vec::new();
+        };
+        let Some(l) = link.as_mut().filter(|l| l.connection.status().connected()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        while out.len() < most {
+            match l.consumer.next().now_or_never() {
+                Some(Some(Ok(delivery))) => out.push(delivery),
+                // As a read failing: the connection dropped (what was taken goes back to the
+                // queue with it), the round's read connecting again.
+                Some(Some(Err(_)) | None) => {
+                    *link = None;
+                    return Vec::new();
                 }
-                let handle = *next;
-                *next += 1;
-                ackers.insert(handle, delivery.acker.clone());
-                Received {
-                    handle,
-                    topic: delivery.routing_key.to_string(),
-                    envelope,
-                }
-            })
-            .collect())
+                None => break,
+            }
+        }
+        self.handed(out).unwrap_or_default()
     }
 
     async fn done(&self, handles: &[u64]) -> Result<(), String> {

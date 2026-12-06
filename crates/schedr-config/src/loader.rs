@@ -785,6 +785,7 @@ fn timing_named<'a>(timings: &'a mut Timings, key: &str) -> Option<&'a mut std::
         "WEBSERVER__MAILBOX_RETRY_MOST" => &mut timings.mailbox_retry_most,
         "WEBSERVER__POSTMAN_LEASE" => &mut timings.postman_lease,
         "POSTMAN__ROUND" => &mut timings.postman_round,
+        "POSTMAN__PEEK" => &mut timings.postman_peek,
         "POSTMAN__SEEN_FOR" => &mut timings.postman_seen_for,
         "POSTMAN__OUT_FIRST" => &mut timings.postman_out_first,
         "POSTMAN__OUT_MOST" => &mut timings.postman_out_most,

@@ -846,8 +846,8 @@ fn the_guide_names_every_fixed_timing_as_the_loader_knows_it() {
     // seen IDs and their time, and its backoff's first and most (decision note 80); 151 with
     // its buses' timeout, messages waiting and read per round (M5.4e); 153 with its report's
     // period and the UI's age of a stale one (decision notes 94 and 95); 154 with the names
-    // it counts apart (agy's review of M5.4f).
-    assert_eq!(names.len(), 154, "{names:?}");
+    // it counts apart (agy's review of M5.4f); 155 with the postman's peek at its buses (M5.4m).
+    assert_eq!(names.len(), 155, "{names:?}");
     for name in names {
         // The lease at least four heartbeats (B226).
         // The lease at least four heartbeats (B226); the Metrics buckets final and the minute

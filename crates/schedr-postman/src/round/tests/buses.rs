@@ -25,6 +25,10 @@ struct Wire {
     incoming: VecDeque<Received>,
     listened: Vec<BTreeSet<String>>,
     read_asked: Vec<usize>,
+    /// Its read waits this long first (a broker reconnecting).
+    read_waiting: Option<Duration>,
+    /// How often it was asked what came in memory.
+    received_asked: usize,
     done: Vec<u64>,
     /// It doesn't answer: every call fails.
     refusing: bool,
@@ -127,6 +131,9 @@ impl Bus for FakeBus {
     }
 
     async fn read(&self, most: usize) -> Result<Vec<Received>, String> {
+        if let Some(after) = self.with(|w| w.read_waiting) {
+            tokio::time::sleep(after).await;
+        }
         self.with(|w| {
             if w.refusing {
                 w.asked += 1;
@@ -135,6 +142,17 @@ impl Bus for FakeBus {
             w.read_asked.push(most);
             let take = most.min(w.incoming.len());
             Ok(w.incoming.drain(..take).collect())
+        })
+    }
+
+    fn received(&self, most: usize) -> Vec<Received> {
+        self.with(|w| {
+            w.received_asked += 1;
+            if w.refusing {
+                return Vec::new();
+            }
+            let take = most.min(w.incoming.len());
+            w.incoming.drain(..take).collect()
         })
     }
 
@@ -1007,4 +1025,127 @@ async fn a_copy_holding_no_lease_reports_what_it_delivered_from_the_bus() {
         .map(|u| (u.bus.as_str(), u.why.as_str(), u.count))
         .collect();
     assert_eq!(unverified, [("main", "unknown_key", 1)]);
+}
+
+/// Plan step M5.4m (B1): an idle postman looks at what its buses received each `peek` and starts
+/// a round as soon as anything is there, long before the round's time.
+#[tokio::test(start_paused = true)]
+async fn a_bus_message_wakes_an_idle_postman_before_its_round_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = keys(&dir, "peer");
+    let fake = Fake::default();
+    fake.with(|b| {
+        b.listening
+            .insert("eu".to_owned(), vec![listener("orders.", &["trusted"])]);
+    });
+    let main = FakeBus::default();
+    let postman = bus_postman(
+        &fake,
+        &[("main", &main)],
+        keys(&dir, "own"),
+        vec![Peer::new("beta", &[peer.public()])],
+        100,
+    );
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(crate::run(
+        postman,
+        Duration::from_secs(10),
+        Duration::from_millis(50),
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (topic, envelope) = sealed(&peer, "beta", "beta-eu", "m1", "orders.paid");
+    main.incoming(7, &topic, envelope);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        fake.inbox("eu"),
+        ["orders.paid:k"],
+        "delivered within a peek or two, not at the round's 10 s"
+    );
+    stop.send(()).unwrap();
+    running.await.unwrap();
+}
+
+/// Codex's review of M5.4m: an idle postman's look takes what came from memory alone, never
+/// calling the broker: a read that waits (a bus reconnecting) neither holds back the stop nor
+/// is made between rounds.
+#[tokio::test(start_paused = true)]
+async fn an_idle_look_never_waits_on_the_broker() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let main = FakeBus::default();
+    let postman = bus_postman(&fake, &[("main", &main)], keys(&dir, "own"), vec![], 100);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(crate::run(
+        postman,
+        Duration::from_secs(10),
+        Duration::from_millis(50),
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    main.with(|w| w.read_waiting = Some(Duration::from_secs(5)));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (reads, looks) = main.with(|w| (w.read_asked.len(), w.received_asked));
+    assert_eq!(reads, 1, "the first round's read alone");
+    assert!(looks >= 5, "looked at every peek: {looks}");
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_millis(100), running)
+        .await
+        .expect("the stop heard at once while idle")
+        .unwrap();
+}
+
+/// Codex's review of M5.4m: a round done with what its buses read (committed, though delivered
+/// nowhere) moved mail: the next follows at once.
+#[tokio::test(start_paused = true)]
+async fn a_round_done_with_bus_messages_is_followed_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = keys(&dir, "peer");
+    let fake = Fake::default();
+    fake.with(|b| {
+        b.listening.insert(
+            "eu".to_owned(),
+            vec![listener("orders.shipped", &["trusted"])],
+        );
+    });
+    let main = FakeBus::default();
+    for (handle, id) in [(1, "m1"), (2, "m2")] {
+        let (topic, envelope) = sealed(&peer, "beta", "beta-eu", id, "orders.paid");
+        main.incoming(handle, &topic, envelope);
+    }
+    let postman = bus_postman(
+        &fake,
+        &[("main", &main)],
+        keys(&dir, "own"),
+        vec![Peer::new("beta", &[peer.public()])],
+        100,
+    );
+    let rounds = || main.with(|w| w.read_asked.len());
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(crate::run(
+        postman,
+        Duration::from_secs(10),
+        Duration::from_millis(50),
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(
+        main.with(|w| w.done.clone()),
+        [1, 2],
+        "read, listened to by no one, done"
+    );
+    assert_eq!(
+        rounds(),
+        2,
+        "the round done with them, then the next at once"
+    );
+    assert_eq!(fake.inbox("eu").len(), 0, "delivered nowhere");
+    stop.send(()).unwrap();
+    running.await.unwrap();
 }

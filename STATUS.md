@@ -10,26 +10,27 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
 each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
 federations' postmen and the trust between them.
-- **Then:** M5.4m, R1.4, M5.5, M6.1, M6.2.
+- **Then:** R1.4, M5.5, M6.1, M6.2, M6.3.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 5; first: B315 (low/possible), B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
 
 ## Recent
 
+- DN100 (2026-12-06): The postman's next round at once after one that moved mail, and when a bus received a message (adds to D543)
 - D546 (2026-12-06): The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on
 - DN99 (2026-12-06): The run graph pans and zooms as the postman map and the Deployments page do (adds to D31)
 - D545 (2026-12-06): The chart joins Istio in ambient mode by default, the sidecar the option
 - DN98 (2026-12-05): The federated postman map: buses as horizontal lines, trust as outlines around groups trusting both ways, navigation buttons (adds to D543)
-- DN97 (2026-12-05): The federated postman UI: each postman's view sums its copies' reports; the UI merges every postman's view and lays the map out itself (adds to D543)
+- M5.4m (2026-12-06): The postman's next round at once when there is mail
 - M5.4l (2026-12-06): Example values for the chart
 - M5.4k (2026-12-06): oauth2-proxy in the chart, an option
-- M5.4j (2026-12-06): The DAG view's graph navigation
 
 ## In progress
 
-- 1.4.0 under way (the user, 2026-12-02): M5.4a to M5.4h done, with the batched bus publishing and inbox insert and decision note 98 (the postman map's bus bands and trust outlines, Panzoom on both maps, no blinking at refreshes); next `v1.4.0rc1` (push, CI, tag, Stress full, chaos, kind), then M5.4i and M5.4j, then rc2 only if a migration changed after rc1, else 1.4.0.
-- Unattended to 1.4.0 (the user, 2026-12-06): no stop after rc1; M5.4i's design decided (plan); Istio ambient in a local kind cluster allowed; Claude pushes the release tags once CI, Stress, chaos and kind pass; every new bug fixed before 1.4.0.
+- 1.4.0 under way (the user, 2026-12-02): v1.4.0rc1 tagged; M5.4i to M5.4m done; B320 fixed. Next: squash and push M5.4j to M5.4m, CI, scenario 26 paired against v1.4.0rc1 on CI, then 1.4.0 (no rc2: no migration changed after rc1).
+- Unattended to 1.4.0 (the user, 2026-12-06): Istio (sidecar and ambient) in local kind clusters schedr-mesh and schedr-ambient allowed; Claude pushes the release tags once CI, Stress, chaos and kind pass; every new bug fixed before 1.4.0.
+- Allocator experiment (the user, 2026-12-06): exp/jemalloc and exp/mimalloc, never merged, each paired against main on scenarios 01, 02 and 26. jemalloc within noise or slower: not taken (the user). mimalloc's run 47642235002 under way.
 - Left for the user (2026-12-04): Grok's third review of M5.4d2 found a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key (as the UI port's); overrule if wanted. Grok's second review of M5.4e: a new Kafka group's start is the log's end sampled a few broker calls after its first assignment, so a message published within those milliseconds is skipped (as Kafka's own `latest` does, a little wider); rejected under DN92; kept as it is (the user, 2026-12-04).
 - Small decisions of M5.4h, the user may overrule: `[postman] bind` (the view port's address, all interfaces by default), the view on port 8085, make standalone-separate-ui's ports (UI + 2 for the postman UI, main + 97 and + 98), scenario 26's warm-up message left out of the numbers, its load beside each bus path alike.
 - Disk (2026-12-05): C: at about 89 GB free. Claude checks C: after each step and stops below 10 GB free; the user deletes.

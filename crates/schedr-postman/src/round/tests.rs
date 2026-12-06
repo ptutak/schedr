@@ -307,7 +307,8 @@ async fn a_message_goes_to_each_deployment_taking_it_and_is_acked_once_all_took_
         Turned {
             fetched: 3,
             delivered: 5,
-            acked: 3
+            acked: 3,
+            completed: 0
         }
     );
     assert_eq!(
@@ -1347,4 +1348,64 @@ async fn a_copy_not_holding_the_lease_knows_the_deployments_sender() {
         .map(|d| (d.name.as_str(), d.sender.as_deref()))
         .collect();
     assert_eq!(senders, [("eu", Some("prod-eu")), ("us", Some("prod-us"))]);
+}
+
+/// Plan step M5.4m (A1): a round that moved mail is followed at once, one that moved nothing
+/// waits the round's time; a message held for a deployment refusing it moves nothing, so it
+/// doesn't keep the postman calling every outbox.
+#[tokio::test(start_paused = true)]
+async fn a_round_that_moved_mail_is_followed_at_once_one_that_didnt_waits() {
+    let fake = Fake::default();
+    fake.with(|b| {
+        b.sender.insert("eu".to_owned(), "prod-eu".to_owned());
+        b.outbox
+            .insert("eu".to_owned(), vec![message("1", "orders.paid", "a")]);
+        b.listening
+            .insert("eu".to_owned(), vec![listener("orders.paid", &["own"])]);
+    });
+    let rounds = || {
+        fake.0
+            .lock()
+            .unwrap()
+            .fetched_from
+            .iter()
+            .filter(|d| *d == "eu")
+            .count()
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(crate::run(
+        postman(&fake, 3),
+        Duration::from_secs(1),
+        Duration::from_millis(50),
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(
+        rounds(),
+        2,
+        "the round that delivered, then the next at once"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(rounds(), 2, "nothing moved: it waits");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(rounds(), 3, "the round's time passed");
+    fake.with(|b| {
+        b.refusing.insert("eu".to_owned());
+        b.outbox
+            .get_mut("eu")
+            .unwrap()
+            .push(message("2", "orders.paid", "b"));
+    });
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let refused = rounds();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        rounds(),
+        refused,
+        "a refused delivery is no progress: no round at once"
+    );
+    stop.send(()).unwrap();
+    running.await.unwrap();
 }

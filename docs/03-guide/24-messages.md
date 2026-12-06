@@ -43,7 +43,11 @@ task: schedr.send("orders.paid", ...)
    deployment must name itself as a sender (`[messages] sender`); unset, a send is refused,
    saying which key to set. The message waits in the outbox: at most `[messages] outbox_max`
    rows (past it a send is refused with 429, nothing dropped) and `outbox_max_age`.
-2. **Fetching.** Every second the postman fetches each deployment's outbox. A fetch takes that
+2. **Fetching.** The postman works in rounds, each fetching every deployment's outbox: a round
+   that delivered or acknowledged anything (a bus's message committed there included) is
+   followed at once, so a burst moves at the speed of its batches; after one that moved nothing
+   it waits a second at most, and a message a bus received starts the next round within about
+   50 ms. A fetch takes that
    deployment's lease for the postman's id (30 s). Another copy of the same postman finding it
    held serves other deployments, so copies split the work.
 3. **Where it goes.** The postman asks each deployment what it listens to (`GET /listening`):

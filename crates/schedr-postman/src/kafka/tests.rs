@@ -127,6 +127,34 @@ async fn read_back_and_committed_only_up_to_the_first_not_done() {
     }
 }
 
+/// Codex's review of M5.4m: an idle look gives what came from memory, without a read's join
+/// (a broker call); the round's read joins later, and commits as before.
+#[tokio::test]
+async fn an_idle_look_gives_what_came_without_the_broker() {
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_on(&cluster, "schedr-acme.p");
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]))
+        .await
+        .unwrap();
+    bus.publish("schedr-orders", "k", &envelope(0))
+        .await
+        .unwrap();
+    let start = Instant::now();
+    let mut came = Vec::new();
+    while came.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(30), "nothing came");
+        came = bus.received(100);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(came.len(), 1);
+    assert_eq!(came[0].envelope, envelope(0));
+    assert!(bus.joined.lock().unwrap().is_empty(), "no join from a look");
+    let _ = bus.read(100).await.unwrap();
+    bus.done(&[came[0].handle]).await.unwrap();
+    confirmed(&bus, 1).await;
+}
+
 /// A message not done is read again by the group's next reader: at least once.
 #[tokio::test]
 async fn what_isnt_done_is_read_again_by_the_next_reader() {

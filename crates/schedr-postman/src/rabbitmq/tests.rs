@@ -77,6 +77,25 @@ async fn no_broker_fails_each_call_within_its_timeout() {
     assert!(bus.read(5).await.is_err(), "tried again");
 }
 
+/// Codex's review of M5.4m: an idle look takes what came from memory alone: with no
+/// connection it gives nothing at once, connecting nowhere (the round's read connects).
+#[tokio::test]
+async fn an_idle_look_never_connects() {
+    let bus = RabbitBus::new(
+        "amqp://u@127.0.0.1:1/%2f",
+        None,
+        "schedr-",
+        "q",
+        10,
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(bus.received(5).len(), 0);
+    assert!(started.elapsed() < Duration::from_millis(100));
+    assert!(bus.link.lock().await.is_none(), "nothing connected");
+}
+
 /// agy's review of M5.4e: `amqps://` has a TLS backend (rustls, the platform's roots): it gets
 /// as far as connecting, never "AMQPS requires a TLS backend".
 #[tokio::test]

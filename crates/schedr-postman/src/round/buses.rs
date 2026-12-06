@@ -109,6 +109,46 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         state.wait = Duration::ZERO;
     }
 
+    /// What the buses received meanwhile, taken from memory alone (no outbox fetched, no broker
+    /// called: it never waits, Codex's review of M5.4m): whether anything came, to be delivered
+    /// or done with, for an idle postman to start a round at once (plan step M5.4m).
+    pub fn peek(&mut self, now: Instant) -> bool {
+        let mut came = false;
+        for at in 0..self.buses.len() {
+            let most = self.room(at);
+            if most == 0 || !self.buses[at].callable(now) {
+                continue;
+            }
+            let received = self.buses[at].bus.received(most);
+            came |= !received.is_empty();
+            self.took(at, received);
+        }
+        came
+    }
+
+    /// How much bus `at` may read now: room left among what waits, a read's most at most.
+    fn room(&self, at: usize) -> usize {
+        self.carry
+            .waiting_most
+            .saturating_sub(self.buses[at].waiting.len())
+            .min(self.carry.read_most)
+    }
+
+    /// What bus `at` gave: kept to be delivered, or to be done with at once.
+    fn took(&mut self, at: usize, received: Vec<Received>) {
+        // Only something read shows the broker answers (an empty read may come from
+        // librdkafka alone).
+        if !received.is_empty() {
+            self.bus_works(at);
+        }
+        self.metrics.read(&self.buses[at].name, received.len());
+        for one in received {
+            if let Some(handle) = self.take_read(at, one) {
+                self.buses[at].finished.push(handle);
+            }
+        }
+    }
+
     /// Each bus reads what the deployments listen to now, then gives what was published since,
     /// as much as room is left among what waits.
     pub(super) async fn read_buses(&mut self, now: Instant) {
@@ -148,31 +188,15 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         let calling: Vec<usize> = (0..self.buses.len())
             .filter(|at| self.buses[*at].callable(now))
             .collect();
-        let read = join_all(calling.iter().map(|at| {
-            let b = &self.buses[*at];
-            let most = self
-                .carry
-                .waiting_most
-                .saturating_sub(b.waiting.len())
-                .min(self.carry.read_most);
-            b.bus.read(most)
-        }))
+        let read = join_all(
+            calling
+                .iter()
+                .map(|at| self.buses[*at].bus.read(self.room(*at))),
+        )
         .await;
         for (at, read) in calling.into_iter().zip(read) {
             match read {
-                Ok(received) => {
-                    // Only something read shows the broker answers (an empty read may come
-                    // from librdkafka alone).
-                    if !received.is_empty() {
-                        self.bus_works(at);
-                    }
-                    self.metrics.read(&self.buses[at].name, received.len());
-                    for one in received {
-                        if let Some(handle) = self.take_read(at, one) {
-                            self.buses[at].finished.push(handle);
-                        }
-                    }
-                }
+                Ok(received) => self.took(at, received),
                 Err(e) => self.bus_failed(at, "reading", &e),
             }
         }
@@ -389,9 +413,11 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
     /// Done with what was read and every deployment listening took (or none listens to), the
     /// bus told with what it was told nothing of yet, every round it may be called (a Kafka
     /// commit refused before is made again, agy's second review of M5.4e); the rest waits.
-    pub(super) async fn finish_read(&mut self, plan: &Plan) {
+    /// How many messages the buses were done with: progress, for the next round to follow at
+    /// once (Codex's review of M5.4m).
+    pub(super) async fn finish_read(&mut self, plan: &Plan) -> usize {
         if self.buses.is_empty() {
-            return;
+            return 0;
         }
         for (at, state) in self.buses.iter_mut().enumerate() {
             let mut finished = Vec::new();
@@ -424,9 +450,13 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                 .map(|(at, handles)| self.buses[*at].bus.done(handles)),
         )
         .await;
+        let mut completed = 0;
         for ((at, handles), answer) in calling.into_iter().zip(&told).zip(answers) {
             match answer {
-                Ok(()) if !handles.is_empty() => self.bus_works(at),
+                Ok(()) if !handles.is_empty() => {
+                    completed += handles.len();
+                    self.bus_works(at);
+                }
                 Ok(()) => {}
                 Err(e) => self.bus_failed(at, "committing", &e),
             }
@@ -434,5 +464,6 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         for state in &self.buses {
             self.metrics.bus_waiting(&state.name, state.waiting.len());
         }
+        completed
     }
 }

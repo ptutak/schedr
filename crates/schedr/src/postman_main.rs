@@ -232,7 +232,7 @@ async fn serve(config: &Config) -> Result<(), AppError> {
         None => postman,
     };
     ready.ready();
-    schedr_postman::run(postman, plan.round, roles::until(stop)).await;
+    schedr_postman::run(postman, plan.round, plan.peek, roles::until(stop)).await;
     tracing::info!("schedr-postman: stopped");
     Ok(())
 }

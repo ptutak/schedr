@@ -48,8 +48,10 @@ pub struct Plan {
     pub settings: Settings,
     /// The deployments it serves.
     pub targets: Vec<Target>,
-    /// How often it runs a round.
+    /// The longest wait after a round that moved nothing.
     pub round: Duration,
+    /// How often an idle postman looks at what its buses received.
+    pub peek: Duration,
     /// Its key pair, when `[postman] key_file` is set.
     pub keys: Option<keys::Keys>,
     /// The other federations' postmen it trusts.
@@ -167,6 +169,9 @@ impl bus::Bus for Driver {
     }
     async fn read(&self, most: usize) -> Result<Vec<bus::Received>, String> {
         on_driver!(self, b => b.read(most).await)
+    }
+    fn received(&self, most: usize) -> Vec<bus::Received> {
+        on_driver!(self, b => b.received(most))
     }
     async fn done(&self, handles: &[u64]) -> Result<(), String> {
         on_driver!(self, b => b.done(handles).await)
@@ -312,6 +317,7 @@ impl Plan {
             },
             targets,
             round: timings.postman_round,
+            peek: timings.postman_peek,
             keys,
             peers,
             buses,
@@ -442,26 +448,51 @@ fn secret(path: &std::path::Path) -> Result<String, String> {
     Ok(text.to_owned())
 }
 
-/// Runs `postman`'s rounds every `every` until `stop` ends; a round runs whole.
+/// Runs `postman`'s rounds until `stop` ends; a round runs whole (plan step M5.4m). One that
+/// delivered, acked or was done with something (a bus's message committed included, Codex's
+/// review) is followed at once: mail keeps moving at the speed of its
+/// batches. After one that moved nothing it waits `every` at most, looking at what its buses
+/// received each `peek` (in memory, never waiting on a broker: the stop and the round's time
+/// stay heard) and starting as soon as anything is there. Progress, not a
+/// fetch, decides: a message held for a deployment that is down is fetched again each round,
+/// and would otherwise keep the postman calling every outbox without a pause.
 pub async fn run<M: Mailbox, B: bus::Bus>(
     mut postman: Postman<M, B>,
     every: Duration,
+    peek: Duration,
     stop: impl std::future::Future<Output = ()>,
 ) {
-    let mut tick = tokio::time::interval(every);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::pin!(stop);
+    // The first round at once, as on a start.
+    let mut moved = true;
     loop {
-        tokio::select! {
-            _ = tick.tick() => {}
-            () = &mut stop => return,
+        if moved {
+            // Back to back, the stop still heard between rounds.
+            if futures_util::FutureExt::now_or_never(&mut stop).is_some() {
+                return;
+            }
+        } else {
+            let until = tokio::time::Instant::now() + every;
+            loop {
+                tokio::select! {
+                    () = tokio::time::sleep_until(until) => break,
+                    () = &mut stop => return,
+                    () = tokio::time::sleep(peek) => {
+                        if postman.peek(Instant::now()) {
+                            break;
+                        }
+                    }
+                }
+            }
         }
         let turned = postman.round(Instant::now()).await;
+        moved = turned.delivered > 0 || turned.acked > 0 || turned.completed > 0;
         if turned != Turned::default() {
             tracing::debug!(
                 fetched = turned.fetched,
                 delivered = turned.delivered,
                 acked = turned.acked,
+                completed = turned.completed,
                 "a round"
             );
         }

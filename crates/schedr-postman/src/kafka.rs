@@ -680,6 +680,19 @@ impl Bus for KafkaBus {
         }
     }
 
+    fn received(&self, most: usize) -> Vec<Received> {
+        // Not beside a broker call still running; the join and commits wait for the round.
+        let free = self
+            .busy
+            .lock()
+            .is_ok_and(|busy| Self::free(busy.as_ref(), "reading", self.timeout).is_ok());
+        if !free {
+            return Vec::new();
+        }
+        // A failure comes again on the round's read (nothing is read when it fails).
+        self.read_now(most).unwrap_or_default()
+    }
+
     async fn done(&self, handles: &[u64]) -> Result<(), String> {
         {
             let mut offsets = self

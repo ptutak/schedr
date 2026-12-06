@@ -101,8 +101,12 @@ pub struct Timings {
     /// How long a postman's lease on this deployment's outbox lasts unless its copy fetches
     /// again (decision note 80). (`WEBSERVER__POSTMAN_LEASE`)
     pub postman_lease: Duration,
-    /// How often `schedr-postman` fetches every outbox and delivers. (`POSTMAN__ROUND`)
+    /// How long `schedr-postman` waits after a round that moved nothing, at most, before the next
+    /// (one that delivered, acked or committed something is followed at once). (`POSTMAN__ROUND`)
     pub postman_round: Duration,
+    /// How often an idle `schedr-postman` looks at what its buses received meanwhile (in memory),
+    /// starting a round as soon as anything is there. (`POSTMAN__PEEK`)
+    pub postman_peek: Duration,
     /// How long `schedr-postman` remembers an envelope ID it handed a deployment (decision note
     /// 63). (`POSTMAN__SEEN_FOR`)
     pub postman_seen_for: Duration,
@@ -360,6 +364,7 @@ impl Default for Timings {
             mailbox_retry_most: Duration::from_mins(5),
             postman_lease: Duration::from_secs(30),
             postman_round: Duration::from_secs(1),
+            postman_peek: Duration::from_millis(50),
             postman_seen_for: Duration::from_mins(10),
             postman_out_first: Duration::from_secs(10),
             postman_out_most: Duration::from_mins(10),

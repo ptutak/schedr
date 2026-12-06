@@ -4875,3 +4875,13 @@ run against a test issuer (Envoy works out a route's headers before rewriting th
 `%REQ(:PATH)%` is the original; `x-envoy-original-path` isn't set yet there). Statement added,
 agreed: `deployment/chart/oauth2-proxy`. Not chosen: the UI in proxy_header mode; secrets from
 values; an own host only; the prefix kept to the proxy with a mesh rewrite.
+
+### <a id="DN100"></a>2026-12-06: The postman's next round at once after one that moved mail, and when a bus received a message (decision note 100; adds to D543)
+
+
+The user, 2026-12-06 (asking how the postman learns of a bus's message: it polled, a round a
+second): the next round instant when it sees new messages. From the proposals: A1, a round at once
+after one that delivered or acked (progress, since a message held for a deployment that is down is
+fetched again each round), and B1, the buses' received messages looked at in memory every 50 ms
+while idle. Statement added: `messages/postman/rounds`. After it, scenario 26 (messages) paired on
+CI against v1.4.0rc1, as the user asked.
