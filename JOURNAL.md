@@ -4855,3 +4855,10 @@ the ops port Prometheus scrapes) keep their rules on the pods. Statements added 
 user): `deployment/chart/istio-mode`, `deployment/chart/istio-ambient-policies`. Not chosen: a
 waypoint the user must name; refusing at install without ztunnel (a lookup sees nothing under
 `helm template` or GitOps).
+
+### <a id="DN99"></a>2026-12-06: The run graph pans and zooms as the postman map and the Deployments page do (decision note 99; adds to D31)
+
+The user, 2026-12-05, after decision note 98: the same navigation on the DAG view's graph (a
+run's page), planned as M5.4j after `v1.4.0rc1`. B38 and B39 stay open: navigation makes a wide
+graph readable but changes neither the layout nor where edges run. Statement changed, agreed by
+the user on 2026-12-06: `ui-cli/pages/run-graph`.

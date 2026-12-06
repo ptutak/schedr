@@ -1306,6 +1306,65 @@ the DAG view's graph pans, zooms and fits by drag, wheel, buttons and keys; a br
 status = "planned"
 
 [[steps]]
+id = "M5.4k"
+title = "oauth2-proxy in the chart, an option"
+scope = '''
+(the user, 2026-12-06) The chart makes oauth2-proxy with `oauth2Proxy.enabled`: its Deployment and
+Service (the image pinned), signing people in with Keycloak (issuer, client ID; the client's and
+the cookie's secrets from an existing Secret; `--cookie-refresh` shorter than the access token's
+life, 4m by default) and passing the ID token on as `Authorization: Bearer`; the VirtualService
+sends `/oauth2/` and the UI through it, `/api/` straight to the webserver; its AuthorizationPolicy
+in sidecar and ambient mode (decision 545). The guide's separate manifest
+(examples/kubernetes/oauth2-proxy.yaml) goes. To design first: the values, its statements. When:
+before 1.4.0.
+'''
+done_when = '''
+`oauth2Proxy.enabled` renders the proxy and its routes in both Istio modes (make chart-check); a
+kind run signs a person in through it to the UI; the guide shows the values.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.4l"
+title = "Example values for the chart"
+scope = '''
+(the user, 2026-12-06) Example values in examples/: a standalone (SQLite or Postgres, git-sync);
+a distributed release in Istio (Postgres, the roles' accounts, ambient mode, Keycloak's tokens,
+the VirtualService, oauth2-proxy); a federation (a postman between two deployments over Kafka,
+the federated UI in mode ui). `make chart-check` renders each, so one the chart breaks fails the
+check; the guide points to them. When: before 1.4.0, after M5.4k.
+'''
+done_when = '''
+each example renders in make chart-check; the guide links them.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.4m"
+title = "The postman's next round at once when there is mail"
+scope = '''
+(the user, 2026-12-06) The postman polls: a round every second (`SCHEDR_HIDDEN__POSTMAN__ROUND`),
+taking what each bus received meanwhile, so a bus message waits half a second on average for the
+next round. Now: (A) a round that fetched or delivered anything is followed at once by another,
+the tick waited only after a round that found nothing; (B) a message a bus receives wakes an idle
+postman at once. Outboxes are still fetched each round (HTTP). When: before 1.4.0. Decided (the
+user, 2026-12-06): A1, the next round at once only after one that delivered or acked something
+(progress: a message held for a down deployment is fetched again each round, so "fetched" would
+loop); B1, the buses' received messages looked at in memory every 50 ms (hidden) while idle, a
+round as soon as any is there. Not chosen: a round after anything fetched; a true notify (the
+Kafka consumer as a stream, or its queue's callback); a shorter tick. The statement to add,
+agreed: `messages/postman/rounds`: "The postman works in rounds. After a round that delivered or
+acked anything, the next starts at once. After one that did nothing, it waits
+`SCHEDR_HIDDEN__POSTMAN__ROUND` (1 s) or until a bus has received a message (checked every 50 ms,
+hidden), whichever comes first. Outboxes are fetched each round."
+'''
+done_when = '''
+tests: a busy postman runs its rounds back to back; a bus message wakes an idle one before its
+tick; Stress scenario 26 on CI (paired against v1.4.0rc1) shows the latency.
+'''
+status = "planned"
+
+[[steps]]
 id = "R1.4"
 title = "Release 1.4.0"
 scope = '''

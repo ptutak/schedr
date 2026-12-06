@@ -1,0 +1,19 @@
+title = "The run graph pans and zooms as the postman map and the Deployments page do"
+date = 2026-12-06
+by = "user"  # user, claude
+on = "D31"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The run graph pans and zooms as the postman map and the Deployments page do (decision note 98):
+Panzoom with the same glue (assets/pan-zoom.js), a drag from anywhere, the wheel, buttons to zoom
+in, zoom out and fit, the keys + - 0 and the arrows over it, a double-click on a group zooming to
+it; a click on a task still opens its panel. A graph too wide to read (B39) becomes navigable;
+B38 (an edge through a group's box) and B39's layout stay open. Statement changed (agreed by the
+user, 2026-12-06): `ui-cli/pages/run-graph`.
+'''
+history = "JOURNAL.md#DN99"
+changes = ["ui-cli/pages/run-graph"]
+diff = [
+  "-- `ui-cli/pages/run-graph` [built, unchecked] (D31, D65, D83, D262, D272, D290, D291): The run graph boxes task groups, shows one node per mapped task (its instance count and states), draws resources as caps in a box to the left; task details open in a panel beside it (`?task=`).",
+  "+- `ui-cli/pages/run-graph` [decided M5.4j] (D31, D65, D83, D262, D272, D290, D291, DN99): The run graph boxes task groups, shows one node per mapped task (its instance count and states), draws resources as caps in a box to the left; task details open in a panel beside it (`?task=`). It pans and zooms as the postman map and the Deployments page do (decision note 98): a drag from anywhere, the wheel, buttons to zoom in, zoom out and fit, the keys + - 0 and the arrows over it, a double-click on a group zooming to it; a click on a task still opens its panel.",
+]
