@@ -9,7 +9,7 @@
 
 ## pages
 
-- `ui-cli/pages/run-graph` [decided M5.4j] (D31, D65, D83, D262, D272, D290, D291, DN99): The run graph boxes task groups, shows one node per mapped task (its instance count and states), draws resources as caps in a box to the left; task details open in a panel beside it (`?task=`). It pans and zooms as the postman map and the Deployments page do (decision note 98): a drag from anywhere, the wheel, buttons to zoom in, zoom out and fit, the keys + - 0 and the arrows over it, a double-click on a group zooming to it; a click on a task still opens its panel.
+- `ui-cli/pages/run-graph` [built] (D31, D65, D83, D262, D272, D290, D291, DN99): The run graph boxes task groups, shows one node per mapped task (its instance count and states), draws resources as caps in a box to the left; task details open in a panel beside it (`?task=`). It pans and zooms as the postman map and the Deployments page do (decision note 98): a drag from anywhere, the wheel, buttons to zoom in, zoom out and fit, the keys + - 0 and the arrows over it, a double-click on a group zooming to it; a click on a task still opens its panel.
 - `ui-cli/pages/output` [built] (D33): The UI shows the last 64 KiB of a task's pretty-printed output, marked as cut, the whole downloadable.
 - `ui-cli/pages/runs-merged` [built] (D32, D517, DN23, DN39): The Runs and DAGs pages merge the UI's deployments, 50 rows a page with numbered pages (no total), filters kept in the address; every deployment's runs move by cursor (Newest, Previous, Next, Oldest).
 - `ui-cli/pages/dags-filters` [built] (D500): The DAGs page filters by name, trigger switch (remembered in a cookie), kind and tag beside its column titles, sortable A to Z; the Runs page by DAG name part, state and deployment.

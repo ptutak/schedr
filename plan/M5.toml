@@ -1303,7 +1303,13 @@ neither B38 (an edge drawn through a group's box) nor B39's layout: both stay op
 done_when = '''
 the DAG view's graph pans, zooms and fits by drag, wheel, buttons and keys; a browser test.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-06
+spec_changes = ["ui-cli/pages/run-graph"]
+spec_diff = [
+  "-- `ui-cli/pages/run-graph` [decided M5.4j] (D31, D65, D83, D262, D272, D290, D291, DN99): The run graph boxes task groups, shows one node per mapped task (its instance count and states), draws resources as caps in a box to the left; task details open in a panel beside it (`?task=`). It pans and zooms as the postman map and the Deployments page do (decision note 98): a drag from anywhere, the wheel, buttons to zoom in, zoom out and fit, the keys + - 0 and the arrows over it, a double-click on a group zooming to it; a click on a task still opens its panel.",
+  "+- `ui-cli/pages/run-graph` [built] (D31, D65, D83, D262, D272, D290, D291, DN99): The run graph boxes task groups, shows one node per mapped task (its instance count and states), draws resources as caps in a box to the left; task details open in a panel beside it (`?task=`). It pans and zooms as the postman map and the Deployments page do (decision note 98): a drag from anywhere, the wheel, buttons to zoom in, zoom out and fit, the keys + - 0 and the arrows over it, a double-click on a group zooming to it; a click on a task still opens its panel.",
+]
 
 [[steps]]
 id = "M5.4k"

@@ -47,6 +47,44 @@ def test_times_show_in_the_browsers_zone_once_it_is_known(
     zoned.close()
 
 
+def test_the_run_graph_pans_and_zooms_and_a_task_still_opens(
+    page: Page, standalone: dict[str, str]
+) -> None:
+    # Decision note 99: the run graph navigated as the maps are: buttons, the wheel, the keys
+    # over it, Fit; a drag from a task pans and opens no panel, a click on it opens its panel.
+    page.goto(f"{standalone['url']}/d/default/runs/{standalone['run']}")
+    shown = "() => document.querySelector('svg.dag').style.transform"
+    page.wait_for_function(shown)
+    whole = page.evaluate(shown)
+    page.locator(".run-view .map-nav [data-zoom-in]").click()
+    page.wait_for_function(f"() => ({shown})() !== {whole!r}")
+    page.locator(".run-view .map-nav [data-fit]").click()
+    page.wait_for_function(f"() => ({shown})() === {whole!r}")
+    page.locator("svg.dag").hover()
+    page.mouse.wheel(0, -400)
+    page.wait_for_function(f"() => ({shown})() !== {whole!r}")
+    page.keyboard.press("0")
+    page.wait_for_function(f"() => ({shown})() === {whole!r}")
+    box = page.locator('svg.dag a.node[data-task="load"]').bounding_box()
+    assert box is not None
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    # Any panel request the drag sends, counted (Codex's review: the click below would cancel
+    # one still pending, hiding it).
+    panels: list[str] = []
+    page.on("request", lambda r: panels.append(r.url) if "/tasks/" in r.url else None)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 40, y + 10, steps=5)
+    page.mouse.up()
+    page.wait_for_function(f"() => ({shown})() !== {whole!r}")
+    page.wait_for_timeout(300)
+    assert panels == [], panels
+    expect(page).not_to_have_url(re.compile(r"\?task="))
+    page.locator(".run-view .map-nav [data-fit]").click()
+    page.locator('svg.dag a.node[data-task="load"]').click()
+    expect(page.locator("#task-panel .panel-head h2")).to_have_text("load")
+
+
 def test_a_tasks_panel_opens_beside_the_graph_without_leaving_the_page(
     page: Page, standalone: dict[str, str]
 ) -> None:

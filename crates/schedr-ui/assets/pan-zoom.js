@@ -19,8 +19,13 @@
     if (typeof Panzoom === "undefined") return null;
     var key = svg.dataset.panZoom, was = kept[key];
     var same = was && was.size === size(svg);
+    // As close as twice the drawing's own size, however wide or tall: a graph fitted whole is
+    // small, and 12 times that may still be too small to read (Codex's reviews of M5.4j). The
+    // fit is set by whichever side is the longer for its frame.
+    var natural = Math.max(Number(svg.dataset.width) / Math.max(svg.clientWidth, 1),
+                           Number(svg.dataset.height) / Math.max(svg.clientHeight, 1));
     var pz = Panzoom(svg, {
-      canvas: true, cursor: "grab", maxScale: 12, minScale: 0.2, step: 0.3,
+      canvas: true, cursor: "grab", maxScale: Math.max(12, 2 * natural), minScale: 0.2, step: 0.3,
       excludeClass: "map-nav",
       startScale: same ? was.scale : 1, startX: same ? was.x : 0, startY: same ? was.y : 0
     });

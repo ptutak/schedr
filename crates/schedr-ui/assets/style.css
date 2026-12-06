@@ -430,6 +430,11 @@ ul.problems li.error { color: var(--failed); }
 svg.deployment { display: block; max-width: 100%; max-height: 65vh; width: auto; height: auto; }
 /* Panned and zoomed in its frame (decision note 98): the frame's width, its height at most 65vh. */
 svg.deployment[data-pan-zoom] { width: 100%; max-height: none; cursor: grab; touch-action: none; }
+/* The run graph navigated as the maps are (decision note 99): the frame clips it, no scrollbars. */
+svg.dag[data-pan-zoom] { width: 100%; max-height: none; cursor: grab; touch-action: none; }
+/* Tall enough for the frame's three buttons, however short the drawing (Codex's review of M5.4j). */
+svg[data-pan-zoom] { min-height: 124px; }
+.run-view .graph-scroll.map-frame { overflow: hidden; }
 svg.deployment .trust-outline, .legend rect.trust-outline { fill: var(--ok); fill-opacity: 0.08; stroke: var(--ok); stroke-width: 1.5; stroke-opacity: 0.6; }
 .node-config { display: none; border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-size: 13px; }
 .node-config.open { display: block; }

@@ -523,7 +523,11 @@ async fn a_run_shows_its_graph_tasks_and_commands() {
     );
     assert_eq!(
         attrs(&html, "script[src]", "src"),
-        ["/assets/htmx-2.0.11.min.js"]
+        [
+            "/assets/htmx-2.0.11.min.js",
+            "/assets/panzoom-4.6.2.min.js",
+            "/assets/pan-zoom.js"
+        ]
     );
     // Live: it follows its run, and reads its live parts again (without the panel) on a change.
     assert_eq!(events_followed(&html), "/events?deployment=etl&run=r2");
