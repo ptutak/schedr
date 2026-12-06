@@ -1,7 +1,7 @@
 title = "Approvers default to users who may trigger the DAG"
 date = 2026-11-05
 by = "user"
-status = "active"
+status = "dropped"
 topic = "human-in-the-loop"
 section = "Approvals and questions"
 summary = '''

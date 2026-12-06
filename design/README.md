@@ -60,7 +60,7 @@ The other layers (see the `project-docs` skill):
 | `wait-steps` | sensors, wait steps, the watcher host, `first_of`, `delay` / `until` | Sensors and triggers (wait steps) |
 | `messages` | messages between deployments: the outbox and the inbox, the mailbox port, `schedr-postman`, buses, an event's origin and `messages=` | (none: from D543 on) |
 | `triggers` | event triggers, `RunOf`, named events, `schedr.api` | Sensors and triggers (triggers, events) |
-| `human-in-the-loop` | approvals (M7) | Human in the loop |
+| `human-in-the-loop` | approvals, dropped (decision 547) | Human in the loop |
 | `cleanup` | cleanup handles, resources | Cleanup and resources |
 | `serialization` | output serialization, codecs | Output serialization |
 | `testing-dags` | `dags check` / `dags test`, `run_dag`, `task_context` | Testing DAGs |

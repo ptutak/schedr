@@ -4885,3 +4885,13 @@ after one that delivered or acked (progress, since a message held for a deployme
 fetched again each round), and B1, the buses' received messages looked at in memory every 50 ms
 while idle. Statement added: `messages/postman/rounds`. After it, scenario 26 (messages) paired on
 CI against v1.4.0rc1, as the user asked.
+
+### <a id="D547"></a>2026-12-06: schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped (decision 547)
+
+The user, 2026-12-06: remove human in the loop from the plan, and write a trust model: schedr is
+an automation orchestration tool for automated workflows only; manual runs are for diagnostics
+and administration only; the UI is for admins only. Decisions 283 to 289 (approvals and
+questions, built in M7 after 1.0.0) are dropped with M7's item. The trust model gains two
+statements, agreed by the user: `deployment/trust/automation-only`,
+`deployment/trust/ui-admins`. It joins decision 520's (nodes trusted, a worker acting only as
+itself): a review quotes both.

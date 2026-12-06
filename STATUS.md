@@ -17,18 +17,18 @@ federations' postmen and the trust between them.
 
 ## Recent
 
+- D547 (2026-12-06): schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped
 - DN100 (2026-12-06): The postman's next round at once after one that moved mail, and when a bus received a message (adds to D543)
 - D546 (2026-12-06): The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on
 - DN99 (2026-12-06): The run graph pans and zooms as the postman map and the Deployments page do (adds to D31)
 - D545 (2026-12-06): The chart joins Istio in ambient mode by default, the sidecar the option
-- DN98 (2026-12-05): The federated postman map: buses as horizontal lines, trust as outlines around groups trusting both ways, navigation buttons (adds to D543)
 - M5.4m (2026-12-06): The postman's next round at once when there is mail
 - M5.4l (2026-12-06): Example values for the chart
 - M5.4k (2026-12-06): oauth2-proxy in the chart, an option
 
 ## In progress
 
-- 1.4.0 under way (the user, 2026-12-02): v1.4.0rc1 tagged; M5.4i to M5.4m done; B320 fixed. Next: squash and push M5.4j to M5.4m, CI, scenario 26 paired against v1.4.0rc1 on CI, then 1.4.0 (no rc2: no migration changed after rc1).
+- 1.4.0 under way (the user, 2026-12-02): v1.4.0rc1 tagged; M5.4i to M5.4m done, decision 547 (the trust model; human in the loop dropped); B320 fixed. Next: squash and push M5.4j to M5.4m and decision 547, CI, scenario 26 paired against v1.4.0rc1 on CI, then 1.4.0 (no rc2: no migration changed after rc1).
 - Unattended to 1.4.0 (the user, 2026-12-06): Istio (sidecar and ambient) in local kind clusters schedr-mesh and schedr-ambient allowed; Claude pushes the release tags once CI, Stress, chaos and kind pass; every new bug fixed before 1.4.0.
 - Allocator experiment (the user, 2026-12-06): exp/jemalloc and exp/mimalloc, never merged, each paired against main on scenarios 01, 02 and 26. jemalloc within noise or slower: not taken (the user). mimalloc's run 47642235002 under way.
 - Left for the user (2026-12-04): Grok's third review of M5.4d2 found a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key (as the UI port's); overrule if wanted. Grok's second review of M5.4e: a new Kafka group's start is the log's end sampled a few broker calls after its first assignment, so a message published within those milliseconds is skipped (as Kafka's own `latest` does, a little wider); rejected under DN92; kept as it is (the user, 2026-12-04).

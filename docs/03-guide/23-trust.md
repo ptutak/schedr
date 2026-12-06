@@ -1,9 +1,23 @@
 # What schedr trusts
 
 This page says what schedr trusts, what it guarantees against the rest, and what it won't do
-by design (decision 520). It matters most when a worker runs
+by design (decisions 520 and 547). It matters most when a worker runs
 [extensions](21-extensions.md) that control a larger system, such as a network
 orchestration service. A worker's certificate then opens more than schedr.
+
+## For automated workflows, run by administrators
+
+**schedr orchestrates automated workflows.** DAGs run on their triggers (schedules, events,
+messages between deployments, other runs) and act through their connections with no person in the
+run. Triggering, retrying or cancelling a run by hand, or setting its params by hand, is for
+diagnosing and administering, not a step of a workflow: no step waits for a person. There are no
+approvals or questions to answer in a run, and none are planned.
+
+**The web UI, the API and the CLI are for administrators.** Whoever signs in sees and does
+everything in the deployments they reach: there are no roles and no per-DAG permissions. Who may
+sign in is decided in front of schedr, by the issuer's groups that Istio checks as claims, or by a
+sign-in proxy (see [Deployment](10-deployment.md#inside-an-istio-mesh), "Signing in through Keycloak"), and
+it must admit only administrators. To give a team less, give it a deployment of its own.
 
 ## Nodes are trusted
 

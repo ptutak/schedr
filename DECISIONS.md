@@ -138,6 +138,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D547 | 2026-12-06 | user | rule | deployment | schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped |
 | D546 | 2026-12-06 | user | built M5.4k | deployment | The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on |
 | D545 | 2026-12-06 | user | built M5.4i | deployment | The chart joins Istio in ambient mode by default, the sidecar the option |
 | D544 | 2026-12-03 | user | built M5.4c2 | development | The spec: what is true now as statements with ids, sources and a map of edges; a decision is a declared change of it |
@@ -395,13 +396,13 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 | D292 | 2026-11-05 | user | rule | scripts | M4.9 delivers scripts in three reviewed steps |
 | D291 | 2026-11-05 | user | built M4.8z | cleanup | Resource graph lines summarize users and expand on hover |
 | D290 | 2026-11-05 | user | built M4.8z | cleanup | Resource tasks appear in a box beside the run graph |
-| D289 | 2026-11-05 | user | planned (M7) | human-in-the-loop | Answers are final and recorded in the command log |
-| D288 | 2026-11-05 | user | planned (M7) | human-in-the-loop | Pending questions appear in the UI, CLI and notifications |
-| D287 | 2026-11-05 | user | planned (M7) | human-in-the-loop | Questions time out with the TimedOut outcome |
-| D286 | 2026-11-05 | user | planned (M7) | human-in-the-loop | Approvers default to users who may trigger the DAG |
-| D285 | 2026-11-05 | user | planned (M7) | human-in-the-loop | A rejected approval has the Rejected outcome |
-| D284 | 2026-11-05 | user | planned (M7) | human-in-the-loop | Approval and question answers have typed outputs |
-| D283 | 2026-11-05 | user | planned (M7) | human-in-the-loop | The master holds approval and question steps |
+| D289 | 2026-11-05 | user | dropped | human-in-the-loop | Answers are final and recorded in the command log |
+| D288 | 2026-11-05 | user | dropped | human-in-the-loop | Pending questions appear in the UI, CLI and notifications |
+| D287 | 2026-11-05 | user | dropped | human-in-the-loop | Questions time out with the TimedOut outcome |
+| D286 | 2026-11-05 | user | dropped | human-in-the-loop | Approvers default to users who may trigger the DAG |
+| D285 | 2026-11-05 | user | dropped | human-in-the-loop | A rejected approval has the Rejected outcome |
+| D284 | 2026-11-05 | user | dropped | human-in-the-loop | Approval and question answers have typed outputs |
+| D283 | 2026-11-05 | user | dropped | human-in-the-loop | The master holds approval and question steps |
 | D282 | 2026-11-05 | user | built M4.8z | cleanup | A moving cleanup's result from the worker it moved from counts |
 | D281 | 2026-11-05 | user | built M4.8z | workers | An assignment cannot start after its worker lease expires |
 | D280 | 2026-11-05 | user | built M4.8z | workers | A disconnected or frozen worker can cause a task to run twice |
@@ -890,6 +891,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### deployment
 
+- D547: schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped
 - D546: The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on
 - D545: The chart joins Istio in ambient mode by default, the sidecar the option
 - D523: Hot standby masters in the chart: master.replicas with Recreate, migrating when leading
@@ -937,16 +939,6 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 - D51: M4 implementation follows dependency order
 - D29: Build the documentation as part of releases
 - D27: Run a small Playwright suite for the web UI
-
-### human-in-the-loop
-
-- D289: Answers are final and recorded in the command log
-- D288: Pending questions appear in the UI, CLI and notifications
-- D287: Questions time out with the TimedOut outcome
-- D286: Approvers default to users who may trigger the DAG
-- D285: A rejected approval has the Rejected outcome
-- D284: Approval and question answers have typed outputs
-- D283: The master holds approval and question steps
 
 ### messages
 

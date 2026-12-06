@@ -1,0 +1,34 @@
+title = "schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped"
+date = 2026-12-06
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "deployment"  # a topic of design/README.md
+section = "Access and authentication"  # the subheading of the topic's page it goes under
+summary = '''
+The trust model (with decision 520): schedr orchestrates automated workflows. DAGs run on their
+triggers (schedules, events, messages between deployments, other runs) and act through their
+connections with no person in the run. A run triggered, retried or cancelled by hand, or its
+params set by hand, is for diagnostics and administration, not a step of a workflow: no step
+waits for a person. The web UI, the API and the CLI are for administrators: whoever signs in sees
+and does everything in the deployments they reach (no roles, no per-DAG permissions); who may sign
+in is decided in front of schedr (the issuer's groups as Istio's claims, a sign-in proxy) and must
+admit only administrators. A review doesn't count an administrator doing what an administrator can
+as a finding. Human in the loop (decisions 283 to 289: approvals, questions, approvers, four eyes,
+emails linking to the UI), planned for M7, is dropped, with its spec area. Statements added:
+deployment/trust/automation-only and deployment/trust/ui-admins.
+'''
+history = "JOURNAL.md#D547"  # <a id="D547"></a> starts its JOURNAL.md entry
+step = "n/a"  # the plan step that builds it; "later"; "n/a" for a rule
+code = []
+changes = ["deployment/trust/automation-only", "deployment/trust/ui-admins", "human-in-the-loop/answering/approvers", "human-in-the-loop/answering/final", "human-in-the-loop/answering/where", "human-in-the-loop/steps/held-by-master", "human-in-the-loop/steps/rejected", "human-in-the-loop/steps/timeout", "human-in-the-loop/steps/typed-answers"]
+diff = [
+  "+- `deployment/trust/automation-only` [built] (D547): schedr orchestrates automated workflows: DAGs run on their triggers (schedules, events, messages between deployments, other runs) and act through their connections with no person in the run. A run triggered, retried or cancelled by hand, or its params set by hand, is for diagnostics and administration, not a step of a workflow: no step waits for a person (no approvals, no questions).",
+  "+- `deployment/trust/ui-admins` [built] (D547): The web UI, the API and the CLI are for administrators: whoever signs in sees and does everything in the deployments they reach (no roles, no per-DAG permissions). Who may sign in is decided in front of schedr (the issuer's groups as Istio's claims, a sign-in proxy), and must admit only administrators; a review doesn't count an administrator doing what an administrator can as a finding.",
+  "-- `human-in-the-loop/answering/approvers` [decided M7] (D286): By default anyone who may trigger the DAG answers; `approvers` narrows to users or groups; `four_eyes=True` excludes the run's initiator.",
+  "-- `human-in-the-loop/answering/final` [decided M7] (D289): An answer is final, recorded in the command log with who, when, what and an optional comment, shown in the task panel.",
+  "-- `human-in-the-loop/answering/where` [decided M7] (D288): Pending questions show in the UI (a Waiting for you list, a badge, the task panel's form), the CLI (`schedr runs answer`) and a `WAITING_FOR_ANSWER` notification through the configured channels.",
+  "-- `human-in-the-loop/steps/held-by-master` [decided M7] (D283): `approve` and `ask` declare an `ask` step (question, answer schema, approvers, timeout) the master holds, without Python or a worker or watcher slot.",
+  "-- `human-in-the-loop/steps/rejected` [decided M7] (D285): A no ends an approval with `Rejected`, routable with `.on(Rejected)`; tasks after it through plain `>>` are skipped.",
+  "-- `human-in-the-loop/steps/timeout` [decided M7] (D287): An ask step times out after its `timeout`, else `[ask] default_timeout` (7 days), ending `TimedOut`.",
+  "-- `human-in-the-loop/steps/typed-answers` [decided M7] (D284): `approve` answers yes or no; `ask` takes a `Literal`, `Enum`, dataclass or pydantic model; the answer is the step's output, validated by the master against its schema.",
+]
