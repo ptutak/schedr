@@ -19,6 +19,7 @@ an own host only, or the prefix kept to the proxy with a mesh rewrite to the UI.
 '''
 history = "JOURNAL.md#D546"  # <a id="D546"></a> starts its JOURNAL.md entry
 step = "M5.4k"  # the plan step that builds it; "later"; "n/a" for a rule
+checked = 2026-12-06
 code = ["charts/schedr/templates/oauth2-proxy.yaml", "charts/schedr/templates/istio.yaml", "charts/schedr/values.yaml"]
 changes = ["deployment/chart/oauth2-proxy"]
 diff = [

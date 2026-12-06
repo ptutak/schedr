@@ -137,7 +137,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
-| D546 | 2026-12-06 | user | planned (M5.4k) | deployment | The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on |
+| D546 | 2026-12-06 | user | built M5.4k | deployment | The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on |
 | D545 | 2026-12-06 | user | built M5.4i | deployment | The chart joins Istio in ambient mode by default, the sidecar the option |
 | D544 | 2026-12-03 | user | built M5.4c2 | development | The spec: what is true now as statements with ids, sources and a map of edges; a decision is a declared change of it |
 | D543 | 2026-11-30 | user | planned (M5.4) | messages | schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond |

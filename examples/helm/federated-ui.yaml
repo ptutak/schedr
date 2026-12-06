@@ -1,0 +1,14 @@
+# The federated postman UI (decision note 97): one map of every federation's postman, their
+# buses and the trust between them, in a release of its own (mode ui).
+#   helm install postmen charts/schedr -n postmen -f examples/helm/federated-ui.yaml
+# Before: a Secret `schedr-postman-view` (acme, globex: each postman's postman.view.tokenSecret).
+mode: ui
+tls: {mode: mesh}
+ui:
+  postmen:
+    - name: acme
+      url: http://acme-schedr-postman.acme.svc.cluster.local:8085
+      tokenSecret: {name: schedr-postman-view, key: acme}
+    - name: globex
+      url: http://globex-schedr-postman.globex.svc.cluster.local:8085
+      tokenSecret: {name: schedr-postman-view, key: globex}

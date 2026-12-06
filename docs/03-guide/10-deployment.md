@@ -54,6 +54,18 @@ the folder it starts in, so `--dag-path .` is that folder, a root named after it
   server processes, so size the pod for them too (see
   [Workers](05-workers.md#the-fork-server) and below).
 
+### Example values
+
+`examples/helm/` holds values for the common setups, each with the Secrets it expects and what to
+replace; `make chart-check` renders every one, so they keep up with the chart:
+
+| File | What |
+|---|---|
+| `standalone.yaml` | one pod on Postgres, its DAGs from git |
+| `distributed-istio.yaml` | the roles in an Istio mesh (ambient mode), Keycloak's tokens, oauth2-proxy, a path prefix |
+| `postman.yaml` | a federation's postman between two deployments and over Kafka, signed |
+| `federated-ui.yaml` | the federated postman UI over two federations' postmen |
+
 ### The chart's `mode: distributed`
 
 `charts/schedr/` with `mode: distributed` runs this layout. The shared settings mean the same as

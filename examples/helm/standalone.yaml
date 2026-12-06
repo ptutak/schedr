@@ -1,0 +1,19 @@
+# One pod: schedr standalone on Postgres, its DAGs from git, the UI on the API's port.
+#   helm install etl charts/schedr -n etl -f examples/helm/standalone.yaml
+# Before: a Secret `schedr-pg` (username, password) and `schedr-git` (username, password: a
+# deploy token). Replace the hosts and the repository.
+database:
+  postgres:
+    host: postgres.etl.svc.cluster.local
+    name: schedr
+    existingSecret: schedr-pg
+migration: onStart
+gitSync:
+  enabled: true
+  repo: https://gitlab.example.com/data/dags.git
+  ref: main
+  credentials:
+    type: token
+    secret: schedr-git
+persistence:
+  size: 10Gi

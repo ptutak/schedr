@@ -928,6 +928,8 @@ chart-check:     ## Lint the Helm chart and render it with its main combinations
 		| grep -A50 'name: t-schedr-oauth2-claims' | grep -q 'request.auth.claims\[groups\]'
 	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' --set istio.authorizationPolicy.sameNamespace=false \
 		| grep -q 'serviceAccountName: t-schedr-oauth2-proxy'
+	: "the example values (M5.4l): each renders, so a change to the chart that breaks one fails here"
+	for f in examples/helm/*.yaml; do helm template t charts/schedr -n ns -f "$$f" >/dev/null || exit 1; done
 	: "no policy, no waypoint; another mode refused"
 	! helm template t charts/schedr --set istio.enabled=true | grep -q 'use-waypoint'
 	! helm template t charts/schedr --set istio.enabled=true --set istio.mode=proxy >/dev/null 2>&1

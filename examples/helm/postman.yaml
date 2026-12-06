@@ -1,0 +1,34 @@
+# A federation's postman (decision 543): messages between the deployments `eu` and `us` (each a
+# release with mailbox.enabled), and to other federations over Kafka, signed with its key.
+#   helm install acme charts/schedr -n acme -f examples/helm/postman.yaml
+# Before: Secrets `mailbox-tokens` (eu, us: the same tokens as each deployment's
+# mailbox.tokenSecret), `acme-postman-key` (postman.key: its Ed25519 key,
+# `schedr-postman keygen`), `kafka-schedr` (password) and `schedr-postman-view` (token: the
+# federated UI's, below). Replace the addresses and the peers' keys.
+mode: postman
+tls: {mode: mesh}
+postman:
+  id: acme-postman
+  federation: acme
+  deployments:
+    - name: eu
+      url: http://eu-schedr.eu.svc.cluster.local:8084
+      tokenSecret: {name: mailbox-tokens, key: eu}
+    - name: us
+      url: http://us-schedr.us.svc.cluster.local:8084
+      tokenSecret: {name: mailbox-tokens, key: us}
+  keySecret: {name: acme-postman-key, key: postman.key}
+  peers:
+    - name: globex
+      keys: ["AVzQdLeO/ueErQ/SrgRjG815yrtHqwGzoCqeamqOtqI="]
+  buses:
+    - name: main
+      kind: kafka
+      kafka:
+        bootstrap.servers: kafka.kafka.svc.cluster.local:9092
+        security.protocol: SASL_PLAINTEXT
+        sasl.mechanism: SCRAM-SHA-512
+        sasl.username: schedr
+      passwordSecret: {name: kafka-schedr, key: password}
+  view:
+    tokenSecret: {name: schedr-postman-view, key: token}

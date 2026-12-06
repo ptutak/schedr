@@ -23,6 +23,7 @@ install when ztunnel isn't found.
 '''
 history = "JOURNAL.md#D545"  # <a id="D545"></a> starts its JOURNAL.md entry
 step = "M5.4i"  # the plan step that builds it; "later"; "n/a" for a rule
+checked = 2026-12-06
 code = ["charts/schedr/templates/istio.yaml", "charts/schedr/templates/_istio.tpl", "charts/schedr/values.yaml", "charts/schedr/templates/NOTES.txt"]
 changes = ["deployment/chart/istio-ambient-policies", "deployment/chart/istio-mode"]
 diff = [

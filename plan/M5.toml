@@ -1340,7 +1340,13 @@ done_when = '''
 `oauth2Proxy.enabled` renders the proxy and its routes in both Istio modes (make chart-check); a
 kind run signs a person in through it to the UI; the guide shows the values.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-06
+spec_changes = ["deployment/chart/oauth2-proxy"]
+spec_diff = [
+  "-- `deployment/chart/oauth2-proxy` [decided M5.4k] (D546): With `oauth2Proxy.enabled` (and Istio's token and authorization policies) the chart runs oauth2-proxy in front of the web UI: it signs a person in with the OIDC issuer (Keycloak) from `oauth2Proxy.existingSecret`'s client, refreshes its cookie before the token expires (`cookieRefresh`, 4m), and passes the ID token on, which Istio checks at the UI as at the API. The chart's VirtualService routes `/api/` to the webserver and the rest through the proxy, which only the ingress gateway's identities (`oauth2Proxy.gatewayPrincipals`), or namespaces in `oauth2Proxy.gatewayNamespaces` if set, may reach. The example manifest goes.",
+  "+- `deployment/chart/oauth2-proxy` [built] (D546): With `oauth2Proxy.enabled` (and Istio's token and authorization policies) the chart runs oauth2-proxy in front of the web UI: it signs a person in with the OIDC issuer (Keycloak) from `oauth2Proxy.existingSecret`'s client, refreshes its cookie before the token expires (`cookieRefresh`, 4m), and passes the ID token on, which Istio checks at the UI as at the API. The chart's VirtualService routes `/api/` to the webserver and the rest through the proxy, which only the ingress gateway's identities (`oauth2Proxy.gatewayPrincipals`), or namespaces in `oauth2Proxy.gatewayNamespaces` if set, may reach. The example manifest goes.",
+]
 
 [[steps]]
 id = "M5.4l"
@@ -1355,7 +1361,8 @@ check; the guide points to them. When: before 1.4.0, after M5.4k.
 done_when = '''
 each example renders in make chart-check; the guide links them.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-06
 
 [[steps]]
 id = "M5.4m"

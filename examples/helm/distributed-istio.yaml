@@ -1,0 +1,64 @@
+# Distributed in an Istio mesh (ambient mode, decision 545): the roles each with an account of
+# its own, mTLS by the mesh, the API and the UI behind Keycloak's tokens, people signing in
+# through oauth2-proxy, all under a path prefix on the ingress gateway.
+#   helm install etl charts/schedr -n etl -f examples/helm/distributed-istio.yaml
+# Before: Secrets `schedr-pg` (username, password), `schedr-git` (username, password) and
+# `schedr-oauth2-proxy` (client-id, client-secret, cookie-secret); Keycloak's realm with a
+# confidential client (redirect URI below) and a group mapper. The cluster runs Istio's ambient
+# mode (ztunnel) and has the Gateway API's CRDs. Replace the hosts, the issuer and the gateway.
+mode: distributed
+database:
+  postgres:
+    host: postgres.etl.svc.cluster.local
+    name: schedr
+    existingSecret: schedr-pg
+migration: onStart
+gitSync:
+  enabled: true
+  repo: https://gitlab.example.com/data/dags.git
+  credentials:
+    type: token
+    secret: schedr-git
+serviceAccount:
+  create: true
+  name: ""
+tls:
+  mode: mesh
+webserver:
+  auth:
+    mode: none
+    identityHeader: x-forwarded-user
+istio:
+  enabled: true
+  mode: ambient
+  virtualService:
+    enabled: true
+    gateways: [istio-ingress/main]
+    hosts: [schedr.example.com]
+    prefix: /service/schedr/
+  requestAuthentication:
+    enabled: true
+    issuer: https://keycloak.example.com/realms/main
+    outputClaimToHeaders:
+      - {header: x-forwarded-user, claim: preferred_username}
+  authorizationPolicy:
+    enabled: true
+    sameNamespace: false
+    api:
+      requireJwt: true
+      claims: {groups: [schedr-users]}
+    ops:
+      namespaces: [monitoring]
+  # Keycloak and Postgres outside the mesh, under outboundTrafficPolicy REGISTRY_ONLY.
+  serviceEntries:
+    - name: keycloak
+      hosts: [keycloak.example.com]
+      ports: [{number: 443, name: https, protocol: TLS}]
+      location: MESH_EXTERNAL
+      resolution: DNS
+oauth2Proxy:
+  enabled: true
+  issuer: https://keycloak.example.com/realms/main
+  redirectUrl: https://schedr.example.com/service/schedr/oauth2/callback
+  existingSecret: schedr-oauth2-proxy
+  gatewayPrincipals: [cluster.local/ns/istio-ingress/sa/istio-ingressgateway]

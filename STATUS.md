@@ -10,7 +10,7 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
 each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
 federations' postmen and the trust between them.
-- **Then:** M5.4k, M5.4l, M5.4m, R1.4, M5.5.
+- **Then:** M5.4m, R1.4, M5.5, M6.1, M6.2.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 5; first: B315 (low/possible), B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
@@ -22,9 +22,9 @@ federations' postmen and the trust between them.
 - D545 (2026-12-06): The chart joins Istio in ambient mode by default, the sidecar the option
 - DN98 (2026-12-05): The federated postman map: buses as horizontal lines, trust as outlines around groups trusting both ways, navigation buttons (adds to D543)
 - DN97 (2026-12-05): The federated postman UI: each postman's view sums its copies' reports; the UI merges every postman's view and lays the map out itself (adds to D543)
+- M5.4l (2026-12-06): Example values for the chart
+- M5.4k (2026-12-06): oauth2-proxy in the chart, an option
 - M5.4j (2026-12-06): The DAG view's graph navigation
-- M5.4i (2026-12-06): The chart in Istio's ambient mode, the sidecar an option
-- M5.4h (2026-12-05): The postman packaged: the chart, the guide, a stress scenario
 
 ## In progress
 
