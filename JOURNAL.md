@@ -4906,3 +4906,96 @@ Kubernetes. LDAP sign-in dropped (M7's item, decisions 45 to 47). Not chosen: B,
 Deployment with a NetworkPolicy (safe only where the network plugin enforces it); C, docs only.
 Statements added, agreed by the user: `deployment/chart/oauth2-proxy-meshless`,
 `deployment/trust/sign-in-in-front`, `deployment/trust/outside-kubernetes`. Built in M5.5b.
+
+### 2026-12-06: Allocators measured: jemalloc and mimalloc, neither taken
+
+The user, 2026-12-06 (after the dial9 article on allocator contention in a Tokio service): each
+allocator as `schedr`'s, `schedr-ctx`'s and `schedr-postman`'s global allocator on an experiment
+branch (never merged, deleted after), paired on CI against main, the quick profile, 3 pairs, on
+scenarios 01 (throughput), 02 (command burst) and 26 (messages). Neither is faster anywhere:
+jemalloc slower on 01 and 26, mimalloc within noise on 01 and 02, slower on 26 (the user: both
+dropped). The glibc allocator stays. The Stress runs: 47636498107 (jemalloc), 47642235002
+(mimalloc). Change: the median of the pairs' changes; Pairs: the lowest and highest; slower or
+faster only when every pair agrees and the change passes 5 %.
+
+#### jemalloc (`tikv-jemallocator` 0.7.0), run 47636498107
+
+##### `01_throughput`: 3 pairs
+
+**Slower:** `run_p99_s`, `tasks_per_s`, `wall_s`
+
+| Metric | Base | New | Change | Pairs | Verdict |
+|---|---:|---:|---:|---|---|
+| `assigned_to_started_p99_s` | 0.59 s | 0.61 s | +4.4 % | +3.3 % .. +20.8 % | within noise |
+| `round_p99_s` | 1.45 s | 1.45 s | +0.0 % | +0.0 % .. +41.4 % | within noise |
+| `run_p50_s` | 23.43 s | 24.37 s | +4.0 % | -1.8 % .. +5.8 % | within noise |
+| `run_p99_s` | 27.78 s | 29.68 s | +7.8 % | +5.0 % .. +9.5 % | slower |
+| `tasks_per_s` | 69.1 | 64.2 | -7.1 % | -7.2 % .. -5.6 % | slower |
+| `wall_s` | 46.40 s | 49.54 s | +6.3 % | +5.7 % .. +6.8 % | slower |
+
+##### `02_command_burst`: 3 pairs
+
+| Metric | Base | New | Change | Pairs | Verdict |
+|---|---:|---:|---:|---|---|
+| `wall_s` | 108.79 s | 111.53 s | +1.5 % | +0.2 % .. +3.3 % | within noise |
+
+##### `26_messages`: 3 pairs
+
+**Slower:** `assigned_to_started_p99_s`, `bare_messages_per_s`, `kafka_messages_per_s`, `postman_messages_per_s`, `rabbitmq_latency_p99_s`, `rabbitmq_messages_per_s`, `run_p50_s`, `run_p99_s`, `tasks_per_s`, `wall_s`
+
+| Metric | Base | New | Change | Pairs | Verdict |
+|---|---:|---:|---:|---|---|
+| `assigned_to_started_p99_s` | 0.66 s | 0.76 s | +14.4 % | +3.1 % .. +17.8 % | slower |
+| `bare_latency_p99_s` | 0.23 s | 0.25 s | +5.9 % | -1.6 % .. +27.1 % | within noise |
+| `bare_messages_per_s` | 82.6 | 72.9 | -13.0 % | -18.9 % .. -11.3 % | slower |
+| `kafka_latency_p99_s` | 2.44 s | 2.37 s | -3.1 % | -6.0 % .. -1.5 % | within noise |
+| `kafka_messages_per_s` | 46.9 | 37.6 | -17.3 % | -29.3 % .. -1.0 % | slower |
+| `postman_latency_p99_s` | 1.53 s | 1.53 s | -0.4 % | -5.8 % .. +4.8 % | within noise |
+| `postman_messages_per_s` | 45.0 | 33.5 | -18.3 % | -45.6 % .. -10.0 % | slower |
+| `rabbitmq_latency_p99_s` | 2.31 s | 2.42 s | +8.2 % | +3.9 % .. +63.1 % | slower |
+| `rabbitmq_messages_per_s` | 47.1 | 36.5 | -22.5 % | -24.4 % .. -20.9 % | slower |
+| `round_p99_s` | 1.02 s | 1.02 s | +0.0 % | +0.0 % .. +41.4 % | within noise |
+| `run_p50_s` | 26.82 s | 28.36 s | +6.8 % | +5.2 % .. +9.8 % | slower |
+| `run_p99_s` | 37.37 s | 42.66 s | +14.3 % | +11.3 % .. +21.7 % | slower |
+| `tasks_per_s` | 48.7 | 44.7 | -9.6 % | -9.9 % .. -7.7 % | slower |
+| `wall_s` | 298.20 s | 323.40 s | +8.3 % | +2.9 % .. +9.3 % | slower |
+
+#### mimalloc (`mimalloc` 0.1.52), run 47642235002
+
+##### `01_throughput`: 3 pairs
+
+| Metric | Base | New | Change | Pairs | Verdict |
+|---|---:|---:|---:|---|---|
+| `assigned_to_started_p99_s` | 0.51 s | 0.54 s | +1.8 % | -15.5 % .. +8.3 % | within noise |
+| `round_p99_s` | 1.02 s | 1.02 s | +0.0 % | -29.3 % .. +41.4 % | within noise |
+| `run_p50_s` | 18.88 s | 19.98 s | +5.8 % | -7.4 % .. +8.2 % | within noise |
+| `run_p99_s` | 22.59 s | 22.98 s | +3.7 % | -9.5 % .. +4.0 % | within noise |
+| `tasks_per_s` | 83.3 | 81.5 | -2.4 % | -2.6 % .. +4.1 % | within noise |
+| `wall_s` | 37.68 s | 39.05 s | +3.6 % | -2.9 % .. +4.5 % | within noise |
+
+##### `02_command_burst`: 3 pairs
+
+| Metric | Base | New | Change | Pairs | Verdict |
+|---|---:|---:|---:|---|---|
+| `wall_s` | 106.15 s | 108.79 s | +2.7 % | +2.3 % .. +2.7 % | within noise |
+
+##### `26_messages`: 3 pairs
+
+**Slower:** `assigned_to_started_p99_s`, `bare_latency_p99_s`, `bare_messages_per_s`, `kafka_messages_per_s`, `postman_latency_p99_s`, `postman_messages_per_s`, `run_p99_s`, `tasks_per_s`, `wall_s`
+
+| Metric | Base | New | Change | Pairs | Verdict |
+|---|---:|---:|---:|---|---|
+| `assigned_to_started_p99_s` | 0.67 s | 0.74 s | +11.3 % | +8.2 % .. +12.6 % | slower |
+| `bare_latency_p99_s` | 0.24 s | 0.34 s | +42.3 % | +33.7 % .. +51.3 % | slower |
+| `bare_messages_per_s` | 79.8 | 55.7 | -30.3 % | -33.1 % .. -26.4 % | slower |
+| `kafka_latency_p99_s` | 2.46 s | 2.43 s | -2.3 % | -4.3 % .. -1.0 % | within noise |
+| `kafka_messages_per_s` | 44.7 | 35.3 | -25.4 % | -29.8 % .. -18.6 % | slower |
+| `postman_latency_p99_s` | 1.52 s | 1.64 s | +7.8 % | +3.4 % .. +16.4 % | slower |
+| `postman_messages_per_s` | 39.7 | 32.1 | -18.3 % | -30.4 % .. -15.9 % | slower |
+| `rabbitmq_latency_p99_s` | 2.38 s | 2.50 s | +2.3 % | +1.6 % .. +5.1 % | within noise |
+| `rabbitmq_messages_per_s` | 38.3 | 32.5 | -7.5 % | -26.3 % .. +3.0 % | within noise |
+| `round_p99_s` | 1.02 s | 1.45 s | +41.4 % | +0.0 % .. +41.4 % | within noise |
+| `run_p50_s` | 27.50 s | 28.32 s | +3.0 % | +2.1 % .. +3.1 % | within noise |
+| `run_p99_s` | 39.78 s | 44.17 s | +9.8 % | +4.6 % .. +24.4 % | slower |
+| `tasks_per_s` | 47.7 | 41.8 | -12.4 % | -13.5 % .. -9.4 % | slower |
+| `wall_s` | 310.24 s | 353.27 s | +13.9 % | +10.2 % .. +17.8 % | slower |
