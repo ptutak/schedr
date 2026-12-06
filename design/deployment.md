@@ -109,9 +109,12 @@ None.
 
 - `Makefile::docs-dist` (D29)
 - `Makefile::server-image` (D29)
+- `charts/schedr/templates/NOTES.txt` (D545)
+- `charts/schedr/templates/_istio.tpl` (D545)
+- `charts/schedr/templates/istio.yaml` (D545)
 - `charts/schedr/templates/master.yaml` (D523)
 - `charts/schedr/templates/worker.yaml` (D520)
-- `charts/schedr/values.yaml` (D37, D40, D523)
+- `charts/schedr/values.yaml` (D37, D40, D523, D545)
 - `charts/schedr/values.yaml::auth` (D41)
 - `crates/schedr-agent/src/agent.rs` (D122)
 - `crates/schedr-api/src/auth.rs::read_ui_token` (D36)

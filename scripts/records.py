@@ -158,7 +158,7 @@ FIRST_YEAR = 1900
 OWN_FILES = ("records.py", "test_records.py")
 # What the mention check reads: text the project writes (not generated files nor history).
 SKIPPED = ("target/", "site/", "docs/_generated/", "archive/", "decisions/", "DECISIONS.md")
-SUFFIXES = (".md", ".rs", ".py", ".toml", ".sql", ".proto", ".yml", ".yaml", ".sh", ".html")
+SUFFIXES = (".md", ".rs", ".py", ".toml", ".sql", ".proto", ".yml", ".yaml", ".sh", ".html", ".tpl")
 # A file the mention check can't read is skipped (a tuple: older Pythons run this script).
 UNREADABLE = (OSError, UnicodeDecodeError)
 

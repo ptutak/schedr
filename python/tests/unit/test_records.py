@@ -778,3 +778,11 @@ def test_a_spec_that_isnt_a_folder_is_reported_not_ignored(tmp_path: Path) -> No
     assert rec.spec_module(tmp_path) is not None
     found = rec.spec_problems(rec.load(rec.Paths(ROOT)), rec.Paths(tmp_path))
     assert any("isn't a folder" in p for p in found)
+
+
+def test_the_charts_helper_templates_are_code_for_the_names_check() -> None:
+    """Decision 545's records: a name only in a chart's `_*.tpl` (`targetRefs`) was reported
+    missing, as `.tpl` files weren't read."""
+    rec = records()
+    assert ".tpl" in rec.SUFFIXES
+    assert ROOT / "charts" / "schedr" / "templates" / "_istio.tpl" in rec.tracked(ROOT)
