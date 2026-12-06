@@ -83,25 +83,40 @@ impl Leadership {
         }
     }
 
-    /// Takes the lease for `holder` if no other master holds it: `None` if one does.
+    /// Takes the lease for `holder` if no other master holds it: `None` if one does. A try cut
+    /// off by the query limit (a loaded database) is made again, a third of `period` apart, for
+    /// up to `period`, as [`Self::take`] tries (B321): the same holder's take again is the same
+    /// take, its epoch kept, so one that landed unseen counts from the try that saw it.
     ///
     /// # Errors
     ///
-    /// [`DbError`] if the table can't be created or the lease read.
+    /// [`DbError`] if the table can't be created or the lease read; a time limit only once
+    /// `period` passed.
     pub async fn try_take(
         db: Database,
         holder: String,
         period: Duration,
     ) -> Result<Option<Self>, DbError> {
-        let started = Instant::now();
-        let epoch = Self::try_take_at(&db, &holder, period).await?;
-        Ok(epoch.map(|epoch| Self {
-            until: started + lead_time(&db, period),
-            db,
-            holder,
-            period,
-            epoch,
-        }))
+        let first = Instant::now();
+        loop {
+            let started = Instant::now();
+            match Self::try_take_at(&db, &holder, period).await {
+                Ok(epoch) => {
+                    return Ok(epoch.map(|epoch| Self {
+                        until: started + lead_time(&db, period),
+                        db,
+                        holder,
+                        period,
+                        epoch,
+                    }));
+                }
+                Err(error) if error.is_timeout() && first.elapsed() < period => {
+                    tracing::warn!(%error, "can't take the master's lease yet; trying again");
+                    tokio::time::sleep(period / 3).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     /// One try at the lease, the table created first: its takeover counter if taken.

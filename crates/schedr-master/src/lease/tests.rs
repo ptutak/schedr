@@ -215,3 +215,44 @@ async fn a_stall_past_the_query_limit_is_a_failed_renewal() {
     assert_eq!(lead.until(), until);
     holder.await.unwrap();
 }
+
+/// B321: one try (`schedr db migrate` without `--wait`) cut off by the query limit tries again
+/// within the lease's period, as a master's take does, rather than failing the command.
+#[tokio::test]
+async fn one_try_waits_out_a_stall_past_the_query_limit() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = file_db(&dir).await;
+    let url = db_url(&dir);
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    // Past one query limit, ended well within the period.
+    let holder = tokio::spawn(async move {
+        hold_write_lock(&url, QUERY_LIMIT * 3 / 2, locked_tx).await;
+    });
+    locked_rx.await.unwrap();
+    let taken = Leadership::try_take(db, "a".to_owned(), QUERY_LIMIT * 3)
+        .await
+        .unwrap();
+    assert!(taken.is_some_and(|lead| lead.epoch() == 1));
+    holder.await.unwrap();
+}
+
+/// B321: a stall that lasts gives up after the period, saying why.
+#[tokio::test]
+async fn one_try_gives_up_on_a_stall_after_the_period() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = file_db(&dir).await;
+    let url = db_url(&dir);
+    let period = QUERY_LIMIT * 3;
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let holder = tokio::spawn(async move {
+        hold_write_lock(&url, period * 2, locked_tx).await;
+    });
+    locked_rx.await.unwrap();
+    let started = Instant::now();
+    let error = Leadership::try_take(db, "a".to_owned(), period)
+        .await
+        .unwrap_err();
+    assert!(error.is_timeout(), "{error}");
+    assert!(started.elapsed() >= period, "{:?}", started.elapsed());
+    holder.await.unwrap();
+}
