@@ -1,7 +1,7 @@
 title = "LDAP entry lookup remains undecided"
 date = 2026-10-28
 by = "user"
-status = "untraced"
+status = "dropped"
 topic = "ui-cli"
 summary = '''
 D45 is the pending M7 question of how LDAP locates a person’s entry: search then bind, a DN template, or both.

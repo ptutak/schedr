@@ -122,7 +122,8 @@ The same keys in both sections.
 | `proxy_header` | A sign-in proxy in front (oauth2-proxy, OpenShift's oauth-proxy, …), which sets the header. | Kubernetes without a mesh, with any identity provider. |
 | `basic` | schedr: HTTP Basic against `users_file`. | A lab, a single machine. |
 
-A sign-in against LDAP (`mode = "ldap"`) is planned.
+schedr has no LDAP sign-in (decision 548): a directory is reached through an OIDC issuer in
+front, such as Keycloak's user federation or Dex, with oauth2-proxy signing people in.
 
 An identity header sent twice names no one. Names with control characters or more than
 256 UTF-8 bytes are refused.

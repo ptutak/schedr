@@ -1,31 +1,16 @@
-title = "sign-in against LDAP"
+title = "The run graph's layout, and the master off the task path"
 order = 100
 done_when = '''
-A person signs in with their directory password through the UI and the CLI, against a real directory in the integration tests.
+The run graph's layout correct by construction, with its safety net (B39's rest, below).
 '''
 notes = '''
 Moved from M6 to M7 (the user, 2026-11-17): the master's throughput became M5.2 and the Airflow
 migration tool M6, before this milestone. Every reference to M6 here and in the records it
 waited for (B38, B39, the questions and decisions below) now names M7.
 
-Postponed from after M3 to M7 (the user, 2026-10-28; the roadmap in archive/PROJECT.md): a sign-in mode
-of its own, `[*.auth] mode = "ldap"`, checking HTTP Basic credentials against the
-organisation's directory (a bind), for deployments without Istio and Keycloak (decision 39: no
-users of schedr's own). Decisions laid out on 2026-10-28, to take when M7 starts:
-
-- **45, finding the person's entry:** A search, then bind (a service account searches
-  `(uid={user})` under a base DN, then the password is checked by binding as the DN found;
-  works with Active Directory and people in several OUs; the service account's password from
-  a Secret); B a DN template (`uid={user},ou=people,…`; no service account; fails across OUs);
-  C both.
-- **46, who may sign in:** A an optional `group_dn` (members only when set, by `memberOf` or a
-  group search); B a group required; C none (any valid account). Membership isn't a role.
-- **47, the connection:** A TLS required (`ldaps://` or StartTLS, an optional CA file; plain
-  `ldap://` only on loopback); B plain allowed with a flag and a warning.
-- **Settled by precedent:** `ldap3` 0.12.1 (checked 2026-10-28, re-check its age then); a check
-  that passed remembered 5 minutes as `basic`'s; `behind_tls_proxy` beyond loopback; the bind
-  password from a mounted Secret, never the configuration; a wrong password, an unknown user
-  and a non-member answered alike, in comparable time. Tested against an OpenLDAP container.
+LDAP sign-in, this milestone's first item, dropped (decision 548, the user, 2026-12-06): a
+directory is reached through an OIDC issuer in front of schedr, oauth2-proxy signing people in
+(M5.5b). Decisions 45 to 47 dropped with it.
 
 ### M7 proposals
 

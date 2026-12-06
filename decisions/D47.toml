@@ -1,7 +1,7 @@
 title = "LDAP transport encryption remains undecided"
 date = 2026-10-28
 by = "user"
-status = "untraced"
+status = "dropped"
 topic = "ui-cli"
 summary = '''
 D47 is the pending M7 question of LDAP transport encryption: require TLS, allowing plaintext only on

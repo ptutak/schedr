@@ -1,7 +1,7 @@
 title = "LDAP group restriction remains undecided"
 date = 2026-10-28
 by = "user"
-status = "untraced"
+status = "dropped"
 topic = "ui-cli"
 summary = '''
 D46 is the pending M7 question of LDAP admission: an optional group restriction, a required group,

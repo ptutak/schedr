@@ -10,18 +10,18 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
 each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
 federations' postmen and the trust between them.
-- **Then:** R1.4, M5.5, M6.1, M6.2, M6.3.
+- **Then:** R1.4, M5.5a, M5.5b, M6.1, M6.2.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 5; first: B315 (low/possible), B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
 
 ## Recent
 
+- D548 (2026-12-06): oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in
 - D547 (2026-12-06): schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped
 - DN100 (2026-12-06): The postman's next round at once after one that moved mail, and when a bus received a message (adds to D543)
 - D546 (2026-12-06): The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on
 - DN99 (2026-12-06): The run graph pans and zooms as the postman map and the Deployments page do (adds to D31)
-- D545 (2026-12-06): The chart joins Istio in ambient mode by default, the sidecar the option
 - M5.4m (2026-12-06): The postman's next round at once when there is mail
 - M5.4l (2026-12-06): Example values for the chart
 - M5.4k (2026-12-06): oauth2-proxy in the chart, an option

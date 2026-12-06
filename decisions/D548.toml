@@ -1,0 +1,27 @@
+title = "oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in"
+date = 2026-12-06
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "deployment"  # a topic of design/README.md
+section = "Access and authentication"  # the subheading of the topic's page it goes under
+summary = '''
+Who signs in is decided by an OIDC issuer in front of schedr, a directory (LDAP, Active
+Directory) reached through one (Dex, Keycloak): schedr has no LDAP sign-in. Without Istio,
+`oauth2Proxy.enabled` runs oauth2-proxy as a container in the pod of each role people reach (the
+UI, the webserver, a standalone), schedr on 127.0.0.1 behind it in `proxy_header` mode; the
+proxy also takes the issuer's tokens as `Authorization: Bearer` for the API and the CLI. Outside
+Kubernetes it runs beside each such process, on its host or in its network namespace, the guide
+showing it and a Compose example running it in the tests. LDAP's plan item and decisions 45 to
+47 are dropped. Not chosen: the proxy as a Deployment of its own with a NetworkPolicy (safe only
+where the network plugin enforces it, which the chart can't see); leaving it to the operator;
+LDAP sign-in in schedr.
+'''
+history = "JOURNAL.md#D548"  # <a id="D548"></a> starts its JOURNAL.md entry
+step = "M5.5b"  # the plan step that builds it; "later"; "n/a" for a rule
+code = []
+changes = ["deployment/chart/oauth2-proxy-meshless", "deployment/trust/outside-kubernetes", "deployment/trust/sign-in-in-front"]
+diff = [
+  "+- `deployment/chart/oauth2-proxy-meshless` [decided M5.5b] (D548): Without Istio, `oauth2Proxy.enabled` runs oauth2-proxy as a container in the pod of each role people reach (the UI, the webserver, a standalone). schedr listens on 127.0.0.1 behind it in `proxy_header` mode. The proxy signs a person in against the OIDC issuer, and accepts the issuer's tokens as `Authorization: Bearer` for the API and the CLI.",
+  "+- `deployment/trust/outside-kubernetes` [decided M5.5b] (D548): Outside Kubernetes, oauth2-proxy runs beside each schedr process people reach, on the same host or network namespace, with schedr on 127.0.0.1 in `proxy_header` mode. The guide shows it, and a Compose example runs it in the tests.",
+  "+- `deployment/trust/sign-in-in-front` [decided M5.5b] (D548): Who signs in is decided by an OIDC issuer in front of schedr. A directory (LDAP, Active Directory) is reached through one, such as Dex or Keycloak. schedr has no LDAP sign-in.",
+]

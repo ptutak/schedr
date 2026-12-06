@@ -138,6 +138,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D548 | 2026-12-06 | user | planned (M5.5b) | deployment | oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in |
 | D547 | 2026-12-06 | user | rule | deployment | schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped |
 | D546 | 2026-12-06 | user | built M5.4k | deployment | The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on |
 | D545 | 2026-12-06 | user | built M5.4i | deployment | The chart joins Istio in ambient mode by default, the sidecar the option |
@@ -638,9 +639,9 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 | D50 | 2026-10-28 | user | built M4.15 | workers | Limited tasks start through schedr task-exec |
 | D49 | 2026-10-28 | user | built M4.10 | async-tasks | Async task calls return coroutines outside a DAG |
 | D48 | 2026-10-28 | user | untraced | development | No record found |
-| D47 | 2026-10-28 | user | untraced | ui-cli | LDAP transport encryption remains undecided |
-| D46 | 2026-10-28 | user | untraced | ui-cli | LDAP group restriction remains undecided |
-| D45 | 2026-10-28 | user | untraced | ui-cli | LDAP entry lookup remains undecided |
+| D47 | 2026-10-28 | user | dropped | ui-cli | LDAP transport encryption remains undecided |
+| D46 | 2026-10-28 | user | dropped | ui-cli | LDAP group restriction remains undecided |
+| D45 | 2026-10-28 | user | dropped | ui-cli | LDAP entry lookup remains undecided |
 | D44 | 2026-10-28 | user | untraced | development | No recorded decision found |
 | D43 | 2026-10-28 | user | built M3.6 | components | Task finishes and commands wake a scheduler round |
 | D42 | 2026-10-28 | user | built M3.6 | components | A recorded task finish wakes a scheduler round |
@@ -891,6 +892,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### deployment
 
+- D548: oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in
 - D547: schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped
 - D546: The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on
 - D545: The chart joins Istio in ambient mode by default, the sidecar the option

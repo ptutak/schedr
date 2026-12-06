@@ -1413,7 +1413,7 @@ done_when = '''
 status = "planned"
 
 [[steps]]
-id = "M5.5"
+id = "M5.5a"
 title = "schedr-postman replays old messages from Kafka"
 scope = '''
 (the user, 2026-12-04, after 1.4.0) a `schedr-postman replay` command: messages read again from a
@@ -1425,5 +1425,25 @@ first: a consumer group of its own, so the postman's commits are untouched; mess
 '''
 done_when = '''
 a replay over a test Kafka delivers what a deployment missed and nothing it already has.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.5b"
+title = "Sign-in without a mesh: oauth2-proxy in schedr's own pod, and outside Kubernetes"
+scope = '''
+(decision 548, the user, 2026-12-06; after 1.4.0) Without Istio, `oauth2Proxy.enabled` runs
+oauth2-proxy as a container in the pod of each role people reach (the UI, the webserver, a
+standalone), schedr on 127.0.0.1 behind it in `proxy_header` mode (`allow_remote` off); the proxy
+signs a person in against the OIDC issuer and takes the issuer's tokens as `Authorization:
+Bearer` for the API and the CLI. Outside Kubernetes the same beside each such process: the guide,
+and a Compose example (the proxy in schedr's network namespace) run in the tests. To confirm
+against oauth2-proxy's docs first: it checks bearer tokens itself (`--skip-jwt-bearer-tokens`)
+and passes `X-Forwarded-User` on; if not, the design goes back to the user.
+'''
+done_when = '''
+make chart-check renders the meshless proxy; a kind run without a mesh signs a person in through
+it and the CLI calls the API with a token; the Compose example signs in through it in the tests;
+the guide shows both.
 '''
 status = "planned"

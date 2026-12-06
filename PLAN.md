@@ -316,7 +316,8 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.4l | Example values for the chart | done 2026-12-06 |  |
 | M5.4m | The postman's next round at once when there is mail | done 2026-12-06 |  |
 | R1.4 | Release 1.4.0 | planned |  |
-| M5.5 | schedr-postman replays old messages from Kafka | planned |  |
+| M5.5a | schedr-postman replays old messages from Kafka | planned |  |
+| M5.5b | Sign-in without a mesh: oauth2-proxy in schedr's own pod, and outside Kubernetes | planned | D548 |
 
 ## M6: Airflow migration tools
 
@@ -331,6 +332,6 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M6.5 | Connections and Variables | planned | D474 |
 | M6.6 | The report and the migration guide | planned |  |
 
-## M7: sign-in against LDAP
+## M7: The run graph's layout, and the master off the task path
 
-**Done when:** A person signs in with their directory password through the UI and the CLI, against a real directory in the integration tests. Scope, criteria and notes: `plan/M7.toml`.
+**Done when:** The run graph's layout correct by construction, with its safety net (B39's rest, below). Scope, criteria and notes: `plan/M7.toml`.

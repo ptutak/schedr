@@ -4895,3 +4895,14 @@ questions, built in M7 after 1.0.0) are dropped with M7's item. The trust model 
 statements, agreed by the user: `deployment/trust/automation-only`,
 `deployment/trust/ui-admins`. It joins decision 520's (nodes trusted, a worker acting only as
 itself): a review quotes both.
+
+### <a id="D548"></a>2026-12-06: oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in
+
+The user, 2026-12-06 (the web Claude noting that with oauth2-proxy LDAP is likely not needed;
+then asking what deployments without a mesh can do): option A of three, the proxy as a container
+in the pod of each role people reach, schedr on 127.0.0.1 in `proxy_header` mode, so the pod's
+loopback proves a request came through it where Istio's identities can't; the same shape outside
+Kubernetes. LDAP sign-in dropped (M7's item, decisions 45 to 47). Not chosen: B, the proxy's own
+Deployment with a NetworkPolicy (safe only where the network plugin enforces it); C, docs only.
+Statements added, agreed by the user: `deployment/chart/oauth2-proxy-meshless`,
+`deployment/trust/sign-in-in-front`, `deployment/trust/outside-kubernetes`. Built in M5.5b.
