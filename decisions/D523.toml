@@ -14,4 +14,4 @@ leader alone, and `helm --wait` would wait for it. Refused outside mode distribu
 history = "JOURNAL.md#D523"  # <a id="D523"></a> starts its JOURNAL.md entry
 step = "M5.3a"
 code = ["charts/schedr/templates/master.yaml", "charts/schedr/values.yaml"]
-checked = 2026-12-05
+checked = 2026-12-06

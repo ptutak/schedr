@@ -1,0 +1,31 @@
+title = "The chart joins Istio in ambient mode by default, the sidecar the option"
+date = 2026-12-06
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "deployment"  # a topic of design/README.md
+section = "Ports"  # the subheading of the topic's page it goes under
+summary = '''
+With `istio.enabled`, `istio.mode` picks how the chart's pods join Istio's mesh: `ambient`, the
+default (OpenShift Service Mesh 3.0 supports it), labels them `istio.io/dataplane-mode: ambient`,
+ztunnel carrying their mTLS and enforcing the rules of ports and callers; `sidecar` injects the
+sidecar as before (schedr started once its proxy is ready, the proxy kept until schedr's
+connections close, the workers' DestinationRule). In ambient mode, with the authorization or
+token policies on, the rules of ports reached through the API's and the UI's Services (a token,
+its claims, the documentation's paths, the mailbox's and UI port's callers) need a waypoint: the
+chart makes one (`<release>-waypoint`, a Gateway of class `istio-waypoint`) and binds those
+Services and policies to it (`istio.io/use-waypoint`, `targetRefs`), or uses the cluster's
+(`istio.waypoint.create: false` and its name); those pods take those ports only from the
+waypoint. Rules of ports reached at a pod's address (gRPC, the log and ops ports) stay on the pods.
+A cluster without ambient leaves the pods outside the mesh: NOTES.txt and the guide warn, the
+chart can't see it at render (no lookup: it would refuse under `helm template` and GitOps). Not
+chosen: a waypoint the user must name (the chart refusing JWT rules without one); refusing at
+install when ztunnel isn't found.
+'''
+history = "JOURNAL.md#D545"  # <a id="D545"></a> starts its JOURNAL.md entry
+step = "M5.4i"  # the plan step that builds it; "later"; "n/a" for a rule
+code = []
+changes = ["deployment/chart/istio-ambient-policies", "deployment/chart/istio-mode"]
+diff = [
+  "+- `deployment/chart/istio-ambient-policies` [decided M5.4i] (D545): In ambient mode, with `istio.authorizationPolicy` or `istio.requestAuthentication` on, the rules of ports reached through the API's and the UI's Services (a token, its claims, the documentation's paths, the mailbox's and UI port's callers) are enforced at a waypoint: the chart makes one (`<release>-waypoint`, a Gateway of class `istio-waypoint`) and binds those Services and policies to it (`istio.io/use-waypoint`, `targetRefs`), or uses the cluster's (`istio.waypoint.create: false`, `istio.waypoint.name`); those pods then take those ports only from the waypoint. Rules of ports reached at a pod's address (the master's and workers' gRPC and log ports, the ops port) stay on the pods, enforced by ztunnel.",
+  "+- `deployment/chart/istio-mode` [decided M5.4i] (D545): With `istio.enabled`, `istio.mode` picks how the pods join Istio's mesh: `ambient` (the default) labels them `istio.io/dataplane-mode: ambient`, ztunnel carrying their mTLS; `sidecar` injects the sidecar (schedr started once its proxy is ready, the proxy kept until schedr's connections close, the workers' DestinationRule requiring the mesh's mTLS). A cluster without ambient leaves ambient pods outside the mesh: NOTES.txt and the guide say so and how to check.",
+]

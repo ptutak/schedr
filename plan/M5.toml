@@ -1280,7 +1280,15 @@ a kind cluster with Istio in ambient mode runs the distributed release with its 
 enforced (a caller not allowed refused, a JWT checked by the waypoint); the sidecar mode's kind
 test still passes.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-06
+spec_changes = ["deployment/chart/istio-ambient-policies", "deployment/chart/istio-mode"]
+spec_diff = [
+  "-- `deployment/chart/istio-ambient-policies` [decided M5.4i] (D545): In ambient mode, with `istio.authorizationPolicy` or `istio.requestAuthentication` on, the rules of ports reached through the API's and the UI's Services (a token, its claims, the documentation's paths, the mailbox's and UI port's callers) are enforced at a waypoint: the chart makes one (`<release>-waypoint`, a Gateway of class `istio-waypoint`) and binds those Services and policies to it (`istio.io/use-waypoint`, `targetRefs`), or uses the cluster's (`istio.waypoint.create: false`, `istio.waypoint.name`); those pods then take those ports only from the waypoint. Rules of ports reached at a pod's address (the master's and workers' gRPC and log ports, the ops port) stay on the pods, enforced by ztunnel.",
+  "+- `deployment/chart/istio-ambient-policies` [built] (D545): In ambient mode, with `istio.authorizationPolicy` or `istio.requestAuthentication` on, the rules of ports reached through the API's and the UI's Services (a token, its claims, the documentation's paths, the mailbox's and UI port's callers) are enforced at a waypoint: the chart makes one (`<release>-waypoint`, a Gateway of class `istio-waypoint`) and binds those Services and policies to it (`istio.io/use-waypoint`, `targetRefs`), or uses the cluster's (`istio.waypoint.create: false`, `istio.waypoint.name`); those pods then take those ports only from the waypoint. Rules of ports reached at a pod's address (the master's and workers' gRPC and log ports, the ops port) stay on the pods, enforced by ztunnel.",
+  "-- `deployment/chart/istio-mode` [decided M5.4i] (D545): With `istio.enabled`, `istio.mode` picks how the pods join Istio's mesh: `ambient` (the default) labels them `istio.io/dataplane-mode: ambient`, ztunnel carrying their mTLS; `sidecar` injects the sidecar (schedr started once its proxy is ready, the proxy kept until schedr's connections close, the workers' DestinationRule requiring the mesh's mTLS). A cluster without ambient leaves ambient pods outside the mesh: NOTES.txt and the guide say so and how to check.",
+  "+- `deployment/chart/istio-mode` [built] (D545): With `istio.enabled`, `istio.mode` picks how the pods join Istio's mesh: `ambient` (the default) labels them `istio.io/dataplane-mode: ambient`, ztunnel carrying their mTLS; `sidecar` injects the sidecar (schedr started once its proxy is ready, the proxy kept until schedr's connections close, the workers' DestinationRule requiring the mesh's mTLS). A cluster without ambient leaves ambient pods outside the mesh: NOTES.txt and the guide say so and how to check.",
+]
 
 [[steps]]
 id = "M5.4j"

@@ -199,13 +199,13 @@ securityContext:
 
 {{/*
 A pod's annotations: the role's (the argument: the root context and the role's
-podAnnotations), and with istio.enabled the sidecar's and the proxy's settings, merged into
-proxy settings of the role's own.
+podAnnotations), and with istio.enabled in sidecar mode the sidecar's and the proxy's settings,
+merged into proxy settings of the role's own (ambient mode has no proxy in the pod).
 */}}
 {{- define "schedr.podAnnotations" -}}
 {{- $ctx := index . 0 -}}
 {{- $annotations := deepCopy (index . 1 | default dict) }}
-{{- if $ctx.Values.istio.enabled }}
+{{- if and $ctx.Values.istio.enabled (not (include "schedr.istioAmbient" $ctx)) }}
 {{- /* schedr starts once its proxy is ready (it reaches the database and the master through
 it), and the proxy stays until schedr's connections close: a drain's results still reach the
 master and the database (without this a classic sidecar stops 5 s after SIGTERM). */}}

@@ -4840,3 +4840,18 @@ three rounds on the pan-and-zoom script (3, 3, 6 findings), the user chose Panzo
 (Not chosen: pointer capture in a script of our own; dragging only from empty space); and buses
 grouped by broker, a band per kind and brokers holding a line per prefix. Not chosen: a vertical
 bus line, a bus icon, all-pairs outlines, a tint, dashed trust lines.
+
+### <a id="D545"></a>2026-12-06: The chart joins Istio in ambient mode by default, the sidecar the option (decision 545)
+
+The user, 2026-12-05: an option for Istio's ambient mode, which OpenShift Service Mesh 3.0
+supports, then: ambient the default, the sidecar kept as the option. Decided 2026-12-06 (the
+user's answers): `istio.mode: ambient | sidecar`; with JWT rules in ambient mode the chart makes
+the waypoint, or uses one the cluster has; a cluster without ambient warned in NOTES.txt and the
+guide. While designing it showed that ztunnel enforces only a port and a caller's identity: the
+API's token, claims and documentation paths, and the DENY rules of the mailbox and UI ports,
+need the waypoint, and a pod reached through it sees the waypoint's identity, so those ports are
+taken only from the waypoint. Ports reached at a pod's address (the workers' log port, gRPC,
+the ops port Prometheus scrapes) keep their rules on the pods. Statements added (agreed by the
+user): `deployment/chart/istio-mode`, `deployment/chart/istio-ambient-policies`. Not chosen: a
+waypoint the user must name; refusing at install without ztunnel (a lookup sees nothing under
+`helm template` or GitOps).

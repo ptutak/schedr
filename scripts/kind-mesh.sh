@@ -20,6 +20,9 @@
 #                    Istio and OpenShift Service Mesh 2 run it), started after init containers
 #                    and stopped with the pod: what migration onStart and the chart's proxy
 #                    settings are for
+#   ISTIO_MODE=sidecar  the chart's istio.mode; ambient: Istio's ambient profile (ztunnel), the
+#                    Gateway API's CRDs, and the chart's waypoint checking the tokens (decision
+#                    545); use another CLUSTER than a sidecar one (e.g. schedr-ambient)
 set -euo pipefail
 CLUSTER=${CLUSTER:-schedr-mesh}
 CONTEXT=kind-$CLUSTER
@@ -33,6 +36,11 @@ if [ "$ISTIO" = 1.31.1 ]; then
     ISTIO_SHA256=${ISTIO_SHA256:-a44563904f22f2a8bf6ac4fff1b0bad9f718587c2be6aa807b83fe9049910639}
 fi
 SIDECARS=${SIDECARS:-native}
+ISTIO_MODE=${ISTIO_MODE:-sidecar}
+case $ISTIO_MODE in sidecar | ambient) ;; *) echo "ISTIO_MODE: sidecar or ambient"; exit 2 ;; esac
+# The Gateway API's CRDs for ambient mode's waypoint, checked as istioctl is.
+GATEWAY_API=v1.3.0
+GATEWAY_API_SHA256=78796d5c51450fc55d8dc8092ba8137f8c807982d7508d7875d5c537a24082b9
 case $SIDECARS in native) NATIVE=true ;; classic) NATIVE=false ;; *) echo "SIDECARS: native or classic"; exit 2 ;; esac
 TEST_IMAGE=localhost/schedr-kind-mesh:1
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -63,13 +71,30 @@ if [ ! -x "$ISTIOCTL" ]; then
     mv "$WORK/istioctl" "$ISTIOCTL"
 fi
 
-say "kind cluster $CLUSTER (context $CONTEXT) with Istio, outbound REGISTRY_ONLY, $SIDECARS sidecars"
+if [ "$ISTIO_MODE" = ambient ]; then
+    say "kind cluster $CLUSTER (context $CONTEXT) with Istio in ambient mode, outbound REGISTRY_ONLY"
+else
+    say "kind cluster $CLUSTER (context $CONTEXT) with Istio, outbound REGISTRY_ONLY, $SIDECARS sidecars"
+fi
 kind get clusters 2>/dev/null | grep -qx "$CLUSTER" || kind create cluster --name "$CLUSTER"
 require_local_context
 start_kind_node
-"$ISTIOCTL" install --context "$CONTEXT" -y --set profile=default \
-    --set meshConfig.outboundTrafficPolicy.mode=REGISTRY_ONLY \
-    --set values.pilot.env.ENABLE_NATIVE_SIDECARS=$NATIVE
+if [ "$ISTIO_MODE" = ambient ]; then
+    curl -sSfL -o "$WORK/gateway-api.yaml" \
+        "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GATEWAY_API/standard-install.yaml"
+    echo "$GATEWAY_API_SHA256  $WORK/gateway-api.yaml" | sha256sum -c --quiet - \
+        || { echo "FAILED: the Gateway API $GATEWAY_API CRDs don't match GATEWAY_API_SHA256"; exit 1; }
+    kubectl --context "$CONTEXT" apply -f "$WORK/gateway-api.yaml" >/dev/null
+    # The ambient profile has no ingress gateway: the classic one, as on the target cluster.
+    "$ISTIOCTL" install --context "$CONTEXT" -y --set profile=ambient \
+        --set meshConfig.outboundTrafficPolicy.mode=REGISTRY_ONLY \
+        --set 'components.ingressGateways[0].name=istio-ingressgateway' \
+        --set 'components.ingressGateways[0].enabled=true'
+else
+    "$ISTIOCTL" install --context "$CONTEXT" -y --set profile=default \
+        --set meshConfig.outboundTrafficPolicy.mode=REGISTRY_ONLY \
+        --set values.pilot.env.ENABLE_NATIVE_SIDECARS=$NATIVE
+fi
 kubectl --context "$CONTEXT" get namespace "$NAMESPACE" >/dev/null 2>&1 \
     || kubectl --context "$CONTEXT" create namespace "$NAMESPACE"
 
@@ -149,6 +174,7 @@ serviceAccount: {create: false, name: mesh-workload}
 terminationGracePeriodSeconds: 60
 istio:
   enabled: true
+  mode: $ISTIO_MODE
   virtualService: {enabled: true, gateways: [$NAMESPACE/main], hosts: ["*"], prefix: $PREFIX/}
   requestAuthentication: {enabled: true, issuer: $ISSUER, jwks: '$JWKS'}
   authorizationPolicy:
@@ -159,8 +185,15 @@ VALUES
 # Injected as the mesh does it now (the cluster may have run with the other kind of sidecar).
 k rollout restart statefulset/schedr
 k rollout status statefulset/schedr --timeout=180s
-# A classic sidecar among the containers, a native one among the init containers.
-if [ "$SIDECARS" = classic ]; then
+# Ambient: no proxy in the pod, the pod labelled, the chart's waypoint running. Sidecars: a
+# classic one among the containers, a native one among the init containers.
+if [ "$ISTIO_MODE" = ambient ]; then
+    k get pod schedr-0 -o jsonpath='{.spec.initContainers[*].name} {.spec.containers[*].name}' \
+        | grep -qw istio-proxy && fail "schedr's pod has a sidecar in ambient mode"
+    [ "$(k get pod schedr-0 -o jsonpath='{.metadata.labels.istio\.io/dataplane-mode}')" = ambient ] \
+        || fail "schedr's pod isn't labelled for ambient mode"
+    k rollout status deployment/schedr-waypoint --timeout=180s
+elif [ "$SIDECARS" = classic ]; then
     k get pod schedr-0 -o jsonpath='{.spec.containers[*].name}' | grep -qw istio-proxy \
         || fail "schedr's pod has no classic sidecar"
 else
@@ -195,6 +228,27 @@ import json, sys
 servers = json.load(sys.stdin).get("servers")
 assert servers == [{"url": sys.argv[1]}], servers
 print("ok: the description names the prefix as its server")' "$PREFIX"
+
+if [ "$ISTIO_MODE" = ambient ]; then
+    say "around the waypoint: a mesh pod of another namespace calling schedr's pod by its address"
+    pod_ip=$(k get pod schedr-0 -o jsonpath='{.status.podIP}')
+    kubectl --context "$CONTEXT" get namespace outsider >/dev/null 2>&1 \
+        || kubectl --context "$CONTEXT" create namespace outsider >/dev/null
+    kubectl --context "$CONTEXT" label namespace outsider istio.io/dataplane-mode=ambient --overwrite >/dev/null
+    # One pod, two calls: the docs through the Service (the waypoint lets anyone read them),
+    # proving the caller runs and reaches schedr; then the pod's address, around the waypoint.
+    codes=$(kubectl --context "$CONTEXT" -n outsider run around --rm -i --restart=Never --quiet \
+        --image=curlimages/curl:8.11.1 --command -- sh -c "
+            curl -s -o /dev/null -w '%{http_code} ' -m 10 http://schedr.$NAMESPACE:8080/api/v1/openapi.json
+            curl -s -o /dev/null -w '%{http_code}' -m 10 http://$pod_ip:8080/api/v1/openapi.json" \
+        2>/dev/null || true)
+    # Both answers seen (curl prints 000 for a refused or dropped connection): a probe cut off
+    # before its second call proves nothing (Codex's review of M5.4i).
+    [[ $codes =~ ^200\ [0-9]{3}$ ]] \
+        || fail "the probe didn't answer twice (the Service's docs first, 200): '$codes'"
+    case ${codes##* } in 2*) fail "schedr's pod answered ${codes##* } around the waypoint" ;; esac
+    echo "ok: through the Service ${codes%% *}, around the waypoint refused (${codes##* })"
+fi
 
 # The CLI on this machine, through the gateway with its token.
 cli() { "$SCHEDR_BIN" "$@" --server "$GATEWAY" --token "$GOOD"; }

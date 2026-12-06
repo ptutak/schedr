@@ -15,11 +15,14 @@
 #   MESH=1  on a cluster with Istio (scripts/kind-mesh.sh's, CLUSTER=schedr-mesh): tls.mode mesh,
 #           an account per role and the internal links allowed by account only
 #           (sameNamespace false)
+#   ISTIO_MODE=sidecar  with MESH=1: the chart's istio.mode, as the cluster's Istio runs
+#                       (ambient: scripts/kind-mesh.sh's ISTIO_MODE=ambient cluster)
 set -euo pipefail
 CLUSTER=${CLUSTER:-schedr-test}
 CONTEXT=kind-$CLUSTER
 NAMESPACE=schedr
 MESH=${MESH:-}
+ISTIO_MODE=${ISTIO_MODE:-sidecar}
 WORKER_IMAGE=localhost/schedr-kind-distributed:1
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source-path=SCRIPTDIR
@@ -78,7 +81,8 @@ values=(
 )
 if [ -n "$MESH" ]; then
     values+=(
-        --set istio.enabled=true --set migration=onStart --set serviceAccount.create=true
+        --set istio.enabled=true --set istio.mode="$ISTIO_MODE" --set migration=onStart
+        --set serviceAccount.create=true
         --set serviceAccount.name= --set istio.authorizationPolicy.enabled=true
         --set istio.authorizationPolicy.sameNamespace=false
         --set istio.authorizationPolicy.api.requireJwt=false
@@ -95,6 +99,7 @@ if [ -n "$MESH" ]; then
     kinds=$kinds,authorizationpolicies.security.istio.io,requestauthentications.security.istio.io
     kinds=$kinds,peerauthentications.security.istio.io,virtualservices.networking.istio.io
     kinds=$kinds,destinationrules.networking.istio.io
+    [ "$ISTIO_MODE" = ambient ] && kinds=$kinds,gateways.gateway.networking.k8s.io
 fi
 k delete "$kinds" -l app.kubernetes.io/instance=schedr --wait --ignore-not-found >/dev/null
 k delete pvc data-schedr-0 data-schedr-worker-0 data-schedr-worker-1 --ignore-not-found --wait >/dev/null
@@ -138,6 +143,24 @@ for _ in $(seq 1 90); do cli runs list daily_report | grep "$run" | grep -q succ
 cli runs list daily_report | grep "$run" | grep -q success || { k logs deploy/schedr-master --tail=40; fail "the run didn't succeed"; }
 cli tasks logs "$run" build | grep -q building || fail "the task's log isn't readable through the webserver"
 echo "ok: the run succeeded; the build task's log read from its worker"
+
+if [ -n "$MESH" ]; then
+    say "the web UI's pages: its calls to the webserver's UI port through the mesh"
+    # The UI's own pod reached directly; its calls go through the webserver's Service (in
+    # ambient mode its waypoint, then the pods' policies letting the waypoint through).
+    # A free port of this machine's (a fixed one may be another forward's).
+    ui_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+    k port-forward deploy/schedr-ui "$ui_port:8082" >/dev/null 2>&1 &
+    ui_forward=$!
+    page=
+    for _ in $(seq 1 30); do
+        page=$(curl -sf "http://127.0.0.1:$ui_port/" 2>/dev/null) && echo "$page" | grep -q daily_report && break
+        sleep 2
+    done
+    kill "$ui_forward" 2>/dev/null || true
+    echo "$page" | grep -q daily_report || fail "the web UI didn't show the DAGs through the mesh"
+    echo "ok: the web UI shows the DAGs, read from the webserver through the mesh"
+fi
 
 if [ -z "$MESH" ]; then
     say "the generated certificates kept by an upgrade"

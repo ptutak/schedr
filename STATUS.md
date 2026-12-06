@@ -10,21 +10,21 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
 each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
 federations' postmen and the trust between them.
-- **Then:** M5.4i, M5.4j, R1.4, M5.5, M6.1.
+- **Then:** M5.4j, R1.4, M5.5, M6.1, M6.2.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 5; first: B315 (low/possible), B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
 
 ## Recent
 
+- D545 (2026-12-06): The chart joins Istio in ambient mode by default, the sidecar the option
 - DN98 (2026-12-05): The federated postman map: buses as horizontal lines, trust as outlines around groups trusting both ways, navigation buttons (adds to D543)
 - DN97 (2026-12-05): The federated postman UI: each postman's view sums its copies' reports; the UI merges every postman's view and lays the map out itself (adds to D543)
 - DN96 (2026-12-04): The Deployments page: the UI a node linked to nothing, its configuration a click away; a bus line thicker than the postman's wires (corrects D128)
 - DN95 (2026-12-04): The postman's report sent with a fetch at most every 30 s, and at once when it changed, not with every fetch (adds to D543)
-- DN94 (2026-12-04): The Deployments page: a postman's counts summed over its copies, fan-out observed only for now, a postman without a bus joined by its wires, a bus its kind, brokers and prefix (adds to D543)
+- M5.4i (2026-12-06): The chart in Istio's ambient mode, the sidecar an option
 - M5.4h (2026-12-05): The postman packaged: the chart, the guide, a stress scenario
 - M5.4g (2026-12-05): The federated postman UI
-- M5.4f (2026-12-05): The Deployments page per federation
 
 ## In progress
 

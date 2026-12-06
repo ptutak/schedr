@@ -3,6 +3,8 @@ migration: onStart
 serviceAccount: {create: false, name: mesh-sa}
 istio:
   enabled: true
+  # The sidecar's objects (ci/istio-ambient-values.yaml has ambient mode's).
+  mode: sidecar
   virtualService: {enabled: true, gateways: [istio-system/b2b-ingress-gateway], hosts: ["*"], prefix: /service/schedr/}
   requestAuthentication: {enabled: true, issuer: https://kc.example.com/realms/x, forwardOriginalToken: true, outputClaimToHeaders: [{header: x-forwarded-user, claim: preferred_username}]}
   authorizationPolicy:

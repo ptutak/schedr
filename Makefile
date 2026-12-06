@@ -860,6 +860,38 @@ chart-check:     ## Lint the Helm chart and render it with its main combinations
 		--set 'istio.virtualService.gateways={g}' | grep -q rewrite
 	! helm template t charts/schedr --set istio.virtualService.enabled=true >/dev/null 2>&1
 	! helm template t charts/schedr --set istio.requestAuthentication.enabled=true >/dev/null 2>&1
+	: "Istio's ambient mode (decision 545): the pods labelled, no sidecar settings; the API's policies at a"
+	: "waypoint the chart makes, its Service bound to it, the pod taking it only from the waypoint"
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml | grep -q 'istio.io/dataplane-mode: ambient'
+	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml | grep -q 'holdApplicationUntilProxyStarts'
+	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml | grep -q 'sidecar.istio.io/inject'
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml | grep -q 'gatewayClassName: istio-waypoint'
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml | grep -q 'istio.io/use-waypoint: t-schedr-waypoint'
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml | grep -q 'istio.io/ingress-use-waypoint: "true"'
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml | grep -q 'principals: \["\*/ns/default/sa/t-schedr-waypoint"\]'
+	test "$$(helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml | grep -c 'targetRefs:')" = 2
+	: "a waypoint of the namespace's own: named, not made"
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set istio.waypoint.create=false \
+		--set istio.waypoint.name=ns-waypoint | grep -q 'istio.io/use-waypoint: ns-waypoint'
+	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set istio.waypoint.create=false \
+		--set istio.waypoint.name=ns-waypoint | grep -q 'kind: Gateway'
+	: "the ports trusting the mesh refuse others at the pods too, the waypoint let through there;"
+	: "token checks alone still keep the pods to the waypoint (Codex's review of M5.4i)"
+	helm template t charts/schedr --set mode=distributed --set database.existingSecret=pg --set tls.mode=mesh \
+		--set istio.enabled=true --set istio.authorizationPolicy.enabled=true --set mailbox.enabled=true \
+		--set 'istio.authorizationPolicy.mailbox.principals[0]=cluster.local/ns/msg/sa/postman' \
+		| grep -A22 'name: t-schedr-pods-mailbox' | grep -q '"\*/ns/default/sa/t-schedr-waypoint"'
+	helm template t charts/schedr --set mode=distributed --set database.existingSecret=pg --set tls.mode=mesh \
+		--set istio.enabled=true --set istio.authorizationPolicy.enabled=true \
+		| grep -q 'name: t-schedr-pods-ui-port'
+	helm template t charts/schedr --set istio.enabled=true --set istio.requestAuthentication.enabled=true \
+		--set istio.requestAuthentication.issuer=https://i | grep -q 'name: t-schedr-pods'
+	: "the namespace's waypoint must be named (Grok's security review of M5.4i)"
+	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set istio.waypoint.create=false \
+		>/dev/null 2>&1
+	: "no policy, no waypoint; another mode refused"
+	! helm template t charts/schedr --set istio.enabled=true | grep -q 'use-waypoint'
+	! helm template t charts/schedr --set istio.enabled=true --set istio.mode=proxy >/dev/null 2>&1
 	! helm template t charts/schedr --set migration=later >/dev/null 2>&1
 	: "Postgres from a Secret's user and password: the URL built by Kubernetes"
 	helm template t charts/schedr --set database.postgres.host=pg --set database.postgres.existingSecret=pg \
@@ -883,7 +915,7 @@ chart-check:     ## Lint the Helm chart and render it with its main combinations
 	! helm template t charts/schedr --set database.postgres.host=h --set database.postgres.existingSecret=s \
 		--set database.notificationsUrlKey=n >/dev/null 2>&1
 	: "the proxy's settings merged into ones of podAnnotations"
-	helm template t charts/schedr --set istio.enabled=true \
+	helm template t charts/schedr --set istio.enabled=true --set istio.mode=sidecar \
 		--set-string 'podAnnotations.proxy\.istio\.io/config=terminationDrainDuration: 30s' \
 		| grep -q '"holdApplicationUntilProxyStarts":true,.*"terminationDrainDuration":"30s"'
 	: "git-sync: a token or an SSH key from a Secret"

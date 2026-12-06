@@ -23,10 +23,7 @@ spec:
     metadata:
       labels:
         {{- include "schedr.selector" . | nindent 8 }}
-        {{- if .Values.istio.enabled }}
-        {{- /* The label for Istio, the annotation below for OpenShift Service Mesh 2. */}}
-        sidecar.istio.io/inject: "true"
-        {{- end }}
+        {{- with include "schedr.istioPodLabel" . | trim }}{{ . | nindent 8 }}{{ end }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

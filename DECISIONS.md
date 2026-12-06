@@ -136,6 +136,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D545 | 2026-12-06 | user | built M5.4i | deployment | The chart joins Istio in ambient mode by default, the sidecar the option |
 | D544 | 2026-12-03 | user | built M5.4c2 | development | The spec: what is true now as statements with ids, sources and a map of edges; a decision is a declared change of it |
 | D543 | 2026-11-30 | user | planned (M5.4) | messages | schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond |
 | D542 | 2026-11-30 | user | built M5.3k | observability | A run's and a DAG's timeline: what the master did and why, cheap and lossy, written off the round |
@@ -886,6 +887,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### deployment
 
+- D545: The chart joins Istio in ambient mode by default, the sidecar the option
 - D523: Hot standby masters in the chart: master.replicas with Recreate, migrating when leading
 - D520: A worker's certificate names its role, and with an opt-in its ID; standalone's ports under in-memory mTLS
 - D454: Images on glibc beside Alpine; Alpine tagged -alpine

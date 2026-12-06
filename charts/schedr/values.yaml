@@ -178,9 +178,24 @@ serviceAccount:
 # VirtualService, and a destination outside the mesh (Postgres, the git repository) needs a
 # ServiceEntry.
 istio:
-  # The sidecar injected, schedr started once its proxy is ready, and the proxy kept until
-  # schedr's connections close (a drain's results still reach the database).
+  # The pods in the mesh, as istio.mode says (decision 545).
   enabled: false
+  # ambient: the pods labelled istio.io/dataplane-mode: ambient, ztunnel carrying their mTLS and
+  # the port and caller rules (OpenShift Service Mesh 3.0 supports it). The cluster needs Istio's
+  # ambient mode (ztunnel); without it the pods run outside the mesh, unprotected: check with
+  # `kubectl get daemonset ztunnel -n istio-system` (OpenShift: -n ztunnel).
+  # sidecar: the sidecar injected, schedr started once its proxy is ready, and the proxy kept
+  # until schedr's connections close (a drain's results still reach the database).
+  mode: ambient
+  # Ambient mode with authorizationPolicy or requestAuthentication: a token, its claims and paths
+  # are checked at a waypoint, which the API's and the UI's Services are bound to; their pods
+  # then take those ports only from it. The waypoint is a Gateway of class istio-waypoint (the
+  # cluster needs the Gateway API's CRDs).
+  waypoint:
+    # false: use the waypoint named below, one the namespace has.
+    create: true
+    # Empty: <release>-waypoint.
+    name: ""
   # The API (port service.apiPort) through an existing Gateway; the chart creates none.
   virtualService:
     enabled: false

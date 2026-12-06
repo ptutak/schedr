@@ -36,6 +36,15 @@ each role its own). A renderer that can't read the cluster (Argo CD's helm templ
 new token at each sync; give your own Secret in webserver.uiTokenSecret.name to avoid that.
 {{- end }}
 {{- end }}
+{{- if and .Values.istio.enabled (include "schedr.istioAmbient" .) }}
+Istio's ambient mode (istio.mode): the pods join the mesh through ztunnel. A cluster without
+ambient mode leaves them outside it, unprotected; check that ztunnel runs:
+  kubectl get daemonset -A -l app=ztunnel
+{{- with include "schedr.istioWaypoint" . }}
+The API's and the UI's tokens, claims and paths are checked at the waypoint {{ . }}
+({{ if $.Values.istio.waypoint.create }}made by this chart; the cluster needs the Gateway API's CRDs{{ else }}the namespace's own{{ end }}).
+{{- end }}
+{{- end }}
 {{- with .Values.istio.virtualService }}
 {{- if .enabled }}
 {{- $host := first .hosts }}

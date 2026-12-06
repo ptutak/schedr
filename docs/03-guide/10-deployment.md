@@ -152,10 +152,11 @@ workers' addresses use `clusterDomain` (`cluster.local`).
 The `istio.authorizationPolicy` adds a policy per role listing every port it serves: the
 master's gRPC port for the workers, the workers' log endpoint for the webserver, by account
 when each role has its own, else by namespace (and `sameNamespace` lets the whole namespace
-in, as in standalone). With `istio.enabled` the chart also adds a DestinationRule
-(`ISTIO_MUTUAL`) for the workers' headless Service: Istio sends calls to a headless Service's
-pods without its automatic mTLS, so without it the webserver's log requests would carry no
-identity and every policy would refuse them.
+in, as in standalone). In sidecar mode (`istio.mode: sidecar`) the chart also adds a
+DestinationRule (`ISTIO_MUTUAL`) for the workers' headless Service: a sidecar sends calls to a
+headless Service's pods without its automatic mTLS, so without it the webserver's log requests
+would carry no identity and every policy would refuse them. In ambient mode ztunnel carries
+every connection's mTLS, a headless Service's too.
 
 **Tasks' environment:** tasks get a clean environment, so a variable of the workers' (a
 MongoDB URI from a Secret, a proxy) reaches them only when listed in **`passEnv`**:
@@ -366,7 +367,9 @@ objects. The chart's `istio` values create them, each optional and off by defaul
 
 | Value | Creates | For |
 |---|---|---|
-| `istio.enabled` | the sidecar label and annotation, and the proxy's settings | schedr starts once its proxy is ready (it reaches the database through it), and the proxy stays until schedr's connections close. Without that, the proxy stops 5 s after SIGTERM and a drain's results never reach the database |
+| `istio.enabled` | the pods' label for the mesh, as `istio.mode` says | the pods in the mesh: their mTLS, and the policies below enforced |
+| `istio.mode` | `ambient` (the default): the label `istio.io/dataplane-mode: ambient`; `sidecar`: the sidecar's label and annotation, and the proxy's settings | ambient: ztunnel on each node carries the pods' mTLS, no proxy in the pod (OpenShift Service Mesh 3.0 supports it). sidecar: schedr starts once its proxy is ready (it reaches the database through it), and the proxy stays until schedr's connections close; without that, the proxy stops 5 s after SIGTERM and a drain's results never reach the database |
+| `istio.waypoint` | in ambient mode with the policies below: a waypoint (`create`, on by default; or the `name` of one the namespace has) | where a token, its claims and paths are checked (see below) |
 | `istio.virtualService` | a VirtualService on an existing Gateway (`gateways`, `hosts`, `prefix`) | the API from outside the namespace. On a standalone pod that is the web UI too, on the same port. A `prefix` other than `/` (e.g. `/service/schedr/`) is removed before the request reaches schedr and named to it in `X-Forwarded-Prefix`; the UI's links follow that header |
 | `istio.requestAuthentication` | a RequestAuthentication (`issuer`, and `jwksUri` or the keys inline in `jwks`; `forwardOriginalToken`) | tokens (JWT, e.g. Keycloak's) checked at schedr's pod. It refuses only invalid tokens: a request without one passes, unless the policy below requires one |
 | `istio.authorizationPolicy` | an ALLOW AuthorizationPolicy for schedr's pod | who may call it: anything from the same namespace (`sameNamespace`, on by default); the API with a valid token (`api.requireJwt`), carrying `api.claims` (every claim listed, each with any of its values); callers without a token by mesh identity (`api.principals`) or namespace (`api.namespaces`); the ops port from `ops.namespaces` (empty: anyone). `/api/v1/docs` and `/api/v1/openapi.json` are always open to everyone |
@@ -386,6 +389,32 @@ objects. The chart's `istio` values create them, each optional and off by defaul
   through the same prefix.
 - **With an existing ServiceAccount** shared by other workloads, a policy can tell schedr's
   callers apart only by namespace or token, since Istio identifies a caller by its account.
+
+#### Ambient mode
+
+In ambient mode no proxy runs in schedr's pods: ztunnel, on each node, carries their mTLS and
+checks who may connect to which port. It knows a caller's identity and the port, nothing of
+the request: a token, its claims and a path are checked by a **waypoint**, a proxy of the
+namespace's that the API's and the UI's Services are bound to. With
+`istio.authorizationPolicy` or `istio.requestAuthentication` on, the chart
+
+- makes the waypoint (`<release>-waypoint`, a Gateway of class `istio-waypoint`: the cluster
+  needs the Gateway API's CRDs), or uses one the namespace has (`istio.waypoint.create: false`
+  and `istio.waypoint.name`);
+- binds the API's and the UI's Services to it (`istio.io/use-waypoint`), and their policies and
+  RequestAuthentications to those Services (`targetRefs`): the waypoint enforces them, the
+  mailbox's and the UI port's callers too;
+- lets those pods take connections only from the waypoint, the namespace (`sameNamespace`) and
+  the ops port's callers, a policy ztunnel checks at the pods, so nobody gets around the
+  waypoint by a pod's address.
+
+The rules of ports reached at a pod's address, not through a Service's waypoint (the master's
+gRPC port, the workers' log endpoint, the ops port Prometheus scrapes), stay on the pods: they
+name only callers and ports, which ztunnel checks.
+
+**A cluster without ambient mode** (no ztunnel) leaves pods labelled for it outside the mesh,
+unprotected; the chart can't see that when it renders. Check that ztunnel runs (`kubectl get
+daemonset -A -l app=ztunnel`), or set `istio.mode: sidecar`.
 
 `scripts/kind-mesh.sh` installs all of this on a local kind cluster with Istio
 (`REGISTRY_ONLY`; `SIDECARS=native` or `classic`) and checks it: Swagger UI opens without a

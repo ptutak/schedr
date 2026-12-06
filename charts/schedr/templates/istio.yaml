@@ -19,6 +19,9 @@ by its certificate (this release's or another's). */}}
 {{- $apiPorts := list .Values.service.apiPort }}
 {{- if and $distributed (eq .Values.tls.mode "app") }}{{ $apiPorts = append $apiPorts .Values.service.webserverUiPort }}{{ end }}
 {{- $apiPortList := include "schedr.quotedList" $apiPorts }}
+{{- /* Ambient mode's waypoint (decision 545), where the policies need one: those of the API's
+and the UI's Services are enforced there. */}}
+{{- $waypoint := include "schedr.istioWaypoint" . }}
 {{- with $istio.virtualService }}
 {{- if .enabled }}
 {{- if $postman }}
@@ -86,9 +89,7 @@ metadata:
   labels:
     {{- include "schedr.labels" $ | nindent 4 }}
 spec:
-  selector:
-    matchLabels:
-      {{- index $target 1 | nindent 6 }}
+  {{- include "schedr.istioTarget" (list $ (index $target 1) (index $target 0)) | trim | nindent 2 }}
   jwtRules:
     - issuer: {{ required "istio.requestAuthentication.issuer is required with istio.requestAuthentication.enabled" .issuer | quote }}
       {{- with .jwksUri }}
@@ -117,9 +118,7 @@ metadata:
   labels:
     {{- include "schedr.labels" $ | nindent 4 }}
 spec:
-  selector:
-    matchLabels:
-      {{- $apiSelector | nindent 6 }}
+  {{- include "schedr.istioTarget" (list $ $apiSelector $fullname) | trim | nindent 2 }}
   action: ALLOW
   rules:
     {{- with include "schedr.istioSameNamespaceRule" $ | trim }}
@@ -217,57 +216,49 @@ spec:
     {{- end }}
     {{- end }}
     {{- include "schedr.istioOpsRule" $ | trim | nindent 4 }}
+{{- /* The ports trusting the mesh, each refusing anyone but its callers: in sidecar mode at the
+pods; in ambient mode with a waypoint at the waypoint (its Service's calls) and at the pods too,
+the waypoint's own identity let through there, so nobody reaches the port by a pod's address
+(decision 545; Codex's review of M5.4i). */}}
+{{- $denies := list }}
 {{- if eq $mailbox "mesh" }}
----
-# The webserver's mailbox port trusts the mesh (decision note 85): nothing in schedr guards it,
-# so anyone but the postmen listed is refused there, whatever the ALLOW rules (the namespace's
-# own included) say.
-apiVersion: {{ include "schedr.istioApi" (list "security" $) }}
-kind: AuthorizationPolicy
-metadata:
-  name: {{ $fullname }}-webserver-mailbox
-  labels:
-    {{- include "schedr.labels" $ | nindent 4 }}
-spec:
-  selector:
-    matchLabels:
-      {{- $apiSelector | nindent 6 }}
-  action: DENY
-  rules:
-    - from:
-        - source:
-            notPrincipals:
-              {{- toYaml .mailbox.principals | nindent 14 }}
-      to:
-        - operation:
-            ports: [{{ $.Values.service.mailboxPort | quote }}]
+{{- $denies = append $denies (list "mailbox" $.Values.service.mailboxPort .mailbox.principals "The webserver's mailbox port trusts the mesh (decision note 85): nothing in schedr guards it, so anyone but the postmen listed is refused there, whatever the ALLOW rules (the namespace's own included) say.") }}
 {{- end }}
 {{- if include "schedr.meshUiPort" $ }}
+{{- $uiCallers := prepend .ui.principals (printf "*/ns/%s/sa/%s" $.Release.Namespace (include "schedr.roleServiceAccount" (list $ "ui"))) }}
+{{- $denies = append $denies (list "ui-port" $.Values.service.webserverUiPort $uiCallers "The webserver's UI port trusts the mesh (40A): nothing in schedr guards it, so anyone but schedr ui is refused there, whatever the ALLOW rules (the namespace's own included) say.") }}
+{{- end }}
+{{- range $deny := $denies }}
+{{- /* Each place's name: the waypoint's as before; the pods' copy short enough for a long
+release's name (63 characters in all). */}}
+{{- $places := list (list (printf "%s-webserver-%s" $fullname (index $deny 0)) (include "schedr.istioTarget" (list $ $apiSelector $fullname) | trim) (index $deny 2)) }}
+{{- if $waypoint }}
+{{- $atPods := printf "selector:\n  matchLabels:\n    %s" ($apiSelector | trim | nindent 4 | trim) }}
+{{- $places = append $places (list (printf "%s-pods-%s" $fullname (index $deny 0)) $atPods (append (index $deny 2) (printf "*/ns/%s/sa/%s" $.Release.Namespace $waypoint))) }}
+{{- end }}
+{{- range $place := $places }}
 ---
-# The webserver's UI port trusts the mesh (40A): nothing in schedr guards it, so anyone but
-# schedr ui is refused there, whatever the ALLOW rules (the namespace's own included) say.
+# {{ index $deny 3 }}
 apiVersion: {{ include "schedr.istioApi" (list "security" $) }}
 kind: AuthorizationPolicy
 metadata:
-  name: {{ $fullname }}-webserver-ui-port
+  name: {{ index $place 0 }}
   labels:
     {{- include "schedr.labels" $ | nindent 4 }}
 spec:
-  selector:
-    matchLabels:
-      {{- $apiSelector | nindent 6 }}
+  {{- index $place 1 | nindent 2 }}
   action: DENY
   rules:
     - from:
         - source:
             notPrincipals:
-              - {{ printf "*/ns/%s/sa/%s" $.Release.Namespace (include "schedr.roleServiceAccount" (list $ "ui")) | quote }}
-              {{- range .ui.principals }}
+              {{- range index $place 2 }}
               - {{ . | quote }}
               {{- end }}
       to:
         - operation:
-            ports: [{{ $.Values.service.webserverUiPort | quote }}]
+            ports: [{{ index $deny 1 | quote }}]
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if $ui }}
@@ -281,9 +272,7 @@ metadata:
   labels:
     {{- include "schedr.labels" $ | nindent 4 }}
 spec:
-  selector:
-    matchLabels:
-      {{- $uiSelector | nindent 6 }}
+  {{- include "schedr.istioTarget" (list $ $uiSelector (printf "%s-ui" $fullname)) | trim | nindent 2 }}
   action: ALLOW
   rules:
     {{- with include "schedr.istioSameNamespaceRule" $ | trim }}
@@ -376,6 +365,40 @@ spec:
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if $waypoint }}
+{{- /* Ambient mode with a waypoint, whichever policy needs it: the API's and the UI's pods take
+connections only from the waypoint (its policies decide there), the ops port's callers and, with
+the authorization policy, the namespace (sameNamespace); ztunnel checks this at the pods, so a
+token's check isn't skipped by a pod's address (decision 545; Codex's review of M5.4i). */}}
+{{- $pods := list }}
+{{- if $api }}{{ $pods = append $pods (list (printf "%s%s-pods" $fullname (ternary "-webserver" "" $distributed)) $apiSelector) }}{{ end }}
+{{- if $ui }}{{ $pods = append $pods (list (printf "%s-ui-pods" $fullname) $uiSelector) }}{{ end }}
+{{- range $pod := $pods }}
+---
+apiVersion: {{ include "schedr.istioApi" (list "security" $) }}
+kind: AuthorizationPolicy
+metadata:
+  name: {{ index $pod 0 }}
+  labels:
+    {{- include "schedr.labels" $ | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- index $pod 1 | nindent 6 }}
+  action: ALLOW
+  rules:
+    {{- if $istio.authorizationPolicy.enabled }}
+    {{- with include "schedr.istioSameNamespaceRule" $ | trim }}
+    {{- . | nindent 4 }}
+    {{- end }}
+    {{- end }}
+    # Through the waypoint (decision 545): what its policies let through.
+    - from:
+        - source:
+            principals: [{{ printf "*/ns/%s/sa/%s" $.Release.Namespace $waypoint | quote }}]
+    {{- include "schedr.istioOpsRule" $ | trim | nindent 4 }}
+{{- end }}
+{{- end }}
 {{- if $istio.peerAuthentication.enabled }}
 ---
 apiVersion: {{ include "schedr.istioApi" (list "security" $) }}
@@ -401,9 +424,10 @@ spec:
   mtls:
     mode: STRICT
 {{- end }}
-{{- if and $distributed $istio.enabled }}
+{{- if and $distributed $istio.enabled (not (include "schedr.istioAmbient" $)) }}
 ---
-# The webserver's calls to the workers' log endpoints through Istio's mTLS. The workers' Service
+# The webserver's calls to the workers' log endpoints through Istio's mTLS (sidecar mode; in
+# ambient mode ztunnel carries every connection's mTLS, a headless Service's too). The workers' Service
 # is headless, which Istio reaches through an ORIGINAL_DST cluster without automatic mTLS: plain
 # text, without the webserver's identity, which the workers' AuthorizationPolicy (by account or
 # namespace) then refuses. Every worker has a sidecar (istio.enabled), so ISTIO_MUTUAL is safe.
@@ -418,6 +442,24 @@ spec:
   trafficPolicy:
     tls:
       mode: ISTIO_MUTUAL
+{{- end }}
+{{- if and $waypoint $istio.waypoint.create }}
+---
+# Ambient mode's waypoint (decision 545): checks the API's and the UI's tokens, claims, paths
+# and callers, for the Services bound to it (istio.io/use-waypoint).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $waypoint }}
+  labels:
+    {{- include "schedr.labels" $ | nindent 4 }}
+    istio.io/waypoint-for: service
+spec:
+  gatewayClassName: istio-waypoint
+  listeners:
+    - name: mesh
+      port: 15008
+      protocol: HBONE
 {{- end }}
 {{- range $istio.serviceEntries }}
 ---

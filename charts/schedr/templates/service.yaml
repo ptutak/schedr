@@ -7,6 +7,7 @@ metadata:
   name: {{ include "schedr.fullname" . }}
   labels:
     {{- include "schedr.labels" . | nindent 4 }}
+    {{- with include "schedr.istioUseWaypoint" . | trim }}{{ . | nindent 4 }}{{ end }}
 spec:
   type: {{ .Values.service.type }}
   # The API, whichever pod serves it: the same name in both modes, so clients and a

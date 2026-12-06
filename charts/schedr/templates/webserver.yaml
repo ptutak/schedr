@@ -27,9 +27,7 @@ spec:
     metadata:
       labels:
         {{- include "schedr.roleSelector" (list . "webserver") | nindent 8 }}
-        {{- if .Values.istio.enabled }}
-        sidecar.istio.io/inject: "true"
-        {{- end }}
+        {{- with include "schedr.istioPodLabel" . | trim }}{{ . | nindent 8 }}{{ end }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
