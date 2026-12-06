@@ -48,14 +48,14 @@ its processes a time limit, and the chart hot standby masters. 1.3.0 brings M5.3
 extension tasks placed by the plugins workers offer at their version, a `cleanup_anywhere`
 cleanup that runs once a worker is lost, `schedr-ctx`, a small program for scripts in a task,
 and typed extensions: Python tasks calling an extension's service, typed plugins;
-it adds a migration and protocol 2.3 (upgrade the workers with the master). 1.4.0rc1, its
-release candidate on TestPyPI, brings M5.4: messages between deployments, carried by
-`schedr-postman` within a federation and over Kafka or RabbitMQ between federations, signed and
-verified, with a federated postman UI; it adds a migration. Within 1.x the database schema changes
+it adds a migration and protocol 2.3 (upgrade the workers with the master). 1.4.0 brings M5.4:
+messages between deployments, carried by `schedr-postman` within a federation and over Kafka or
+RabbitMQ between federations, signed and verified, with a federated postman UI, and the chart in
+Istio's ambient mode by default, with oauth2-proxy in front of the web UI; it adds a migration. Within 1.x the database schema changes
 only through new migrations (`schedr db migrate`), and the protocol between schedr's processes
 (2.x) only additively, so the master is upgraded first (from 2.3 the workers right after it); DAG JSON, the REST API and the
 configuration keep accepting what they accept now. Upgrading from the 0.1.0 preview needs a
-fresh database. Next come Istio's ambient mode in the chart and replaying messages from Kafka,
+fresh database. Next come replaying messages from Kafka and signing in without a mesh (M5.5),
 then an Airflow DAG translator (M6); see `PLAN.md`.
 
 What works:

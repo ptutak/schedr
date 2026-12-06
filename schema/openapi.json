@@ -4148,7 +4148,7 @@
       "name": "MIT"
     },
     "title": "schedr",
-    "version": "1.4.0-rc1"
+    "version": "1.4.0"
   },
   "openapi": "3.1.0",
   "paths": {

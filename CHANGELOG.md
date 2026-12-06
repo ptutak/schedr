@@ -113,6 +113,24 @@ the trust between them. A migration (0005); the protocol stays 2.3.
   signing in. Only the ingress gateway (`gatewayPrincipals`, `gatewayNamespaces`) reaches it. The
   example manifest `examples/kubernetes/oauth2-proxy.yaml` is gone.
 
+- **The chart's example values** (M5.4l): `examples/helm/` holds `standalone` (Postgres, DAGs
+  from git), `distributed-istio` (ambient mode, Keycloak's tokens, oauth2-proxy, a prefix),
+  `postman` (two deployments, Kafka, signed) and `federated-ui`, each naming the Secrets it
+  expects.
+
+- **The postman carries messages without waiting out a second** (M5.4m, decision note 100): a
+  round that delivered, acked or committed something is followed by the next at once, and while
+  idle the postman looks at what its buses received every 50 ms, starting a round as soon as
+  anything is there. A round that moved nothing still waits up to a second.
+
+- **The run graph pans and zooms** (M5.4j, decision note 99) as the postman map and the
+  Deployments page do: the frame's buttons, the wheel, the keys, a double-click on a group to
+  zoom to it; a drag from a task pans without opening its panel.
+
+- **`schedr db migrate` waits out a slow lease query** (B321): without `--wait`, one query to
+  take the master's lease past the query limit failed the command; a timed-out try is now made
+  again for up to the lease's period. A lease another master holds is still refused at once.
+
 - **A request waits for a database connection as long as a write may hold one** (B320): a burst
   of run triggers failed with "the database failed" while only queued behind writes.
 
