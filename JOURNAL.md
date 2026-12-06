@@ -4862,3 +4862,16 @@ The user, 2026-12-05, after decision note 98: the same navigation on the DAG vie
 run's page), planned as M5.4j after `v1.4.0rc1`. B38 and B39 stay open: navigation makes a wide
 graph readable but changes neither the layout nor where edges run. Statement changed, agreed by
 the user on 2026-12-06: `ui-cli/pages/run-graph`.
+
+### <a id="D546"></a>2026-12-06: The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on (decision 546)
+
+The user, 2026-12-06: is oauth2-proxy in the chart? (it was an example manifest beside the
+guide) then: add it as an option, before 1.4.0. Chosen from the proposals: 1A, Istio checks the
+token the proxy passes on (the chart refuses the proxy without Istio's token and authorization
+policies); 2A, its secrets from an existing Secret; 3A and 3B, the gateway's identities, or its
+namespaces where set, alone reach the proxy. Behind a prefix the proxy would return a person to
+the path without it after sign-in: the user chose the original path in a header, proved in a kind
+run against a test issuer (Envoy works out a route's headers before rewriting the path, so
+`%REQ(:PATH)%` is the original; `x-envoy-original-path` isn't set yet there). Statement added,
+agreed: `deployment/chart/oauth2-proxy`. Not chosen: the UI in proxy_header mode; secrets from
+values; an own host only; the prefix kept to the proxy with a mesh rewrite.

@@ -1321,8 +1321,20 @@ the cookie's secrets from an existing Secret; `--cookie-refresh` shorter than th
 life, 4m by default) and passing the ID token on as `Authorization: Bearer`; the VirtualService
 sends `/oauth2/` and the UI through it, `/api/` straight to the webserver; its AuthorizationPolicy
 in sidecar and ambient mode (decision 545). The guide's separate manifest
-(examples/kubernetes/oauth2-proxy.yaml) goes. To design first: the values, its statements. When:
-before 1.4.0.
+(examples/kubernetes/oauth2-proxy.yaml) goes. When: before 1.4.0. Decided (the user,
+2026-12-06): 1A, Istio checks the token (the chart refuses `oauth2Proxy` without
+`istio.requestAuthentication` and `istio.authorizationPolicy`); 2A, the client's and the cookie's
+secrets from `oauth2Proxy.existingSecret` (keys client-id, client-secret, cookie-secret),
+required; 3A and 3B, the proxy reached by `oauth2Proxy.gatewayPrincipals`, and by
+`oauth2Proxy.gatewayNamespaces` too where set. Not chosen: the UI in proxy_header mode without
+Istio; the secrets from values. The statement to add, agreed: `deployment/chart/oauth2-proxy`:
+"With `oauth2Proxy.enabled` (and Istio's token and authorization policies) the chart runs
+oauth2-proxy in front of the web UI: it signs a person in with the OIDC issuer (Keycloak) from
+`oauth2Proxy.existingSecret`'s client, refreshes its cookie before the token expires
+(`cookieRefresh`, 4m), and passes the ID token on, which Istio checks at the UI as at the API.
+The chart's VirtualService routes `/api/` to the webserver and the rest through the proxy, which
+only the ingress gateway's identities (`oauth2Proxy.gatewayPrincipals`), or namespaces in
+`oauth2Proxy.gatewayNamespaces` if set, may reach. The example manifest goes."
 '''
 done_when = '''
 `oauth2Proxy.enabled` renders the proxy and its routes in both Istio modes (make chart-check); a

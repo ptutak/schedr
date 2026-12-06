@@ -17,11 +17,11 @@ federations' postmen and the trust between them.
 
 ## Recent
 
+- D546 (2026-12-06): The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on
 - DN99 (2026-12-06): The run graph pans and zooms as the postman map and the Deployments page do (adds to D31)
 - D545 (2026-12-06): The chart joins Istio in ambient mode by default, the sidecar the option
 - DN98 (2026-12-05): The federated postman map: buses as horizontal lines, trust as outlines around groups trusting both ways, navigation buttons (adds to D543)
 - DN97 (2026-12-05): The federated postman UI: each postman's view sums its copies' reports; the UI merges every postman's view and lays the map out itself (adds to D543)
-- DN96 (2026-12-04): The Deployments page: the UI a node linked to nothing, its configuration a click away; a bus line thicker than the postman's wires (corrects D128)
 - M5.4j (2026-12-06): The DAG view's graph navigation
 - M5.4i (2026-12-06): The chart in Istio's ambient mode, the sidecar an option
 - M5.4h (2026-12-05): The postman packaged: the chart, the guide, a stress scenario

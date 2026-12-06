@@ -454,6 +454,52 @@ worker:
   tolerations: []
   affinity: {}
 
+# oauth2-proxy in front of the web UI (decision M5.4k): it signs a person in with an OIDC issuer
+# (Keycloak) and passes their ID token on as `Authorization: Bearer`, which Istio checks at the UI
+# as at the API (istio.requestAuthentication and istio.authorizationPolicy are required). The
+# chart's VirtualService (istio.virtualService) sends /api/ to the webserver and the rest through
+# the proxy; behind a prefix, the proxy returns a person where they started after sign-in.
+oauth2Proxy:
+  enabled: false
+  image:
+    repository: quay.io/oauth2-proxy/oauth2-proxy
+    tag: v7.15.6
+    # The tag's image, checked: empty to take the tag as it is.
+    digest: sha256:01da265f8e371e6d3043b97829e171f3e4d53f9dc3817be15fb4fc29c92fe2a6
+    pullPolicy: IfNotPresent
+  # The OIDC issuer, e.g. https://keycloak.example.com/realms/main (required).
+  issuer: ""
+  # oauth2-proxy's provider for it: keycloak-oidc, or oidc for another issuer.
+  provider: keycloak-oidc
+  # Where the issuer sends the person back: https://<host><prefix>/oauth2/callback (required; the
+  # client's redirect URI in the issuer).
+  redirectUrl: ""
+  # A Secret of the namespace's (required) with client-id, client-secret (the issuer's
+  # confidential client) and cookie-secret (32 random bytes, base64:
+  # python3 -c 'import os,base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())').
+  existingSecret: ""
+  # A fresh token before the old one expires: shorter than the issuer's access token lifespan
+  # (Keycloak's default, 5 minutes). schedr's pages keep event streams open and reload every
+  # minute, and an expired token is refused at the pod.
+  cookieRefresh: 4m
+  cookieExpire: 8h
+  scope: "openid profile email"
+  # Who may sign in by their e-mail's domain, each a flag of its own: ["*"] anyone the issuer
+  # signs in, or e.g. [example.com]. Istio's claims (istio.authorizationPolicy.api.claims) still
+  # decide who reaches the UI.
+  emailDomains: ["*"]
+  # More flags, e.g. [--whitelist-domain=.example.com].
+  extraArgs: []
+  # Who may reach the proxy: the ingress gateway's identities, e.g.
+  # [cluster.local/ns/istio-ingress/sa/istio-ingressgateway], and/or its namespaces, e.g.
+  # [istio-ingress]. One of them is required.
+  gatewayPrincipals: []
+  gatewayNamespaces: []
+  replicas: 1
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+
 # The web UI as a role of its own (`schedr ui`): mode ui, and mode distributed while enabled.
 ui:
   # mode distributed: deployed over the release's own webserver (decision 37A).

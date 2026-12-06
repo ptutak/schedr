@@ -889,6 +889,45 @@ chart-check:     ## Lint the Helm chart and render it with its main combinations
 	: "the namespace's waypoint must be named (Grok's security review of M5.4i)"
 	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set istio.waypoint.create=false \
 		>/dev/null 2>&1
+	: "oauth2-proxy (M5.4k): the UI through it, the API beside it, the address before the prefix to it;"
+	: "who may reach it; refused without Istio's policies, its issuer, its Secret or its callers"
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/service/schedr/oauth2/callback --set oauth2Proxy.existingSecret=op --set istio.authorizationPolicy.sameNamespace=false --set 'oauth2Proxy.gatewayPrincipals[0]=cluster.local/ns/i/sa/gw' | grep -q 'host: t-schedr-oauth2-proxy.default.svc'
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/service/schedr/oauth2/callback --set oauth2Proxy.existingSecret=op --set istio.authorizationPolicy.sameNamespace=false --set 'oauth2Proxy.gatewayPrincipals[0]=cluster.local/ns/i/sa/gw' | grep -q 'X-Forwarded-Uri: "%REQ(:PATH)%"'
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/service/schedr/oauth2/callback --set oauth2Proxy.existingSecret=op --set istio.authorizationPolicy.sameNamespace=false --set 'oauth2Proxy.gatewayPrincipals[0]=cluster.local/ns/i/sa/gw' | grep -q 'prefix: "/service/schedr/api/"'
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/service/schedr/oauth2/callback --set oauth2Proxy.existingSecret=op --set istio.authorizationPolicy.sameNamespace=false --set 'oauth2Proxy.gatewayPrincipals[0]=cluster.local/ns/i/sa/gw' | grep -q -- '--upstream=http://t-schedr.default.svc.cluster.local:8080/'
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/service/schedr/oauth2/callback --set oauth2Proxy.existingSecret=op --set istio.authorizationPolicy.sameNamespace=false --set 'oauth2Proxy.gatewayPrincipals[0]=cluster.local/ns/i/sa/gw' | grep -q '"cluster.local/ns/i/sa/gw"\|- cluster.local/ns/i/sa/gw'
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/service/schedr/oauth2/callback --set oauth2Proxy.existingSecret=op --set istio.authorizationPolicy.sameNamespace=false \
+		--set 'oauth2Proxy.gatewayNamespaces[0]=istio-ingress' | grep -q -- '- istio-ingress'
+	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/service/schedr/oauth2/callback --set oauth2Proxy.existingSecret=op --set istio.authorizationPolicy.sameNamespace=false >/dev/null 2>&1
+	! helm template t charts/schedr --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/service/schedr/oauth2/callback --set oauth2Proxy.existingSecret=op --set istio.authorizationPolicy.sameNamespace=false --set 'oauth2Proxy.gatewayNamespaces[0]=g' >/dev/null 2>&1
+	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true \
+		--set 'oauth2Proxy.gatewayNamespaces[0]=g' >/dev/null 2>&1
+	: "nothing on the proxy's path lets a request through without the token's claims (Codex's and"
+	: "Grok's reviews of M5.4k): refused with sameNamespace, without istio.enabled, without requireJwt"
+	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' >/dev/null 2>&1
+	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' --set istio.authorizationPolicy.sameNamespace=false \
+		--set istio.enabled=false >/dev/null 2>&1
+	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' --set istio.authorizationPolicy.sameNamespace=false \
+		--set istio.authorizationPolicy.api.requireJwt=false >/dev/null 2>&1
+	: "each e-mail domain a flag of its own, no wildcard beside it; names within 63 for a long release"
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' --set istio.authorizationPolicy.sameNamespace=false \
+		--set 'oauth2Proxy.emailDomains[0]=example.com' | grep -q -- '--email-domain=example.com'
+	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' --set istio.authorizationPolicy.sameNamespace=false \
+		--set 'oauth2Proxy.emailDomains[0]=example.com' | grep -q -- '--email-domain=\*'
+	helm template schedr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' --set istio.authorizationPolicy.sameNamespace=false >/dev/null
+	! helm template schedr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' \
+		--set istio.authorizationPolicy.sameNamespace=false | grep -E '^  name: ' | awk 'length($$2) > 63' | grep -q .
+	helm template schedr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' --set istio.authorizationPolicy.sameNamespace=false \
+		| grep -q 'host: schedr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oauth2-proxy.default.svc'
+	: "the proxy's own account, and a DENY of what it forwards without a valid token or a claim, whatever"
+	: "an exception by namespace or account allows (Codex's second review of M5.4k)"
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' --set istio.authorizationPolicy.sameNamespace=false \
+		--set 'istio.authorizationPolicy.api.namespaces[0]=default' | grep -A20 'name: t-schedr-oauth2-claims' \
+		| grep -q 'notRequestPrincipals: \["\*"\]'
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' --set istio.authorizationPolicy.sameNamespace=false \
+		| grep -A50 'name: t-schedr-oauth2-claims' | grep -q 'request.auth.claims\[groups\]'
+	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' --set istio.authorizationPolicy.sameNamespace=false \
+		| grep -q 'serviceAccountName: t-schedr-oauth2-proxy'
 	: "no policy, no waypoint; another mode refused"
 	! helm template t charts/schedr --set istio.enabled=true | grep -q 'use-waypoint'
 	! helm template t charts/schedr --set istio.enabled=true --set istio.mode=proxy >/dev/null 2>&1

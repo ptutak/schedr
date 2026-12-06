@@ -412,6 +412,14 @@ The rules of ports reached at a pod's address, not through a Service's waypoint 
 gRPC port, the workers' log endpoint, the ops port Prometheus scrapes), stay on the pods: they
 name only callers and ports, which ztunnel checks.
 
+**Callers outside the mesh** can't reach schedr's pods in ambient mode: they don't go through
+the waypoint, and the pods take only the waypoint, the namespace and the ops port's callers. In
+sidecar mode such a caller could still reach the open docs, the API with `requireJwt: false` or
+the mailbox with a token. Before moving a release to ambient mode, list who calls it from outside
+the mesh (a job in a namespace Istio doesn't manage, a Prometheus outside it) and bring them in,
+or keep `istio.mode: sidecar`. People reach the UI as before: through the ingress gateway and
+oauth2-proxy, all in the mesh.
+
 **A cluster without ambient mode** (no ztunnel) leaves pods labelled for it outside the mesh,
 unprotected; the chart can't see that when it renders. Check that ztunnel runs (`kubectl get
 daemonset -A -l app=ztunnel`), or set `istio.mode: sidecar`.
@@ -420,18 +428,52 @@ daemonset -A -l app=ztunnel`), or set `istio.mode: sidecar`.
 (`REGISTRY_ONLY`; `SIDECARS=native` or `classic`) and checks it: Swagger UI opens without a
 token, the API is refused without one, with a forged one and without the required group, the
 CLI through the gateway with
-`--token`, a DAG run on Postgres migrated on start, and a pod stopped while a task runs, whose
-result still reaches the database through the sidecar. Like the other kind scripts, it refuses a
+`--token`, a DAG run on Postgres migrated on start, a pod stopped while a task runs, whose
+result still reaches the database through the sidecar, and a sign-in through the chart's
+oauth2-proxy under the prefix, against a test issuer, landing back on the page asked for. Like the other kind scripts, it refuses a
 context whose server isn't loopback, before calling anything on that cluster.
 
 #### Signing in through Keycloak
 
 Istio checks tokens, but a browser can't get one by itself: opening the web UI to everyone, or
 adding `basic` sign-in beside Keycloak, would let people around the stronger sign-in. A login
-proxy closes that gap with namespace objects only, no mesh-wide configuration:
-`examples/kubernetes/oauth2-proxy.yaml` holds an [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/)
-Deployment, its Service, a VirtualService and an AuthorizationPolicy, and the chart's values
-that go with them.
+proxy closes that gap with namespace objects only, no mesh-wide configuration. The chart runs
+[oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) in front of the web UI with
+`oauth2Proxy.enabled`, its Service and AuthorizationPolicy, and routes through it:
+
+```yaml
+oauth2Proxy:
+  enabled: true
+  issuer: https://keycloak.example.com/realms/main
+  redirectUrl: https://schedr.example.com/service/schedr/oauth2/callback
+  existingSecret: schedr-oauth2-proxy   # client-id, client-secret, cookie-secret
+  gatewayPrincipals: [cluster.local/ns/istio-ingress/sa/istio-ingressgateway]
+istio:
+  enabled: true
+  virtualService: {enabled: true, gateways: [istio-ingress/main], hosts: [schedr.example.com], prefix: /service/schedr/}
+  requestAuthentication:
+    enabled: true
+    issuer: https://keycloak.example.com/realms/main
+    outputClaimToHeaders: [{header: x-forwarded-user, claim: preferred_username}]
+  authorizationPolicy:
+    enabled: true
+    sameNamespace: false
+    api: {requireJwt: true, claims: {groups: [schedr-users]}}
+webserver:
+  auth: {mode: none, identityHeader: x-forwarded-user}
+```
+
+Istio, not the proxy, decides who reaches the UI: by a valid token carrying the claims, and
+nothing on the proxy's path may let a request through without one. So the chart refuses
+`oauth2Proxy` without `istio.enabled` and Istio's token and authorization policies, with
+`authorizationPolicy.sameNamespace` (the proxy is in the namespace: that rule would let what it
+forwards through without the claims) or with `api.requireJwt: false`; also without the issuer, the
+redirect URL or the Secret, and without saying who may reach the proxy: the ingress gateway's
+identities (`gatewayPrincipals`), its namespaces (`gatewayNamespaces`), or both. Who may sign in
+at all goes in `oauth2Proxy.emailDomains` (`["*"]`, or e.g. `[example.com]`). The Secret's `cookie-secret` is 32 random bytes in
+base64 (`python3 -c 'import os,base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())'`).
+The proxy's image is pinned by digest (`oauth2Proxy.image`); more flags go in
+`oauth2Proxy.extraArgs`.
 
 ```text
 browser ─► ingress gateway ─► oauth2-proxy ─► schedr ui      (its sidecar checks the token)
@@ -452,14 +494,17 @@ browser ─► ingress gateway ─► oauth2-proxy ─► schedr ui      (its si
   schedr itself reads no LDAP.
 - **Refresh the token before it expires.** schedr's pages keep an event stream open and
   reload every minute, and an expired token is refused at the pod: the page stops updating.
-  The proxy's `--cookie-refresh` must be shorter than the realm's access token lifespan
-  (Keycloak's default, 5 minutes: `4m`).
+  `oauth2Proxy.cookieRefresh` must be shorter than the realm's access token lifespan
+  (Keycloak's default, 5 minutes: `4m`, the chart's default).
+- **Behind a prefix** (`istio.virtualService.prefix`), the gateway removes it before the proxy,
+  so the chart's route also tells the proxy the address as asked (`X-Forwarded-Uri`): after
+  signing in, a person lands back on the page they asked for, prefix and all.
 - **Who can do what:** schedr has no roles (see
   [Sign-in](08-network.md#sign-in)), so the group claim decides who reaches a deployment, and
   everyone who does can do everything there. For finer control, separate deployments behind one
   UI (`ui.deployments`), each with its own policy.
 - **From Keycloak** you need one confidential client, its redirect URI
-  `https://<host>/oauth2/callback`, and the group mapper. Under `outboundTrafficPolicy:
+  `https://<host><prefix>/oauth2/callback` (`oauth2Proxy.redirectUrl`), and the group mapper. Under `outboundTrafficPolicy:
   REGISTRY_ONLY`, the proxy reaches Keycloak through a ServiceEntry (`istio.serviceEntries`).
 
 The same works with another proxy that passes a Keycloak token on, gogatekeeper for one. A proxy

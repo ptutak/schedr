@@ -1,0 +1,199 @@
+{{- /* oauth2-proxy in front of the web UI (values: oauth2Proxy; plan step M5.4k). */}}
+{{- with .Values.oauth2Proxy }}
+{{- if .enabled }}
+{{- $fullname := include "schedr.fullname" $ }}
+{{- /* Its objects' name, the release's part cut so it stays within 63 characters. */}}
+{{- $name := printf "%s-oauth2-proxy" ($fullname | trunc 50 | trimSuffix "-") }}
+{{- $istio := $.Values.istio }}
+{{- if eq $.Values.mode "postman" }}
+{{- fail "oauth2Proxy: mode postman serves no web UI; turn it off" }}
+{{- end }}
+{{- /* Istio alone decides who reaches the UI, by a valid token with the claims (decision 546):
+nothing on the proxy's path may let a request through without one (Codex's and Grok's reviews of
+M5.4k). */}}
+{{- if not (and $istio.enabled $istio.requestAuthentication.enabled $istio.authorizationPolicy.enabled) }}
+{{- fail "oauth2Proxy: Istio checks the token it passes on: turn on istio.enabled (the pods in the mesh), istio.requestAuthentication (its issuer the proxy's) and istio.authorizationPolicy" }}
+{{- end }}
+{{- if $istio.authorizationPolicy.sameNamespace }}
+{{- fail "oauth2Proxy: set istio.authorizationPolicy.sameNamespace to false: the proxy is in this namespace, and that rule would let what it forwards through without a token's claims" }}
+{{- end }}
+{{- if not $istio.authorizationPolicy.api.requireJwt }}
+{{- fail "oauth2Proxy: istio.authorizationPolicy.api.requireJwt must stay true: without it the UI's port is open to anyone, around the proxy" }}
+{{- end }}
+{{- if not (or .gatewayPrincipals .gatewayNamespaces) }}
+{{- fail "oauth2Proxy: name who may reach it, the ingress gateway: oauth2Proxy.gatewayPrincipals (e.g. cluster.local/ns/istio-ingress/sa/istio-ingressgateway) or oauth2Proxy.gatewayNamespaces" }}
+{{- end }}
+{{- $issuer := required "oauth2Proxy.issuer: the OIDC issuer, e.g. https://keycloak.example.com/realms/main" .issuer }}
+{{- $redirect := required "oauth2Proxy.redirectUrl: where the issuer sends the person back, https://<host><prefix>/oauth2/callback" .redirectUrl }}
+{{- $secret := required "oauth2Proxy.existingSecret: a Secret with client-id, client-secret and cookie-secret" .existingSecret }}
+{{- /* The web UI: its own role's Service, or a standalone's, which serves it on the API port. */}}
+{{- $upstream := printf "http://%s.%s.svc.%s:%v/" $fullname $.Release.Namespace $.Values.clusterDomain $.Values.service.apiPort }}
+{{- if include "schedr.uiDeployed" $ }}
+{{- $upstream = printf "http://%s-ui.%s.svc.%s:%v/" $fullname $.Release.Namespace $.Values.clusterDomain $.Values.service.uiPort }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "schedr.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: oauth2-proxy
+spec:
+  replicas: {{ .replicas }}
+  selector:
+    matchLabels:
+      {{- include "schedr.roleSelector" (list $ "oauth2-proxy") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "schedr.roleSelector" (list $ "oauth2-proxy") | nindent 8 }}
+        {{- with include "schedr.istioPodLabel" $ | trim }}{{ . | nindent 8 }}{{ end }}
+      {{- with include "schedr.podAnnotations" (list $ dict) | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
+    spec:
+      # An account of its own: the policy below knows the proxy by it.
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: oauth2-proxy
+          image: "{{ .image.repository }}:{{ .image.tag }}{{ with .image.digest }}@{{ . }}{{ end }}"
+          imagePullPolicy: {{ .image.pullPolicy }}
+          args:
+            - --http-address=0.0.0.0:4180
+            - --provider={{ .provider }}
+            - --oidc-issuer-url={{ $issuer }}
+            - --redirect-url={{ $redirect }}
+            - --code-challenge-method=S256
+            - --upstream={{ $upstream }}
+            # The UI's own name as the Host, not the browser's: the mesh routes by it, and an
+            # outside host goes nowhere under REGISTRY_ONLY (a kind run answered 502).
+            - --pass-host-header=false
+            # The person's ID token to schedr as `Authorization: Bearer`: Istio checks it.
+            - --pass-authorization-header=true
+            - --cookie-refresh={{ .cookieRefresh }}
+            - --cookie-expire={{ .cookieExpire }}
+            - --cookie-secure=true
+            - --cookie-samesite=lax
+            {{- range required "oauth2Proxy.emailDomains: who may sign in, e.g. [\"*\"] or [example.com]" .emailDomains }}
+            - --email-domain={{ . }}
+            {{- end }}
+            - --skip-provider-button=true
+            # X-Forwarded-Host, -Proto and -Uri from the ingress gateway: behind a prefix, the
+            # address a person started from (its X-Forwarded-Uri) is where sign-in returns.
+            - --reverse-proxy=true
+            - --scope={{ .scope }}
+            {{- range .extraArgs }}
+            - {{ . }}
+            {{- end }}
+          env:
+            - name: OAUTH2_PROXY_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: client-id}}
+            - name: OAUTH2_PROXY_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: client-secret}}
+            - name: OAUTH2_PROXY_COOKIE_SECRET
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: cookie-secret}}
+          ports:
+            - {name: http, containerPort: 4180}
+          readinessProbe:
+            httpGet: {path: /ping, port: http}
+          livenessProbe:
+            httpGet: {path: /ping, port: http}
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "schedr.labels" $ | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "schedr.labels" $ | nindent 4 }}
+spec:
+  selector:
+    {{- include "schedr.roleSelector" (list $ "oauth2-proxy") | nindent 4 }}
+  ports:
+    - {name: http, port: 4180, targetPort: http}
+---
+# Who may reach the proxy: the ingress gateway. Its sign-in is for everyone; it lets no one
+# further without the issuer, and the UI checks the token it passes on.
+apiVersion: {{ include "schedr.istioApi" (list "security" $) }}
+kind: AuthorizationPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "schedr.labels" $ | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "schedr.roleSelector" (list $ "oauth2-proxy") | nindent 6 }}
+  action: ALLOW
+  rules:
+    - from:
+        {{- with .gatewayPrincipals }}
+        - source:
+            principals:
+              {{- toYaml . | nindent 14 }}
+        {{- end }}
+        {{- with .gatewayNamespaces }}
+        - source:
+            namespaces:
+              {{- toYaml . | nindent 14 }}
+        {{- end }}
+      to:
+        - operation:
+            ports: ["4180"]
+---
+# What the proxy forwards reaches the UI only with a valid token carrying every claim (decision
+# 546): refused otherwise, whatever an ALLOW rule says (an exception by namespace or account,
+# the namespace's rule of a shared account): a DENY wins over them all (Codex's second review of
+# M5.4k). Where a waypoint checks the UI's Service, it is bound there.
+{{- $target := (list $fullname (include "schedr.selector" $)) }}
+{{- if include "schedr.uiDeployed" $ }}
+{{- $target = list (printf "%s-ui" $fullname) (include "schedr.roleSelector" (list $ "ui")) }}
+{{- else if eq $.Values.mode "distributed" }}
+{{- $target = list $fullname (include "schedr.roleSelector" (list $ "webserver")) }}
+{{- end }}
+{{- $proxyAccount := printf "*/ns/%s/sa/%s" $.Release.Namespace $name }}
+apiVersion: {{ include "schedr.istioApi" (list "security" $) }}
+kind: AuthorizationPolicy
+metadata:
+  name: {{ printf "%s-oauth2-claims" ($fullname | trunc 49 | trimSuffix "-") }}
+  labels:
+    {{- include "schedr.labels" $ | nindent 4 }}
+spec:
+  {{- include "schedr.istioTarget" (list $ (index $target 1) (index $target 0)) | trim | nindent 2 }}
+  action: DENY
+  rules:
+    # No valid token.
+    - from:
+        - source:
+            principals: [{{ $proxyAccount | quote }}]
+            notRequestPrincipals: ["*"]
+    {{- range $claim, $values := $istio.authorizationPolicy.api.claims }}
+    # A token without {{ $claim }} among the values required.
+    - from:
+        - source:
+            principals: [{{ $proxyAccount | quote }}]
+      when:
+        - key: request.auth.claims[{{ $claim }}]
+          notValues:
+            {{- toYaml (kindIs "slice" $values | ternary $values (list $values)) | nindent 12 }}
+    {{- end }}
+{{- end }}
+{{- end }}

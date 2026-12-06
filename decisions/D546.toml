@@ -1,0 +1,26 @@
+title = "The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on"
+date = 2026-12-06
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "deployment"  # a topic of design/README.md
+section = "Ports"  # the subheading of the topic's page it goes under
+summary = '''
+With `oauth2Proxy.enabled` the chart runs oauth2-proxy (pinned by digest) in front of the web UI:
+it signs a person in with an OIDC issuer (Keycloak) from `oauth2Proxy.existingSecret`'s client
+and cookie secret, refreshes its cookie before the token expires (`cookieRefresh`, 4m), and
+passes the ID token on as `Authorization: Bearer`, which Istio checks at the UI as at the API (the
+chart refuses the proxy without `istio.requestAuthentication` and `istio.authorizationPolicy`).
+The chart's VirtualService routes `/api/` to the webserver and the rest through the proxy; behind
+a prefix it tells the proxy the address as asked (`X-Forwarded-Uri` from the request's path
+before the rewrite), so sign-in returns there. Only the ingress gateway's identities
+(`gatewayPrincipals`), or namespaces in `gatewayNamespaces` if set, reach the proxy. The guide's
+example manifest goes. Not chosen: the UI in proxy_header mode without Istio; secrets from values;
+an own host only, or the prefix kept to the proxy with a mesh rewrite to the UI.
+'''
+history = "JOURNAL.md#D546"  # <a id="D546"></a> starts its JOURNAL.md entry
+step = "M5.4k"  # the plan step that builds it; "later"; "n/a" for a rule
+code = ["charts/schedr/templates/oauth2-proxy.yaml", "charts/schedr/templates/istio.yaml", "charts/schedr/values.yaml"]
+changes = ["deployment/chart/oauth2-proxy"]
+diff = [
+  "+- `deployment/chart/oauth2-proxy` [decided M5.4k] (D546): With `oauth2Proxy.enabled` (and Istio's token and authorization policies) the chart runs oauth2-proxy in front of the web UI: it signs a person in with the OIDC issuer (Keycloak) from `oauth2Proxy.existingSecret`'s client, refreshes its cookie before the token expires (`cookieRefresh`, 4m), and passes the ID token on, which Istio checks at the UI as at the API. The chart's VirtualService routes `/api/` to the webserver and the rest through the proxy, which only the ingress gateway's identities (`oauth2Proxy.gatewayPrincipals`), or namespaces in `oauth2Proxy.gatewayNamespaces` if set, may reach. The example manifest goes.",
+]

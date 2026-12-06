@@ -49,6 +49,15 @@ spec:
   {{- else if $ui }}
   {{- $routes = list (list "/api/" $fullname $.Values.service.apiPort) (list "/" (printf "%s-ui" $fullname) $.Values.service.uiPort) }}
   {{- end }}
+  {{- /* oauth2-proxy in front of the web UI: the API straight to the webserver (the CLI and
+  Swagger UI bring their own token), the rest through the proxy. */}}
+  {{- $proxy := printf "%s-oauth2-proxy" ($fullname | trunc 50 | trimSuffix "-") }}
+  {{- if $.Values.oauth2Proxy.enabled }}
+  {{- $routes = list (list "/" $proxy 4180) }}
+  {{- if $api }}
+  {{- $routes = prepend $routes (list "/api/" $fullname $.Values.service.apiPort) }}
+  {{- end }}
+  {{- end }}
   http:
     {{- range $route := $routes }}
     - match:
@@ -63,6 +72,12 @@ spec:
         request:
           set:
             X-Forwarded-Prefix: {{ $prefix | quote }}
+            {{- if eq (index $route 1) $proxy }}
+            # The address as the person asked for it, prefix and all: where the proxy returns
+            # them after sign-in (it sees the path without the prefix). Envoy works out a route's
+            # headers before it rewrites the path, so :path is still the original here.
+            X-Forwarded-Uri: "%REQ(:PATH)%"
+            {{- end }}
       {{- end }}
       route:
         - destination:

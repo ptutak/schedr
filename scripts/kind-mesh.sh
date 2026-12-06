@@ -36,6 +36,8 @@ if [ "$ISTIO" = 1.31.1 ]; then
     ISTIO_SHA256=${ISTIO_SHA256:-a44563904f22f2a8bf6ac4fff1b0bad9f718587c2be6aa807b83fe9049910639}
 fi
 SIDECARS=${SIDECARS:-native}
+# oauth2-proxy's image, as the chart's values pin it: pulled by its digest, loaded by its tag.
+OAUTH2_PROXY_IMAGE=${OAUTH2_PROXY_IMAGE:-quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:01da265f8e371e6d3043b97829e171f3e4d53f9dc3817be15fb4fc29c92fe2a6}
 ISTIO_MODE=${ISTIO_MODE:-sidecar}
 case $ISTIO_MODE in sidecar | ambient) ;; *) echo "ISTIO_MODE: sidecar or ambient"; exit 2 ;; esac
 # The Gateway API's CRDs for ambient mode's waypoint, checked as istioctl is.
@@ -54,7 +56,9 @@ GATEWAY_PORT=18080
 PREFIX=/service/schedr
 WORK=$(mktemp -d)
 FORWARD=
-trap '[ -n "$FORWARD" ] && kill "$FORWARD" 2>/dev/null; rm -rf "$WORK"' EXIT
+ISSUER_FORWARD=
+# A forward already stopped isn't an error: the script's own result stays its exit status.
+trap '[ -n "$FORWARD" ] && { kill "$FORWARD" 2>/dev/null || true; }; [ -n "$ISSUER_FORWARD" ] && { kill "$ISSUER_FORWARD" 2>/dev/null || true; }; rm -rf "$WORK"' EXIT
 
 # Not fail(): that dumps pods, and this runs before the context is known to be local.
 [ -x "$SCHEDR_BIN" ] || { echo "FAILED: no schedr binary at $SCHEDR_BIN (cargo build, or set SCHEDR_BIN)"; exit 1; }
@@ -141,7 +145,9 @@ MANIFEST
 say "a test issuer: an RSA key, its JWKS, and tokens"
 openssl genrsa -out "$WORK/issuer.pem" 2048 2>/dev/null
 openssl genrsa -out "$WORK/other.pem" 2048 2>/dev/null
-ISSUER=https://issuer.mesh.test
+# The test issuer's address in the cluster: Istio takes its keys inline (jwks), and the sign-in
+# through oauth2-proxy below talks to it there (an OIDC server of a few lines, in the test image).
+ISSUER=http://issuer.$NAMESPACE.svc.cluster.local:8000
 JWKS=$(openssl rsa -in "$WORK/issuer.pem" -noout -modulus | cut -d= -f2 | python3 -c '
 import base64, json, sys
 n = bytes.fromhex(sys.stdin.read().strip())
@@ -154,7 +160,7 @@ token() {
     local now; now=$(date +%s)
     local header payload signature
     header=$(printf '{"alg":"RS256","kid":"test","typ":"JWT"}' | python3 -c "$b64")
-    payload=$(printf '{"iss":"%s","sub":"tester","iat":%s,"exp":%s,"groups":%s}' \
+    payload=$(printf '{"iss":"%s","sub":"tester","aud":"schedr-ui","iat":%s,"exp":%s,"groups":%s,"email":"tester@example.com","email_verified":true,"preferred_username":"tester"}' \
         "$ISSUER" "$now" "$((now + 3600))" "$2" | python3 -c "$b64")
     signature=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$1" | python3 -c "$b64")
     printf '%s.%s.%s' "$header" "$payload" "$signature"
@@ -288,4 +294,128 @@ attempts = json.load(sys.stdin)["attempts"]
 print(attempts)
 assert [a["status"] for a in attempts] == ["success"], "expected one successful attempt"'
 
-say "done: schedr in the mesh, its API behind the tokens, the docs open, a drain recorded"
+say "signing in through oauth2-proxy (plan step M5.4k), under the prefix"
+# The issuer: discovery, an authorization endpoint approving at once, a token endpoint giving
+# the script's signed ID token, the keys. Outside the mesh, as Keycloak often is.
+k create configmap issuer --from-literal=token="$GOOD" --from-literal=jwks="$JWKS" \
+    --from-literal=issuer="$ISSUER" --from-file=server.py=/dev/stdin --dry-run=client -o yaml <<'PYTHON' | k apply -f - >/dev/null
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlencode, urlparse
+
+read = lambda name: open(f"/issuer/{name}").read().strip()
+ISSUER, TOKEN, JWKS = read("issuer"), read("token"), read("jwks")
+
+
+class Issuer(BaseHTTPRequestHandler):
+    # HTTP/1.1: after an HTTP/1.0 answer curl asks the gateway in 1.0 too, which Envoy refuses.
+    protocol_version = "HTTP/1.1"
+
+    def answer(self, code, body=b"", headers=()):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def json(self, value):
+        self.answer(200, json.dumps(value).encode(), [("Content-Type", "application/json")])
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        if url.path == "/.well-known/openid-configuration":
+            self.json({"issuer": ISSUER, "authorization_endpoint": ISSUER + "/auth",
+                       "token_endpoint": ISSUER + "/token", "jwks_uri": ISSUER + "/jwks",
+                       "userinfo_endpoint": ISSUER + "/userinfo",
+                       "response_types_supported": ["code"],
+                       "subject_types_supported": ["public"],
+                       "id_token_signing_alg_values_supported": ["RS256"]})
+        elif url.path == "/jwks":
+            self.answer(200, JWKS.encode(), [("Content-Type", "application/json")])
+        elif url.path == "/auth":
+            query = parse_qs(url.query)
+            back = query["redirect_uri"][0] + "?" + urlencode(
+                {"code": "test", "state": query["state"][0]})
+            self.answer(302, headers=[("Location", back)])
+        elif url.path == "/userinfo":
+            self.json({"sub": "tester", "email": "tester@example.com", "email_verified": True})
+        else:
+            self.answer(404)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.json({"access_token": TOKEN, "id_token": TOKEN, "token_type": "Bearer",
+                   "expires_in": 3600})
+
+
+# Threads: a browser keeps its connection open (HTTP/1.1) while the proxy asks for the token.
+ThreadingHTTPServer(("0.0.0.0", 8000), Issuer).serve_forever()
+PYTHON
+k apply -f - >/dev/null <<MANIFEST
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: issuer}
+spec:
+  selector: {matchLabels: {app: issuer}}
+  template:
+    metadata: {labels: {app: issuer}}
+    spec:
+      containers:
+        - name: issuer
+          image: $TEST_IMAGE
+          imagePullPolicy: Never
+          command: [python3, /issuer/server.py]
+          ports: [{containerPort: 8000}]
+          volumeMounts: [{name: issuer, mountPath: /issuer}]
+      volumes: [{name: issuer, configMap: {name: issuer}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: issuer}
+spec:
+  selector: {app: issuer}
+  ports: [{name: http, port: 8000}]
+MANIFEST
+# Its code read at start: restarted, so a changed ConfigMap (a rerun) takes effect.
+k rollout restart deployment/issuer >/dev/null
+k rollout status deployment/issuer --timeout=120s
+"$TOOL" pull -q "$OAUTH2_PROXY_IMAGE" >/dev/null
+load_images "${OAUTH2_PROXY_IMAGE%@*}"
+k create secret generic schedr-oauth2-proxy --from-literal=client-id=schedr-ui \
+    --from-literal=client-secret=test --from-literal=cookie-secret="$(python3 -c \
+    'import os, base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')" \
+    --dry-run=client -o yaml | k apply -f - >/dev/null
+# The kind cluster's gateway serves plain HTTP: the cookie can't be secure here.
+h upgrade schedr "$ROOT/charts/schedr" --reuse-values --wait --timeout 6m \
+    --set oauth2Proxy.enabled=true --set oauth2Proxy.provider=oidc \
+    --set istio.authorizationPolicy.sameNamespace=false \
+    --set oauth2Proxy.issuer="$ISSUER" --set oauth2Proxy.existingSecret=schedr-oauth2-proxy \
+    --set oauth2Proxy.redirectUrl="$GATEWAY/oauth2/callback" \
+    --set oauth2Proxy.image.pullPolicy=Never --set oauth2Proxy.image.digest= \
+    --set 'oauth2Proxy.gatewayNamespaces[0]=istio-system' \
+    --set 'oauth2Proxy.extraArgs[0]=--cookie-secure=false'
+k rollout status deployment/schedr-oauth2-proxy --timeout=180s
+# The issuer's address as the proxy has it, reached from this machine by a forward of its own.
+issuer_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+# kubectl itself, not the k function: $! must be the forward, or killing it leaves it running.
+kubectl --context "$CONTEXT" -n "$NAMESPACE" port-forward svc/issuer "$issuer_port:8000" \
+    >/dev/null 2>&1 &
+ISSUER_FORWARD=$!
+sleep 3
+jar=$WORK/cookies
+signed_in=$(curl -s -L --max-redirs 10 -c "$jar" -b "$jar" -o "$WORK/page.html" \
+    -w '%{http_code} %{url_effective}' \
+    --connect-to "issuer.$NAMESPACE.svc.cluster.local:8000:127.0.0.1:$issuer_port" \
+    "$GATEWAY/runs" || true)
+kill "$ISSUER_FORWARD" 2>/dev/null || true
+[ "$signed_in" = "200 $GATEWAY/runs" ] \
+    || fail "signing in from $PREFIX/runs ended at '$signed_in', not back on the page asked for"
+grep -q daily_report "$WORK/page.html" || fail "the UI's page through the proxy has no DAG"
+echo "ok: signed in through oauth2-proxy, back on $PREFIX/runs, the UI's page shown"
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$GATEWAY/runs")" = 302 ] \
+    || fail "the UI without a sign-in isn't sent to the issuer"
+echo "ok: without a sign-in, the proxy sends a person to the issuer"
+expect 200 /api/v1/dags "$GOOD" "the API beside the proxy, with a token"
+
+say "done: schedr in the mesh, its API behind the tokens, the docs open, a drain recorded, a sign-in through oauth2-proxy"

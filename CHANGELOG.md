@@ -95,6 +95,27 @@ the trust between them. A migration (0005); the protocol stays 2.3.
   scenario 26 measures a message's latency and the messages a second over four paths: an event
   posted locally, one postman, Kafka and RabbitMQ.
 
+- **The chart joins Istio in ambient mode by default** (M5.4i, decision 545): `istio.mode:
+  ambient` labels the pods `istio.io/dataplane-mode: ambient`, ztunnel carrying their mTLS;
+  `sidecar` keeps the sidecar as before. With the token or authorization policies a waypoint
+  (made, or the namespace's: `istio.waypoint`) checks the API's and the UI's tokens, claims and
+  paths; the pods take those ports only from it, the namespace and the ops port's callers.
+  **Before upgrading:** a caller outside the mesh (a job in a namespace Istio doesn't manage, a
+  Prometheus outside it) can't reach schedr's pods in ambient mode, though sidecar mode let it
+  reach the open docs, the API with `requireJwt: false` or the mailbox with a token: bring it
+  into the mesh, or set `istio.mode: sidecar`. A cluster without ztunnel leaves ambient pods
+  outside the mesh, unprotected: NOTES.txt says how to check.
+
+- **oauth2-proxy in the chart** (M5.4k, decision 546): `oauth2Proxy.enabled` runs it in front of
+  the web UI, signing a person in with an OIDC issuer (Keycloak) and passing the ID token on,
+  which Istio checks at the UI; the chart's VirtualService sends `/api/` to the webserver and the
+  rest through the proxy, and behind a prefix a person lands back on the page asked for after
+  signing in. Only the ingress gateway (`gatewayPrincipals`, `gatewayNamespaces`) reaches it. The
+  example manifest `examples/kubernetes/oauth2-proxy.yaml` is gone.
+
+- **A request waits for a database connection as long as a write may hold one** (B320): a burst
+  of run triggers failed with "the database failed" while only queued behind writes.
+
 - **An `EventNamed` or `RunOf` DAG stores a pass's runs together** (B319): one transaction for
   each run held such a DAG to about 35 new runs a second, so a burst of messages faster than that
   waited seconds to start its runs (stress scenario 26 saw 6 to 10 s over a bus).
