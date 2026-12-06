@@ -7,6 +7,8 @@
 //! picks it up at once ([`Database::command_notifications`]); polling stays the fallback, and
 //! the only way on SQLite (see archive/PROJECT.md, Web UI and CLI).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -119,6 +121,138 @@ impl Again {
         self.until = None;
         Ok(outcome.map_err(|_| DbError::QueryTimeout(self.limit))??)
     }
+}
+
+/// What new commands and events wait to announce, and the task sending them (B322): see
+/// [`Database::announce`].
+#[derive(Debug, Default)]
+pub(crate) struct Announcer {
+    /// What waits to be sent: [`Self::COMMAND`], [`Self::TRIGGERS`], [`Self::WAITERS`].
+    /// Shared with the task, which sends what is left after the database is gone too.
+    pending: Arc<AtomicU8>,
+    /// Wakes the task, started by the first announcement; dropped with the last clone of
+    /// the database, which ends it. Started again if it ended while the database lives on
+    /// (its runtime stopped): a closed channel would lose every later notification.
+    wake: std::sync::Mutex<Option<tokio::sync::mpsc::Sender<()>>>,
+}
+
+impl Announcer {
+    /// A new command ([`COMMANDS_CHANNEL`]).
+    pub(crate) const COMMAND: u8 = 1;
+    /// An event triggers wait for ([`EVENTS_CHANNEL`], `t`).
+    pub(crate) const TRIGGERS: u8 = 2;
+    /// An event waiting steps wait for ([`EVENTS_CHANNEL`], `w`).
+    pub(crate) const WAITERS: u8 = 4;
+}
+
+/// What the announcing task works with.
+struct Announcing {
+    /// [`Announcer::pending`], not the announcer: the task mustn't keep the database's state
+    /// alive.
+    pending: Arc<AtomicU8>,
+    /// How to connect: the pool's own settings.
+    options: sqlx::postgres::PgConnectOptions,
+    /// A connection of its own, kept between sends (see [`send`]), closed once idle as long
+    /// as the pool closes its own.
+    connection: Option<sqlx::PgConnection>,
+    /// The pool's idle timeout, if it has one.
+    idle: Option<Duration>,
+    /// The query limit, connecting included.
+    limit: Duration,
+    #[cfg(any(test, feature = "testing"))]
+    faults: Arc<crate::faults::Faults>,
+    woken: tokio::sync::mpsc::Receiver<()>,
+}
+
+/// Sends what [`Database::announce`] marked until the database is gone (what it marked last
+/// included): all marked since the last send, one notification per channel, in one
+/// transaction (Postgres's lock taken once).
+async fn announcing(mut task: Announcing) {
+    loop {
+        let woken = match (task.idle, task.connection.is_some()) {
+            (Some(idle), true) => {
+                let Ok(woken) = tokio::time::timeout(idle, task.woken.recv()).await else {
+                    // Idle as long as the pool keeps none: closed, opened again when needed.
+                    task.connection = None;
+                    continue;
+                };
+                woken
+            }
+            _ => task.woken.recv().await,
+        };
+        if woken.is_none() {
+            return;
+        }
+        let what = task.pending.swap(0, Ordering::SeqCst);
+        if what == 0 {
+            continue;
+        }
+        if let Err(error) = send(&mut task, what).await {
+            // Only a wake-up: the master's next poll takes what it announced (at most its
+            // round later).
+            tracing::warn!(%error, "stored, its notification failed");
+        }
+    }
+}
+
+/// The notifications of `what` on the task's own connection, not the pool's: one waiting in
+/// Postgres's lock, or cut off there, takes nothing from the requests, and a connection cut off
+/// mid-commit and given back to the pool stays out of it until the commit ends. In a
+/// transaction of their own (a pooler in transaction mode: B264), within the query limit,
+/// connecting included. The connection is kept for the next send; one that fails is dropped,
+/// closed, and a kept one failing (a pooler or the network closed it while idle) is replaced
+/// once at once. Past the limit, not tried again: that would only stack connections in Postgres
+/// behind the same lock, and the master polls anyway.
+async fn send(task: &mut Announcing, what: u8) -> Result<(), DbError> {
+    let events = match (
+        what & Announcer::TRIGGERS != 0,
+        what & Announcer::WAITERS != 0,
+    ) {
+        (true, true) => Some("tw"),
+        (true, false) => Some("t"),
+        (false, true) => Some("w"),
+        (false, false) => None,
+    };
+    let commands = (what & Announcer::COMMAND != 0).then_some("");
+    let sends = [(COMMANDS_CHANNEL, commands), (EVENTS_CHANNEL, events)];
+    let limit = task.limit;
+    let sent = async {
+        #[cfg(any(test, feature = "testing"))]
+        task.faults.before_notifying().await;
+        if let Some(mut connection) = task.connection.take()
+            && notify(&mut connection, &sends).await.is_ok()
+        {
+            task.connection = Some(connection);
+            return Ok(());
+        }
+        let mut connection = sqlx::PgConnection::connect_with(&task.options).await?;
+        notify(&mut connection, &sends).await?;
+        task.connection = Some(connection);
+        Ok::<_, sqlx::Error>(())
+    };
+    tokio::time::timeout(limit, sent)
+        .await
+        .map_err(|_| DbError::QueryTimeout(limit))?
+        .map_err(DbError::from)
+}
+
+/// `sends`' notifications on `connection`, in one transaction (Postgres's lock taken once).
+async fn notify(
+    connection: &mut sqlx::PgConnection,
+    sends: &[(&str, Option<&str>)],
+) -> Result<(), sqlx::Error> {
+    use sqlx::Connection as _;
+    let mut transaction = connection.begin().await?;
+    for &(channel, payload) in sends {
+        if let Some(payload) = payload {
+            crate::query::query("SELECT pg_notify($1, $2)")
+                .bind(channel)
+                .bind(payload)
+                .execute(&mut *transaction)
+                .await?;
+        }
+    }
+    transaction.commit().await
 }
 
 /// What a notification announced.
@@ -335,36 +469,57 @@ impl Database {
                 Submitted::KeyTaken
             });
         }
-        self.notify(COMMANDS_CHANNEL, &id).await;
+        self.announce(Announcer::COMMAND);
         Ok(Submitted::New(id))
     }
 
-    /// Announces `id`, stored already, on `channel` (Postgres, notifications on): a failed
-    /// notification only delays it to the master's next poll, so it isn't an error (a retried
-    /// request would store it twice).
-    pub(crate) async fn notify(&self, channel: &str, id: &str) {
-        let sent = async |pool: &sqlx::PgPool| -> Result<(), sqlx::Error> {
-            crate::query::pg_alone!(pool, |connection| {
-                crate::query::query("SELECT pg_notify($1, $2)")
-                    .bind(channel)
-                    .bind(id)
-                    .execute(connection)
-                    .await?
-            });
-            Ok(())
+    /// Announces what was stored already (Postgres, notifications on): `what` is
+    /// [`Announcer::COMMAND`], [`Announcer::TRIGGERS`] or [`Announcer::WAITERS`], or several.
+    /// The caller doesn't wait: Postgres sends notifying commits one at a time, behind a lock
+    /// held through each one's flush, the master's slow ones too, and a request waiting there
+    /// held its connection while others waited for one (B322). A task of the database's own
+    /// sends what was announced since its last send, one notification per channel: a burst
+    /// costs one wait. A notification failing or waiting past the query limit only delays it
+    /// to the master's next poll, so it isn't an error (a retried request would store it
+    /// twice).
+    pub(crate) fn announce(&self, what: u8) {
+        let Pool::Postgres(pool) = self.pool() else {
+            return;
         };
-        // Within the query limit, as any query: a slow one gives its connection back rather
-        // than holding it while requests wait for one (B320).
-        if let Pool::Postgres(pool) = self.pool()
-            && self.notifications().on
-            && let Err(error) = self
-                .limited(self.query_timeout(), async {
-                    sent(pool).await.map_err(DbError::from)
-                })
-                .await
-        {
-            tracing::warn!(%error, channel, id, "stored, its notification failed");
+        if what == 0 || !self.notifications().on {
+            return;
         }
+        let announcer = self.announcer();
+        announcer.pending.fetch_or(what, Ordering::SeqCst);
+        let mut wake = announcer
+            .wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Full: a wake-up is waiting already, and takes what was just marked.
+        if let Some(sender) = wake.as_ref()
+            && !matches!(
+                sender.try_send(()),
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(()))
+            )
+        {
+            return;
+        }
+        let (sender, woken) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(announcing(Announcing {
+            pending: announcer.pending.clone(),
+            idle: pool.options().get_idle_timeout(),
+            // Named, so `pg_stat_activity` tells it from the pool's.
+            options: (*pool.connect_options())
+                .clone()
+                .application_name("schedr notifications"),
+            connection: None,
+            limit: self.query_timeout(),
+            #[cfg(any(test, feature = "testing"))]
+            faults: self.shared_faults(),
+            woken,
+        }));
+        let _ = sender.try_send(());
+        *wake = Some(sender);
     }
 
     /// Listens for new commands: notifications on Postgres, through `notifications_url` if

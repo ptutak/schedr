@@ -932,7 +932,7 @@ impl Database {
             }
             received
         });
-        self.tell_woken(woke).await;
+        self.tell_woken(woke);
         Ok(received)
     }
 }

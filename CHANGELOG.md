@@ -131,6 +131,19 @@ the trust between them. A migration (0005); the protocol stays 2.3.
   take the master's lease past the query limit failed the command; a timed-out try is now made
   again for up to the lease's period. A lease another master holds is still refused at once.
 
+- **A command's answer doesn't wait for its notification** (B322): Postgres sends notifying
+  commits one at a time, behind the master's slow ones, and a burst of run triggers waiting
+  there held the webserver's connections until a request failed with "the database failed".
+  The webserver now sends one notification for all the commands and events stored since its
+  last, on a connection of its own (`schedr notifications` in `pg_stat_activity`); one waiting
+  past the query limit is left to the master's next round. A read, and a write's start, wait
+  for a connection as long as the pool does (two query limits), a read's query alone under the
+  limit.
+
+- **A query cut off by the query limit closes its connection** (B324): given back to the pool
+  mid-statement, it stayed out of it until Postgres ended the statement, so reads cut off
+  behind a long lock (a migration's) took every connection and unrelated requests failed.
+
 - **A request waits for a database connection as long as a write may hold one** (B320): a burst
   of run triggers failed with "the database failed" while only queued behind writes.
 

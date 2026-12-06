@@ -20,6 +20,54 @@ tokio::task_local! {
     pub(crate) static PREPARED: bool;
 }
 
+tokio::task_local! {
+    /// The work of a [`Database::limited`] running in this task: marked cut off when its
+    /// limit passes, before the work is dropped, so a [`Starting`] in it closes its
+    /// connection (B324).
+    ///
+    /// [`Database::limited`]: crate::database::Database::limited
+    pub(crate) static CUT_OFF: std::sync::Arc<Cut>;
+}
+
+/// Whether a limited work was cut off, or one it runs inside (nested limits).
+#[derive(Debug, Default)]
+pub(crate) struct Cut {
+    cut: std::sync::atomic::AtomicBool,
+    outer: Option<std::sync::Arc<Cut>>,
+}
+
+impl Cut {
+    /// A new limited work's, inside the one running in this task, if any.
+    pub(crate) fn inside_current() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            cut: std::sync::atomic::AtomicBool::new(false),
+            outer: CUT_OFF.try_with(std::sync::Arc::clone).ok(),
+        })
+    }
+
+    /// Its limit passed: the work is about to be dropped.
+    pub(crate) fn cut_off(&self) {
+        self.cut.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether this work, or one it runs inside, was cut off.
+    pub(crate) fn is_cut_off(&self) -> bool {
+        self.cut.load(std::sync::atomic::Ordering::SeqCst)
+            || self.outer.as_ref().is_some_and(|outer| outer.is_cut_off())
+    }
+}
+
+/// Marks its [`Cut`] cut off when dropped, unless taken out first: the work it guards ended.
+pub(crate) struct CutOnDrop(pub(crate) Option<std::sync::Arc<Cut>>);
+
+impl Drop for CutOnDrop {
+    fn drop(&mut self) {
+        if let Some(cut) = self.0.take() {
+            cut.cut_off();
+        }
+    }
+}
+
 /// Whether a query built here stays prepared: as its [`on_pool`] or [`in_tx`] says; outside
 /// them, not (an unnamed statement, which every pooler passes). Outside them are the lease's
 /// statements and the migrations' (Codex's review of M5.2b): a few a minute, left unnamed.
@@ -60,7 +108,8 @@ where
 
 /// Runs `$body` with `$pool` bound to a connection (`&mut` the backend's connection type) and
 /// `$backend` to its [`Backend`], once per backend (the queries are the same text, typed per
-/// driver), within the database's query limit: past it, the enclosing function returns
+/// driver), within the database's query limit (its wait for a pool's connection apart, the
+/// pool's own: B320, B322): past it, the enclosing function returns
 /// [`DbError::QueryTimeout`] (the query is cut off here, whatever pooler is between; see
 /// archive/PROJECT.md, production path). Inside [`Database::atomically`] on this database the
 /// connection is that transaction's, so the work reads its own writes; otherwise one from the
@@ -71,59 +120,81 @@ where
 macro_rules! on_pool {
     ($db:expr, |$pool:ident, $backend:ident| $body:expr) => {{
         let db: &$crate::database::Database = $db;
+        let limit = db.query_timeout();
         let run = $crate::query::PREPARED.scope(db.keeps_prepared(), async {
             if let Some(scope) = $crate::scope::current(db) {
-                // Marked broken until it succeeds: a failed or cut-off query voids the
-                // transaction (see `Database::atomically`).
-                let mut guard = scope.connection.lock().await;
-                let scoped = &mut *guard;
-                let was_broken = std::mem::replace(&mut scoped.broken, true);
-                let done = async {
-                    Ok::<_, $crate::database::DbError>(match &mut scoped.connection {
-                        $crate::scope::Connection::Sqlite(connection) => {
-                            let $pool: &mut sqlx::SqliteConnection = &mut **connection;
-                            let $backend = $crate::backend::Backend::Sqlite;
-                            $body
+                return db
+                    .limited(limit, async {
+                        // Marked broken until it succeeds: a failed or cut-off query voids the
+                        // transaction (see `Database::atomically`).
+                        let mut guard = scope.connection.lock().await;
+                        let scoped = &mut *guard;
+                        let was_broken = std::mem::replace(&mut scoped.broken, true);
+                        let done = async {
+                            Ok::<_, $crate::database::DbError>(match &mut scoped.connection {
+                                $crate::scope::Connection::Sqlite(connection) => {
+                                    let $pool: &mut sqlx::SqliteConnection = &mut **connection;
+                                    let $backend = $crate::backend::Backend::Sqlite;
+                                    $body
+                                }
+                                $crate::scope::Connection::Postgres(connection) => {
+                                    let $pool: &mut sqlx::PgConnection = &mut **connection;
+                                    let $backend = $crate::backend::Backend::Postgres;
+                                    $body
+                                }
+                            })
                         }
-                        $crate::scope::Connection::Postgres(connection) => {
-                            let $pool: &mut sqlx::PgConnection = &mut **connection;
-                            let $backend = $crate::backend::Backend::Postgres;
-                            $body
+                        .await;
+                        if done.is_ok() {
+                            scoped.broken = was_broken;
                         }
+                        done
                     })
-                }
-                .await;
-                if done.is_ok() {
-                    scoped.broken = was_broken;
-                }
-                return done;
+                    .await;
             }
-            Ok::<_, $crate::database::DbError>({
-                match db.pool() {
-                    $crate::database::Pool::Sqlite(pool) => {
-                        let mut connection = pool.acquire().await?;
+            // The wait for a connection is the pool's, as long as a write may hold one (B320),
+            // not the query's: a read queued behind writes gets one (B322). The query limit is
+            // the read's own work.
+            match db.pool() {
+                $crate::database::Pool::Sqlite(pool) => {
+                    let mut connection = pool.acquire().await?;
+                    db.limited(limit, async {
                         let $pool: &mut sqlx::SqliteConnection = &mut *connection;
                         let $backend = $crate::backend::Backend::Sqlite;
-                        $body
-                    }
-                    $crate::database::Pool::Postgres(pool) if db.keeps_prepared() => {
-                        let mut connection = pool.acquire().await?;
-                        let $pool: &mut sqlx::PgConnection = &mut *connection;
-                        let $backend = $crate::backend::Backend::Postgres;
-                        $body
-                    }
-                    // Unnamed statements, each in a transaction: else a pooler may bind one on
-                    // another server connection (B264, `pg_alone`).
-                    $crate::database::Pool::Postgres(pool) => {
-                        $crate::query::pg_alone!(pool, |$pool| {
-                            let $backend = $crate::backend::Backend::Postgres;
-                            $body
-                        })
-                    }
+                        Ok::<_, $crate::database::DbError>($body)
+                    })
+                    .await
                 }
-            })
+                $crate::database::Pool::Postgres(pool) if db.keeps_prepared() => {
+                    let connection = pool.acquire().await?;
+                    db.limited(limit, async {
+                        // Taken into the limited work: closed if it is cut off (B324).
+                        let mut starting = $crate::query::Starting::new(connection);
+                        starting.completed();
+                        let $pool: &mut sqlx::PgConnection = starting.conn();
+                        let $backend = $crate::backend::Backend::Postgres;
+                        Ok::<_, $crate::database::DbError>($body)
+                    })
+                    .await
+                }
+                // Unnamed statements, each in a transaction: else a pooler may bind one on
+                // another server connection (B264, `pg_alone`).
+                $crate::database::Pool::Postgres(pool) => {
+                    let connection = pool.acquire().await?;
+                    db.limited(limit, async {
+                        Ok::<_, $crate::database::DbError>($crate::query::pg_alone_on!(
+                            connection,
+                            |$pool| {
+                                let $backend = $crate::backend::Backend::Postgres;
+                                $body
+                            }
+                        ))
+                    })
+                    .await
+                }
+            }
         });
-        db.limited(db.query_timeout(), run).await?
+        run.await?
     }};
 }
 pub(crate) use on_pool;
@@ -136,9 +207,17 @@ pub(crate) use on_pool;
 /// another client's: rows decoded with another statement's columns (a panic in sqlx), or
 /// "unnamed prepared statement does not exist" (B264).
 macro_rules! pg_alone {
-    ($pool:expr, |$connection:ident| $body:expr) => {{
+    ($pool:expr, |$connection:ident| $body:expr) => {
+        $crate::query::pg_alone_on!($pool.acquire().await?, |$connection| $body)
+    };
+}
+pub(crate) use pg_alone;
+
+/// As [`pg_alone`], on `$taken`, a connection taken from the pool already.
+macro_rules! pg_alone_on {
+    ($taken:expr, |$connection:ident| $body:expr) => {{
         // Not `pool.begin()`: a start cut short mustn't go back to the pool (B84).
-        let mut starting = crate::query::Starting::new($pool.acquire().await?);
+        let mut starting = $crate::query::Starting::new($taken);
         let mut transaction = starting.begin("BEGIN").await?;
         let value = {
             let $connection: &mut sqlx::PgConnection = &mut *transaction;
@@ -148,7 +227,7 @@ macro_rules! pg_alone {
         value
     }};
 }
-pub(crate) use pg_alone;
+pub(crate) use pg_alone_on;
 
 /// How many query limits a write's transaction may take in all, by default: its statements
 /// are each limited by Postgres itself (and SQLite's busy timeout); this bounds the whole,
@@ -263,11 +342,17 @@ pub(crate) struct Starting<DB: sqlx::Database> {
     conn: sqlx::pool::PoolConnection<DB>,
     /// The start completed: from here on, the transaction rolls itself back if dropped.
     begun: bool,
+    /// The limited work it was taken in, if any (B324).
+    cut: Option<std::sync::Arc<Cut>>,
 }
 
 impl<DB: sqlx::Database> Starting<DB> {
-    pub(crate) const fn new(conn: sqlx::pool::PoolConnection<DB>) -> Self {
-        Self { conn, begun: false }
+    pub(crate) fn new(conn: sqlx::pool::PoolConnection<DB>) -> Self {
+        Self {
+            conn,
+            begun: false,
+            cut: CUT_OFF.try_with(std::sync::Arc::clone).ok(),
+        }
     }
 
     /// The connection, for work that begins transactions of its own (a migration's run);
@@ -298,7 +383,14 @@ impl<DB: sqlx::Database> Starting<DB> {
 
 impl<DB: sqlx::Database> Drop for Starting<DB> {
     fn drop(&mut self) {
-        if !self.begun {
+        // Cut off by its limit mid-statement (B324), on Postgres: given back, the pool would
+        // keep it out until Postgres ended the statement (sqlx's return waits for it, with no
+        // limit), and reads cut off behind a lock would take every connection. Not SQLite's:
+        // an in-memory database's one connection is the database, and a statement there ends
+        // in this process.
+        let cut_off =
+            DB::NAME == "PostgreSQL" && self.cut.as_ref().is_some_and(|cut| cut.is_cut_off());
+        if !self.begun || cut_off {
             self.conn.close_on_drop();
         }
     }

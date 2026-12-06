@@ -41,7 +41,9 @@ sequenceDiagram
 
 `schedr runs trigger sync` calls the webserver's REST API. The webserver checks nothing about
 scheduling. It stores a `trigger_run` command row and answers `202` with the command. On
-Postgres the insert also sends a notification on a channel the master listens to.
+Postgres a notification then goes out on a channel the master listens to. The answer doesn't
+wait for it: Postgres sends notifications one commit at a time, the master's too, so the
+webserver sends one for all the commands stored since its last.
 
 The CLI sends the request with an `Idempotency-Key` header, a new key for each command. If
 no answer comes, or the webserver fails, it sends the request again under the same key, up

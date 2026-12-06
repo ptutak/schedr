@@ -324,3 +324,35 @@ async fn a_command_sent_again_with_its_key_is_stored_once() {
     }
     assert_eq!(db.pending_commands(100).await.unwrap().len(), 4);
 }
+
+/// B322 (agy's review): the notifications' task ended while the database lives on (its runtime
+/// stopped): the next announcement starts it again, and it takes what was marked, rather than
+/// sending into a closed channel, which would lose every later notification.
+#[tokio::test]
+async fn an_ended_announcing_task_is_started_again() {
+    // Never connected: the task fails to send, which is the master's poll's to make up.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+        .unwrap();
+    let db = Database::from(Pool::Postgres(pool));
+    let (closed, _) = tokio::sync::mpsc::channel(1);
+    *db.announcer().wake.lock().unwrap() = Some(closed);
+    db.announce(Announcer::COMMAND);
+    assert!(
+        !db.announcer()
+            .wake
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .is_closed()
+    );
+    // The new task is woken and takes the mark.
+    for _ in 0..100 {
+        if db.announcer().pending.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the started task never took what was marked");
+}

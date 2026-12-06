@@ -2,6 +2,7 @@
 //! fail, as a database error would, to check that what the caller does leaves nothing
 //! half-done. Compiled only for tests (this crate's, or the `testing` feature's).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::database::{Database, DbError};
@@ -18,6 +19,9 @@ pub(crate) struct Faults {
     commits: AtomicU64,
     /// Whether the next commit is cut off before it stores, its answer lost.
     lose_unstored: AtomicBool,
+    /// Held by a test: a notification waits for it before it is sent, as one waits for
+    /// Postgres's lock of notifying commits behind a slow one (B322).
+    notifications: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Faults {
@@ -42,6 +46,11 @@ impl Faults {
         self.commits.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// Waits while a test holds notifications back ([`Database::hold_notifications`]).
+    pub(crate) async fn before_notifying(&self) {
+        drop(self.notifications.lock().await);
+    }
+
     /// Whether this commit's answer is to be lost (once).
     pub(crate) fn commit_answer_lost(&self) -> bool {
         self.lose_commit.swap(false, Ordering::SeqCst)
@@ -59,6 +68,12 @@ impl Database {
     /// [`DbError::CommitUnknown`], as when the connection drops before the commit lands.
     pub fn lose_commit_unstored(&self) {
         self.faults().lose_unstored.store(true, Ordering::SeqCst);
+    }
+
+    /// Holds every notification back until the guard is dropped, as Postgres's lock of
+    /// notifying commits does behind a slow one (B322).
+    pub async fn hold_notifications(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.faults().notifications.clone().lock_owned().await
     }
 
     /// Counts the writes from now on, failing none (see [`Self::writes`]).

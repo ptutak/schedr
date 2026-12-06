@@ -510,3 +510,33 @@ async fn a_request_waits_for_a_connection_longer_than_one_query_limit() {
     );
     release.await.unwrap();
 }
+
+/// B322: a read waits for a connection as long as the pool does (B320's two limits), its own
+/// work alone under the query limit: one queued behind writes holding theirs gets one rather
+/// than failing.
+#[tokio::test]
+async fn a_read_waits_for_a_connection_longer_than_one_query_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("db.sqlite").display());
+    let db = Database::connect_with_timeout(&url, Duration::from_secs(1))
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    let pool = pool(&db).clone();
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await.unwrap());
+    }
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        drop(held);
+    });
+    let began = std::time::Instant::now();
+    let read = db.command("01a24be0-29f0-758d-b302-55b852809664").await;
+    assert!(
+        matches!(read, Ok(None)),
+        "after {:?}: {read:?}",
+        began.elapsed()
+    );
+    release.await.unwrap();
+}

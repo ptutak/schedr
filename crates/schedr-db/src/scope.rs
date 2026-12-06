@@ -133,8 +133,13 @@ impl Database {
         if current(self).is_some() {
             return work.await;
         }
+        // As any write's start: its wait for a connection included, as long as the pool's (two
+        // limits, B320; `in_tx`).
         let scoped = self
-            .limited(self.query_timeout(), self.begin_scope())
+            .limited(
+                self.query_timeout() * crate::query::WRITE_LIMITS,
+                self.begin_scope(),
+            )
             .await?;
         let scope = Scope {
             database: self.identity().clone(),

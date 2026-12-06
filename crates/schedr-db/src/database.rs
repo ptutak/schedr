@@ -115,6 +115,9 @@ pub struct Database {
     /// Where timeline lines go once what they tell of is stored (shared by clones; M5.3k):
     /// see [`Database::note`].
     timeline_sink: Arc<SinkSlot>,
+    /// What new commands and events wait to announce, sent by a task of its own (shared by
+    /// clones; B322): see [`Database::announce`].
+    announcer: Arc<crate::commands::Announcer>,
 }
 
 /// Where a database's timeline lines go, if anywhere.
@@ -444,6 +447,7 @@ impl From<Pool> for Database {
             faults: Arc::default(),
             writer: Arc::default(),
             timeline_sink: Arc::default(),
+            announcer: Arc::default(),
         }
     }
 }
@@ -471,6 +475,17 @@ impl Database {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn faults(&self) -> &crate::faults::Faults {
         &self.faults
+    }
+
+    /// The faults, shared, for a task of the database's own.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn shared_faults(&self) -> Arc<crate::faults::Faults> {
+        self.faults.clone()
+    }
+
+    /// What waits to be announced (B322).
+    pub(crate) fn announcer(&self) -> &Arc<crate::commands::Announcer> {
+        &self.announcer
     }
 
     /// Connects to the database a URL names. SQLite files are created if missing, and
@@ -658,6 +673,7 @@ impl Database {
             prepared: self.prepared,
             writer: self.writer.clone(),
             timeline_sink: self.timeline_sink.clone(),
+            announcer: self.announcer.clone(),
             fence: Some(Arc::new(Fence {
                 holder: holder.to_owned(),
                 epoch: i32::try_from(epoch).unwrap_or(i32::MAX),
@@ -852,15 +868,26 @@ impl Database {
         self.query_limit
     }
 
-    /// `work` cut off after `limit` ([`DbError::QueryTimeout`]).
+    /// `work` cut off after `limit` ([`DbError::QueryTimeout`]). Marked cut off before it is
+    /// dropped, so a connection taken in it closes rather than going back to the pool
+    /// mid-statement (B324, [`crate::query::Starting`]).
     pub(crate) async fn limited<T>(
         &self,
         limit: Duration,
         work: impl Future<Output = Result<T, DbError>>,
     ) -> Result<T, DbError> {
-        tokio::time::timeout(limit, work)
-            .await
-            .unwrap_or(Err(DbError::QueryTimeout(limit)))
+        let cut = crate::query::Cut::inside_current();
+        let work = crate::query::CUT_OFF.scope(cut.clone(), work);
+        let mut work = std::pin::pin!(work);
+        // Declared after `work`, so dropped before it: the work is marked cut off when this is
+        // dropped before it ended, by this limit or from outside (a shorter timeout around
+        // this one, a request whose client left), and its connections close (B324).
+        let mut unfinished = crate::query::CutOnDrop(Some(cut));
+        let done = tokio::time::timeout(limit, &mut work).await;
+        if done.is_ok() {
+            unfinished.0 = None;
+        }
+        done.unwrap_or(Err(DbError::QueryTimeout(limit)))
     }
 
     /// The backend of this database.

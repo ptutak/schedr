@@ -388,7 +388,7 @@ impl Database {
             }
         });
         let Some((earlier, name, key, stored)) = earlier else {
-            self.tell_woken(woke).await;
+            self.tell_woken(woke);
             return Ok(Posted::New(id));
         };
         let stored: serde_json::Value = from_json("named_events.data", &stored)?;
@@ -706,18 +706,14 @@ impl Database {
     /// Tells the master what storing events woke, once committed: the waiting steps are the
     /// round's, told at once in this process (a standalone); the master elsewhere by the
     /// notification, which says what to look at. Nothing woken, nothing sent.
-    pub(crate) async fn tell_woken(&self, woke: (bool, bool)) {
+    pub(crate) fn tell_woken(&self, woke: (bool, bool)) {
+        use crate::commands::Announcer;
         if woke.1 {
             self.waits_woken();
         }
-        let payload = match woke {
-            (true, true) => Some("tw"),
-            (true, false) => Some("t"),
-            (false, true) => Some("w"),
-            (false, false) => None,
-        };
-        if let Some(payload) = payload {
-            self.notify(crate::commands::EVENTS_CHANNEL, payload).await;
-        }
+        self.announce(
+            if woke.0 { Announcer::TRIGGERS } else { 0 }
+                | if woke.1 { Announcer::WAITERS } else { 0 },
+        );
     }
 }
