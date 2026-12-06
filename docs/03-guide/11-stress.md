@@ -224,7 +224,9 @@ to read it: the databases are named at random.
 The first run with every scenario passing (2026-10-24, quick profile ×2: a laptop under WSL,
 Postgres and PgBouncer in containers; the disk's flush on commit dominates there, so a real
 Postgres server does better). Throughput counts successful tasks a second over the scenario;
-the round p99 is the bucket of `schedr_master_tick_duration_seconds` holding it. Rows 1–12
+the round p99 is the bucket of `schedr_master_tick_duration_seconds` holding it. Since B323,
+`round_p99_s` is exact once it reaches the logged slow ticks (2 s or longer, each logged with its
+time), and only below that the bucket's edge, at most 2 s. Rows 1–12
 are the factor-of-two buckets of that day. Scenario 13's rows are a later run, below.
 Scenario 14 is the M2.5.2 histogram, √2 apart. Scenarios 15 and 15b are the 2026-10-28
 ratios of the runs with the change triggers on to the runs without, below.

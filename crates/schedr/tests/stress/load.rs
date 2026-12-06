@@ -66,11 +66,46 @@ pub const ROLE_ENV: &[(&str, &str)] = &[
     ("SCHEDR_HIDDEN__MASTER__SLOW_TICK_LOG", "2s"),
 ];
 
+/// [`ROLE_ENV`]'s slow tick: logged from this long.
+pub const SLOW_TICK_S: f64 = 2.0;
+
 /// The master's "a slow tick" lines in `log` (M5.3e), each as it was logged.
 pub fn slow_ticks(log: &str) -> Vec<&str> {
     log.lines()
         .filter(|line| line.contains("a slow tick"))
         .collect()
+}
+
+/// The rounds' `q` quantile, exact where the slow ticks logged in `log` reach it (B323): from
+/// the tick histogram's count in `metrics`, the logged ticks (each `logged_from_s` or longer,
+/// with its time) ranked from the longest. Below them, the quantile is under `logged_from_s`:
+/// the histogram's bucket edge, at most that. The histogram alone gives only an edge, and its
+/// edges grow by a factor of 1.41 (5.79 s, then 8.19 s), too coarse for a limit between them.
+pub fn round_quantile(metrics: &str, log: &str, q: f64, logged_from_s: f64) -> f64 {
+    const TICKS: &str = "schedr_master_tick_duration_seconds";
+    let total = metrics
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{TICKS}_count ")))
+        .and_then(|count| count.trim().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let mut slow: Vec<f64> = slow_ticks(log)
+        .iter()
+        .filter_map(|line| {
+            let line: serde_json::Value = serde_json::from_str(line).ok()?;
+            line["fields"]["took_s"].as_f64()
+        })
+        .collect();
+    slow.sort_by(|a, b| b.total_cmp(a));
+    // The quantile is the tick ranked ceil(q × n) from the shortest: this many from the longest.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a count of ticks"
+    )]
+    let from_longest = (total - (q * total).ceil()) as usize;
+    slow.get(from_longest)
+        .copied()
+        .unwrap_or_else(|| histogram_quantile(metrics, TICKS, q).min(logged_from_s))
 }
 
 /// A cluster under load: the roles, its database read directly, and the tasks' marks.
@@ -293,17 +328,6 @@ impl Stress {
         report.set("run_p50_s", quantile(&runs, 0.5));
         report.set("run_p99_s", quantile(&runs, 0.99));
         self.slot_cycle(report);
-        if self.cluster.ops.iter().any(|(name, _)| name == master) {
-            let (_, metrics) = self.cluster.ops_get(master, "/metrics");
-            let round_p99_s =
-                histogram_quantile(&metrics, "schedr_master_tick_duration_seconds", 0.99);
-            match round_limit_s {
-                Some(limit) => report.at_most("round_p99_s", round_p99_s, limit),
-                None => report.set("round_p99_s", round_p99_s),
-            }
-        }
-        self.stages(report, master);
-        // Where the slow ticks' time went (M5.3e): counted, and each printed for the run's log.
         let log = self
             .cluster
             .roles
@@ -311,6 +335,16 @@ impl Stress {
             .filter(|role| role.name == master)
             .map(|role| std::fs::read_to_string(&role.log).unwrap_or_default())
             .collect::<String>();
+        if self.cluster.ops.iter().any(|(name, _)| name == master) {
+            let (_, metrics) = self.cluster.ops_get(master, "/metrics");
+            let round_p99_s = round_quantile(&metrics, &log, 0.99, SLOW_TICK_S);
+            match round_limit_s {
+                Some(limit) => report.at_most("round_p99_s", round_p99_s, limit),
+                None => report.set("round_p99_s", round_p99_s),
+            }
+        }
+        self.stages(report, master);
+        // Where the slow ticks' time went (M5.3e): counted, and each printed for the run's log.
         let slow = slow_ticks(&log);
         report.set(
             "slow_ticks",
@@ -668,4 +702,25 @@ fn the_slow_ticks_are_found_in_a_log() {
     assert_eq!(slow.len(), 2);
     assert!(slow[1].contains("3.1"));
     assert_eq!(slow_ticks(""), Vec::<&str>::new());
+}
+
+/// B323: the rounds' p99 from the logged slow ticks where they reach it, not the histogram's
+/// coarse edge; below them, the edge, at most the logging threshold.
+#[test]
+fn the_rounds_quantile_is_read_from_the_slow_ticks_where_they_reach_it() {
+    // 200 ticks: the 99th percentile is the 198th shortest, the third longest.
+    let metrics = "schedr_master_tick_duration_seconds_bucket{le=\"5.792618751480198\"} 196\n\
+                   schedr_master_tick_duration_seconds_bucket{le=\"8.192000000000002\"} 200\n\
+                   schedr_master_tick_duration_seconds_bucket{le=\"+Inf\"} 200\n\
+                   schedr_master_tick_duration_seconds_count 200\n";
+    let tick = |s: f64| format!("{{\"fields\":{{\"message\":\"a slow tick\",\"took_s\":{s}}}}}\n");
+    let log: String = [7.9, 6.1, 6.4, 2.5, 3.0].map(tick).concat();
+    // The histogram alone reads the 8.19 s edge, over a 7 s limit.
+    let edge = histogram_quantile(metrics, "schedr_master_tick_duration_seconds", 0.99);
+    assert!((edge - 8.192).abs() < 1e-3);
+    assert!((round_quantile(metrics, &log, 0.99, 2.0) - 6.1).abs() < 1e-9);
+    // Fewer logged than the quantile reaches: under the threshold, the edge capped at it.
+    let log: String = [7.9].map(tick).concat();
+    assert!((round_quantile(metrics, &log, 0.99, 2.0) - 2.0).abs() < 1e-9);
+    assert!((round_quantile("", "", 0.99, 2.0)).abs() < 1e-9);
 }

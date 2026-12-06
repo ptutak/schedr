@@ -53,11 +53,25 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
-| 2 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
-| 3 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 4 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-| 5 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+| 1 | B324: a query cut off by the query limit gives its connection back to the pool, which keeps it out until Postgres ends the statement | 4 | medium | possible | reliability |
+| 2 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
+| 3 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
+| 4 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 5 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 6 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+
+## B324: a query cut off by the query limit gives its connection back to the pool, which keeps it out until Postgres ends the statement
+
+- **Rating:** severity **medium**, probability **possible**, reliability (score 4): a read (`on_pool!`) or a statement in `pg_alone!` cut off by schedr's query limit after its BEGIN drops a connection `Starting` already marked begun, so sqlx gives it back to the pool, whose return pings it with no time limit: the connection stays out of the pool until Postgres ends the statement (reads have no `statement_timeout`); behind a long lock (a migration's DDL), reads cut off one after another take every connection, and unrelated requests fail with "no connection in time".
+- **Found:** agy's review of B322 (2026-12-06), finding 2, with a proof test: 10 reads cut
+  off behind a lock left `pool_size=10, pool_idle=0`, and an unrelated read failed with
+  `PoolTimedOut`, for prepared statements on and off. Older than B322: `Starting` marks the
+  connection begun right after `BEGIN` (`query.rs`, `Starting::begin`), and `on_pool!`'s
+  prepared and SQLite paths take a connection with no guard at all.
+- **A fix (agy's, to weigh):** keep `Starting` armed until the transaction ended (committed, or
+  rolled back after an ordinary error), so a connection cut off anywhere is closed rather than
+  given back; the same guard in `on_pool!`'s other paths, `in_tx!` and the lease's statements;
+  never closing an in-memory SQLite's one connection.
 
 ## B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected)
 
