@@ -82,6 +82,9 @@ pub enum DbError {
 #[derive(Debug, Clone)]
 pub struct Database {
     pool: Pool,
+    /// The query limit (`[database] query_timeout`): kept apart from the pool's wait for a
+    /// connection, which outlasts a write's hold on one (B320).
+    query_limit: Duration,
     fence: Option<Arc<Fence>>,
     /// DAG definitions by version, parsed once (shared by clones; see [`DagCache`]).
     dags: Arc<DagCache>,
@@ -421,8 +424,14 @@ impl From<Pool> for Database {
     fn from(pool: Pool) -> Self {
         // SQLite's statements are this process's own: kept, whatever the setting.
         let prepared = matches!(pool, Pool::Sqlite(_));
+        // A pool made elsewhere: its wait is the limit, as it always was.
+        let query_limit = match &pool {
+            Pool::Sqlite(pool) => pool.options().get_acquire_timeout(),
+            Pool::Postgres(pool) => pool.options().get_acquire_timeout(),
+        };
         Self {
             prepared,
+            query_limit,
             pool,
             fence: None,
             dags: Arc::default(),
@@ -511,7 +520,12 @@ impl Database {
         prepared_statements: bool,
     ) -> Result<Self, DbError> {
         // Without a limit, sqlx's default wait for a connection.
-        let acquire = query_timeout.unwrap_or(Duration::from_secs(30));
+        let limit = query_timeout.unwrap_or(Duration::from_secs(30));
+        // A request waits for a connection as long as an ordinary write may hold one (B320: a
+        // burst of run triggers, each waiting one limit behind writes holding theirs for up to
+        // two, failed with "the database failed" while only queued). A batch's longer write
+        // (`BATCH_LIMITS`) is rare: one parse at a time.
+        let acquire = limit * crate::query::WRITE_LIMITS;
         match Backend::from_url(url)? {
             Backend::Sqlite => {
                 let mut options = SqliteConnectOptions::from_str(url)?
@@ -535,7 +549,9 @@ impl Database {
                     .acquire_timeout(acquire)
                     .connect_with(options)
                     .await?;
-                Ok(Pool::Sqlite(pool).into())
+                let mut db = Self::from(Pool::Sqlite(pool));
+                db.query_limit = limit;
+                Ok(db)
             }
             Backend::Postgres => {
                 // No session state (see `crate::lease`): no `SET` on the connection. Named
@@ -571,6 +587,7 @@ impl Database {
                     .await?;
                 let mut db = Self::from(Pool::Postgres(pool));
                 db.prepared = prepared_statements;
+                db.query_limit = limit;
                 Ok(db)
             }
         }
@@ -629,6 +646,7 @@ impl Database {
     pub fn fenced(&self, holder: &str, epoch: i64) -> Self {
         Self {
             pool: self.pool.clone(),
+            query_limit: self.query_limit,
             dags: self.dags.clone(),
             identity: self.identity.clone(),
             notifications: self.notifications.clone(),
@@ -831,10 +849,7 @@ impl Database {
     /// [`Self::connect_with_timeout`] sets to the query limit (sqlx's 30 s default otherwise).
     #[must_use]
     pub fn query_timeout(&self) -> Duration {
-        match &self.pool {
-            Pool::Sqlite(pool) => pool.options().get_acquire_timeout(),
-            Pool::Postgres(pool) => pool.options().get_acquire_timeout(),
-        }
+        self.query_limit
     }
 
     /// `work` cut off after `limit` ([`DbError::QueryTimeout`]).

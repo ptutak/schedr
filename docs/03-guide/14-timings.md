@@ -113,7 +113,7 @@ accepted, so an old deployment starts, and have no effect.
 
 | Variable | Default | What it does and what depends on it |
 |---|---|---|
-| `SCHEDR_HIDDEN__DATABASE__QUERY_TIMEOUT` | 10 s | Limit for a query or waiting for a connection; a write transaction has a few of these. Lease renewal and stall detection depend on it. |
+| `SCHEDR_HIDDEN__DATABASE__QUERY_TIMEOUT` | 10 s | Limit for a query; a write transaction has a few of these, and a request waits for a connection two of them, as long as a write may hold one. Lease renewal and stall detection depend on it. |
 | `SCHEDR_HIDDEN__DATABASE__CHANGES_POLL_INTERVAL` | 1 s | How often changes are read where they are not announced, such as SQLite. |
 
 ### Webserver

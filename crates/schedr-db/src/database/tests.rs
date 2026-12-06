@@ -478,3 +478,35 @@ async fn a_sqlite_file_is_in_wal_mode_a_memory_one_is_not() {
         .unwrap();
     assert_eq!(mode, "memory");
 }
+
+/// B320: a request waits for a connection longer than one query limit, so one queued behind
+/// writes holding theirs (up to two limits) gets one rather than failing; the query limit stays
+/// what was set.
+#[tokio::test]
+async fn a_request_waits_for_a_connection_longer_than_one_query_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("db.sqlite").display());
+    let db = Database::connect_with_timeout(&url, Duration::from_millis(400))
+        .await
+        .unwrap();
+    assert_eq!(db.query_timeout(), Duration::from_millis(400));
+    let pool = pool(&db).clone();
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await.unwrap());
+    }
+    // Every connection taken for a limit and a half, then given back.
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        drop(held);
+    });
+    let began = std::time::Instant::now();
+    let waited = pool.acquire().await;
+    assert!(
+        waited.is_ok(),
+        "no connection after {:?}: {:?}",
+        began.elapsed(),
+        waited.err()
+    );
+    release.await.unwrap();
+}

@@ -353,9 +353,15 @@ impl Database {
             });
             Ok(())
         };
+        // Within the query limit, as any query: a slow one gives its connection back rather
+        // than holding it while requests wait for one (B320).
         if let Pool::Postgres(pool) = self.pool()
             && self.notifications().on
-            && let Err(error) = sent(pool).await
+            && let Err(error) = self
+                .limited(self.query_timeout(), async {
+                    sent(pool).await.map_err(DbError::from)
+                })
+                .await
         {
             tracing::warn!(%error, channel, id, "stored, its notification failed");
         }
