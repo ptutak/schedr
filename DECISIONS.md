@@ -33,6 +33,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN101 | 2026-12-07 | user | corrects D549 | A Parcel carries its sender's deadline; the receiver's tombstone lasts until then |
 | DN100 | 2026-12-06 | user | adds to D543 | The postman's next round at once after one that moved mail, and when a bus received a message |
 | DN99 | 2026-12-06 | user | adds to D31 | The run graph pans and zooms as the postman map and the Deployments page do |
 | DN98 | 2026-12-05 | user | adds to D543 | The federated postman map: buses as horizontal lines, trust as outlines around groups trusting both ways, navigation buttons |

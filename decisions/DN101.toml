@@ -1,0 +1,25 @@
+title = "A Parcel carries its sender's deadline; the receiver's tombstone lasts until then"
+date = 2026-12-07
+by = "user"  # user, claude
+on = "D549"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+A Parcel carries, signed, its sender's deadline: the time it stops repeating it (a `Parcel` node's
+`max_wait` end; `outbox_max_age` from sending for a send from code). Repeats stop there for both.
+The receiver keeps a read or expired Parcel's tombstone until that deadline and a margin for clock
+skew (1 h, hidden), not a fixed 7 days: a node allowed to wait longer would otherwise probe after
+the tombstone was gone (`TimedOut` although read) or, its `delivered` receipts lost, resend a
+Parcel stored again as new, breaking "stored once". Statements changed, agreed:
+`parcels/addressing/parcel`, `parcels/routing/resend`, `parcels/receipts/tombstones`. Not chosen:
+a node's `max_wait` capped at `outbox_max_age`; tombstones as long as a global longest wait.
+'''
+history = "JOURNAL.md#DN101"
+changes = ["parcels/addressing/parcel", "parcels/receipts/tombstones", "parcels/routing/resend"]
+diff = [
+  "-- `parcels/addressing/parcel` [decided M5.5c] (D549): A Parcel is addressed data sent to one depot of one deployment, never broadcast: not a message nor an event, though it travels through the outbox, the postmen and the buses as messages do; it carries an ID, `to`, `depot`, `data`, an optional `key` (the author's own) and an optional `in_reply_to`.",
+  "+- `parcels/addressing/parcel` [decided M5.5c] (D549, DN101): A Parcel is addressed data sent to one depot of one deployment, never broadcast: not a message nor an event, though it travels through the outbox, the postmen and the buses as messages do; it carries an ID, `to`, `depot`, `data`, an optional `key` (the author's own), an optional `in_reply_to`, and its sender's deadline (the time it stops repeating it, `parcels/routing/resend`), signed with the rest.",
+  "-- `parcels/receipts/tombstones` [decided M5.5c] (D549): A deployment keeps a read or expired Parcel's ID and state (no data) for `[messages] outbox_max_age` (7 days), as long as any sender may still repeat it, so a late repeat is answered with its state and never stored as new.",
+  "+- `parcels/receipts/tombstones` [decided M5.5c] (D549, DN101): A deployment keeps a read or expired Parcel's ID and state (no data) until the Parcel's deadline and a margin for clock skew (1 h, hidden), as long as its sender may still repeat it, whatever its `max_wait`, so a late repeat is answered with its state and never stored as new.",
+  "-- `parcels/routing/resend` [decided M5.5c] (D549): A sent Parcel stays in its deployment's outbox, under its limits (`messages/sending/outbox`: past `outbox_max` a send is refused with 429, nothing dropped), until the receipt its sender waits for arrives: before `delivered` it is resent whole with the same ID, after it (waiting for `read`) a probe is sent; repeats back off from 10 s doubling to 5 min (hidden) and stop at that receipt, the node's `max_wait`, or `outbox_max_age` for a send from code.",
+  "+- `parcels/routing/resend` [decided M5.5c] (D549, DN101): A sent Parcel stays in its deployment's outbox, under its limits (`messages/sending/outbox`: past `outbox_max` a send is refused with 429, nothing dropped), until the receipt its sender waits for arrives: before `delivered` it is resent whole with the same ID, after it (waiting for `read`) a probe is sent; repeats back off from 10 s doubling to 5 min (hidden) and stop at that receipt or at the Parcel's deadline, whichever comes first: the node's `max_wait` end, or `outbox_max_age` from sending for a send from code; nothing is repeated past the deadline.",
+]

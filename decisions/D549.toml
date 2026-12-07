@@ -11,7 +11,7 @@ forgotten (UDP), Parcels are confirmed and resent (TCP). A Parcel goes to one de
 contact or an upstream value), only between verified senders, on each federation's own topic
 `<prefix>.post.<federation>`. The sender keeps it in its outbox and resends it, then probes, until
 the receipt it waits for (`delivered`, `read`; `expired`); the receiver answers each repeat with
-the Parcel's state, keeping tombstones 7 days; `not here` and `full` are hints, never outcomes, as
+the Parcel's state, keeping tombstones until the Parcel's deadline (corrected by DN101); `not here` and `full` are hints, never outcomes, as
 no one knows a federation's membership. A depot's reader is a trigger, a held wait, a sensor's
 `wait_for=`, or `collect` in a task; a taken Parcel is held for its run and read when the run (or
 `settled_by=`) settles it, returned unread otherwise, at most `max_returns` times. `Parcel(...)` is

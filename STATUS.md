@@ -17,11 +17,11 @@ federations' postmen and the trust between them.
 
 ## Recent
 
+- DN101 (2026-12-07): A Parcel carries its sender's deadline; the receiver's tombstone lasts until then (corrects D549)
 - D549 (2026-12-07): Parcels: addressed data between deployments, confirmed and resent
 - D548 (2026-12-06): oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in
 - D547 (2026-12-06): schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped
 - DN100 (2026-12-06): The postman's next round at once after one that moved mail, and when a bus received a message (adds to D543)
-- D546 (2026-12-06): The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on
 - R1.4 (2026-12-07): Release 1.4.0
 - M5.4m (2026-12-06): The postman's next round at once when there is mail
 - M5.4l (2026-12-06): Example values for the chart

@@ -5026,3 +5026,16 @@ answered with the current state, tombstones 7 days, a full depot refusing with a
 to G3, the user: "I had exactly TCP in mind"). Plan: M5.5c (the transport) and M5.5d (the DAG
 side) before M5.5b; Kafka replay, M5.5a, dropped. Statements: the `parcels` area, agreed by the
 user.
+
+### <a id="DN101"></a>2026-12-07: A Parcel carries its sender's deadline; the receiver's tombstone lasts until then (decision note 101; corrects D549)
+
+A side agent's note, checked against the statements: `parcels/routing/resend` stopped a node's
+repeats at its `max_wait`, uncapped, while `parcels/receipts/tombstones` kept a Parcel's ID 7
+days. A node waiting for `read` longer would probe past the tombstone and end `TimedOut` although
+the Parcel was read; worse, with its `delivered` receipts lost, a resend after the tombstone went
+would be stored as a new Parcel. The rule: the receiver remembers a Parcel as long as its sender
+may still repeat it. The user chose F1: the deadline carried, signed, in the Parcel, the tombstone
+kept until it and 1 h for clock skew. Not chosen (the side agent's): F2, a node's `max_wait`
+capped at 7 days (no waiting for `read` on a longer run); F3, tombstones as long as a global
+longest wait. Statements changed: `parcels/addressing/parcel`, `parcels/routing/resend`,
+`parcels/receipts/tombstones`.
