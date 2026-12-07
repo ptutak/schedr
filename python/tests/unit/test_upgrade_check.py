@@ -142,3 +142,18 @@ def test_the_extension_part_is_there_from_the_release_that_has_extensions() -> N
             ),
             "SCHEDR_CONFIG__EXTENSIONS__DUMMY__VERSIONS": '["1.0"]',
         }
+
+
+def test_the_messages_part_is_there_from_the_release_that_sends_messages() -> None:
+    # B327: 1.4.0's migration made the messages' tables, which only a sent message and a
+    # postman's fetch and report fill.
+    check, token = upgrade(), Path("/work/postman-token")
+    assert check.messages_env("1.3.0", 9000, token) == {}
+    assert not check.has_messages("1.3.0")
+    for release in ("1.4.0", "1.10.0"):
+        assert check.has_messages(release)
+        assert check.messages_env(release, 9000, token) == {
+            "SCHEDR_CONFIG__MESSAGES__SENDER": "upgrade",
+            "SCHEDR_CONFIG__WEBSERVER__MAILBOX_PORT": "9000",
+            "SCHEDR_CONFIG__WEBSERVER__MAILBOX_TOKEN_FILE": "/work/postman-token",
+        }

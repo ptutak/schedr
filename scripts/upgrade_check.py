@@ -109,6 +109,14 @@ with Dag("upgrade_strikes"):
     blocks()
 ''',
 }
+# From 1.4.0 on: messages between deployments (B327). The old release sends as `upgrade` and
+# serves its mailbox port under a token; the check sends a message and plays a postman there,
+# fetching the outbox (its lease; the message left unacked) and reporting.
+MESSAGES_SINCE = (1, 4, 0)
+MESSAGE_SENDER = "upgrade"
+POSTMAN_TOKEN_HEADER = "x-schedr-postman-token"
+POSTMAN_ID = "upgrade-post"
+POSTMAN_COPY = "00000000-0000-4000-8000-0000000000a1"
 # From 1.2.0 on: an extension task, its dummy plugin reporting a status, a link, a metric (its
 # samples are sent once a minute) and a notification event.
 EXTENSION_SINCE = (1, 2, 0)
@@ -206,6 +214,46 @@ def has_extensions(release: str) -> bool:
     """Whether `release` runs extensions (1.2.0 on)."""
     key = version_key(release)
     return key is not None and key >= EXTENSION_SINCE
+
+
+def has_messages(release: str) -> bool:
+    """Whether `release` sends messages between deployments (1.4.0 on)."""
+    key = version_key(release)
+    return key is not None and key >= MESSAGES_SINCE
+
+
+def messages_env(release: str, port: int, token_file: Path) -> dict[str, str]:
+    """The settings sending as a deployment, its mailbox port under a token (B327).
+
+    `release` from 1.4.0 on serves `port` under the token in `token_file`; none before.
+    """
+    if not has_messages(release):
+        return {}
+    return {
+        "SCHEDR_CONFIG__MESSAGES__SENDER": MESSAGE_SENDER,
+        "SCHEDR_CONFIG__WEBSERVER__MAILBOX_PORT": str(port),
+        "SCHEDR_CONFIG__WEBSERVER__MAILBOX_TOKEN_FILE": str(token_file),
+    }
+
+
+def as_postman(mailbox: str, token: str, version: str) -> None:
+    """Plays a postman on the mailbox at `mailbox`: a fetch of the outbox, then a report.
+
+    The fetch takes its lease and leaves what it gives unacked (B327: `outbox` stays filled,
+    `postman_leases` and `postman_reports` get a row).
+    """
+    query = f"postman={POSTMAN_ID}&copy={POSTMAN_COPY}&version={version}&federation=upgrade"
+    headers = {POSTMAN_TOKEN_HEADER: token, "content-type": "application/json"}
+    for method, path, body in (
+        ("GET", f"/outbox?{query}", None),
+        ("POST", f"/outbox/report?{query}", b"{}"),
+    ):
+        request = urllib.request.Request(
+            f"{mailbox}{path}", data=body, headers=headers, method=method
+        )
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            if answer.status >= 300:  # noqa: PLR2004 - HTTP success
+                raise RuntimeError(f"the mailbox's {method} {path}: {answer.status}")
 
 
 def own_dags(release: str) -> dict[str, str]:
@@ -487,16 +535,25 @@ def old_examples(release: str, into: Path) -> Path:
     return into / "examples"
 
 
-def fill(cli: Cli, url: str, by_hand: Sequence[str]) -> list[str]:
+def fill(
+    cli: Cli,
+    url: str,
+    by_hand: Sequence[str],
+    postman: Callable[[], None] | None = None,
+) -> list[str]:
     """The old release's part: every table filled; the IDs of the runs it ended with success.
 
-    `by_hand` are the DAGs to trigger (`triggered`).
+    `by_hand` are the DAGs to trigger (`triggered`); `postman`, from 1.4.0 on, plays a postman
+    on its mailbox once a message is sent (B327).
     """
     cli.wait_for_dags([*by_hand, *AFTER_ORDERS, *TRIGGERED_NO_WAIT, *UNPAUSED])
     for dag in UNPAUSED:
         cli("dags", "unpause", dag)
     started = {dag: cli.trigger(dag) for dag in [*by_hand, *TRIGGERED_NO_WAIT]}
     cli("events", "post", "paid", "--key", "order-1", "--data", '{"amount": 5}')
+    if postman is not None:
+        cli("messages", "send", "orders.shipped", "--key", "order-1")
+        postman()
     cli("runs", "backfill", "nightly", "--from", "2026-11-01T00:00", "--to", "2026-11-02T12:00")
     # Posted while `inspect_packing`'s sensor waits for it (3 s, from its start); without
     # data, so the sensor says `NOT_YET` to it.
@@ -562,8 +619,19 @@ def check(binary: Path, python: Path, database: str | None, old: str, work: Path
         **extension_env(old, examples, old_python),
     }
     by_hand = triggered(old)
+    token_file = work / "postman-token"
+    token = os.urandom(16).hex()
+    token_file.write_text(token)
+    token_file.chmod(0o600)
+    mailbox_port = free_port()
+    old_env |= messages_env(old, mailbox_port, token_file)
+    postman = (
+        (lambda: as_postman(f"http://127.0.0.1:{mailbox_port}", token, old))
+        if has_messages(old)
+        else None
+    )
     with standalone(old_bin, old_env, work / "old.log", migrate=True) as api:
-        succeeded = fill(Cli(old_bin, api, old_env, work / "old.log"), url, by_hand)
+        succeeded = fill(Cli(old_bin, api, old_env, work / "old.log"), url, by_hand, postman)
     before = table_rows(url)
     rows = sum(len(r) for _, r in before.values())
     say(f"{old} filled all {len(before)} tables ({rows} rows)")
