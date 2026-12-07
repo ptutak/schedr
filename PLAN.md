@@ -317,6 +317,8 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.4m | The postman's next round at once when there is mail | done 2026-12-06 |  |
 | R1.4 | Release 1.4.0 | done 2026-12-07 |  |
 | M5.5a | schedr-postman replays old messages from Kafka | dropped |  |
+| M5.5c | Parcels between deployments: the transport (routing, receipts, resends, depots' storage) | planned | D549 |
+| M5.5d | Parcels between deployments: the DAG side (Parcel node, depots' readers, settling, replies) | planned |  |
 | M5.5b | Sign-in without a mesh: oauth2-proxy in schedr's own pod, and outside Kubernetes | planned | D548 |
 
 ## M6: Airflow migration tools

@@ -4999,3 +4999,30 @@ faster only when every pair agrees and the change passes 5 %.
 | `run_p99_s` | 39.78 s | 44.17 s | +9.8 % | +4.6 % .. +24.4 % | slower |
 | `tasks_per_s` | 47.7 | 41.8 | -12.4 % | -13.5 % .. -9.4 % | slower |
 | `wall_s` | 310.24 s | 353.27 s | +13.9 % | +10.2 % .. +17.8 % | slower |
+
+### <a id="D549"></a>2026-12-07: Parcels: addressed data between deployments, confirmed and resent
+
+The user, 2026-12-07, for the next release: an outside review (ChatGPT's) wouldn't put critical
+infrastructure on schedr's federation because events can be dropped, so a delivery that is
+confirmed and resent, as TCP beside events' UDP. Designed together, each point the user's choice:
+addressed, never broadcast, and acked from the other side, built on the events' machinery but not
+an event (the user); each postman reading only its own federation's topic (R1 of R1 and R2, one
+shared topic); the ack is the depot storing it, the first receipt counting; the sender's node and
+receipts usable by any wait (M1 with M3); a mailbox read once, with `read` and `expired` receipts
+and taking all at once (C1, not mail as events, C2); `to=` an address, a contact or an upstream
+value (A1, not literal only, A2); verified senders only, no `Messages` values, `"*/*"` allowed; the
+sender first or `sender=` (`from` is Python's keyword); the receiver a depot declared in DAG code
+(B1, not a DAG, B2, nor the config, B3); named Parcel and Depot (the user: Mail and Mailbox would
+sit beside the inbox, the outbox and the mailbox port; Letter and Recipient not chosen); a reply a
+new Parcel with `to` and `in_reply_to` filled, to the answered Parcel's ID, any Parcel answerable
+(the user: "a reply is a new parcel is the right shape"; not a depot per Parcel, R1, nor one
+answer only, T1, nor threads, T2); only presence proven, `not here` a hint (U1; a federation
+directory, U2, "a whole bag of problems we want certainly to avoid"); a Parcel held for its run,
+not its attempt (J1, after the user's case of a later task failing; K2 and J2 not chosen),
+`settled_by=` for long runs (L1, not the run's end only, L2, nor `parcel.done()`, L3), no hold
+limit, no `taken` receipt (the user: "a weak state"); replies accepted while the sending run lives
+(not 7 days); kept and resent until the awaited receipt, probes after `delivered`, every repeat
+answered with the current state, tombstones 7 days, a full depot refusing with a `full` hint (G1
+to G3, the user: "I had exactly TCP in mind"). Plan: M5.5c (the transport) and M5.5d (the DAG
+side) before M5.5b; Kafka replay, M5.5a, dropped. Statements: the `parcels` area, agreed by the
+user.

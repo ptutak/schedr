@@ -1434,6 +1434,48 @@ a replay over a test Kafka delivers what a deployment missed and nothing it alre
 status = "dropped"
 
 [[steps]]
+id = "M5.5c"
+title = "Parcels between deployments: the transport (routing, receipts, resends, depots' storage)"
+scope = '''
+(decision 549, the user, 2026-12-07; for the next release) Each postman reads its own
+federation's parcel topic (`<prefix>.post.<federation>`; RabbitMQ's routing key) and publishes to
+the addressed one's; the kinds `parcel`, `reply`, `probe`, `receipt`, signed as messages are;
+verified only. The sender's outbox keeps a Parcel and resends it (then probes) until the receipt
+its sender waits for; the receiving side answers every repeat with the Parcel's state, keeps
+tombstones 7 days, stores a Parcel in a depot once (a cap per sender refusing with `full`), and
+sends `not here` hints. Depots' storage, holds and returns (`max_returns`), receipts and reply boxes
+in the database: one migration (0006) and one protocol bump. To design first: the tables, the
+mailbox port's new endpoints, the postman's round for resends and probes.
+'''
+done_when = '''
+two federations over a test Kafka and a test RabbitMQ: a Parcel skipped by the bus, a lost
+receipt, a receiving postman down for a while, and a full depot each end `delivered` once the path
+is back, stored once; no depot gives `not here` hints and no delivery; the guarantee's statements
+checked by integration tests.
+'''
+status = "planned"
+
+[[steps]]
+id = "M5.5d"
+title = "Parcels between deployments: the DAG side (Parcel node, depots' readers, settling, replies)"
+scope = '''
+(decision 549, the user, 2026-12-07) `Depot("orders")` and its reader `orders.parcels(...)` as a
+trigger, a wait the master holds, a sensor's or trigger function's `wait_for=` (`NOT_YET` returns
+it) and `orders.collect(...)` in a task (`schedr-ctx depots collect`); a Parcel held for its run,
+settled by the run's end or `settled_by=`; the `Parcel(...)` node the master sends and holds
+(`Delivered`, `Read`, `TimedOut`), `schedr.parcel(...)` from code, `[parcels.contacts]`;
+`parcel.reply(data)` and `sent.replies(...)`; the depots on a deployment's page, receipts and hints
+on the sending run. The guide's page on Parcels (events as UDP, Parcels as TCP) and the guarantees
+page.
+'''
+done_when = '''
+a DAG in one federation sends a Parcel, a DAG in another takes it (a trigger, a held wait, a task's
+collect), replies, and the sender's run reads the reply; a run failing before `settled_by` returns
+its Parcels, read by the next; the guide shows each.
+'''
+status = "planned"
+
+[[steps]]
 id = "M5.5b"
 title = "Sign-in without a mesh: oauth2-proxy in schedr's own pod, and outside Kubernetes"
 scope = '''

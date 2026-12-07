@@ -138,6 +138,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D549 | 2026-12-07 | user | planned (M5.5c) | parcels | Parcels: addressed data between deployments, confirmed and resent (TCP beside events' UDP); depots, receipts, replies |
 | D548 | 2026-12-06 | user | planned (M5.5b) | deployment | oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in |
 | D547 | 2026-12-06 | user | rule | deployment | schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped |
 | D546 | 2026-12-06 | user | built M5.4k | deployment | The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on |
@@ -992,6 +993,10 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 - D77: Mapped outputs are stored per instance
 - D75: Mapped task state follows its instances
 - D55: An unchosen branch edge counts as skipped
+
+### parcels
+
+- D549: Parcels: addressed data between deployments, confirmed and resent (TCP beside events' UDP); depots, receipts, replies
 
 ### protocol
 
