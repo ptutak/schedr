@@ -1,0 +1,21 @@
+title = "A Kafka commit or join the bus gave up on wedges the bus and hangs the postman's stop"
+severity = "high"  # critical, high, medium, low
+probability = "rare"  # likely, possible, rare
+kind = "reliability"  # security, data, correctness, reliability, performance, usability, tests
+summary = "KafkaBus::on_broker runs librdkafka's sync commit (and join) on tokio's blocking pool and waits the bus's timeout (30 s) only; the call waits for the broker's reply with no limit, so when the reply never comes (a coordinator that stops answering) every later read and commit of that bus answers \"still waits\" until a restart, and the postman's stop never ends: dropping its runtime joins the blocking thread with no deadline. Predates M5.5c (M5.4e, b0e9e415, in 1.4.0); the test reading_and_the_end_wait_out_a_call_still_running hangs about once in 30 runs the same way"  # what happens, and the situation that triggers it
+found = 2026-12-07
+suspected = false
+details = '''
+- **Found:** a hang of 50 min in the postman's unit tests (building DN110, M5.5c), every thread on a
+  lock; 1 of 30 solo runs hung. Grok's bug hunt (2026-12-07, session f65db355) found the cause.
+- **Cause:** `on_broker` (`crates/schedr-postman/src/kafka.rs`) spawns `consumer.commit(..,
+  CommitMode::Sync)` with `spawn_blocking`, times out, and keeps the task's `AbortHandle` in
+  `busy`; `free` refuses every later call while it runs, and those paths skip `poll`. librdkafka
+  2.16.0's sync commit waits `RD_POLL_INFINITE` (`rdkafka_offset.c:405`). The postman's runtime
+  (`postman_main.rs`, `block_on`, then dropped) joins its blocking pool with no deadline.
+- **Reproduce:** a MockCluster dropped (RTT not reset) while a sync commit is in flight: the test
+  process never exits (Grok's throwaway `probe_cluster_drop_during_inflight_commit`). The test
+  hangs when, under load, its MockCluster is dropped before the delayed reply is read.
+- **Next:** the fix's shape is the user's choice (it changes how the bus commits); the test then
+  waits for the call to end before returning, and a test of the dropped broker is added.
+'''

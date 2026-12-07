@@ -133,6 +133,9 @@ accepted, so an old deployment starts, and have no effect.
 | `SCHEDR_HIDDEN__WEBSERVER__MEMORY_PEAKS_WINDOW` | 30 days | How far back the DAG page's memory p95s reach. Longer reads more attempts on each load of the page. |
 | `SCHEDR_HIDDEN__WEBSERVER__MAILBOX_RETRY_FIRST` | 10 s | How long a message the outbox gave a postman waits before it is given out again, after its first try; the wait doubles each try (decision note 67). Shorter sends again sooner to a destination that didn't take it. |
 | `SCHEDR_HIDDEN__WEBSERVER__MAILBOX_RETRY_MOST` | 5 min | The longest a message given out waits before it is given out again. |
+| `SCHEDR_HIDDEN__WEBSERVER__PARCEL_REPEAT_FIRST` | 10 s | How long a Parcel sent waits for the receipt its sender waits for before it is repeated: the whole Parcel until `delivered`, a probe after; the wait doubles each repeat (decision 549). Shorter learns of a Parcel the bus skipped sooner, for more traffic. |
+| `SCHEDR_HIDDEN__WEBSERVER__PARCEL_REPEAT_MOST` | 5 min | The longest a Parcel sent waits between two repeats. |
+| `SCHEDR_HIDDEN__WEBSERVER__PARCEL_SKEW` | 1 h | How long past its sender's deadline a Parcel received is remembered, for the clocks' skew between deployments (decision note 101): a repeat arriving later is answered with its state, never stored again. |
 | `SCHEDR_HIDDEN__WEBSERVER__POSTMAN_LEASE` | 30 s | How long a postman's copy keeps this deployment's outbox to itself after a fetch; another copy of that postman takes it once it is over. |
 | `SCHEDR_HIDDEN__POSTMAN__ROUND` | 1 s | How long `schedr-postman` waits, at most, after a round that delivered and acked nothing (on an outbox or a bus); a round that moved anything is followed at once. Each round fetches every outbox and delivers. |
 | `SCHEDR_HIDDEN__POSTMAN__PEEK` | 50 ms | How often an idle `schedr-postman` looks at what its buses received meanwhile (in memory, no call to a broker); anything there starts a round at once. |

@@ -1,0 +1,27 @@
+title = "Parcels: paused DAGs' copies not counted; partly_read under ReadBy.ALL; expired only when no copy was read; ReadBy.AT_LEAST_ONE"
+date = 2026-12-07
+by = "user"  # user, claude
+on = "D549"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+A side agent's note, checked: under `ReadBy.ALL` one expired copy (a paused or rarely-running DAG)
+made a Parcel `expired` though other DAGs had processed it, and a sender acting on `expired` could
+do the work twice. The user chose E3 with a state between: copies of paused DAGs (their trigger
+switched off) aren't counted; `partly_read` once some counted copies are read, `read` once all
+are, `expired` only when no counted copy was read and every one expired; the state moves forward
+only. `ReadBy.FIRST` renamed `ReadBy.AT_LEAST_ONE` (the user), `read` at its first counted copy
+read, never `partly_read`. A node waiting for `Read` ends `PartlyRead` once the Parcel is
+`partly_read` with no counted copy left open. Statements changed: `parcels/depots/read-by`,
+`parcels/receipts/kinds`, `parcels/sending/node`. Not chosen: E1 (paused left out, any expired
+copy still expiring the Parcel), E2 (`expired` only when none read, paused counted).
+'''
+history = "JOURNAL.md#DN107"
+changes = ["parcels/depots/read-by", "parcels/receipts/kinds", "parcels/sending/node"]
+diff = [
+  "-- `parcels/depots/read-by` [decided M5.5d] (DN104, DN105): `Depot(\"orders\", read=ReadBy.ALL)` (the default), given in its one declaration, makes a Parcel `read` once every DAG's copy is settled, `ReadBy.FIRST` once the first is; its repeats and probes are answered with that state.",
+  "+- `parcels/depots/read-by` [decided M5.5d] (DN104, DN105, DN107): `Depot(\"orders\", read=ReadBy.ALL)` (the default), given in its one declaration, counts only the copies of DAGs not paused (their trigger switched off) when answered: `partly_read` once some counted copies are read, `read` once every one is, `expired` only when no counted copy was read and every one expired; `ReadBy.AT_LEAST_ONE` is `read` at the first counted copy read, never `partly_read`. Its repeats and probes are answered with that state, which moves forward only (`delivered`, `partly_read`, `read`; `expired` only from `delivered`).",
+  "-- `parcels/receipts/kinds` [decided M5.5c] (D549, DN104): A Parcel's receipts are `delivered` (a depot stored it), `read` (its depot's rule met, `parcels/depots/read-by`) and `expired` (a copy aged out unread, or returned `[parcels] max_returns` times, the receipt saying which); a `read` or `expired` names the DAG whose copy it concerns, recorded once per deployment and DAG however often a repeat brings it; each is signed by the receiving postman and sent on the sender federation's topic; a receipt is shown on the sending run at once.",
+  "+- `parcels/receipts/kinds` [decided M5.5c] (D549, DN104, DN107): A Parcel's receipts are `delivered` (a depot stored it), `partly_read` (some DAGs' copies read, not all, `ReadBy.ALL`), `read` (its depot's rule met, `parcels/depots/read-by`) and `expired` (no copy read and every one aged out unread or returned `[parcels] max_returns` times, the receipt saying which); a copy's `read` or `expired` names the DAG it concerns, recorded once per deployment and DAG however often a repeat brings it; each is signed by the receiving postman and sent on the sender federation's topic; a receipt is shown on the sending run at once.",
+  "-- `parcels/sending/node` [decided M5.5d] (D549): `Parcel(to=, depot=, data=, key=, in_reply_to=, wait_for=Delivered)` is a node the master sends and holds without a worker or slot, as a `TriggerDagOperator`: its data from upstream, it ends `Delivered` or `Read` (`wait_for=Read`) on the first such receipt, else `TimedOut` at `max_wait`, grey, the run successful (`wait-steps/steps/timed-out-grey`), routable with `.on(...)`.",
+  "+- `parcels/sending/node` [decided M5.5d] (D549, DN107): `Parcel(to=, depot=, data=, key=, in_reply_to=, wait_for=Delivered)` is a node the master sends and holds without a worker or slot, as a `TriggerDagOperator`: its data from upstream, it ends `Delivered` or `Read` (`wait_for=Read`) on the first such receipt, `PartlyRead` waiting for `Read` once the Parcel is `partly_read` with no counted copy left open, else `TimedOut` at `max_wait`, grey, the run successful (`wait-steps/steps/timed-out-grey`), routable with `.on(...)`.",
+]

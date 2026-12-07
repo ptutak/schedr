@@ -10,38 +10,36 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
 each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
 federations' postmen and the trust between them.
-- **Then:** M5.5c, M5.5d, M5.5b, M6.1, M6.2.
+- **Then:** M5.5d, M5.5b, M6.1, M6.2, M6.3.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
-- **Open bugs:** 7; first: B326 (low/possible), B325 (low/possible), B315 (low/possible), B314 (low/possible), B39 (low/possible) (`BUGS.md`).
+- **Open bugs:** 8; first: B328 (high/rare), B326 (low/possible), B325 (low/possible), B315 (low/possible), B314 (low/possible) (`BUGS.md`).
 
 ## Recent
 
-- DN101 (2026-12-07): A Parcel carries its sender's deadline; the receiver's tombstone lasts until then (corrects D549)
-- D549 (2026-12-07): Parcels: addressed data between deployments, confirmed and resent
-- D548 (2026-12-06): oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in
-- D547 (2026-12-06): schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped
-- DN100 (2026-12-06): The postman's next round at once after one that moved mail, and when a bus received a message (adds to D543)
+- DN111 (2026-12-07): Parcels: a copy's returns are counted where it is held, in M5.5d (corrects D549)
+- DN110 (2026-12-07): Parcels: a received Parcel is stored once per sender and ID (corrects D549)
+- DN109 (2026-12-07): Parcels: a deadline further than longest_wait is refused (adds to D549)
+- DN108 (2026-12-07): Postman signatures: a peer's key signs only as its own federation (corrects D543)
+- DN107 (2026-12-07): Parcels: paused DAGs not counted; partly_read; expired only when none read; ReadBy.AT_LEAST_ONE (corrects D549)
 - R1.4 (2026-12-07): Release 1.4.0
+- M5.5c (2026-12-07): Parcels between deployments: the transport (routing, receipts, resends, depots' storage)
 - M5.4m (2026-12-06): The postman's next round at once when there is mail
-- M5.4l (2026-12-06): Example values for the chart
 
 ## In progress
 
-- 1.4.0 released (2026-12-07): v1.4.0 on 3837dbd1; the Release workflow (run 47736858969) passed every job after the user approved the pypi environment: on PyPI, its images on ghcr.io, the GitHub release and the pages. R1.4 done. Kind not run again on the final images (the user, 2026-12-07: it passed in both modes at M5.4k, the chart unchanged since but its version).
-- Work pauses after 1.4.0 (the user, 2026-12-06): no next step started. Next in the plan: M5.5c and M5.5d, Parcels between deployments (decision 549, designed with the user 2026-12-07: addressed, confirmed and resent, TCP beside events' UDP), then M5.5b (sign-in without a mesh, decision 548), then M6; M5.5a (Kafka replay) dropped (the user, 2026-12-07).
-- Fixed on the way to 1.4.0 (2026-12-07): B322 (a burst of run triggers failing behind Postgres's notify lock: a request no longer waits for its notification, sent by a task of its own; reads and a write's start wait for a connection two query limits), B323 (scenario 24's round p99 exact), B324 (a query cut off by its limit closes its connection). agy's four reviews of B322 and B324 ended on a round scoring 4 or less.
-- Left for the user: Grok's third idea on B322, `schedr_changes` announced once per master round instead of by each commit's triggers (shorter holds of the notify lock, the live UI told once a round): a decision on the live updates' design, not taken.
-- Allocators (the user, 2026-12-06): jemalloc and mimalloc, each paired against main on scenarios 01, 02 and 26 (Stress runs 47636498107, 47642235002), within noise or slower: both dropped, their branches deleted; the tables in JOURNAL.md.
-- Left for the user (2026-12-04): Grok's third review of M5.4d2 found a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key (as the UI port's); overrule if wanted. Grok's second review of M5.4e: a new Kafka group's start is the log's end sampled a few broker calls after its first assignment, so a message published within those milliseconds is skipped (as Kafka's own `latest` does, a little wider); rejected under DN92; kept as it is (the user, 2026-12-04).
-- Small decisions of M5.4h, the user may overrule: `[postman] bind` (the view port's address, all interfaces by default), the view on port 8085, make standalone-separate-ui's ports (UI + 2 for the postman UI, main + 97 and + 98), scenario 26's warm-up message left out of the numbers, its load beside each bus path alike.
-- Disk (2026-12-07): C: at about 15 GB free (the WSL disk inside has 726 GB; freed space returns to C: only when the WSL disk file is compacted). Claude stops below 10 GB free; the user deletes.
-- Scenario 14 (quiet DAGs) fails now and then in the quick profile only: the 2026-11-24 nightly 45394831223 (round ratio 6.2) and the 2026-12-01 nightly 46726358719 (4.4); every full run passes (about 1.25). Not logged as a bug (the user, 2026-12-01).
-- Backup branches left (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5, backup/b322-b324 (the squash of B322 to B324, pushed).
+- M5.5c done (2026-12-07): Parcels between deployments, the transport: storage and the mailbox port (c1), the postman's round (c2); decision notes 105 to 111 taken building it (the user's: L1, C3, E3, P1, D1 with 7 days, S1, R1). agy reviewed it in six rounds (13, 8, 3, 2, 4, 1 findings; the last scoring 3), Grok gave a second security review (4 findings: 2 agy's too, 2 became DN108 and DN109). Next: M5.5d (d1 the Python API, d2 the master with holds and returns, d3 the task API and the UI, d4 the guide and a Stress scenario), then M5.5b, then M6.
+- 1.4.0 released (2026-12-07) on 3837dbd1; R1.4 done.
+- Left for the user: Grok's third idea on B322, `schedr_changes` announced once per master round instead of by each commit's triggers: a decision on the live updates' design, not taken.
+- Left for the user (2026-12-04): Grok's third review of M5.4d2 (a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key); overrule if wanted.
+- Small decisions the user may overrule: M5.4h's `[postman] bind`, view port 8085, make standalone-separate-ui's ports, scenario 26's warm-up left out; M5.5c's: a read copy always counted even if its DAG is paused later (DN107), a Parcel deadline past longest_wait accepted on the node side with the too_far hint on the run (DN109, option A).
+- Disk (2026-12-07): C: at about 15 GB free. Claude stops below 10 GB free; the user deletes.
+- Scenario 14 (quiet DAGs) fails now and then in the quick profile only; not logged as a bug (the user, 2026-12-01).
+- Backup branches left (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5, backup/b322-b324, backup/M5.5c.
 
 ## Waiting for the user
 
-Nothing.
+- B328 (high, reliability; predates M5.5c, from M5.4e): a Kafka commit the bus gave up on waits with no limit on tokio's blocking pool, wedging the bus and hanging the postman's stop. The fix's shape and its timing are the user's (A: async commit with its callback, Grok's, recommended; B: a thread of its own and a rebuilt consumer; C: a bounded runtime shutdown only).
 
 ## Rules in force
 
@@ -55,8 +53,8 @@ Nothing.
 
 ## Colleagues
 
-agy reviewed B322 and B324 in four rounds (2026-12-06 and 07): 3, 3, 5 (one pre-existing: B324's `atomically`), 2 findings, severities falling; Grok found B322's cause. Usage logged in each skill's USAGE.md.
+agy reviewed M5.5c in six rounds (2026-12-07), Grok gave its second security review and found B328's cause (Grok ~49% of the week used by 2026-12-07). Usage logged in each skill's USAGE.md.
 
 Resume this session with:
 
-claude --resume d9e526b0-15b2-46f6-a593-f483ae56ad60
+claude --resume dffbe3c8-1b94-4b79-84ca-f4ad08b2e6cf

@@ -7,7 +7,7 @@ section = "Messages between deployments"  # the subheading of the topic's page i
 history = "JOURNAL.md#D543"  # <a id="D543"></a> starts its JOURNAL.md entry
 step = "M5.4"  # the plan step that builds it; "later"; "n/a" for a rule
 code = ["crates/schedr-model/src/messages.rs", "crates/schedr-db/src/messages.rs::receive_messages", "crates/schedr-db/src/named_events.rs::wanted_sql", "crates/schedr-api/src/messages.rs", "crates/schedr/src/roles.rs::serve_mailbox", "python/schedr/named_events.py", "python/schedr/event_triggers.py::ReceivedEvent"]
-checked = 2026-12-05
+checked = 2026-12-07
 summary = '''
 Tasks and other entities send a MessageEvent: a UUID and an event (as a posted one), sent under
 the event's name (decision note 59: no channels). It waits in its deployment's outbox; the deployment's inbox listens to the
@@ -29,7 +29,8 @@ verified senders by default (`messages=TRUSTED`: never `from: None`), all of the
 in its deployment) with `messages=False` or `messages=[]`. Across Kafka a sender is
 proved by signature: each postman has a key pair (Ed25519) and signs what it publishes (the UUID,
 event, `from` and time); a postman lists the peers it trusts by name and public key, and
-a message from Kafka signed by one keeps its sender (`from: "acme-eu/prod-eu"`); anything else
+a message from Kafka signed by one keeps its sender (`from: "acme-eu/prod-eu"`) when it signed as its
+own federation, the peer's name (corrected by DN108); anything else
 (unsigned, unknown, bad) is still delivered, with `from: None`. A signed time older than 7 days
 is dropped. Retention and deduplication: 7 days.
 Northbound, with Kafka configured, the postman subscribes to the topics of its federation's

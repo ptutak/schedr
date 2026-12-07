@@ -150,8 +150,12 @@ impl bus::Bus for Driver {
     fn topic(&self, name: &str) -> String {
         on_driver!(self, b => b.topic(name))
     }
-    async fn listen(&self, listened: &std::collections::BTreeSet<String>) -> Result<(), String> {
-        on_driver!(self, b => b.listen(listened).await)
+    async fn listen(
+        &self,
+        listened: &std::collections::BTreeSet<String>,
+        parcels: Option<&str>,
+    ) -> Result<(), String> {
+        on_driver!(self, b => b.listen(listened, parcels).await)
     }
     async fn publish(
         &self,
@@ -363,6 +367,16 @@ fn bus_plans(buses: &[PostmanBus], id: &str, federation: &str) -> Result<Vec<Bus
                 bus.prefix
             )));
         }
+        // Its federation's Parcel topic must be a topic Kafka takes (decision 549).
+        let parcels = bus::parcel_topic(&bus.prefix, federation);
+        if parcels.len() > bus::TOPIC_MOST {
+            return Err(say(format!(
+                "its Parcel topic `{parcels}` is {} characters, over Kafka's {}: shorten the \
+                 prefix or [postman] federation",
+                parcels.len(),
+                bus::TOPIC_MOST
+            )));
+        }
         let broker = match bus.kind {
             BusKind::Kafka => {
                 if bus.rabbitmq.is_some() {
@@ -486,7 +500,8 @@ pub async fn run<M: Mailbox, B: bus::Bus>(
             }
         }
         let turned = postman.round(Instant::now()).await;
-        moved = turned.delivered > 0 || turned.acked > 0 || turned.completed > 0;
+        moved =
+            turned.delivered > 0 || turned.acked > 0 || turned.completed > 0 || turned.parcels > 0;
         if turned != Turned::default() {
             tracing::debug!(
                 fetched = turned.fetched,

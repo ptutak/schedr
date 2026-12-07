@@ -19,6 +19,7 @@ pub mod messages;
 pub mod named_events;
 pub mod nodes;
 pub mod notifications;
+pub mod parcels;
 pub mod probe;
 mod query;
 pub mod reads;

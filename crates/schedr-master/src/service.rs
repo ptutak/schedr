@@ -450,6 +450,9 @@ impl Hub {
                     versions = pass.versions,
                     outbox = pass.outbox,
                     inbox = pass.inbox,
+                    parcels_expired = pass.parcels_expired,
+                    parcels_forgotten = pass.parcels_forgotten,
+                    parcels_promoted = pass.parcels_promoted,
                     "retention deleted what [retention] and [messages] no longer keep"
                 ),
                 Ok(_) => {}

@@ -1,0 +1,22 @@
+title = "Parcels: a reply in a DAG is a node; settled_by takes the step's handle"
+date = 2026-12-07
+by = "user"  # user, claude
+on = "D549"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Settled at the Python API's design (the user, 2026-12-07): in a task `parcel.reply(data)` sends the
+reply; in a DAG file, which only builds the graph, a reply is a node, `Parcel(reply_to=answer,
+data=...)`, sent by the master when its turn comes, `answer` a received Parcel upstream.
+`settled_by=` names the settling step by its handle, so the check at parse is exact. Statements
+changed, agreed: `parcels/replies/reply`, `parcels/depots/settled-by`. Not chosen: `.reply()` on a
+waited value in the graph (it can't run there); `settled_by` as a task's name. A ready-made reader
+giving a Parcel's data alone (`orders.data(...)`, typed with `of=`) left for now.
+'''
+history = "JOURNAL.md#DN103"
+changes = ["parcels/depots/settled-by", "parcels/replies/reply"]
+diff = [
+  "-- `parcels/depots/settled-by` [decided M5.5d] (D549): A reader may name the step that settles its Parcels (`settled_by=store`), which must come after it in the graph (checked at parse); without it the run's end settles them.",
+  "+- `parcels/depots/settled-by` [decided M5.5d] (D549, DN103): A reader may name the step that settles its Parcels by its handle (`settled_by=store`), which must come after it in the graph (checked at parse); without it the run's end settles them.",
+  "-- `parcels/replies/reply` [decided M5.5d] (D549): `parcel.reply(data)` sends a new Parcel to the received one's sender with `in_reply_to` filled; it travels on the sender federation's topic to the answered Parcel's ID, not to a depot, and is itself a Parcel, with its receipts, that can be answered.",
+  "+- `parcels/replies/reply` [decided M5.5d] (D549, DN103): `parcel.reply(data)` in a task sends a new Parcel to the received one's sender with `in_reply_to` filled; in a DAG a reply is a node, `Parcel(reply_to=answer, data=...)`, `answer` a received Parcel upstream (a wait's or a reader's value). It travels on the sender federation's topic to the answered Parcel's ID, not to a depot, and is itself a Parcel, with its receipts, that can be answered.",
+]

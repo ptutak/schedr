@@ -1,0 +1,21 @@
+title = "Parcels: a deadline further than [parcels] longest_wait is refused"
+date = 2026-12-07
+by = "user"  # user, claude
+on = "D549"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Grok's security review of M5.5c: a received Parcel is kept until its sender's deadline and the
+skew margin (DN101), and the deadline is whatever the sender wrote, up to year 9999, so a
+trusted sender could grow the table without bound as its copies expired and the cap freed. The
+user chose D1, with a default of 7 days: a Parcel whose deadline is later than `[parcels]
+longest_wait` (7 days) and the skew margin from its arrival is answered `not here`
+(`too_far`) and never stored; what is stored is still kept until its deadline (DN101 holds, a
+repeat is never stored twice). A send from code (deadline `outbox_max_age`, 7 days) fits.
+Statement changed: `parcels/receipts/hints`. Not chosen: D2 (accept; rows small once cleared).
+'''
+history = "JOURNAL.md#DN109"
+changes = ["parcels/receipts/hints"]
+diff = [
+  "-- `parcels/receipts/hints` [decided M5.5c] (D549): A postman whose deployment with the addressed sender name has no such depot, no reader of it accepting the sender, or (for a reply) no longer keeps the Parcel answered, drops it and sends a `not here` hint naming itself; one whose depot is full (`parcels/depots/stored`) sends a `full` hint. A hint is shown on the sending run and never ends a wait: no one knows a federation's whole membership, so only presence is proven, and the next repeat tries again.",
+  "+- `parcels/receipts/hints` [decided M5.5c] (D549, DN109): A postman whose deployment with the addressed sender name has no such depot, no reader of it accepting the sender, or (for a reply) no longer keeps the Parcel answered, drops it and sends a `not here` hint naming itself; a Parcel whose deadline is later than `[parcels] longest_wait` (7 days) and the skew margin (`parcels/receipts/tombstones`) from its arrival is answered `not here` (`too_far`) and never stored, so what a deployment keeps of a sender is bounded; one whose depot is full (`parcels/depots/stored`) sends a `full` hint. A hint is shown on the sending run and never ends a wait: no one knows a federation's whole membership, so only presence is proven, and the next repeat tries again.",
+]

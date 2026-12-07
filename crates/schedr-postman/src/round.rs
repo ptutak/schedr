@@ -29,6 +29,7 @@ use crate::report::Reporting;
 use crate::seen::Seen;
 
 mod buses;
+mod parcels;
 
 use buses::OnBus;
 
@@ -101,6 +102,23 @@ pub trait Mailbox {
         &self,
         target: &Target,
         report: &PostmanReport,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+    /// The Parcels' repeats due in `target`'s outbox (decision 549), under the lease.
+    fn parcels_out(
+        &self,
+        target: &Target,
+    ) -> impl Future<Output = Result<schedr_api::parcels::OutBatch, String>> + Send;
+    /// Delivers Parcels, replies and probes to `target`: each answered with its state or a hint.
+    fn parcels_in(
+        &self,
+        target: &Target,
+        delivery: &schedr_api::parcels::InDelivery,
+    ) -> impl Future<Output = Result<schedr_api::parcels::InAnswers, String>> + Send;
+    /// Hands `target` receipts and hints about Parcels it may have sent.
+    fn parcels_receipts(
+        &self,
+        target: &Target,
+        receipts: &schedr_api::parcels::Receipts,
     ) -> impl Future<Output = Result<(), String>> + Send;
 }
 
@@ -234,6 +252,9 @@ pub struct Postman<M, B = NoBus> {
     /// from (agy's second review of M5.4e: a wait from the round's start was over before a
     /// call that timed out was).
     clock: (Instant, Instant),
+    /// What its federation's Parcel topic gave, verified, not handled yet (decision 549): the
+    /// bus, the item, and who sent it (federation, sender, postman).
+    parcels_read: Vec<parcels::ReadParcel>,
 }
 
 /// What a postman with buses needs beyond its deployments (decision notes 57, 87, 88).
@@ -312,6 +333,7 @@ impl<M: Mailbox> Postman<M, NoBus> {
             last_report: None,
             view: None,
             clock: (Instant::now(), Instant::now()),
+            parcels_read: Vec::new(),
         }
     }
 
@@ -336,6 +358,7 @@ impl<M: Mailbox> Postman<M, NoBus> {
             last_report: self.last_report,
             view: self.view,
             clock: self.clock,
+            parcels_read: self.parcels_read,
             buses: buses
                 .into_iter()
                 .map(|(name, bus)| OnBus::new(name, bus, seen))
@@ -427,6 +450,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         self.publish_all(&mut plan, &batches, now).await;
         self.ack_all(&batches, &plan, &mut turned).await;
         turned.completed = self.finish_read(&plan).await;
+        turned.parcels = self.carry_parcels(&batches, now).await;
         self.report_all().await;
         // Everything a round did counts from when it ended (agy's second and Grok's third
         // reviews of M5.4d).
@@ -1012,6 +1036,9 @@ pub struct Turned {
     pub acked: usize,
     /// Messages read on a bus and done with there (committed or acked on it), delivered or not.
     pub completed: usize,
+    /// Parcels, replies, probes and receipts carried (decision 549): delivered here, handed
+    /// back, or published.
+    pub parcels: usize,
 }
 
 /// A message planned in a round: one fetched from a deployment's outbox, or one read on a bus.
@@ -1076,11 +1103,11 @@ fn depth(value: &serde_json::Value) -> usize {
 
 /// `messages` in pieces of at most `most_messages` and about `most_bytes` (each piece's JSON
 /// measured; one larger alone goes alone, and the inbox says whether it takes it).
-fn pieces(
-    messages: &[DeliveredMessage],
+fn pieces<T: serde::Serialize>(
+    messages: &[T],
     most_messages: usize,
     most_bytes: usize,
-) -> Vec<&[DeliveredMessage]> {
+) -> Vec<&[T]> {
     const AROUND: usize = DELIVERY_AROUND;
     let mut out = Vec::new();
     let mut start = 0;

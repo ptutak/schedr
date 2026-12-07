@@ -31,7 +31,8 @@ impl RouterTaskApi {
                 api.limits,
                 schedr_api::series::cache::CacheLimits::default(),
             )
-            .with_messages(api.messages.clone());
+            .with_messages(api.messages.clone())
+            .with_parcels(api.parcels.clone());
         Self {
             router: router(state),
             max_answer,

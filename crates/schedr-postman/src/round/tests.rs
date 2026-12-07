@@ -48,6 +48,19 @@ struct Boxes {
     stamps: Vec<Stamped>,
     /// The most bytes a deployment's inbox takes at once, 1 MiB unless given.
     max_bytes: BTreeMap<String, usize>,
+    /// Each deployment's Parcels' repeats due (decision 549), given once.
+    parcels_out: BTreeMap<String, Vec<schedr_api::parcels::OutItem>>,
+    /// Every Parcel item delivered: the deployment and the item.
+    parcels_in: Vec<(String, schedr_api::parcels::InItem)>,
+    /// Deployments with no depot: their answers say `not_here`.
+    no_depot: BTreeSet<String>,
+    /// What a deployment answers a Parcel item from a sender (by sender name), `delivered`
+    /// unless given: a deployment answering each sender for its own Parcels only.
+    said_to: BTreeMap<String, String>,
+    /// Each Parcel delivery call: the deployment and how many items it carried.
+    parcel_calls: Vec<(String, usize)>,
+    /// Every receipt handed: the deployment and the receipt.
+    receipts: Vec<(String, schedr_api::parcels::ReceiptItem)>,
 }
 
 impl Fake {
@@ -83,6 +96,61 @@ impl Fake {
     reason = "the trait's calls are async; these answer at once"
 )]
 impl Mailbox for Fake {
+    async fn parcels_out(&self, target: &Target) -> Result<schedr_api::parcels::OutBatch, String> {
+        let mut boxes = self.0.lock().unwrap();
+        Ok(schedr_api::parcels::OutBatch {
+            sender: boxes.sender.get(&target.name).cloned(),
+            items: boxes.parcels_out.remove(&target.name).unwrap_or_default(),
+        })
+    }
+
+    async fn parcels_in(
+        &self,
+        target: &Target,
+        delivery: &schedr_api::parcels::InDelivery,
+    ) -> Result<schedr_api::parcels::InAnswers, String> {
+        let mut boxes = self.0.lock().unwrap();
+        boxes
+            .parcel_calls
+            .push((target.name.clone(), delivery.items.len()));
+        if boxes.down.contains(&target.name) {
+            return Err("connection refused".to_owned());
+        }
+        let not_here = boxes.no_depot.contains(&target.name);
+        let mut answers = Vec::new();
+        for item in &delivery.items {
+            boxes.parcels_in.push((target.name.clone(), item.clone()));
+            let said = if not_here {
+                "not_here".to_owned()
+            } else {
+                boxes
+                    .said_to
+                    .get(&item.sender)
+                    .cloned()
+                    .unwrap_or_else(|| "delivered".to_owned())
+            };
+            answers.push(schedr_api::parcels::InAnswer {
+                id: item.id.clone(),
+                reason: (said == "not_here").then(|| "no_depot".to_owned()),
+                said,
+                copies: Vec::new(),
+            });
+        }
+        Ok(schedr_api::parcels::InAnswers { answers })
+    }
+
+    async fn parcels_receipts(
+        &self,
+        target: &Target,
+        receipts: &schedr_api::parcels::Receipts,
+    ) -> Result<(), String> {
+        let mut boxes = self.0.lock().unwrap();
+        for receipt in &receipts.receipts {
+            boxes.receipts.push((target.name.clone(), receipt.clone()));
+        }
+        Ok(())
+    }
+
     async fn fetch(&self, target: &Target) -> Result<Fetched, String> {
         self.maybe_slow(target).await;
         let mut boxes = self.0.lock().unwrap();
@@ -308,7 +376,8 @@ async fn a_message_goes_to_each_deployment_taking_it_and_is_acked_once_all_took_
             fetched: 3,
             delivered: 5,
             acked: 3,
-            completed: 0
+            completed: 0,
+            parcels: 0
         }
     );
     assert_eq!(
@@ -1134,6 +1203,7 @@ async fn an_unheard_message_counts_once_its_ack_went() {
 }
 
 mod buses;
+mod parcels;
 
 /// Decision notes 90, 94 and 95: the report goes with a fetch to each deployment whose outbox
 /// answered, one another copy holds too (agy's review of M5.4f), counting what was taken and

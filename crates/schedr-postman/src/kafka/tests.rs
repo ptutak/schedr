@@ -85,9 +85,12 @@ async fn read_back_and_committed_only_up_to_the_first_not_done() {
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
     let bus = bus_on(&cluster, "schedr-acme.p");
     assert_eq!(bus.topic("orders.paid"), "schedr-orders");
-    bus.listen(&BTreeSet::from(["orders.paid".to_owned(), ".x".to_owned()]))
-        .await
-        .unwrap();
+    bus.listen(
+        &BTreeSet::from(["orders.paid".to_owned(), ".x".to_owned()]),
+        None,
+    )
+    .await
+    .unwrap();
     for n in 0..3 {
         bus.publish("schedr-orders", "k", &envelope(n))
             .await
@@ -134,7 +137,7 @@ async fn an_idle_look_gives_what_came_without_the_broker() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
     let bus = bus_on(&cluster, "schedr-acme.p");
-    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]))
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
         .await
         .unwrap();
     bus.publish("schedr-orders", "k", &envelope(0))
@@ -163,7 +166,7 @@ async fn what_isnt_done_is_read_again_by_the_next_reader() {
     let listened = BTreeSet::from(["orders.".to_owned()]);
     {
         let bus = bus_on(&cluster, "g");
-        bus.listen(&listened).await.unwrap();
+        bus.listen(&listened, None).await.unwrap();
         for n in 0..2 {
             bus.publish("schedr-orders", "k", &envelope(n))
                 .await
@@ -177,7 +180,7 @@ async fn what_isnt_done_is_read_again_by_the_next_reader() {
         let _ = bus.read(0).await;
     }
     let again = bus_on(&cluster, "g");
-    again.listen(&listened).await.unwrap();
+    again.listen(&listened, None).await.unwrap();
     let read = read_all(&again, 1).await;
     assert_eq!(read[0].envelope, envelope(1), "only the one not done");
 }
@@ -226,7 +229,7 @@ async fn a_refused_commit_is_asked_again_until_confirmed() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
     let bus = bus_on(&cluster, "g");
-    bus.listen(&BTreeSet::from(["orders.".to_owned()]))
+    bus.listen(&BTreeSet::from(["orders.".to_owned()]), None)
         .await
         .unwrap();
     bus.publish("schedr-orders", "k", &envelope(0))
@@ -254,9 +257,12 @@ async fn a_refused_commit_is_asked_again_until_confirmed() {
 async fn a_name_starting_with_a_dot_is_never_subscribed() {
     let cluster = MockCluster::new(1).unwrap();
     let bus = bus_on(&cluster, "g");
-    bus.listen(&BTreeSet::from([".x".to_owned(), "orders.paid".to_owned()]))
-        .await
-        .unwrap();
+    bus.listen(
+        &BTreeSet::from([".x".to_owned(), "orders.paid".to_owned()]),
+        None,
+    )
+    .await
+    .unwrap();
     let subscribed = bus.consumer().subscription().unwrap();
     let topics: Vec<String> = subscribed
         .elements()
@@ -288,7 +294,7 @@ async fn a_group_restarted_before_its_first_message_reads_what_came_meanwhile() 
     let listened = BTreeSet::from(["orders.".to_owned()]);
     {
         let first = joining_bus(&cluster, "g");
-        first.listen(&listened).await.unwrap();
+        first.listen(&listened, None).await.unwrap();
         let start = Instant::now();
         while !first
             .joined
@@ -309,7 +315,7 @@ async fn a_group_restarted_before_its_first_message_reads_what_came_meanwhile() 
             .unwrap();
     }
     let again = joining_bus(&cluster, "g");
-    again.listen(&listened).await.unwrap();
+    again.listen(&listened, None).await.unwrap();
     let read = read_all(&again, 2).await;
     assert_eq!(
         read.iter().map(|r| r.envelope.clone()).collect::<Vec<_>>(),
@@ -333,7 +339,7 @@ async fn a_partition_read_from_before_its_join_commits_where_it_was_read_from() 
         .unwrap();
     {
         let first = joining_bus(&cluster, "g");
-        first.listen(&listened).await.unwrap();
+        first.listen(&listened, None).await.unwrap();
         let start = Instant::now();
         while first.assigned().is_none() {
             assert!(start.elapsed() < Duration::from_secs(30), "never assigned");
@@ -364,7 +370,7 @@ async fn a_partition_read_from_before_its_join_commits_where_it_was_read_from() 
         // Neither done: held for a deployment that is down when the postman stops.
     }
     let again = joining_bus(&cluster, "g");
-    again.listen(&listened).await.unwrap();
+    again.listen(&listened, None).await.unwrap();
     let read = read_all(&again, 2).await;
     assert_eq!(read[0].envelope, envelope(5));
 }
@@ -381,7 +387,7 @@ async fn a_commit_given_up_on_is_waited_out_before_another_call() {
         ("session.timeout.ms".to_owned(), "6000".to_owned()),
     ]);
     let bus = KafkaBus::new(&properties, "schedr-", "g", Duration::from_millis(300)).unwrap();
-    bus.listen(&BTreeSet::from(["orders.".to_owned()]))
+    bus.listen(&BTreeSet::from(["orders.".to_owned()]), None)
         .await
         .unwrap();
     joining_bus(&cluster, "publisher")
@@ -448,7 +454,7 @@ async fn reading_and_the_end_wait_out_a_call_still_running() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
     let bus = bus_waiting(&cluster, "g", Duration::from_millis(300));
-    bus.listen(&BTreeSet::from(["orders.".to_owned()]))
+    bus.listen(&BTreeSet::from(["orders.".to_owned()]), None)
         .await
         .unwrap();
     joining_bus(&cluster, "publisher")
@@ -481,7 +487,7 @@ async fn a_join_refused_for_a_rebalance_is_asked_again() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
     let bus = bus_waiting(&cluster, "g", Duration::from_secs(10));
-    bus.listen(&BTreeSet::from(["orders.".to_owned()]))
+    bus.listen(&BTreeSet::from(["orders.".to_owned()]), None)
         .await
         .unwrap();
     assigned(&bus).await;
@@ -529,7 +535,7 @@ async fn a_partition_whose_offset_the_broker_couldnt_say_is_not_joined() {
         .apiversion(RDKafkaApiKey::OffsetFetch, Some(1), Some(1))
         .unwrap();
     let bus = joining_bus(&cluster, "g");
-    bus.listen(&BTreeSet::from(["orders.".to_owned()]))
+    bus.listen(&BTreeSet::from(["orders.".to_owned()]), None)
         .await
         .unwrap();
     let start = Instant::now();
@@ -562,7 +568,7 @@ async fn a_partition_read_from_and_not_joined_commits_at_the_end() {
         .await
         .unwrap();
     let bus = joining_bus(&cluster, "g");
-    bus.listen(&BTreeSet::from(["orders.".to_owned()]))
+    bus.listen(&BTreeSet::from(["orders.".to_owned()]), None)
         .await
         .unwrap();
     let start = Instant::now();
@@ -600,7 +606,7 @@ async fn dropping_the_bus_waits_the_timeout_at_most() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
     let bus = bus_waiting(&cluster, "g", Duration::from_millis(300));
-    bus.listen(&BTreeSet::from(["orders.".to_owned()]))
+    bus.listen(&BTreeSet::from(["orders.".to_owned()]), None)
         .await
         .unwrap();
     assigned(&bus).await;
@@ -625,7 +631,7 @@ async fn a_commit_refused_for_a_stale_member_epoch_is_asked_again() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
     let bus = bus_on(&cluster, "g");
-    bus.listen(&BTreeSet::from(["orders.".to_owned()]))
+    bus.listen(&BTreeSet::from(["orders.".to_owned()]), None)
         .await
         .unwrap();
     joining_bus(&cluster, "publisher")
@@ -647,7 +653,7 @@ async fn a_batch_is_published_together_and_read_back_whole() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
     let bus = bus_on(&cluster, "batch");
-    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]))
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
         .await
         .unwrap();
     let envelopes: Vec<Envelope> = (0..50).map(envelope).collect();
@@ -677,7 +683,7 @@ async fn a_batch_keeps_its_order_when_the_producers_queue_is_full() {
         &[("queue.buffering.max.messages", "1")],
         Duration::from_secs(10),
     );
-    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]))
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
         .await
         .unwrap();
     let envelopes: Vec<Envelope> = (0..50).map(envelope).collect();

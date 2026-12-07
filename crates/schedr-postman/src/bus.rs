@@ -27,6 +27,9 @@ pub const POSTMAN: &str = "schedr-postman";
 pub const KEY_ID: &str = "schedr-key-id";
 /// The header holding the signature, base64.
 pub const SIGNATURE: &str = "schedr-signature";
+/// What a Parcel topic carries (decision 549): `parcel`, `reply`, `probe` or `receipt`; signed
+/// with the rest, set on Parcels only, so a message's signed bytes are as before.
+pub const KIND: &str = "schedr-kind";
 
 /// A message's payload on a bus: the message as an inbox takes it, without its origin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +62,8 @@ pub struct Envelope {
     pub key_id: Option<String>,
     /// [`SIGNATURE`].
     pub signature: Option<String>,
+    /// [`KIND`]: a Parcel topic's only.
+    pub kind: Option<String>,
 }
 
 impl Envelope {
@@ -71,6 +76,7 @@ impl Envelope {
             (POSTMAN, &self.postman),
             (KEY_ID, &self.key_id),
             (SIGNATURE, &self.signature),
+            (KIND, &self.kind),
         ]
         .into_iter()
         .filter_map(|(name, value)| value.as_deref().map(|v| (name, v)))
@@ -85,6 +91,7 @@ impl Envelope {
             POSTMAN => &mut self.postman,
             KEY_ID => &mut self.key_id,
             SIGNATURE => &mut self.signature,
+            KIND => &mut self.kind,
             _ => return,
         };
         *slot = Some(value);
@@ -104,10 +111,13 @@ pub struct Signed<'a> {
     pub payload: &'a [u8],
     /// Its topic or routing key.
     pub topic: &'a str,
+    /// A Parcel topic's kind (decision 549); none for a message.
+    pub kind: Option<&'a str>,
 }
 
 /// The bytes a signature covers: the federation, the sender, the postman, the payload and the
-/// topic, each prefixed by its length (8 bytes, big-endian; decision notes 87, 91).
+/// topic, each prefixed by its length (8 bytes, big-endian; decision notes 87, 91); a Parcel's
+/// kind after them, a message having none (so its bytes are as a 1.4.0 postman signs them).
 #[must_use]
 pub fn signed_bytes(signed: &Signed<'_>) -> Vec<u8> {
     let parts = [
@@ -117,8 +127,8 @@ pub fn signed_bytes(signed: &Signed<'_>) -> Vec<u8> {
         signed.payload,
         signed.topic.as_bytes(),
     ];
-    let mut out = Vec::with_capacity(40 + parts.iter().map(|p| p.len()).sum::<usize>());
-    for part in parts {
+    let mut out = Vec::with_capacity(48 + parts.iter().map(|p| p.len()).sum::<usize>());
+    for part in parts.into_iter().chain(signed.kind.map(str::as_bytes)) {
         out.extend_from_slice(&(part.len() as u64).to_be_bytes());
         out.extend_from_slice(part);
     }
@@ -171,6 +181,7 @@ pub fn seal(
         postman,
         payload: &payload,
         topic,
+        kind: None,
     }));
     Ok(Envelope {
         federation: Some(federation.to_owned()),
@@ -179,13 +190,221 @@ pub fn seal(
         key_id: key_id(&keys.public()),
         signature: Some(base64::engine::general_purpose::STANDARD.encode(signature)),
         payload,
+        kind: None,
     })
 }
+
+/// What a Parcel topic carries (decision 549), its kind its tag: the same kind is its envelope's
+/// signed `schedr-kind`. Who sent it, or said a receipt, is its envelope's verified federation and
+/// sender, never written here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ParcelWire {
+    /// A Parcel to a depot.
+    Parcel {
+        /// Its ID.
+        id: String,
+        /// The addressed federation.
+        to_federation: String,
+        /// The addressed sender name.
+        to_sender: String,
+        /// The depot there.
+        depot: String,
+        /// The author's key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        /// A Parcel it refers to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_reply_to: Option<String>,
+        /// Its data.
+        data: serde_json::Value,
+        /// When its sender stops repeating it.
+        deadline: jiff::Timestamp,
+    },
+    /// A reply, to the Parcel `in_reply_to`.
+    Reply {
+        /// Its ID.
+        id: String,
+        /// The addressed federation: the answered Parcel's sender's.
+        to_federation: String,
+        /// The addressed sender name.
+        to_sender: String,
+        /// The Parcel it answers.
+        in_reply_to: String,
+        /// The author's key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        /// Its data.
+        data: serde_json::Value,
+        /// When its sender stops repeating it.
+        deadline: jiff::Timestamp,
+    },
+    /// A probe: a Parcel's ID only, asking its state.
+    Probe {
+        /// The Parcel's ID.
+        id: String,
+        /// The addressed federation.
+        to_federation: String,
+        /// The addressed sender name.
+        to_sender: String,
+        /// When its sender stops repeating it.
+        deadline: jiff::Timestamp,
+    },
+    /// What came back about a Parcel: a receipt or a hint, for its sender.
+    Receipt {
+        /// The Parcel's ID.
+        parcel_id: String,
+        /// The Parcel's sender's federation: where the receipt goes.
+        to_federation: String,
+        /// The Parcel's sender's name.
+        to_sender: String,
+        /// `delivered`, `read`, `expired`, `not_here` or `full`.
+        said: String,
+        /// Why, for an `expired` or a hint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// The DAG whose copy it concerns, for a copy's `read` or `expired` (decision note 104);
+        /// none for the Parcel's own state or a hint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dag: Option<String>,
+        /// When it was said.
+        at: jiff::Timestamp,
+    },
+}
+
+impl ParcelWire {
+    /// Its kind, as its envelope's `schedr-kind` says it.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Parcel { .. } => "parcel",
+            Self::Reply { .. } => "reply",
+            Self::Probe { .. } => "probe",
+            Self::Receipt { .. } => "receipt",
+        }
+    }
+
+    /// The federation and sender name it is addressed to.
+    #[must_use]
+    pub fn to(&self) -> (&str, &str) {
+        match self {
+            Self::Parcel {
+                to_federation,
+                to_sender,
+                ..
+            }
+            | Self::Reply {
+                to_federation,
+                to_sender,
+                ..
+            }
+            | Self::Probe {
+                to_federation,
+                to_sender,
+                ..
+            }
+            | Self::Receipt {
+                to_federation,
+                to_sender,
+                ..
+            } => (to_federation, to_sender),
+        }
+    }
+}
+
+/// `wire`'s envelope from `origin` (federation, sender, postman), for `topic`, signed with
+/// `keys`, its kind in its signed header (decision 549).
+///
+/// # Errors
+///
+/// What failed writing its JSON.
+pub fn seal_parcel(
+    keys: &Keys,
+    origin: (&str, &str, &str),
+    wire: &ParcelWire,
+    topic: &str,
+) -> Result<Envelope, serde_json::Error> {
+    let (federation, sender, postman) = origin;
+    let payload = serde_json::to_vec(wire)?;
+    let kind = wire.kind();
+    let signature = keys.sign(&signed_bytes(&Signed {
+        federation,
+        sender,
+        postman,
+        payload: &payload,
+        topic,
+        kind: Some(kind),
+    }));
+    Ok(Envelope {
+        federation: Some(federation.to_owned()),
+        sender: Some(sender.to_owned()),
+        postman: Some(postman.to_owned()),
+        key_id: key_id(&keys.public()),
+        signature: Some(base64::engine::general_purpose::STANDARD.encode(signature)),
+        payload,
+        kind: Some(kind.to_owned()),
+    })
+}
+
+/// What a postman makes of an envelope read on its federation's Parcel topic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenedParcel {
+    /// It published it itself: dropped.
+    Own,
+    /// Not verified: dropped (`parcels/addressing/verified-only`), with why.
+    Unverified(Unverified),
+    /// Not a Parcel topic's item: dropped, with why.
+    Bad(String),
+    /// Verified: what it is, and the federation and sender its signature proves.
+    Verified(Box<ParcelWire>, String, String),
+}
+
+/// `envelope`, read on the Parcel topic `topic`, opened by `reader`: only a verified one is
+/// anything (decision 549), its kind its signed header's and its payload's alike.
+#[must_use]
+pub fn open_parcel(envelope: &Envelope, topic: &str, reader: &Reader<'_>) -> OpenedParcel {
+    if let Err(why) = verify(envelope, topic, reader.peers) {
+        return OpenedParcel::Unverified(why);
+    }
+    if reader.key.is_some()
+        && envelope.key_id.as_deref() == reader.key
+        && envelope.postman.as_deref() == Some(reader.id)
+    {
+        return OpenedParcel::Own;
+    }
+    let wire: ParcelWire = match serde_json::from_slice(&envelope.payload) {
+        Ok(wire) => wire,
+        Err(e) => return OpenedParcel::Bad(format!("its payload isn't a Parcel's: {e}")),
+    };
+    if envelope.kind.as_deref() != Some(wire.kind()) {
+        return OpenedParcel::Bad(format!(
+            "its signed kind {:?} isn't its payload's `{}`",
+            envelope.kind,
+            wire.kind()
+        ));
+    }
+    match (&envelope.federation, &envelope.sender) {
+        (Some(federation), Some(sender)) => {
+            OpenedParcel::Verified(Box::new(wire), federation.clone(), sender.clone())
+        }
+        _ => OpenedParcel::Unverified(Unverified::Unsigned),
+    }
+}
+
+/// A federation's Parcel topic (Kafka) or routing key (RabbitMQ): `<prefix>.post.<federation>`
+/// (decision 549), reserved as every topic starting `<prefix>.` is.
+#[must_use]
+pub fn parcel_topic(prefix: &str, federation: &str) -> String {
+    format!("{prefix}.post.{federation}")
+}
+
+/// Kafka's longest topic name.
+pub const TOPIC_MOST: usize = 249;
 
 /// Another federation's postman, trusted by its keys (`[[postman.peers]]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
-    /// Its name in logs.
+    /// Its federation, the only one its keys sign as (decision note 108).
     pub name: String,
     /// Its public keys (base64) with their fingerprints.
     pub keys: Vec<(String, String)>,
@@ -225,6 +444,9 @@ pub enum Unverified {
     UnknownKey,
     /// The signature doesn't match.
     BadSignature,
+    /// Signed by a trusted peer's key as a federation not that peer's (decision note 108): a
+    /// peer's keys sign only as its own federation, the postman's own only as its own.
+    OtherFederation,
 }
 
 impl Unverified {
@@ -235,6 +457,7 @@ impl Unverified {
             Self::Unsigned => "unsigned",
             Self::UnknownKey => "unknown_key",
             Self::BadSignature => "bad_signature",
+            Self::OtherFederation => "other_federation",
         }
     }
 }
@@ -292,7 +515,9 @@ pub fn open(envelope: &Envelope, topic: &str, reader: &Reader<'_>) -> Opened {
     )
 }
 
-/// Whether `envelope` is signed by a key of one of `peers`, for `topic`.
+/// Whether `envelope` is signed by a key of one of `peers`, for `topic`, as that peer's own
+/// federation (decision note 108: a peer's `name` is its federation; the postman's own key is
+/// listed under its own).
 fn verify(envelope: &Envelope, topic: &str, peers: &[Peer]) -> Result<(), Unverified> {
     let (Some(federation), Some(sender), Some(postman), Some(id), Some(signature)) = (
         envelope.federation.as_deref(),
@@ -303,12 +528,13 @@ fn verify(envelope: &Envelope, topic: &str, peers: &[Peer]) -> Result<(), Unveri
     ) else {
         return Err(Unverified::Unsigned);
     };
-    let mut known = peers
+    let known: Vec<(&str, &String)> = peers
         .iter()
-        .flat_map(|p| &p.keys)
-        .filter(|(key_id, _)| key_id == id)
-        .peekable();
-    if known.peek().is_none() {
+        .flat_map(|p| p.keys.iter().map(move |k| (p.name.as_str(), k)))
+        .filter(|(_, (key_id, _))| key_id == id)
+        .map(|(name, (_, public))| (name, public))
+        .collect();
+    if known.is_empty() {
         return Err(Unverified::UnknownKey);
     }
     let Ok(signature) = base64::engine::general_purpose::STANDARD.decode(signature) else {
@@ -320,9 +546,21 @@ fn verify(envelope: &Envelope, topic: &str, peers: &[Peer]) -> Result<(), Unveri
         postman,
         payload: &envelope.payload,
         topic,
+        kind: envelope.kind.as_deref(),
     });
-    if known.any(|(_, public)| keys::verify(public, &signed, &signature)) {
+    let signers: Vec<&str> = known
+        .iter()
+        .filter(|(_, public)| keys::verify(public, &signed, &signature))
+        .map(|(name, _)| *name)
+        .collect();
+    if signers.contains(&federation) {
         Ok(())
+    } else if let Some(peer) = signers.first() {
+        // Only a trusted key's holder gets here: worth a warning, never a flood from outside.
+        tracing::warn!(%peer, signed_as = %federation, %topic,
+            "a key of peer {peer} signed as federation {federation}: unverified (a peer's keys \
+             sign only as its own federation, its [[postman.peers]] name)");
+        Err(Unverified::OtherFederation)
     } else {
         Err(Unverified::BadSignature)
     }
@@ -381,11 +619,13 @@ pub trait Bus: Sync {
     fn prefix(&self) -> &str;
     /// Where a message named `name` is published, and what its signature covers.
     fn topic(&self, name: &str) -> String;
-    /// Reads what `listened` (names and prefixes, as deployments listen) is published on, in
-    /// place of what it read before.
+    /// Reads what `listened` (names and prefixes, as deployments listen) is published on, and
+    /// the Parcel topic `parcels` (its federation's, decision 549), in place of what it read
+    /// before.
     fn listen(
         &self,
         listened: &BTreeSet<String>,
+        parcels: Option<&str>,
     ) -> impl Future<Output = Result<(), String>> + Send;
     /// Publishes `envelope` on `topic`, `key` its event's key; done once the bus accepted it,
     /// saying whether any reader took it (decision note 92).
@@ -452,7 +692,7 @@ impl Bus for NoBus {
     fn topic(&self, _: &str) -> String {
         match *self {}
     }
-    async fn listen(&self, _: &BTreeSet<String>) -> Result<(), String> {
+    async fn listen(&self, _: &BTreeSet<String>, _: Option<&str>) -> Result<(), String> {
         match *self {}
     }
     async fn publish(&self, _: &str, _: &str, _: &Envelope) -> Result<Published, String> {

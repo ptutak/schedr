@@ -315,7 +315,7 @@ federation = "acme"
 key_file = "/etc/schedr/postman.key"
 
 [[postman.peers]]                     # another federation's postman, trusted by its key
-name = "globex"
+name = "globex"                       # its federation: its keys sign only as globex
 keys = ["AVzQdLeO/ueErQ/SrgRjG815yrtHqwGzoCqeamqOtqI="]   # two while one rotates
 
 [[postman.buses]]

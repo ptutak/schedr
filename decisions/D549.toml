@@ -12,7 +12,7 @@ contact or an upstream value), only between verified senders, on each federation
 `<prefix>.post.<federation>`. The sender keeps it in its outbox and resends it, then probes, until
 the receipt it waits for (`delivered`, `read`; `expired`); the receiver answers each repeat with
 the Parcel's state, keeping tombstones until the Parcel's deadline (corrected by DN101); `not here` and `full` are hints, never outcomes, as
-no one knows a federation's membership. A depot's reader is a trigger, a held wait, a sensor's
+no one knows a federation's membership. Depots are declared once (corrected by DN105); paused DAGs aren't counted and `partly_read` lies between (corrected by DN107); a received Parcel is stored per sender and ID (corrected by DN110); a copy's returns are counted with its holding, in M5.5d (corrected by DN111). A depot's reader is a trigger, a held wait, a sensor's
 `wait_for=`, or `collect` in a task; a taken Parcel is held for its run and read when the run (or
 `settled_by=`) settles it, returned unread otherwise, at most `max_returns` times. `Parcel(...)` is
 a node the master sends and holds; `parcel.reply(data)` is a new Parcel to the answered one's reply
@@ -21,7 +21,7 @@ messages, one shared mail topic, mail as events, a depot per Parcel, threads, a 
 directory, taken at attempt end, a hold limit, a `taken` receipt, the names Mail and Mailbox.
 '''
 history = "JOURNAL.md#D549"  # <a id="D549"></a> starts its JOURNAL.md entry
-step = "M5.5c"  # the plan step that builds it; "later"; "n/a" for a rule
+step = "M5.5d"  # the plan step that builds it; "later"; "n/a" for a rule
 code = []
 changes = ["parcels/addressing/depot", "parcels/addressing/id", "parcels/addressing/parcel", "parcels/addressing/sender", "parcels/addressing/to", "parcels/addressing/verified-only", "parcels/depots/declared", "parcels/depots/held", "parcels/depots/max-returns", "parcels/depots/page", "parcels/depots/readers", "parcels/depots/settled-by", "parcels/depots/stored", "parcels/depots/uses", "parcels/guarantee/no-silent-loss", "parcels/receipts/current-state", "parcels/receipts/first-wins", "parcels/receipts/hints", "parcels/receipts/kinds", "parcels/receipts/tombstones", "parcels/replies/box", "parcels/replies/reply", "parcels/routing/kinds", "parcels/routing/not-addressed", "parcels/routing/own-federation", "parcels/routing/resend", "parcels/routing/topic", "parcels/sending/from-code", "parcels/sending/node"]
 diff = [

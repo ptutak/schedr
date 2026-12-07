@@ -127,3 +127,81 @@ async fn a_pass_deletes_messages_past_the_outbox_age_cap() {
     );
     assert_eq!(db.outbox_size().await.unwrap(), 1);
 }
+
+#[tokio::test]
+async fn a_pass_ages_parcels_with_the_inbox_and_forgets_what_no_one_may_ask_of() {
+    // Decision 549: unread past `[messages] inbox_max_age` expires; a sent Parcel no run keeps,
+    // past its deadline, goes (decision note 101).
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
+        unreachable!()
+    };
+    sqlx::query("INSERT INTO dags (dag_id, first_seen_at) VALUES ('intake', '2026-11-01')")
+        .execute(pool)
+        .await
+        .unwrap();
+    db.set_depot_readers(
+        "intake",
+        &[schedr_db::parcels::DepotReader {
+            depot: "orders".to_owned(),
+            senders: vec![schedr_model::parcels::SenderPattern::new("*/*").unwrap()],
+            read_by: schedr_db::parcels::ReadBy::All,
+        }],
+    )
+    .await
+    .unwrap();
+    let data = serde_json::json!(1);
+    let received = "2026-11-01T00:00:00Z".parse().unwrap();
+    let item = schedr_db::parcels::Delivered {
+        id: "0193a000-0000-7000-8000-000000000001",
+        what: schedr_db::parcels::Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+        federation: "acme",
+        sender: "us",
+        own: false,
+        key: None,
+        in_reply_to: None,
+        deadline: "2026-11-30T00:00:00Z".parse().unwrap(),
+    };
+    db.receive_parcels(
+        &[item],
+        received,
+        std::num::NonZeroU64::new(10).unwrap(),
+        schedr_db::parcels::Deadlines {
+            skew: jiff::SignedDuration::from_hours(1),
+            longest_wait: jiff::SignedDuration::from_hours(365 * 24),
+        },
+    )
+    .await
+    .unwrap();
+    let parcel = schedr_db::parcels::NewParcel {
+        id: "0193a000-0000-7000-8000-000000000002",
+        to_federation: "acme",
+        to_sender: "eu",
+        depot: Some("orders"),
+        key: None,
+        in_reply_to: None,
+        data: &data,
+        deadline: "2026-11-02T00:00:00Z".parse().unwrap(),
+        run_id: None,
+        awaits: schedr_db::parcels::Awaits::Delivered,
+    };
+    db.send_parcel(&parcel, "anna", None, received, 10)
+        .await
+        .unwrap();
+    let settings = RetentionSettings::default().with_inbox(Duration::from_hours(7 * 24));
+    let now = "2026-11-10T00:00:00Z".parse().unwrap();
+    let metrics = MasterMetrics::default();
+    let done = pass(&db, &settings, now, || true, &metrics).await.unwrap();
+    assert_eq!(
+        done,
+        Pass {
+            parcels_expired: 1,
+            parcels_forgotten: 1,
+            ..Pass::default()
+        }
+    );
+}

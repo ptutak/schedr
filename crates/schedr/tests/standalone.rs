@@ -5921,6 +5921,29 @@ impl schedr_postman::Mailbox for DiesBeforeAck {
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.0.report(target, report)
     }
+
+    fn parcels_out(
+        &self,
+        target: &schedr_postman::Target,
+    ) -> impl Future<Output = Result<schedr_api::parcels::OutBatch, String>> + Send {
+        self.0.parcels_out(target)
+    }
+
+    fn parcels_in(
+        &self,
+        target: &schedr_postman::Target,
+        delivery: &schedr_api::parcels::InDelivery,
+    ) -> impl Future<Output = Result<schedr_api::parcels::InAnswers, String>> + Send {
+        self.0.parcels_in(target, delivery)
+    }
+
+    fn parcels_receipts(
+        &self,
+        target: &schedr_postman::Target,
+        receipts: &schedr_api::parcels::Receipts,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        self.0.parcels_receipts(target, receipts)
+    }
 }
 
 fn http_mailbox(copy: &str) -> schedr_postman::http::HttpMailbox {
@@ -6039,4 +6062,248 @@ fn two_copies_of_one_postman_start_each_run_once() {
         both.contains("another copy of this postman serves its outbox"),
         "one copy met the other's lease: {both}"
     );
+}
+
+/// A deployment sending as `sender` whose Parcels repeat within a second or two, its DAG `ship`
+/// reading the depot `orders` from `acme/*` (decision 549; the reader written as a parse will
+/// write it, M5.5d), its depots holding one Parcel per sender.
+fn parcelling(sender: &str, token_dir: &Path) -> Standalone {
+    let token_file = token_dir.join(format!("{sender}-token"));
+    std::fs::write(&token_file, format!("{sender}-postman-token-long-enough")).unwrap();
+    let standalone = Standalone::start_configured(
+        &[(
+            "orders.py",
+            "from schedr import Dag, task\n\n@task\ndef ship() -> None:\n    pass\n\nwith Dag(\"ship\"):\n    ship()\n",
+        )],
+        None,
+        &[],
+        &format!("\n[messages]\nsender = \"{sender}\"\n[parcels]\ndepot_per_sender = 1\n"),
+        &[
+            ("SCHEDR_CONFIG__WEBSERVER__MAILBOX_PORT", "0"),
+            (
+                "SCHEDR_CONFIG__WEBSERVER__MAILBOX_TOKEN_FILE",
+                token_file.to_str().unwrap(),
+            ),
+            ("SCHEDR_HIDDEN__WEBSERVER__PARCEL_REPEAT_FIRST", "1s"),
+            ("SCHEDR_HIDDEN__WEBSERVER__PARCEL_REPEAT_MOST", "2s"),
+        ],
+    );
+    standalone.wait("DAGs", || standalone.dag_ids() == ["ship"]);
+    let url = format!(
+        "sqlite://{}",
+        standalone.dir.path().join("data/schedr.db").display()
+    );
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let db = schedr_db::Database::connect(&url).await.unwrap();
+        db.set_depot_readers(
+            "ship",
+            &[schedr_db::parcels::DepotReader {
+                depot: "orders".to_owned(),
+                senders: vec![schedr_model::parcels::SenderPattern::new("acme/*").unwrap()],
+                read_by: schedr_db::parcels::ReadBy::All,
+            }],
+        )
+        .await
+        .unwrap();
+    });
+    standalone
+}
+
+/// `POST` of `body` on `standalone`'s API: its status and JSON.
+fn post_json(standalone: &Standalone, path: &str, body: &Value) -> (u16, Value) {
+    let output = Command::new("curl")
+        .args([
+            "-s",
+            "-o",
+            "-",
+            "-w",
+            "\n%{http_code}",
+            "-X",
+            "POST",
+            "-H",
+            "content-type: application/json",
+            "-d",
+        ])
+        .arg(body.to_string())
+        .arg(format!("{}{path}", standalone.api))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let (json, status) = text.rsplit_once('\n').unwrap_or((&text, "0"));
+    (
+        status.trim().parse().unwrap_or(0),
+        serde_json::from_str(json).unwrap_or(Value::Null),
+    )
+}
+
+/// How many Parcels of `id` `standalone` keeps received.
+fn received_parcels(standalone: &Standalone, id: &str) -> i64 {
+    let url = format!(
+        "sqlite://{}",
+        standalone.dir.path().join("data/schedr.db").display()
+    );
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let db = schedr_db::Database::connect(&url).await.unwrap();
+        let schedr_db::Pool::Sqlite(pool) = db.pool() else {
+            unreachable!()
+        };
+        sqlx::query_scalar("SELECT COUNT(*) FROM depot_parcels WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    })
+}
+
+/// M5.5c (decision 549, `parcels/guarantee/no-silent-loss`): two federations exchange Parcels
+/// over `bus`. A Parcel sent while the addressed federation's postman isn't there yet (the bus
+/// gives it to no one) comes again until `delivered`, and is stored once; one to a depot no DAG
+/// reads gets `not here`, one past the depot's cap `full`, neither stored; a reply to a Parcel
+/// sent by no run gets `not here` back across the bus.
+fn two_federations_exchange_parcels_over(bus: &str) {
+    let dir = TempDir::new().unwrap();
+    let eu = parcelling("prod-eu", dir.path());
+    let us = parcelling("prod-us", dir.path());
+    std::fs::write(dir.path().join("view-token"), VIEW_TOKEN).unwrap();
+    let (acme_key, acme_public) = postman_key(dir.path(), "acme");
+    let (globex_key, globex_public) = postman_key(dir.path(), "globex");
+    let acme = PostmanProcess::start(
+        dir.path(),
+        "acme",
+        &federated_postman_config(
+            "acme-postman",
+            "acme",
+            &acme_key,
+            ("globex", &globex_public),
+            (
+                "eu",
+                &mailbox_from_log(&eu),
+                &dir.path().join("prod-eu-token"),
+            ),
+            bus,
+        ),
+    );
+    let (status, sent) = post_json(
+        &eu,
+        "/api/v1/parcels",
+        &json!({"to": "globex/prod-us", "depot": "orders", "key": "o-1", "data": {"n": 1}}),
+    );
+    assert_eq!(status, 201, "{sent}");
+    let id = sent["id"].as_str().unwrap().to_owned();
+    // Published, and repeated, while globex has no postman: nobody reads it yet.
+    std::thread::sleep(Duration::from_secs(2));
+    let globex = PostmanProcess::start(
+        dir.path(),
+        "globex",
+        &federated_postman_config(
+            "globex-postman",
+            "globex",
+            &globex_key,
+            ("acme", &acme_public),
+            (
+                "us",
+                &mailbox_from_log(&us),
+                &dir.path().join("prod-us-token"),
+            ),
+            bus,
+        ),
+    );
+    let state = |parcel: &str| {
+        eu.get(&format!("/api/v1/parcels/{parcel}"))
+            .unwrap_or(Value::Null)
+    };
+    globex.wait(&us, "the Parcel delivered, its receipt back", || {
+        state(&id)["state"] == "delivered"
+    });
+    assert_eq!(
+        received_parcels(&us, &id),
+        1,
+        "stored once\n{}",
+        globex.log()
+    );
+    let shown = state(&id);
+    assert_eq!(shown["receipts"][0]["from"], "globex/prod-us", "{shown}");
+    hints_and_replies_come_back((&eu, &us), (&acme, &globex), &id);
+}
+
+/// After `id` was delivered from eu to us: a depot no DAG reads gets `not here`, one past its cap
+/// `full`, neither stored; us's reply to `id`, sent by no run, gets `not here` back.
+fn hints_and_replies_come_back(
+    (eu, us): (&Standalone, &Standalone),
+    (acme, globex): (&PostmanProcess, &PostmanProcess),
+    id: &str,
+) {
+    let state = |parcel: &str| {
+        eu.get(&format!("/api/v1/parcels/{parcel}"))
+            .unwrap_or(Value::Null)
+    };
+    // A depot no DAG reads, and one past its cap: hints, nothing stored, still repeating.
+    let (_, nowhere) = post_json(
+        eu,
+        "/api/v1/parcels",
+        &json!({"to": "globex/prod-us", "depot": "invoices"}),
+    );
+    let (_, crowded) = post_json(
+        eu,
+        "/api/v1/parcels",
+        &json!({"to": "globex/prod-us", "depot": "orders"}),
+    );
+    let hinted = |parcel: &Value, said: &str| {
+        let parcel = parcel["id"].as_str().unwrap_or_default().to_owned();
+        let shown = state(&parcel);
+        shown["state"] == "sending"
+            && shown["receipts"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|r| r["said"] == said))
+    };
+    globex.wait(us, "not here for no depot", || hinted(&nowhere, "not_here"));
+    globex.wait(us, "full past the cap", || hinted(&crowded, "full"));
+    for parcel in [&nowhere, &crowded] {
+        assert_eq!(received_parcels(us, parcel["id"].as_str().unwrap()), 0);
+    }
+    // us answers the Parcel; eu's sender was no run, so nothing waits for the reply.
+    let (status, reply) = post_json(
+        us,
+        "/api/v1/parcels",
+        &json!({"reply_to": id, "data": {"ok": true}}),
+    );
+    assert_eq!(status, 201, "{reply}");
+    let reply_id = reply["id"].as_str().unwrap().to_owned();
+    let reply_state = || {
+        us.get(&format!("/api/v1/parcels/{reply_id}"))
+            .unwrap_or(Value::Null)
+    };
+    acme.wait(eu, "the reply's not-here back across the bus", || {
+        reply_state()["receipts"].as_array().is_some_and(|r| {
+            r.iter()
+                .any(|r| r["said"] == "not_here" && r["reason"] == "nothing_to_answer")
+        })
+    });
+}
+
+#[test]
+fn two_federations_exchange_parcels_over_kafka() {
+    let servers = std::env::var("SCHEDR_TEST_KAFKA").expect(
+        "SCHEDR_TEST_KAFKA: a Kafka broker's host:port (`make test-integration` starts one)",
+    );
+    two_federations_exchange_parcels_over(&format!(
+        "[[postman.buses]]\nname = \"main\"\nkind = \"kafka\"\nprefix = \"{}\"\n\
+         [postman.buses.kafka]\n\"bootstrap.servers\" = \"{servers}\"\n\
+         \"auto.offset.reset\" = \"latest\"\n",
+        bus_prefix()
+    ));
+}
+
+#[test]
+fn two_federations_exchange_parcels_over_rabbitmq() {
+    let url = std::env::var("SCHEDR_TEST_RABBITMQ").expect(
+        "SCHEDR_TEST_RABBITMQ: a RabbitMQ broker's amqp:// URL (`make test-integration` starts one)",
+    );
+    let password = std::env::var("SCHEDR_TEST_RABBITMQ_PASSWORD_FILE")
+        .expect("SCHEDR_TEST_RABBITMQ_PASSWORD_FILE: its user's password in a file");
+    two_federations_exchange_parcels_over(&format!(
+        "[[postman.buses]]\nname = \"main\"\nkind = \"rabbitmq\"\nprefix = \"{}\"\n\
+         [postman.buses.rabbitmq]\nurl = \"{url}\"\npassword_file = \"{password}\"\n",
+        bus_prefix()
+    ));
 }

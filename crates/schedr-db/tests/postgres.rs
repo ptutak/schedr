@@ -5109,3 +5109,558 @@ mod messages {
         assert_eq!(kept, ["orders.b", "orders.c", "ordersx"]);
     }
 }
+
+/// Parcels on Postgres (decision 549): its UUID, time and boolean columns, and two postman copies
+/// never given the same repeat.
+mod parcels {
+    use std::num::NonZeroU64;
+
+    use super::*;
+    use jiff::SignedDuration;
+    use pretty_assertions::assert_eq;
+    use schedr_db::messages::Retry;
+    use schedr_db::parcels::{
+        Answer, Awaits, CopyDone, Deadlines, Delivered, DepotReader, Due, Expiry, Incoming,
+        NewParcel, NotHere, OutState, ReadBy, Receipt, Said, SentParcel,
+    };
+    use schedr_model::parcels::SenderPattern;
+
+    const REPEAT: Retry = Retry {
+        first: SignedDuration::from_secs(10),
+        most: SignedDuration::from_secs(300),
+    };
+    // The tests' deadlines lie up to weeks ahead: a year's limit leaves them in (decision note 109
+    // has a test of its own).
+    const SKEW: Deadlines = Deadlines {
+        skew: SignedDuration::from_hours(1),
+        longest_wait: SignedDuration::from_hours(365 * 24),
+    };
+    const ID: &str = "0193a000-0000-7000-8000-000000000001";
+    const ID2: &str = "0193a000-0000-7000-8000-000000000002";
+    const RUN: &str = "0193a000-0000-7000-8000-0000000000aa";
+
+    /// One ageing pass as the retention job makes it; (copies expired, rows gone).
+    async fn age(db: &Database, now: Timestamp, max_age: SignedDuration) -> (u64, u64) {
+        let before = now.checked_sub(max_age).unwrap();
+        let expired = db.expire_parcels(before, 1000).await.unwrap();
+        let gone = db.forget_received_parcels(now, 1000).await.unwrap()
+            + db.forget_sent_parcels(now, 1000).await.unwrap();
+        (expired, gone)
+    }
+
+    fn pg(db: &Database) -> &sqlx::PgPool {
+        match db.pool() {
+            Pool::Postgres(pool) => pool,
+            Pool::Sqlite(_) => panic!("expected Postgres"),
+        }
+    }
+
+    /// A database with DAG `intake` (reading `orders` from `acme-us/*`) and its run `RUN`.
+    async fn ready() -> Database {
+        let db = fresh().await;
+        sqlx::raw_sql(
+            "INSERT INTO dags (dag_id, first_seen_at) VALUES ('intake', now()); \
+             INSERT INTO parse_results (id, root, content_hash, schedr_version, worker_id, \
+             parsed_at) VALUES ('0193a000-0000-7000-8000-0000000000f1', 'etl', 'h1', '1.4', 'w1', now()); \
+             INSERT INTO dag_versions (id, dag_id, parse_result_id, dag_json, created_at) \
+             VALUES ('0193a000-0000-7000-8000-0000000000f2', 'intake', \
+             '0193a000-0000-7000-8000-0000000000f1', '{}', now()); \
+             INSERT INTO runs (id, dag_id, dag_version_id, kind, state, planned_for, since, \
+             triggered_at, triggered_by) VALUES ('0193a000-0000-7000-8000-0000000000aa', \
+             'intake', '0193a000-0000-7000-8000-0000000000f2', 'manual', 'running', now(), now(), \
+             now(), 'anna');",
+        )
+        .execute(pg(&db))
+        .await
+        .unwrap();
+        db.set_depot_readers(
+            "intake",
+            &[DepotReader {
+                depot: "orders".to_owned(),
+                senders: vec![SenderPattern::new("acme-us/*").unwrap()],
+                read_by: ReadBy::All,
+            }],
+        )
+        .await
+        .unwrap();
+        db
+    }
+
+    fn parcel<'a>(id: &'a str, data: &'a serde_json::Value, awaits: Awaits) -> NewParcel<'a> {
+        NewParcel {
+            id,
+            to_federation: "acme-us",
+            to_sender: "prod-us",
+            depot: Some("orders"),
+            key: Some("o-1"),
+            in_reply_to: None,
+            data,
+            deadline: ts("2026-12-07T11:00:00Z"),
+            run_id: Some(RUN),
+            awaits,
+        }
+    }
+
+    fn receipt(said: Said) -> Receipt<'static> {
+        Receipt {
+            parcel_id: ID,
+            said,
+            reason: None,
+            dag: None,
+            federation: "acme-us",
+            sender: "prod-us",
+            postman: "us-post",
+            at: ts("2026-12-07T10:01:00Z"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_parcel_is_sent_repeated_probed_and_stopped_by_its_receipts() {
+        let db = ready().await;
+        let data = json!({"order": 1});
+        let now = ts("2026-12-07T10:00:00Z");
+        let sent = db
+            .send_parcel(&parcel(ID, &data, Awaits::Read), "anna", Some("k"), now, 10)
+            .await
+            .unwrap();
+        assert!(
+            matches!(sent, SentParcel::New(ref p) if p.state == OutState::Sending),
+            "{sent:?}"
+        );
+        let again = db
+            .send_parcel(&parcel(ID, &data, Awaits::Read), "anna", Some("k"), now, 10)
+            .await
+            .unwrap();
+        assert!(matches!(again, SentParcel::Again(_)), "{again:?}");
+        let due = db.parcels_due(10, now, REPEAT).await.unwrap();
+        assert!(
+            matches!(due.as_slice(), [Due::Whole(p)] if p.data == data),
+            "{due:?}"
+        );
+        assert_eq!(
+            db.take_receipts(&[receipt(Said::Delivered)]).await.unwrap(),
+            vec![true]
+        );
+        let due = db
+            .parcels_due(10, ts("2026-12-07T10:05:00Z"), REPEAT)
+            .await
+            .unwrap();
+        assert!(matches!(due.as_slice(), [Due::Probe { .. }]), "{due:?}");
+        db.take_receipts(&[receipt(Said::Read)]).await.unwrap();
+        assert_eq!(
+            db.parcels_due(10, ts("2026-12-07T10:30:00Z"), REPEAT)
+                .await
+                .unwrap(),
+            vec![]
+        );
+        assert_eq!(
+            db.sent_parcel(ID).await.unwrap().unwrap().state,
+            OutState::Read
+        );
+        assert_eq!(db.parcel_receipts(ID).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn two_copies_asking_at_once_never_get_the_same_repeat() {
+        let db = ready().await;
+        let data = json!(1);
+        let now = ts("2026-12-07T10:00:00Z");
+        for n in 0..20 {
+            let id = format!("0193a000-0000-7000-8000-0000000001{n:02}");
+            db.send_parcel(
+                &parcel(&id, &data, Awaits::Delivered),
+                "anna",
+                None,
+                now,
+                100,
+            )
+            .await
+            .unwrap();
+        }
+        let (a, b) = tokio::join!(
+            db.parcels_due(20, now, REPEAT),
+            db.parcels_due(20, now, REPEAT)
+        );
+        let mut ids: Vec<String> = a
+            .unwrap()
+            .into_iter()
+            .chain(b.unwrap())
+            .map(|due| match due {
+                Due::Whole(p) => p.id,
+                Due::Probe { id, .. } => id,
+            })
+            .collect();
+        let given = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!((given, ids.len()), (20, 20));
+    }
+
+    #[tokio::test]
+    async fn a_delivery_is_stored_once_answered_by_state_and_remembered_past_its_deadline() {
+        let db = ready().await;
+        let data = json!({"n": 1});
+        let now = ts("2026-12-07T10:00:00Z");
+        let item = |id: &'static str, what: Incoming<'static>| Delivered {
+            id,
+            what,
+            federation: "acme-us",
+            sender: "prod-us",
+            own: true,
+            key: None,
+            in_reply_to: None,
+            deadline: ts("2026-12-20T00:00:00Z"),
+        };
+        let data: &'static serde_json::Value = Box::leak(Box::new(data));
+        let cap = NonZeroU64::new(1).unwrap();
+        let answers = db
+            .receive_parcels(
+                &[
+                    item(
+                        ID,
+                        Incoming::Parcel {
+                            depot: "orders",
+                            data,
+                        },
+                    ),
+                    item(
+                        ID,
+                        Incoming::Parcel {
+                            depot: "orders",
+                            data,
+                        },
+                    ),
+                    item(
+                        ID2,
+                        Incoming::Parcel {
+                            depot: "orders",
+                            data,
+                        },
+                    ),
+                    item(
+                        ID2,
+                        Incoming::Parcel {
+                            depot: "invoices",
+                            data,
+                        },
+                    ),
+                    item("0193a000-0000-7000-8000-000000000003", Incoming::Probe),
+                ],
+                now,
+                cap,
+                SKEW,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            answers,
+            vec![
+                Answer::delivered(),
+                Answer::delivered(),
+                Answer::Full,
+                Answer::NotHere(NotHere::NoDepot),
+                Answer::NotHere(NotHere::Unknown),
+            ]
+        );
+        let week = SignedDuration::from_hours(7 * 24);
+        assert_eq!(age(&db, ts("2026-12-14T10:00:00Z"), week).await, (1, 0));
+        let probe = db
+            .receive_parcels(&[item(ID, Incoming::Probe)], now, cap, SKEW)
+            .await
+            .unwrap();
+        assert_eq!(
+            probe,
+            vec![Answer::Stored(
+                OutState::Expired,
+                Some(Expiry::Aged),
+                vec![("intake".to_owned(), CopyDone::Expired(Expiry::Aged))],
+            )]
+        );
+        assert_eq!(age(&db, ts("2026-12-20T01:00:00Z"), week).await.1, 1);
+    }
+
+    #[tokio::test]
+    async fn a_reply_is_taken_while_its_run_goes_from_its_addressee_only() {
+        let db = ready().await;
+        let data = json!(1);
+        let now = ts("2026-12-07T10:00:00Z");
+        db.send_parcel(
+            &parcel(ID, &data, Awaits::Delivered),
+            "task:run/a",
+            None,
+            now,
+            10,
+        )
+        .await
+        .unwrap();
+        let reply = |id: &'static str, sender: &'static str| Delivered {
+            id,
+            what: Incoming::Reply {
+                data: &serde_json::Value::Null,
+            },
+            federation: "acme-us",
+            sender,
+            own: false,
+            key: None,
+            in_reply_to: Some(ID),
+            deadline: ts("2026-12-07T12:00:00Z"),
+        };
+        let cap = NonZeroU64::new(10).unwrap();
+        let answers = db
+            .receive_parcels(
+                &[
+                    reply(ID2, "prod-us"),
+                    reply("0193a000-0000-7000-8000-000000000003", "dev"),
+                ],
+                now,
+                cap,
+                SKEW,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            answers,
+            vec![
+                Answer::delivered(),
+                Answer::NotHere(NotHere::NotItsAddressee)
+            ]
+        );
+        sqlx::query("UPDATE runs SET state = 'success'")
+            .execute(pg(&db))
+            .await
+            .unwrap();
+        let late = db
+            .receive_parcels(
+                &[reply("0193a000-0000-7000-8000-000000000004", "prod-us")],
+                now,
+                cap,
+                SKEW,
+            )
+            .await
+            .unwrap();
+        assert_eq!(late, vec![Answer::NotHere(NotHere::NothingToAnswer)]);
+        let week = SignedDuration::from_hours(7 * 24);
+        assert_eq!(age(&db, ts("2026-12-07T12:00:00Z"), week).await.1, 1);
+    }
+
+    /// agy's review of M5.5c1: receipts taken at once by two webservers move a Parcel once and
+    /// forward only, and are kept once (its row locked, the receipts' unique indexes).
+    #[tokio::test]
+    async fn receipts_taken_at_once_move_a_parcel_once_and_forward_only() {
+        let db = ready().await;
+        let data = json!(1);
+        let now = ts("2026-12-07T10:00:00Z");
+        db.send_parcel(&parcel(ID, &data, Awaits::Read), "anna", None, now, 10)
+            .await
+            .unwrap();
+        // One pool, two connections: two transactions at once, as two webservers' are.
+        let (read, delivered) = ([receipt(Said::Read)], [receipt(Said::Delivered)]);
+        for _ in 0..10 {
+            let (a, b) = tokio::join!(db.take_receipts(&read), db.take_receipts(&delivered));
+            a.unwrap();
+            b.unwrap();
+        }
+        assert_eq!(
+            db.sent_parcel(ID).await.unwrap().unwrap().state,
+            OutState::Read
+        );
+        let kept = db.parcel_receipts(ID).await.unwrap();
+        let mut said: Vec<&str> = kept.iter().map(|r| r.said.as_str()).collect();
+        said.sort_unstable();
+        assert_eq!(said, ["delivered", "read"], "{kept:?}");
+    }
+
+    /// Decision note 107 on Postgres (its `paused` a boolean): a paused DAG's unread copy isn't
+    /// counted, so the other's read makes the Parcel read; unpaused, it is partly read.
+    #[tokio::test]
+    async fn a_paused_dags_copy_isnt_counted() {
+        let db = ready().await;
+        sqlx::raw_sql(
+            "INSERT INTO dags (dag_id, first_seen_at) VALUES ('nightly', now()); \
+             INSERT INTO dag_triggers (dag_id, kind, paused) VALUES ('nightly', 'schedule', TRUE);",
+        )
+        .execute(pg(&db))
+        .await
+        .unwrap();
+        db.set_depot_readers(
+            "nightly",
+            &[DepotReader {
+                depot: "orders".to_owned(),
+                senders: vec![SenderPattern::new("acme-us/*").unwrap()],
+                read_by: ReadBy::All,
+            }],
+        )
+        .await
+        .unwrap();
+        let data: &'static serde_json::Value = Box::leak(Box::new(json!(1)));
+        let item = |what| Delivered {
+            id: ID,
+            what,
+            federation: "acme-us",
+            sender: "prod-us",
+            own: true,
+            key: None,
+            in_reply_to: None,
+            deadline: ts("2026-12-08T00:00:00Z"),
+        };
+        let now = ts("2026-12-07T10:00:00Z");
+        let cap = NonZeroU64::new(10).unwrap();
+        let parcel = item(Incoming::Parcel {
+            depot: "orders",
+            data,
+        });
+        db.receive_parcels(&[parcel], now, cap, SKEW).await.unwrap();
+        sqlx::query("UPDATE parcel_copies SET state = 'read' WHERE dag_id = 'intake'")
+            .execute(pg(&db))
+            .await
+            .unwrap();
+        let state = |answers: Vec<Answer>| match &answers[0] {
+            Answer::Stored(state, _, _) => *state,
+            other => panic!("not stored: {other:?}"),
+        };
+        let probe = || item(Incoming::Probe);
+        assert_eq!(
+            state(
+                db.receive_parcels(&[probe()], now, cap, SKEW)
+                    .await
+                    .unwrap()
+            ),
+            OutState::Read
+        );
+        sqlx::query("UPDATE dag_triggers SET paused = FALSE")
+            .execute(pg(&db))
+            .await
+            .unwrap();
+        assert_eq!(
+            state(
+                db.receive_parcels(&[probe()], now, cap, SKEW)
+                    .await
+                    .unwrap()
+            ),
+            OutState::PartlyRead
+        );
+    }
+    /// Decision note 110 (agy's fifth review of M5.5c): two senders' Parcels of one ID are two,
+    /// promoted, expired, cleared and forgotten apart, as the row values and keys read on
+    /// Postgres.
+    #[tokio::test]
+    async fn two_senders_parcels_of_one_id_are_kept_apart() {
+        let db = ready().await;
+        let id3 = "0193a000-0000-7000-8000-000000000003";
+        let id2 = "0193a000-0000-7000-8000-000000000002";
+        for (id, sender, state, keep) in [
+            (ID, "prod-a", "unread", "2026-12-08T00:00:00Z"),
+            (ID, "prod-b", "unread", "2026-12-30T00:00:00Z"),
+            (id3, "prod-b", "unread", "2026-12-30T00:00:00Z"),
+            (id2, "prod-a", "waiting", "2026-12-30T00:00:00Z"),
+            (id2, "prod-b", "waiting", "2026-12-30T00:00:00Z"),
+        ] {
+            sqlx::query(
+                "INSERT INTO depot_parcels (id, depot, from_federation, from_sender, own, data, \
+                 received_at, deadline, keep_until, read_by) VALUES ($1::uuid, 'orders', \
+                 'acme-us', $2, FALSE, '1', '2026-12-01T09:00:00Z', $3::timestamptz, \
+                 $3::timestamptz, 'all') ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(sender)
+            .bind(keep)
+            .execute(pg(&db))
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO parcel_copies (parcel_id, dag_id, depot, from_federation, \
+                 from_sender, received_at, state, returns) VALUES ($1::uuid, 'intake', 'orders', \
+                 'acme-us', $2, '2026-12-01T09:00:00Z', $3, 0)",
+            )
+            .bind(id)
+            .bind(sender)
+            .bind(state)
+            .execute(pg(&db))
+            .await
+            .unwrap();
+        }
+        let senders = db.received_parcel_senders(ID).await.unwrap();
+        assert_eq!(senders.len(), 2, "{senders:?}");
+        // At a cap of 2, prod-a (one open) has room for one, prod-b (two open) none.
+        let two = NonZeroU64::new(2).unwrap();
+        assert_eq!(db.promote_waiting(two, 10).await.unwrap(), 1);
+        let waiting: Vec<String> =
+            sqlx::query_scalar("SELECT from_sender FROM parcel_copies WHERE state = 'waiting'")
+                .fetch_all(pg(&db))
+                .await
+                .unwrap();
+        assert_eq!(waiting, ["prod-b"]);
+        // Aged out one copy at a time: each its sender's alone, its data cleared once none of
+        // its copies is open.
+        let before = ts("2026-12-07T00:00:00Z");
+        let cleared = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM depot_parcels WHERE data IS NULL")
+                .fetch_one(pg(&db))
+                .await
+                .unwrap()
+        };
+        assert_eq!(db.expire_parcels(before, 1).await.unwrap(), 1);
+        assert_eq!(cleared().await, 1);
+        assert_eq!(db.expire_parcels(before, 10).await.unwrap(), 4);
+        assert_eq!(cleared().await, 5);
+        // prod-a's ID, kept until the 8th, goes; every other stays.
+        assert_eq!(
+            db.forget_received_parcels(ts("2026-12-09T00:00:00Z"), 10)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.received_parcel_senders(ID).await.unwrap(),
+            [("acme-us".to_owned(), "prod-b".to_owned())]
+        );
+    }
+    /// agy's sixth review of M5.5c: a copy taken (held) while expiry waits for its row stays
+    /// held: Postgres checks the update's own conditions again on the row it waited for.
+    #[tokio::test]
+    async fn a_copy_held_while_expiry_waits_for_it_stays_held() {
+        let db = ready().await;
+        sqlx::query(
+            "INSERT INTO depot_parcels (id, depot, from_federation, from_sender, own, data, \
+             received_at, deadline, keep_until, read_by) VALUES ($1::uuid, 'orders', 'acme-us', \
+             'prod-us', FALSE, '1', '2026-12-01T09:00:00Z', '2026-12-30T00:00:00Z', \
+             '2026-12-30T00:00:00Z', 'all')",
+        )
+        .bind(ID)
+        .execute(pg(&db))
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO parcel_copies (parcel_id, dag_id, depot, from_federation, from_sender, \
+             received_at, state, returns) VALUES ($1::uuid, 'intake', 'orders', 'acme-us', \
+             'prod-us', '2026-12-01T09:00:00Z', 'unread', 0)",
+        )
+        .bind(ID)
+        .execute(pg(&db))
+        .await
+        .unwrap();
+        // A run takes it, its transaction still open while expiry starts.
+        let mut taking = pg(&db).begin().await.unwrap();
+        sqlx::query("UPDATE parcel_copies SET state = 'held'")
+            .execute(&mut *taking)
+            .await
+            .unwrap();
+        let expiring = {
+            let db = db.clone();
+            tokio::spawn(async move { db.expire_parcels(ts("2026-12-07T00:00:00Z"), 10).await })
+        };
+        // Expiry has read the copy as unread and waits for its row.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!expiring.is_finished());
+        taking.commit().await.unwrap();
+        assert_eq!(expiring.await.unwrap().unwrap(), 0);
+        let (state, data): (String, Option<String>) = sqlx::query_as(
+            "SELECT c.state, p.data::text FROM parcel_copies c JOIN depot_parcels p \
+             ON p.id = c.parcel_id",
+        )
+        .fetch_one(pg(&db))
+        .await
+        .unwrap();
+        assert_eq!((state.as_str(), data.is_some()), ("held", true));
+    }
+}

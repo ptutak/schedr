@@ -1,0 +1,21 @@
+title = "Parcels: a received Parcel is stored once per sender and ID"
+date = 2026-12-07
+by = "user"  # user, claude
+on = "D549"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+B329 (agy's fourth review of M5.5c): a received Parcel was stored once by its ID whoever sent it,
+so a trusted peer sending an item with another peer's Parcel ID was answered `not here
+(unknown)` where an absent ID got another answer, learning the ID exists. The user chose S1: a
+received Parcel (or reply) is stored once per sender and ID, its copies with it; every lookup is
+by sender and ID, so another sender's ID is simply absent and no check by hand is needed. A reply
+from a DAG or a task carries its received Parcel, sender included; the API's `reply_to`, a bare
+ID, is refused when several senders' Parcels hold it, naming them. Statement changed:
+`parcels/depots/stored`. Not chosen: S2 (accept; existence only, a 74-bit guess).
+'''
+history = "JOURNAL.md#DN110"
+changes = ["parcels/depots/stored"]
+diff = [
+  "-- `parcels/depots/stored` [decided M5.5c] (D549, DN104, DN106): A depot stores a Parcel once by ID when one of its readers accepts its sender, with a copy for each DAG reading it then; a DAG holding `[parcels] depot_per_sender` (10,000) copies of that sender unread or held gets its copy `waiting`, not readable, promoted to unread as its open copies drop below the cap, so a slow DAG fills only its own; the depot refuses the Parcel (a `full` hint) only when every DAG reading it is at its cap, and never pushes one out. A copy unread or waiting after `[messages] inbox_max_age` (7 days) expires. A DAG reading it later gets none of what was stored before.",
+  "+- `parcels/depots/stored` [decided M5.5c] (D549, DN104, DN106, DN110): A depot stores a Parcel once per sender and ID (another sender's of the same ID is another Parcel, so nothing answered to one sender tells of another's; the API's `reply_to` naming an ID several senders' Parcels hold is refused, naming them) when one of its readers accepts its sender, with a copy for each DAG reading it then; a DAG holding `[parcels] depot_per_sender` (10,000) copies of that sender unread or held gets its copy `waiting`, not readable, promoted to unread as its open copies drop below the cap, so a slow DAG fills only its own; the depot refuses the Parcel (a `full` hint) only when every DAG reading it is at its cap, and never pushes one out. A copy unread or waiting after `[messages] inbox_max_age` (7 days) expires. A DAG reading it later gets none of what was stored before.",
+]

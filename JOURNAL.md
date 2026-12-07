@@ -5039,3 +5039,95 @@ kept until it and 1 h for clock skew. Not chosen (the side agent's): F2, a node'
 capped at 7 days (no waiting for `read` on a longer run); F3, tombstones as long as a global
 longest wait. Statements changed: `parcels/addressing/parcel`, `parcels/routing/resend`,
 `parcels/receipts/tombstones`.
+
+### <a id="DN102"></a>2026-12-07: Parcels: data within the events' size, contacts checked by the master, receipts to every deployment of the sender's name (decision note 102; adds to D549)
+
+The build plan's three open points, the user accepting all: a Parcel's data limited as a message's
+(`[events] max_size`, 1 MiB; 100 levels deep); `Contact` checked by the master's validation of a
+parse, as `parcels/addressing/to` already said "at parse" and workers don't read the master's
+config (not chosen: at the node's start); receipts, hints and replies handed to every deployment
+with the sender's name, kept by the one keeping the Parcel. Statements: `parcels/addressing/data`,
+`parcels/receipts/routed` added; `parcels/addressing/to` changed. The plan keeps M5.5c and M5.5d
+as its steps, their pieces (c1, c2; d1 to d4) built and reviewed apart inside them: splitting
+them into steps would retag the 29 statements through a decision changing nothing else.
+
+### <a id="DN103"></a>2026-12-07: Parcels: a reply in a DAG is a node; settled_by takes the step's handle (decision note 103; adds to D549)
+
+The Python API shown for the current state, three points left open: a reply from the graph (a
+node, `Parcel(reply_to=answer, data=...)`, the user's choice; `.reply()` stays usable in a task),
+`settled_by=` by handle (the user's), and the received Parcel's class names (left to M5.5d1). The
+user asked for a ready-made sensor and trigger giving a Parcel's data alone; D1 (`orders.data(...)`
+with `of=`) and D2 (a flag on `.parcels`) were weighed, then left for now (the user: the readers
+as a trigger and a held wait are the simple path). Statements changed: `parcels/replies/reply`,
+`parcels/depots/settled-by`.
+
+### <a id="DN104"></a>2026-12-07: Parcels: every deployment of a shared name and every DAG reading a depot get a copy; ReadBy.ALL; one declared reader (decision note 104; adds to D549)
+
+The user asked what happens when two deployments of one name both answer `delivered`: both store
+and may process it; the sender keeps the first, and the rest, dropped by M5.5c1's code, are now to
+be recorded (the statement said so; a slip of the code, fixed with M5.5c). Chosen N1 (every
+deployment of the name), not N2 (one per postman) nor N3 (unique names): neither can hold across
+postmen without the directory ruled out in U1. Then within a deployment: two DAGs reading one depot
+competed for each Parcel; the user chose a copy per DAG (R3, not R1 first reader nor R2 one owner),
+with `ReadBy.ALL` by default and `ReadBy.FIRST` as a depot's option (the user's idea), per-copy
+reads named by DAG ID. One reader per depot in a DAG (the user: prevent), which needed every reader
+declared: `collect()` in task code can't be seen at parse, so a task declares `parcels=` and is
+handed them as its first attempt starts (P1; not P2, not at the run's start). The user's worked
+case: A took 5, B took 10, so 5 are read and 5 wait for A's next run. Statements changed:
+`parcels/receipts/first-wins`, `parcels/receipts/kinds`, `parcels/depots/declared`,
+`parcels/depots/stored`, `parcels/depots/readers`, `parcels/depots/uses`, `parcels/depots/held`,
+`parcels/depots/settled-by`, `parcels/depots/max-returns`, `parcels/depots/page`,
+`parcels/replies/box`; added `parcels/depots/one-reader`, `parcels/depots/read-by`,
+`parcels/routing/shared-name`.
+
+### <a id="DN105"></a>2026-12-07: Parcels: a depot declared once in a deployment; Parcels' own outbox limit (decision note 105; corrects D549)
+
+Two side agents' notes on M5.5c1's rework, both checked: the storage merged several declarations'
+read rules (ALL unless every one said FIRST), decided in passing; the user ruled a depot is
+declared once, a second `Depot` of its name a parse error, so nothing merges. And messages had
+been made to count Parcels against `[messages] outbox_max` to answer agy's finding 7, so Parcels
+kept for days could block every message: the user chose L1, `[parcels] outbox_max` of their own,
+messages as before (L2, one shared limit, not chosen). Statements changed:
+`parcels/depots/declared`, `parcels/depots/read-by`, `parcels/routing/resend`.
+
+### <a id="DN106"></a>2026-12-07: Parcels: a DAG at its cap gets its copy waiting (decision note 106; adds to D549)
+
+A side agent noted the per-DAG cap still let one slow DAG block every DAG reading a depot: the
+code refused the whole Parcel when any DAG was full. The user chose C3: the full DAG's copy waits,
+promoted as its room frees; `full` only when every reader is full. Not chosen: C2 (as built), C1
+(skip the full DAG's copy). Statement changed: `parcels/depots/stored`.
+
+### <a id="DN107"></a>2026-12-07: Parcels: paused DAGs not counted; partly_read; expired only when none read; ReadBy.AT_LEAST_ONE (decision note 107; corrects D549)
+
+A side agent noted one stalled DAG could turn processed Parcels `expired` under `ReadBy.ALL`; the
+user asked to leave paused DAGs out of the count. Chosen E3 (paused DAGs left out, `expired` only
+when no counted copy was read), with a state between the user asked for, `partly_read`, which
+`ReadBy.AT_LEAST_ONE` (the user's name for `FIRST`) never passes through. Not chosen: E1, E2.
+Statements changed: `parcels/depots/read-by`, `parcels/receipts/kinds`, `parcels/sending/node`.
+
+### <a id="DN108"></a>2026-12-07: Postman signatures: a peer's key signs only as its own federation (decision note 108; corrects D543)
+
+Grok's security review of M5.5c found a trusted peer could sign as any federation. The user had
+taken the signature to bind the key to its federation, as a certificate does; it bound only the
+name to the bytes. Chosen P1: the peer entry's `name` is the federation its keys sign as. Not
+chosen: P3, P4, P2. Statements changed: `messages/bus/signatures`, `messages/postman/config`.
+
+### <a id="DN109"></a>2026-12-07: Parcels: a deadline further than longest_wait is refused (decision note 109; adds to D549)
+
+Grok's security review of M5.5c: a sender's deadline had no ceiling, so kept rows grew without
+bound. Chosen D1, `[parcels] longest_wait` (7 days, the user's default), a later deadline
+answered `not here` (`too_far`). Not chosen: D2. Statement changed: `parcels/receipts/hints`.
+
+### <a id="DN110"></a>2026-12-07: Parcels: a received Parcel is stored once per sender and ID (decision note 110; corrects D549)
+
+B329, from agy's fourth review of M5.5c: one ID for every sender let a trusted peer learn another
+peer's Parcel exists. Chosen S1: stored per sender and ID, lookups by both; the API's `reply_to`
+refuses an ID several senders hold. Not chosen: S2 (accept). Statement changed:
+`parcels/depots/stored`.
+
+### <a id="DN111"></a>2026-12-07: Parcels: a copy's returns are counted where it is held, in M5.5d (decision note 111; corrects D549)
+
+Found closing M5.5c's records: `parcels/depots/max-returns` counts a copy's returns, and a copy
+returns only when the run holding it fails, which `parcels/depots/held` (M5.5d) builds. Chosen
+R1: the statement moves to M5.5d. Not chosen: R2 (a return function in M5.5c's storage with no
+caller yet). Statement changed: `parcels/depots/max-returns`.

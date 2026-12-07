@@ -29,6 +29,9 @@ pub struct RetentionSettings {
     pub outbox: Option<Duration>,
     /// Messages delivered to the inbox (`[messages] inbox_max_age`, decision note 58).
     pub inbox: Option<Duration>,
+    /// A depot's cap per DAG and sender (`[parcels] depot_per_sender`): waiting copies are
+    /// promoted under it each pass, besides as copies settle (decision note 106).
+    pub parcel_cap: Option<std::num::NonZeroU64>,
     /// How often a pass runs.
     pub interval: Duration,
     /// The most runs (events, commands) one transaction deletes.
@@ -45,6 +48,7 @@ impl Default for RetentionSettings {
             commands: None,
             outbox: None,
             inbox: None,
+            parcel_cap: None,
             interval: Duration::from_hours(1),
             batch: 100,
         }
@@ -72,6 +76,7 @@ impl RetentionSettings {
             commands: kept(section.commands),
             outbox: None,
             inbox: None,
+            parcel_cap: None,
             interval,
             batch: u32::try_from(batch).unwrap_or(u32::MAX).max(1),
         }
@@ -83,6 +88,15 @@ impl RetentionSettings {
     pub const fn with_outbox(self, age: Duration) -> Self {
         Self {
             outbox: Some(age),
+            ..self
+        }
+    }
+
+    /// These settings, promoting waiting Parcel copies under `cap` each pass (decision note 106).
+    #[must_use]
+    pub const fn with_parcel_cap(self, cap: std::num::NonZeroU64) -> Self {
+        Self {
+            parcel_cap: Some(cap),
             ..self
         }
     }
@@ -117,6 +131,13 @@ pub struct Pass {
     pub outbox: u64,
     /// Messages past the inbox's age cap.
     pub inbox: u64,
+    /// Parcels received that aged out unread (`[messages] inbox_max_age`, decision 549).
+    pub parcels_expired: u64,
+    /// Parcels' rows forgotten: received ones past their sender's deadline and the skew, sent
+    /// ones past their deadline with their run ended (decision note 101).
+    pub parcels_forgotten: u64,
+    /// Waiting copies promoted as their DAGs' room freed (decision note 106).
+    pub parcels_promoted: u64,
 }
 
 impl Pass {
@@ -131,6 +152,9 @@ impl Pass {
             + self.versions
             + self.outbox
             + self.inbox
+            + self.parcels_expired
+            + self.parcels_forgotten
+            + self.parcels_promoted
             > 0
     }
 }
@@ -211,6 +235,17 @@ pub async fn pass(
         let before = cut(now, age);
         pass.inbox = batches(&leading, || db.delete_old_messages(before, batch)).await?;
         metrics.retention_deleted("inbox", pass.inbox);
+        // Parcels age as messages delivered do: copies unread past the inbox's age expire
+        // (decision 549); read or expired Parcels and sent ones go once nothing may ask of
+        // them, in batches as every kind (agy's review of M5.5c1).
+        pass.parcels_expired = batches(&leading, || db.expire_parcels(before, batch)).await?;
+        pass.parcels_forgotten = batches(&leading, || db.forget_received_parcels(now, batch))
+            .await?
+            + batches(&leading, || db.forget_sent_parcels(now, batch)).await?;
+        metrics.retention_deleted("parcels", pass.parcels_forgotten);
+    }
+    if let Some(cap) = settings.parcel_cap {
+        pass.parcels_promoted = batches(&leading, || db.promote_waiting(cap, batch)).await?;
     }
     Ok(pass)
 }

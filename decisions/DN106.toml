@@ -1,0 +1,21 @@
+title = "Parcels: a DAG at its cap gets its copy waiting; full only when every DAG reading the depot is"
+date = 2026-12-07
+by = "user"  # user, claude
+on = "D549"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+A side agent's note, checked: the cap counted each DAG's copies, as DN104 said, but refused the
+whole Parcel when any one DAG was at it, so a nightly DAG still held back a fast one. The user
+chose C3: a DAG at its cap gets its copy `waiting` (stored, not counted, not readable), promoted
+to unread as its open copies drop below the cap; the others get theirs at once; `full` only when
+every DAG reading the depot is at its cap; a waiting copy expires as an unread one. Storage is
+then bounded by the inbox's age, not by the slow DAG's cap. Statement changed:
+`parcels/depots/stored`. Not chosen: C2, the whole Parcel refused (as built); C1, the full DAG's
+copy skipped (silent loss for it).
+'''
+history = "JOURNAL.md#DN106"
+changes = ["parcels/depots/stored"]
+diff = [
+  "-- `parcels/depots/stored` [decided M5.5c] (D549, DN104): A depot stores a Parcel once by ID when one of its readers accepts its sender, with a copy for each DAG reading it then, each copy unread for its DAG; a DAG reading it later gets none of what was stored before. A copy unread after `[messages] inbox_max_age` (7 days) expires. A depot holds at most `[parcels] depot_per_sender` (10,000) copies unread or held per DAG and sender: at the cap it refuses the new Parcel (a `full` hint) and never pushes one out.",
+  "+- `parcels/depots/stored` [decided M5.5c] (D549, DN104, DN106): A depot stores a Parcel once by ID when one of its readers accepts its sender, with a copy for each DAG reading it then; a DAG holding `[parcels] depot_per_sender` (10,000) copies of that sender unread or held gets its copy `waiting`, not readable, promoted to unread as its open copies drop below the cap, so a slow DAG fills only its own; the depot refuses the Parcel (a `full` hint) only when every DAG reading it is at its cap, and never pushes one out. A copy unread or waiting after `[messages] inbox_max_age` (7 days) expires. A DAG reading it later gets none of what was stored before.",
+]

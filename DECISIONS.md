@@ -33,6 +33,16 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN111 | 2026-12-07 | user | corrects D549 | Parcels: a copy's returns are counted where it is held, in M5.5d |
+| DN110 | 2026-12-07 | user | corrects D549 | Parcels: a received Parcel is stored once per sender and ID |
+| DN109 | 2026-12-07 | user | adds to D549 | Parcels: a deadline further than [parcels] longest_wait is refused |
+| DN108 | 2026-12-07 | user | corrects D543 | Postman signatures: a peer's key signs only as its own federation |
+| DN107 | 2026-12-07 | user | corrects D549 | Parcels: paused DAGs' copies not counted; partly_read under ReadBy.ALL; expired only when no copy was read; ReadBy.AT_LEAST_ONE |
+| DN106 | 2026-12-07 | user | adds to D549 | Parcels: a DAG at its cap gets its copy waiting; full only when every DAG reading the depot is |
+| DN105 | 2026-12-07 | user | corrects D549 | Parcels: a depot declared once in a deployment; Parcels' own outbox limit |
+| DN104 | 2026-12-07 | user | adds to D549 | Parcels: every deployment of a shared name and every DAG reading a depot get a copy; ReadBy.ALL by default; one declared reader per depot in a DAG |
+| DN103 | 2026-12-07 | user | adds to D549 | Parcels: a reply in a DAG is a node; settled_by takes the step's handle |
+| DN102 | 2026-12-07 | user | adds to D549 | Parcels: data within the events' size, contacts checked by the master, receipts handed to every deployment of the sender's name |
 | DN101 | 2026-12-07 | user | corrects D549 | A Parcel carries its sender's deadline; the receiver's tombstone lasts until then |
 | DN100 | 2026-12-06 | user | adds to D543 | The postman's next round at once after one that moved mail, and when a bus received a message |
 | DN99 | 2026-12-06 | user | adds to D31 | The run graph pans and zooms as the postman map and the Deployments page do |
@@ -139,7 +149,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
-| D549 | 2026-12-07 | user | planned (M5.5c) | parcels | Parcels: addressed data between deployments, confirmed and resent (TCP beside events' UDP); depots, receipts, replies |
+| D549 | 2026-12-07 | user | planned (M5.5d) | parcels | Parcels: addressed data between deployments, confirmed and resent (TCP beside events' UDP); depots, receipts, replies |
 | D548 | 2026-12-06 | user | planned (M5.5b) | deployment | oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in |
 | D547 | 2026-12-06 | user | rule | deployment | schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped |
 | D546 | 2026-12-06 | user | built M5.4k | deployment | The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on |

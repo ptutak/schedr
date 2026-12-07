@@ -171,7 +171,7 @@ pub(crate) fn event_refusal(
 }
 
 /// The earliest time an event may say it happened: year 1 (Postgres takes none before it).
-const EARLIEST_AT: jiff::Timestamp = jiff::Timestamp::constant(-62_135_596_800, 0);
+pub(crate) const EARLIEST_AT: jiff::Timestamp = jiff::Timestamp::constant(-62_135_596_800, 0);
 
 /// Which posted events.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]

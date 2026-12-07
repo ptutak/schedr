@@ -118,7 +118,8 @@ const RETENTION_DELETED: MetricDoc = MetricDoc {
     labels: &["kind"],
     help: "Rows the retention job deleted: runs, outputs (runs whose outputs went), events, \
            commands, dags, versions, outbox (messages no postman took), inbox (messages \
-           delivered past [messages] inbox_max_age)",
+           delivered past [messages] inbox_max_age), parcels (Parcels' rows no one may ask \
+           of any more)",
 };
 const NOTIFICATIONS_FAILED: MetricDoc = MetricDoc {
     name: "notifications_failed",

@@ -347,8 +347,13 @@ impl Bus for RabbitBus {
         bus::routing_key(&self.prefix, name)
     }
 
-    async fn listen(&self, listened: &BTreeSet<String>) -> Result<(), String> {
-        // A prefix (`orders.`) as every name under it (`orders.#`).
+    async fn listen(
+        &self,
+        listened: &BTreeSet<String>,
+        parcels: Option<&str>,
+    ) -> Result<(), String> {
+        // A prefix (`orders.`) as every name under it (`orders.#`); the federation's Parcel
+        // routing key beside them, its queue bound to its own only (decision 549).
         let wanted: BTreeSet<String> = listened
             .iter()
             .map(|l| match l.strip_suffix('.') {
@@ -356,6 +361,7 @@ impl Bus for RabbitBus {
                 None => bus::routing_key(&self.prefix, l),
             })
             .filter(|k| !bus::reserved(&self.prefix, k))
+            .chain(parcels.map(str::to_owned))
             .collect();
         wanted.clone_into(&mut *self.wanted.lock().map_err(|_| "poisoned".to_owned())?);
         self.on_link(async move |bus: &Self, link: &mut Link| bus.bind(link, &wanted).await)

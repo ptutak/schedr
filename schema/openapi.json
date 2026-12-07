@@ -2422,6 +2422,49 @@
         ],
         "type": "object"
       },
+      "ReceiptView": {
+        "description": "A receipt or hint kept for a sent Parcel.",
+        "properties": {
+          "at": {
+            "description": "When.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "dag": {
+            "description": "The DAG whose copy it concerns, for a copy's `read` or `expired` (decision note 104).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "description": "The deployment that said it, `federation/sender`.",
+            "type": "string"
+          },
+          "postman": {
+            "description": "The postman that carried it.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why, for an `expired` or a hint.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "said": {
+            "description": "`delivered`, `read`, `expired`, `not_here` or `full`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "said",
+          "from",
+          "postman",
+          "at"
+        ],
+        "type": "object"
+      },
       "ReportedListener": {
         "description": "A name or prefix a deployment listens to, as a report carries it: its `messages=` as JSON,\nnot read as rules, so a rule a newer version adds doesn't break an older reader (agy's\nsecond review of M5.4f).",
         "properties": {
@@ -2852,6 +2895,58 @@
         ],
         "type": "object"
       },
+      "SendParcelRequest": {
+        "additionalProperties": false,
+        "description": "A Parcel to send: to a depot (`to`, `depot`), or a reply to one received here (`reply_to`).",
+        "properties": {
+          "data": {
+            "description": "Its data."
+          },
+          "depot": {
+            "description": "The depot there; not with `reply_to`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "in_reply_to": {
+            "description": "A Parcel this one refers to, as a plain reference (a Parcel to a depot).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "The author's own key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reply_to": {
+            "description": "A Parcel received here this one answers: sent back to its sender, `in_reply_to` filled.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "The deployment, `federation/sender`; not with `reply_to`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_for": {
+            "description": "The receipt that stops its repeats: `delivered` (the default) or `read`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "SensorList": {
         "description": "The wait steps switched off.",
         "properties": {
@@ -2934,6 +3029,73 @@
           "data",
           "at",
           "sent_at"
+        ],
+        "type": "object"
+      },
+      "SentParcelView": {
+        "description": "A sent Parcel.",
+        "properties": {
+          "data": {
+            "description": "Its data."
+          },
+          "deadline": {
+            "description": "When its sender stops repeating it.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "depot": {
+            "description": "The depot there; none for a reply.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Its ID.",
+            "type": "string"
+          },
+          "in_reply_to": {
+            "description": "The Parcel it answers or refers to.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "The author's key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipts": {
+            "description": "Its receipts and hints, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/ReceiptView"
+            },
+            "type": "array"
+          },
+          "sent_at": {
+            "description": "When it was sent.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "description": "`sending`, `delivered`, `read` or `expired`.",
+            "type": "string"
+          },
+          "to": {
+            "description": "The addressed deployment.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "to",
+          "data",
+          "sent_at",
+          "deadline",
+          "state"
         ],
         "type": "object"
       },
@@ -6055,6 +6217,158 @@
         "summary": "The attempts of a range in buckets: how many ended, by how they ended, and the start\nlatency of those started, as p50 and p95 (decision 494).",
         "tags": [
           "workers"
+        ]
+      }
+    },
+    "/api/v1/parcels": {
+      "post": {
+        "operationId": "send_parcel",
+        "parameters": [
+          {
+            "description": "A key of the client's for this request: sent again with it, it is the Parcel queued the first time",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendParcelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentParcelView"
+                }
+              }
+            },
+            "description": "Sent again with its key: the Parcel queued then"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentParcelView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`reply_to` names no Parcel received here"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "This deployment sends nothing ([messages] sender unset), the key was used for another Parcel, or `reply_to` names Parcels several senders sent"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The outbox holds its most Parcels waiting ([parcels] outbox_max)"
+          }
+        },
+        "summary": "Send a Parcel (decision 549): to a depot of another deployment (`to`, `depot`), or a reply to\na Parcel received here (`reply_to`). It waits in this deployment's outbox and is resent until\nthe receipt it waits for, or its deadline (`[messages] outbox_max_age` from now). Sent again\nwith the same `Idempotency-Key`, it is the Parcel queued the first time.",
+        "tags": [
+          "events"
+        ]
+      }
+    },
+    "/api/v1/parcels/{id}": {
+      "get": {
+        "operationId": "get_parcel",
+        "parameters": [
+          {
+            "description": "The Parcel's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentParcelView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "No such Parcel sent from here, or no longer kept"
+          }
+        },
+        "summary": "A sent Parcel, with its receipts and hints (decision 549).",
+        "tags": [
+          "events"
         ]
       }
     },

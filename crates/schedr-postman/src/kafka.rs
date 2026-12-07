@@ -575,14 +575,19 @@ impl Bus for KafkaBus {
         bus::kafka_topic(&self.prefix, name)
     }
 
-    async fn listen(&self, listened: &BTreeSet<String>) -> Result<(), String> {
+    async fn listen(
+        &self,
+        listened: &BTreeSet<String>,
+        parcels: Option<&str>,
+    ) -> Result<(), String> {
         // A name's first segment is its topic: one empty (`.x`) would be the bare prefix, a
         // reserved channel, never an event's (agy's review of M5.4e: filtered after the cut,
-        // it never was).
+        // it never was). The federation's Parcel topic beside them (decision 549).
         let topics: BTreeSet<String> = listened
             .iter()
             .filter(|l| !l.starts_with('.'))
             .map(|l| bus::kafka_topic(&self.prefix, l))
+            .chain(parcels.map(str::to_owned))
             .collect();
         if topics.is_empty() {
             self.consumer().unsubscribe();

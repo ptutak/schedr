@@ -55,6 +55,8 @@ pub struct ApiState {
     pub limits: ApiLimits,
     /// This deployment's messages to others (decision 543): its sender name and its outbox's.
     pub messages: Messages,
+    /// `[parcels]` and their timings (decision 549).
+    pub parcels: Parcels,
 }
 
 /// What the webserver needs of `[messages]` and the mailbox's hidden settings (decision notes
@@ -79,6 +81,43 @@ pub struct Messages {
     pub postman_lease: jiff::SignedDuration,
     /// `[messages] outbox_max_age`: a postman not seen for as long is forgotten.
     pub outbox_max_age: jiff::SignedDuration,
+}
+
+/// What the API needs of `[parcels]` (decision 549).
+#[derive(Debug, Clone)]
+pub struct Parcels {
+    /// `[parcels] max_returns`: how many times a Parcel comes back unread before it expires.
+    pub max_returns: u32,
+    /// `[parcels] outbox_max`: past it a Parcel send is refused.
+    pub outbox_max: u64,
+    /// `[parcels] longest_wait`: a Parcel received with a deadline further is refused.
+    pub longest_wait: jiff::SignedDuration,
+    /// `[parcels] depot_per_sender`: past it a depot refuses a sender's new Parcel (`full`).
+    pub depot_per_sender: std::num::NonZeroU64,
+    /// How long a Parcel sent waits for its receipt before it is repeated, doubling
+    /// (`WEBSERVER__PARCEL_REPEAT_FIRST`, `_MOST`).
+    pub repeat: schedr_db::messages::Retry,
+    /// How long past its sender's deadline a Parcel received is remembered
+    /// (`WEBSERVER__PARCEL_SKEW`, decision note 101).
+    pub skew: jiff::SignedDuration,
+}
+
+impl Default for Parcels {
+    /// The configuration's defaults.
+    fn default() -> Self {
+        Self {
+            max_returns: 3,
+            outbox_max: 100_000,
+            longest_wait: jiff::SignedDuration::from_hours(7 * 24),
+            depot_per_sender: std::num::NonZeroU64::new(10_000)
+                .unwrap_or(std::num::NonZeroU64::MIN),
+            repeat: schedr_db::messages::Retry {
+                first: jiff::SignedDuration::from_secs(10),
+                most: jiff::SignedDuration::from_mins(5),
+            },
+            skew: jiff::SignedDuration::from_hours(1),
+        }
+    }
 }
 
 impl Default for Messages {
@@ -132,6 +171,7 @@ impl ApiState {
             flow: Arc::default(),
             limits: ApiLimits::default(),
             messages: Messages::default(),
+            parcels: Parcels::default(),
         }
     }
 
@@ -139,6 +179,12 @@ impl ApiState {
     #[must_use]
     pub fn with_messages(self, messages: Messages) -> Self {
         Self { messages, ..self }
+    }
+
+    /// This state with the Parcels' settings (decision 549).
+    #[must_use]
+    pub fn with_parcels(self, parcels: Parcels) -> Self {
+        Self { parcels, ..self }
     }
 
     /// This state with the webserver's limits, its Metrics cache's included (decision 493).

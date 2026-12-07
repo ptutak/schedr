@@ -11,25 +11,27 @@ use crate::keys::Keys;
 
 /// A bus in memory: what was published on it, what waits to be read, what it was told.
 #[derive(Debug, Clone, Default)]
-struct FakeBus(Arc<Mutex<Wire>>);
+pub(super) struct FakeBus(Arc<Mutex<Wire>>);
 
 #[derive(Debug, Default)]
-struct Wire {
-    published: Vec<(String, String, Envelope)>,
+pub(super) struct Wire {
+    pub(super) published: Vec<(String, String, Envelope)>,
     /// Every call while it doesn't answer.
     asked: usize,
     /// No reader takes what is published.
-    unrouted: bool,
+    pub(super) unrouted: bool,
     /// Its publishes fail after this long, though it reads (empty).
     publish_failing: Option<Duration>,
     incoming: VecDeque<Received>,
     listened: Vec<BTreeSet<String>>,
+    /// The Parcel topic it was last told to read (decision 549).
+    pub(super) parcel_topic: Option<String>,
     read_asked: Vec<usize>,
     /// Its read waits this long first (a broker reconnecting).
     read_waiting: Option<Duration>,
     /// How often it was asked what came in memory.
     received_asked: usize,
-    done: Vec<u64>,
+    pub(super) done: Vec<u64>,
     /// It doesn't answer: every call fails.
     refusing: bool,
     /// The size of each `publish_many` call.
@@ -39,12 +41,12 @@ struct Wire {
 }
 
 impl FakeBus {
-    fn with<T>(&self, f: impl FnOnce(&mut Wire) -> T) -> T {
+    pub(super) fn with<T>(&self, f: impl FnOnce(&mut Wire) -> T) -> T {
         f(&mut self.0.lock().unwrap())
     }
 
     /// `envelope` waits to be read on `topic`, as handle `handle`.
-    fn incoming(&self, handle: u64, topic: &str, envelope: Envelope) {
+    pub(super) fn incoming(&self, handle: u64, topic: &str, envelope: Envelope) {
         self.with(|w| {
             w.incoming.push_back(Received {
                 handle,
@@ -77,13 +79,18 @@ impl Bus for FakeBus {
         bus::kafka_topic("schedr-", name)
     }
 
-    async fn listen(&self, listened: &BTreeSet<String>) -> Result<(), String> {
+    async fn listen(
+        &self,
+        listened: &BTreeSet<String>,
+        parcels: Option<&str>,
+    ) -> Result<(), String> {
         self.with(|w| {
             if w.refusing {
                 w.asked += 1;
                 return Err("broker down".to_owned());
             }
             w.listened.push(listened.clone());
+            w.parcel_topic = parcels.map(str::to_owned);
             Ok(())
         })
     }
@@ -163,12 +170,12 @@ impl Bus for FakeBus {
 }
 
 /// A key pair in `dir`.
-fn keys(dir: &tempfile::TempDir, name: &str) -> Keys {
+pub(super) fn keys(dir: &tempfile::TempDir, name: &str) -> Keys {
     Keys::create(&dir.path().join(name)).unwrap()
 }
 
 /// A postman of `acme` over `eu` and `us`, with `buses`, signing with `own`, trusting `peers`.
-fn bus_postman(
+pub(super) fn bus_postman(
     fake: &Fake,
     buses: &[(&str, &FakeBus)],
     own: Keys,

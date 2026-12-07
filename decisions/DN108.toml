@@ -1,0 +1,26 @@
+title = "Postman signatures: a peer's key signs only as its own federation"
+date = 2026-12-07
+by = "user"  # user, claude
+on = "D543"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+Grok's security review of M5.5c, checked in `bus.rs`: a signature verified against any trusted
+peer's key, and the federation it named was then believed, so one trusted peer (globex) could
+sign messages, Parcels and receipts as another federation (acme) or as the postman's own. The
+user chose P1: a `[[postman.peers]]` entry's `name` is its federation, the only one its keys sign
+as, and the postman's own key signs only as its own federation; anything else is unverified
+(messages delivered unverified, Parcels and receipts dropped), logged naming the peer and the
+federation it signed as. The config entry is what ties a key to a name, as a certificate would;
+a central authority (issuing, revoking at once) is not part of it. Statements changed:
+`messages/bus/signatures`, `messages/postman/config`. Not chosen: P3 (any trusted peer speaks for
+any federation, as built), P4 (a per-peer `federations` list, an opt-out not needed while nothing
+relays), P2 (bound for Parcels only).
+'''
+history = "JOURNAL.md#DN108"
+changes = ["messages/bus/signatures", "messages/postman/config"]
+diff = [
+  "-- `messages/bus/signatures` [built] (D543, DN57, DN58, DN75, DN87): Each postman signs what it publishes (Ed25519); a message signed by a trusted peer's key keeps its federation and sender. No signature, a bad one, or a key no trusted peer lists: delivered unverified. Peers list one or more keys, for rotation.",
+  "+- `messages/bus/signatures` [built] (D543, DN57, DN58, DN75, DN87, DN108): Each postman signs what it publishes (Ed25519), its federation and sender among what is signed; a message signed by a trusted peer's key keeps its federation and sender when that federation is the peer's own (its `name`), and one signed by the postman's own key when it is the postman's own federation. No signature, a bad one, a key no trusted peer lists, or a key signing as a federation not its peer's: delivered unverified, the last logged naming the peer and the federation it signed as. Peers list one or more keys, for rotation.",
+  "-- `messages/postman/config` [built] (DN80): `schedr-postman --config <file>` reads schedr's config format: `[postman] id`, `federation`, `key_file`, `[[postman.deployments]]` (name, URL, a token file or TLS) and `[[postman.peers]]` (name, public keys). `SCHEDR_CONFIG__POSTMAN__*` overrides them, as for the roles.",
+  "+- `messages/postman/config` [built] (DN80, DN108): `schedr-postman --config <file>` reads schedr's config format: `[postman] id`, `federation`, `key_file`, `[[postman.deployments]]` (name, URL, a token file or TLS) and `[[postman.peers]]` (its federation's name, which its keys alone sign as, and its public keys). `SCHEDR_CONFIG__POSTMAN__*` overrides them, as for the roles.",
+]

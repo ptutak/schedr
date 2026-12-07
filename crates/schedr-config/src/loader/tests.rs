@@ -846,8 +846,10 @@ fn the_guide_names_every_fixed_timing_as_the_loader_knows_it() {
     // seen IDs and their time, and its backoff's first and most (decision note 80); 151 with
     // its buses' timeout, messages waiting and read per round (M5.4e); 153 with its report's
     // period and the UI's age of a stale one (decision notes 94 and 95); 154 with the names
-    // it counts apart (agy's review of M5.4f); 155 with the postman's peek at its buses (M5.4m).
-    assert_eq!(names.len(), 155, "{names:?}");
+    // it counts apart (agy's review of M5.4f); 155 with the postman's peek at its buses (M5.4m);
+    // 158 with a Parcel's repeats, first and most, and the skew it is remembered for (decision
+    // 549, decision note 101).
+    assert_eq!(names.len(), 158, "{names:?}");
     for name in names {
         // The lease at least four heartbeats (B226).
         // The lease at least four heartbeats (B226); the Metrics buckets final and the minute
@@ -2139,4 +2141,48 @@ fn a_roles_name_is_a_dns_name(#[case] contents: &str) {
         .unwrap_err()
         .to_string();
     assert!(refused.contains("a DNS name"), "{refused}");
+}
+
+/// Decision 549: a Parcel comes back at least once, a depot holds something, and a contact is
+/// one deployment's address, each part a name (decision note 57), no wildcard.
+#[rstest]
+#[case("[parcels]\nmax_returns = 0\n", "[parcels] max_returns is 0")]
+#[case("[parcels]\ndepot_per_sender = 0\n", "[parcels] depot_per_sender is 0")]
+#[case("[parcels]\noutbox_max = 0\n", "[parcels] outbox_max is 0")]
+#[case("[parcels]\nlongest_wait = \"0s\"\n", "[parcels] longest_wait is 0")]
+#[case(
+    "[parcels.contacts]\nbilling = \"prod-eu\"\n",
+    "[parcels.contacts] billing is `prod-eu`: an address is `federation/sender`"
+)]
+#[case(
+    "[parcels.contacts]\nbilling = \"acme/*\"\n",
+    "[parcels.contacts] billing's sender `*` contains `*`"
+)]
+#[case(
+    "[parcels.contacts]\n\"bill ing\" = \"acme/eu\"\n",
+    "[parcels.contacts] \"bill ing\"'s name `bill ing` contains ` `"
+)]
+fn a_parcels_section_that_cant_work_is_refused(#[case] contents: &str, #[case] start: &str) {
+    let ConfigError::Invalid(message) = load(Some(file(contents)), &env(&[]), &[]).unwrap_err()
+    else {
+        panic!("not refused as invalid")
+    };
+    assert!(message.starts_with(start), "{message}");
+}
+
+#[test]
+fn the_parcels_section_has_its_defaults_and_reads_its_contacts() {
+    let config = load(None, &env(&[]), &[]).unwrap();
+    assert_eq!(config.parcels.max_returns, 3);
+    assert_eq!(config.parcels.depot_per_sender, 10_000);
+    assert!(config.parcels.contacts.is_empty());
+    assert_eq!(config.timings.parcel_repeat_first, Duration::from_secs(10));
+    assert_eq!(config.timings.parcel_skew, Duration::from_hours(1));
+    let config = load(
+        Some(file("[parcels.contacts]\nbilling = \"acme-eu/prod-eu\"\n")),
+        &env(&[]),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(config.parcels.contacts["billing"], "acme-eu/prod-eu");
 }

@@ -485,6 +485,12 @@ pub fn mailbox_router(state: ApiState) -> Router {
         .route(REPORTS_PATH, get(reports))
         .route(ACK_PATH, post(ack))
         .route(INBOX_PATH, post(inbox))
+        .route(crate::parcels::OUT_PATH, get(crate::parcels::out))
+        .route(crate::parcels::IN_PATH, post(crate::parcels::deliver))
+        .route(
+            crate::parcels::RECEIPTS_PATH,
+            post(crate::parcels::receipts),
+        )
         // Every mailbox request bounded alike (agy's second review: an ack of a large batch).
         .layer(axum::extract::DefaultBodyLimit::max(body))
         .layer(axum::middleware::from_fn(require_postman))
@@ -632,7 +638,7 @@ pub struct KeptReport {
 /// sender's (`[postman] id`, `federation`: letters, digits, `-` and `_`, at most [`NAME_MOST`]
 /// characters), the version printable and at most as long, the copy a UUID, given back in its
 /// one written form (agy's review of M5.4d: whatever a field held was stored as it came).
-fn introduction(query: &OutboxQuery) -> Result<(&str, String, &str), ApiError> {
+pub(crate) fn introduction(query: &OutboxQuery) -> Result<(&str, String, &str), ApiError> {
     let bad = |why: String| ApiError::BadRequest(why);
     let given = |what: &str, value: Option<&str>| -> Result<(), ApiError> {
         if value.is_none() {
@@ -776,7 +782,7 @@ async fn ack(State(state): State<ApiState>, body: Bytes) -> Result<Json<Acked>, 
 /// An envelope ID as stored: canonical (lowercase, hyphenated), whatever form of a UUID it was
 /// given in (agy's review of M5.4b: SQLite compares text, Postgres casts), or none for one that
 /// isn't a UUID. Every envelope ID entering through the mailbox goes through it.
-fn envelope_id(text: &str) -> Option<String> {
+pub(crate) fn envelope_id(text: &str) -> Option<String> {
     uuid::Uuid::parse_str(text)
         .ok()
         .map(|id| id.hyphenated().to_string())

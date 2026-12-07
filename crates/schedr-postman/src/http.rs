@@ -7,6 +7,7 @@ use schedr_api::messages::{
     ACK_PATH, AckRequest, Acked, Delivered, Delivery, INBOX_PATH, LISTENING_PATH, LeaseHeld,
     ListeningView, OUTBOX_PATH, PostmanReport, REPORT_PATH, REPORTS_PATH,
 };
+use schedr_api::parcels::{self, InAnswers, InDelivery, OutBatch, Receipts, ReceiptsKept};
 
 use crate::round::{Fetched, Listened, Mailbox, Target};
 
@@ -271,6 +272,56 @@ impl Mailbox for HttpMailbox {
         answered::<Acked>(response).await.map(|_| ())
     }
 
+    async fn parcels_out(&self, target: &Target) -> Result<OutBatch, String> {
+        let me = &self.introduction;
+        let response = self
+            .request(reqwest::Method::GET, target, parcels::OUT_PATH)
+            .query(&[
+                ("postman", me.postman.as_str()),
+                ("copy", me.copy.as_str()),
+                ("federation", me.federation.as_str()),
+                ("version", me.version.as_str()),
+            ])
+            .send()
+            .await
+            .map_err(|e| failed(&e))?;
+        answered::<OutBatch>(response).await
+    }
+
+    async fn parcels_in(
+        &self,
+        target: &Target,
+        delivery: &InDelivery,
+    ) -> Result<InAnswers, String> {
+        let response = self
+            .request(reqwest::Method::POST, target, parcels::IN_PATH)
+            .json(delivery)
+            .send()
+            .await
+            .map_err(|e| failed(&e))?;
+        let answers = answered::<InAnswers>(response).await?;
+        // An answer per item, in order, or none counts (the mailbox's own answer only).
+        if answers.answers.len() == delivery.items.len() {
+            Ok(answers)
+        } else {
+            Err(format!(
+                "{} answers to {} items: not the mailbox's answer",
+                answers.answers.len(),
+                delivery.items.len()
+            ))
+        }
+    }
+
+    async fn parcels_receipts(&self, target: &Target, receipts: &Receipts) -> Result<(), String> {
+        let response = self
+            .request(reqwest::Method::POST, target, parcels::RECEIPTS_PATH)
+            .json(receipts)
+            .send()
+            .await
+            .map_err(|e| failed(&e))?;
+        answered::<ReceiptsKept>(response).await.map(|_| ())
+    }
+
     async fn report(&self, target: &Target, report: &PostmanReport) -> Result<(), String> {
         let me = &self.introduction;
         let response = self
@@ -343,6 +394,7 @@ mod tests {
         };
         let app = axum::Router::new()
             .route(INBOX_PATH, post(answer(inbox)))
+            .route(parcels::IN_PATH, post(answer(inbox)))
             .route(ACK_PATH, post(answer(ack)))
             .route(
                 LISTENING_PATH,
@@ -571,6 +623,36 @@ mod tests {
             let (url, _) = report_box(status).await;
             let sent = mailbox.report(&target(url), &report).await;
             assert!(sent.is_err(), "{status}: {sent:?}");
+        }
+    }
+
+    /// Decision 549: a delivery of Parcels counts only with the mailbox's own answer, one per
+    /// item in order; a short or long list is no answer (a proxy's, or a truncated one).
+    #[tokio::test]
+    async fn a_parcels_answer_counts_only_with_one_answer_per_item() {
+        let item = schedr_api::parcels::InItem {
+            kind: "probe".to_owned(),
+            id: "00000000-0000-4000-8000-000000000001".to_owned(),
+            federation: "acme".to_owned(),
+            sender: "us".to_owned(),
+            own: false,
+            depot: None,
+            key: None,
+            in_reply_to: None,
+            data: None,
+            deadline: jiff::Timestamp::UNIX_EPOCH,
+        };
+        let delivery = InDelivery { items: vec![item] };
+        let one = r#"{"answers": [{"id": "x", "said": "delivered"}]}"#;
+        let (url, _) = serve((200, one), (200, "{}")).await;
+        let answers = mailbox().parcels_in(&target(url), &delivery).await.unwrap();
+        assert_eq!(answers.answers.len(), 1);
+        for wrong in [r#"{"answers": []}"#, "<html>sign in</html>"] {
+            let (url, _) = serve((200, wrong), (200, "{}")).await;
+            assert!(
+                mailbox().parcels_in(&target(url), &delivery).await.is_err(),
+                "{wrong}"
+            );
         }
     }
 }

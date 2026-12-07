@@ -255,6 +255,7 @@ pub fn load(
     }
     check_not_zero(&config)?;
     check_messages(&config.messages)?;
+    check_parcels(&config.parcels)?;
     check_postman(&config.postman)?;
     check_role_names(&config.tls)?;
     check_secret_storage(&config.secret_storage)?;
@@ -336,6 +337,40 @@ fn check_secrets_in_file(figment: &Figment, config: &Config) -> Result<(), Confi
             key: "notifications.smtp.password",
             env: "SCHEDR_CONFIG__NOTIFICATIONS__SMTP__PASSWORD",
         });
+    }
+    Ok(())
+}
+
+/// `[parcels]`: a Parcel comes back at least once, a depot holds something, and each contact
+/// is an address (`federation/sender`, each named as decision note 57 has it).
+fn check_parcels(section: &crate::config::ParcelsSection) -> Result<(), ConfigError> {
+    if section.max_returns == 0 {
+        return Err(ConfigError::Invalid(
+            "[parcels] max_returns is 0: a Parcel taken by a run that failed would be dropped \
+             at once, never read again; give at least 1"
+                .to_owned(),
+        ));
+    }
+    if section.longest_wait.is_zero() {
+        return Err(ConfigError::Invalid(
+            "[parcels] longest_wait is 0: every Parcel received would be refused".to_owned(),
+        ));
+    }
+    if section.outbox_max == 0 {
+        return Err(ConfigError::Invalid(
+            "[parcels] outbox_max is 0: every Parcel send would be refused".to_owned(),
+        ));
+    }
+    if section.depot_per_sender == 0 {
+        return Err(ConfigError::Invalid(
+            "[parcels] depot_per_sender is 0: every depot would refuse every Parcel".to_owned(),
+        ));
+    }
+    for (name, address) in &section.contacts {
+        crate::config::check_message_name(&format!("[parcels.contacts] {name:?}'s name"), name)
+            .map_err(ConfigError::Invalid)?;
+        crate::config::check_address(&format!("[parcels.contacts] {name}"), address)
+            .map_err(ConfigError::Invalid)?;
     }
     Ok(())
 }
@@ -783,6 +818,9 @@ fn timing_named<'a>(timings: &'a mut Timings, key: &str) -> Option<&'a mut std::
         "MASTER__TIMELINE_FLUSH_INTERVAL" => &mut timings.timeline_flush_interval,
         "WEBSERVER__MAILBOX_RETRY_FIRST" => &mut timings.mailbox_retry_first,
         "WEBSERVER__MAILBOX_RETRY_MOST" => &mut timings.mailbox_retry_most,
+        "WEBSERVER__PARCEL_REPEAT_FIRST" => &mut timings.parcel_repeat_first,
+        "WEBSERVER__PARCEL_REPEAT_MOST" => &mut timings.parcel_repeat_most,
+        "WEBSERVER__PARCEL_SKEW" => &mut timings.parcel_skew,
         "WEBSERVER__POSTMAN_LEASE" => &mut timings.postman_lease,
         "POSTMAN__ROUND" => &mut timings.postman_round,
         "POSTMAN__PEEK" => &mut timings.postman_peek,

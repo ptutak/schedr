@@ -241,6 +241,23 @@ fn timeline_settings(config: &Config) -> schedr_master::timeline::TimelineSettin
     }
 }
 
+/// The retention job's settings: `[retention]`, the outbox's and inbox's ages, and the Parcels'
+/// cap its passes promote waiting copies under (decision note 106).
+fn retention_settings(config: &Config) -> schedr_master::retention::RetentionSettings {
+    schedr_master::retention::RetentionSettings::from_config(
+        &config.retention,
+        config.timings.retention_interval,
+        config.limits.retention_batch,
+    )
+    .with_outbox(config.messages.outbox_max_age)
+    .with_inbox(config.messages.inbox_max_age)
+    // 0 is refused when the configuration loads.
+    .with_parcel_cap(
+        std::num::NonZeroU64::new(config.parcels.depot_per_sender)
+            .unwrap_or(std::num::NonZeroU64::MIN),
+    )
+}
+
 /// The master's timing, from the configuration.
 #[must_use]
 pub fn master_settings(config: &Config) -> Settings {
@@ -296,13 +313,7 @@ pub fn master_settings(config: &Config) -> Settings {
             records: config.limits.worker_report_records,
             text: config.limits.worker_report_text,
         },
-        retention: schedr_master::retention::RetentionSettings::from_config(
-            &config.retention,
-            config.timings.retention_interval,
-            config.limits.retention_batch,
-        )
-        .with_outbox(config.messages.outbox_max_age)
-        .with_inbox(config.messages.inbox_max_age),
+        retention: retention_settings(config),
         samples: schedr_master::samples::SampleSettings {
             interval: config.timings.sample_interval,
             minutes_kept: config.timings.samples_kept,
@@ -1363,6 +1374,8 @@ pub struct ApiTimings {
     pub command_wait: Duration,
     /// This deployment's messages: its sender name and its outbox's (decision 543).
     pub messages: schedr_api::state::Messages,
+    /// This deployment's Parcels' settings (decision 549).
+    pub parcels: schedr_api::state::Parcels,
 }
 
 impl ApiTimings {
@@ -1432,6 +1445,20 @@ impl ApiTimings {
                 postman_lease: signed(config.timings.postman_lease),
                 outbox_max_age: signed(config.messages.outbox_max_age),
             },
+            parcels: schedr_api::state::Parcels {
+                max_returns: config.parcels.max_returns,
+                outbox_max: config.parcels.outbox_max,
+                longest_wait: jiff::SignedDuration::try_from(config.parcels.longest_wait)
+                    .unwrap_or(jiff::SignedDuration::MAX),
+                // 0 is refused when the configuration loads.
+                depot_per_sender: std::num::NonZeroU64::new(config.parcels.depot_per_sender)
+                    .unwrap_or(std::num::NonZeroU64::MIN),
+                repeat: schedr_db::messages::Retry {
+                    first: signed(config.timings.parcel_repeat_first),
+                    most: signed(config.timings.parcel_repeat_most),
+                },
+                skew: signed(config.timings.parcel_skew),
+            },
         }
     }
 }
@@ -1472,6 +1499,7 @@ pub async fn serve_api(
         .with_max_event_size(timings.max_event_size)
         .with_limits(timings.limits, timings.cache)
         .with_messages(timings.messages.clone())
+        .with_parcels(timings.parcels.clone())
         .with_metrics(observed.metrics);
     observed.ready.ready();
     let mailbox_routes = schedr_api::messages::mailbox_router(state.clone());

@@ -71,9 +71,13 @@ reads from any of them to its own deployments. It never relays from one bus to a
   `orders.paid` goes to `schedr-orders`. On RabbitMQ the prefixed name is the routing key on one
   exchange, and each postman has a durable queue bound to the names its deployments listen to.
 - **Signatures.** Each postman has an Ed25519 key pair and signs what it publishes. A postman
-  lists the peers it trusts, each by name and public keys. A message signed by a trusted peer
-  keeps its federation and sender. One unsigned, badly signed or signed by a key no peer lists
-  is still delivered, **unverified**, and a DAG takes it only with `messages=ANYONE`.
+  lists the peers it trusts, each by its federation's name and public keys. A message signed by
+  a trusted peer as its own federation keeps its federation and sender; its key signing as any
+  other federation (or as the postman's own) is refused, logged naming the peer. One unsigned,
+  badly signed, signed by a key no peer lists or signed as another federation is still
+  delivered, **unverified**, and a DAG takes it only with `messages=ANYONE`. The peer entry is
+  what ties a key to a federation, as a certificate would; whoever holds a federation's private
+  key speaks for it, so a stolen key is taken out of every peer's list.
 - **Its own messages.** A postman drops what it reads back that it published itself (signed
   with its own key and naming its own id).
 - **Commits.** A postman commits a Kafka offset, or acknowledges a RabbitMQ delivery, only once

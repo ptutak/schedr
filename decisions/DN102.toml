@@ -1,0 +1,23 @@
+title = "Parcels: data within the events' size, contacts checked by the master, receipts handed to every deployment of the sender's name"
+date = 2026-12-07
+by = "user"  # user, claude
+on = "D549"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+Settled at the build plan (the user: "all accepted"): a Parcel's `data` within `[events] max_size`
+(1 MiB) and nested at most 100 deep, as a message's, refused when sent beyond; a `Contact` missing
+from `[parcels.contacts]` an error on the DAG when the master validates its parse (workers don't
+read the master's config); a receipt, hint or reply handed by a postman to every one of its
+deployments with the addressed sender name, kept only by the one keeping the Parcel, a reply's
+`not here` sent only when none keeps it. Statements: `parcels/addressing/data` and
+`parcels/receipts/routed` added, `parcels/addressing/to` changed. Not chosen: a contact checked
+when the node starts (a failed node, found late).
+'''
+history = "JOURNAL.md#DN102"
+changes = ["parcels/addressing/data", "parcels/addressing/to", "parcels/receipts/routed"]
+diff = [
+  "+- `parcels/addressing/data` [decided M5.5c] (DN102): A Parcel's `data` is JSON within `[events] max_size` (1 MiB) and nested at most 100 deep, as a message's; a larger or deeper one is refused when sent, naming the limit.",
+  "-- `parcels/addressing/to` [decided M5.5d] (D549): `to=` names one deployment as `federation/sender`: written out, a contact (`to=Contact(\"billing\")`, from `[parcels.contacts]`; one missing is an error at parse, naming the key) or a value from upstream (a received Parcel's `sender`); no wildcards.",
+  "+- `parcels/addressing/to` [decided M5.5d] (D549, DN102): `to=` names one deployment as `federation/sender`: written out, a contact (`to=Contact(\"billing\")`, from `[parcels.contacts]`; one missing is an error on the DAG when the master validates its parse, naming the key) or a value from upstream (a received Parcel's `sender`); no wildcards.",
+  "+- `parcels/receipts/routed` [decided M5.5c] (DN102): A postman hands a receipt, a hint or a reply to every one of its deployments with the addressed sender name; only the one keeping the Parcel it concerns keeps it, the rest ignore it, and a `not here` hint for a reply goes back only when none of them keeps it.",
+]

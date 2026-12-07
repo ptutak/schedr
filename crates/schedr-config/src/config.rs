@@ -98,6 +98,15 @@ pub struct Timings {
     /// The longest a message given out waits before it is given out again.
     /// (`WEBSERVER__MAILBOX_RETRY_MOST`)
     pub mailbox_retry_most: Duration,
+    /// How long a Parcel sent waits for its receipt before it is repeated (the whole Parcel
+    /// before `delivered`, a probe after), after its first send (decision 549); doubling each
+    /// repeat. (`WEBSERVER__PARCEL_REPEAT_FIRST`)
+    pub parcel_repeat_first: Duration,
+    /// The longest a Parcel sent waits between two repeats. (`WEBSERVER__PARCEL_REPEAT_MOST`)
+    pub parcel_repeat_most: Duration,
+    /// How long past its sender's deadline a Parcel received is remembered, for the clocks'
+    /// skew between deployments (decision note 101). (`WEBSERVER__PARCEL_SKEW`)
+    pub parcel_skew: Duration,
     /// How long a postman's lease on this deployment's outbox lasts unless its copy fetches
     /// again (decision note 80). (`WEBSERVER__POSTMAN_LEASE`)
     pub postman_lease: Duration,
@@ -362,6 +371,9 @@ impl Default for Timings {
             timeline_flush_interval: Duration::from_secs(1),
             mailbox_retry_first: Duration::from_secs(10),
             mailbox_retry_most: Duration::from_mins(5),
+            parcel_repeat_first: Duration::from_secs(10),
+            parcel_repeat_most: Duration::from_mins(5),
+            parcel_skew: Duration::from_hours(1),
             postman_lease: Duration::from_secs(30),
             postman_round: Duration::from_secs(1),
             postman_peek: Duration::from_millis(50),
@@ -605,6 +617,8 @@ pub struct Config {
     /// `[messages]`: this deployment's messages to others, through `schedr-postman` (decision
     /// 543).
     pub messages: MessagesSection,
+    /// `[parcels]`: Parcels between deployments, confirmed and resent (decision 549).
+    pub parcels: ParcelsSection,
     /// `[postman]`: `schedr-postman`'s own settings (decision note 80); other roles ignore it.
     pub postman: PostmanSection,
     /// `[notifications]`: what the master sends when runs and tasks end (decisions 408-429).
@@ -2091,7 +2105,8 @@ pub struct RabbitMqBus {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PostmanPeer {
-    /// Its name in the postman's logs, unique among them.
+    /// Its federation's name, the only federation its keys sign as (decision note 108):
+    /// anything they sign as another is unverified. Unique among the peers.
     pub name: String,
     /// Its Ed25519 public keys, base64 as `schedr-postman keys new` prints them: one or more,
     /// so a key can be rotated (decision note 57).
@@ -2108,6 +2123,53 @@ impl Default for MessagesSection {
             outbox_max_age: Duration::from_hours(7 * 24),
             inbox_per_sender: 10_000,
             inbox_max_age: Duration::from_hours(7 * 24),
+        }
+    }
+}
+
+/// `[parcels]`: Parcels between deployments (decision 549), addressed to one depot of one
+/// deployment, confirmed and resent until their sender knows.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ParcelsSection {
+    /// How many times a Parcel taken by a run that failed comes back unread before it is
+    /// dropped, its sender told `expired` (decision 549): one that always fails its run can't
+    /// start runs forever. At least 1.
+    pub max_returns: u32,
+    /// The most Parcels a depot holds of one sender, unread and held: past it a new one is
+    /// refused with a `full` hint and comes again with its sender's next repeat, none pushed
+    /// out (decision 549).
+    pub depot_per_sender: u64,
+    /// The most Parcels the outbox keeps repeating, none past its deadline counted (decision
+    /// note 105): past it a Parcel send is refused (`429`), nothing dropped. Messages keep their
+    /// own `[messages] outbox_max`, so Parcels piling up for an unreachable federation never
+    /// block them.
+    pub outbox_max: u64,
+    /// The furthest a received Parcel's deadline may lie from its arrival (decision note 109):
+    /// one later is answered `not here` (`too_far`) and never stored, so what a deployment keeps
+    /// of a sender (until that deadline) is bounded. A clock-skew margin of 1 h is allowed
+    /// beyond it.
+    #[serde(
+        deserialize_with = "deserialize_duration",
+        serialize_with = "serialize_duration"
+    )]
+    #[schemars(with = "DurationText")]
+    pub longest_wait: Duration,
+    /// Addresses by a name of this deployment's own, so a DAG sends to `Contact("billing")` in
+    /// each environment alike: `billing = "acme-eu/prod-eu"` (decision 549).
+    pub contacts: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for ParcelsSection {
+    /// 3 returns, 10,000 Parcels of a sender per depot and DAG, 100,000 repeating, deadlines up
+    /// to 7 days ahead, no contacts.
+    fn default() -> Self {
+        Self {
+            max_returns: 3,
+            depot_per_sender: 10_000,
+            outbox_max: 100_000,
+            longest_wait: Duration::from_hours(7 * 24),
+            contacts: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -2141,6 +2203,22 @@ pub fn check_message_name(key: &str, name: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Why `address` isn't a deployment's address, `federation/sender` (decision 549): each part a
+/// name as [`check_message_name`] has it, no wildcard.
+///
+/// # Errors
+///
+/// A message naming `key`, the value and what it may hold.
+pub fn check_address(key: &str, address: &str) -> Result<(), String> {
+    let Some((federation, sender)) = address.split_once('/') else {
+        return Err(format!(
+            "{key} is `{address}`: an address is `federation/sender`, e.g. `acme-eu/prod-eu`"
+        ));
+    };
+    check_message_name(&format!("{key}'s federation"), federation)?;
+    check_message_name(&format!("{key}'s sender"), sender)
 }
 
 /// The most characters of a sender's, a federation's or a postman's name.

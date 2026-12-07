@@ -1,0 +1,20 @@
+title = "Parcels: a copy's returns are counted where it is held, in M5.5d"
+date = 2026-12-07
+by = "user"  # user, claude
+on = "D549"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+Closing M5.5c's records: `parcels/depots/max-returns` was decided for M5.5c (its plan text:
+"holds and returns (`max_returns`)" in the storage), but a copy returns only when the run holding
+it fails, and holding (`parcels/depots/held`) is M5.5d's; M5.5c built the `returns` column and
+the `returned` expiry reason, nothing that holds or returns a copy. The user chose R1: the
+statement moves to M5.5d, built with `held` by the master (d2). Statement changed:
+`parcels/depots/max-returns` (its step). Not chosen: R2 (a return function in M5.5c's storage,
+with no caller until M5.5d).
+'''
+history = "JOURNAL.md#DN111"
+changes = ["parcels/depots/max-returns"]
+diff = [
+  "-- `parcels/depots/max-returns` [decided M5.5c] (D549, DN104): A DAG's copy returned unread `[parcels] max_returns` times (3) is dropped with an `expired` receipt naming the DAG, so one that always fails its run can't start runs forever.",
+  "+- `parcels/depots/max-returns` [decided M5.5d] (D549, DN104, DN111): A DAG's copy returned unread `[parcels] max_returns` times (3) is dropped with an `expired` receipt naming the DAG, so one that always fails its run can't start runs forever.",
+]

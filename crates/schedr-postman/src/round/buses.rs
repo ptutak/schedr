@@ -17,8 +17,8 @@ use crate::seen::Seen;
 /// A bus and what the postman keeps of it between rounds.
 #[derive(Debug)]
 pub(super) struct OnBus<B> {
-    name: String,
-    bus: B,
+    pub(super) name: String,
+    pub(super) bus: B,
     /// What it accepted lately, so a message held in its outbox isn't published again.
     published: Seen,
     /// What it last read for: the names and prefixes listened to.
@@ -30,7 +30,7 @@ pub(super) struct OnBus<B> {
     /// After a failure, not called before then, the wait doubling (agy's review of M5.4e: a
     /// broker that doesn't answer held each round for its timeout once per message).
     until: Option<Instant>,
-    wait: Duration,
+    pub(super) wait: Duration,
     /// When a publish nobody reads was last said.
     unrouted_said: Option<Instant>,
     /// Done with, the bus not told yet (it waits out a failure): told when it may be called.
@@ -55,14 +55,14 @@ impl<B> OnBus<B> {
     }
 
     /// Its calls not put off after a failure.
-    fn callable(&self, now: Instant) -> bool {
+    pub(super) fn callable(&self, now: Instant) -> bool {
         self.until.is_none_or(|until| now >= until)
     }
 }
 
 impl<M: Mailbox, B: Bus> Postman<M, B> {
     /// A call on bus `at` failed: counted, and said at most once a minute.
-    fn bus_failed(&mut self, at: usize, what: &str, error: &str) {
+    pub(super) fn bus_failed(&mut self, at: usize, what: &str, error: &str) {
         // From when the call ended, not the round's start: one that timed out took longer than
         // a first wait (agy's second review of M5.4e).
         let now = self.clock.0 + self.clock.1.elapsed();
@@ -88,7 +88,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
 
     /// What was published on bus `at`'s `topic` was taken by no reader: accepted, gone, counted
     /// and said at most once a minute (decision note 92).
-    fn unrouted(&mut self, at: usize, topic: &str, now: Instant) {
+    pub(super) fn unrouted(&mut self, at: usize, topic: &str, now: Instant) {
         let state = &mut self.buses[at];
         self.metrics.unrouted(&state.name);
         if state
@@ -103,7 +103,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
     }
 
     /// A call on bus `at` worked: its wait starts over.
-    fn bus_works(&mut self, at: usize) {
+    pub(super) fn bus_works(&mut self, at: usize) {
         let state = &mut self.buses[at];
         state.until = None;
         state.wait = Duration::ZERO;
@@ -168,11 +168,12 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                 bus.callable(now) && bus.listened.as_ref() != Some(&listened)
             })
             .collect();
-        let answers = join_all(
-            relisten
-                .iter()
-                .map(|at| self.buses[*at].bus.listen(&listened)),
-        )
+        let answers = join_all(relisten.iter().map(|at| {
+            let bus = &self.buses[*at].bus;
+            let parcels = bus::parcel_topic(bus.prefix(), &self.settings.federation);
+            let listened = &listened;
+            async move { bus.listen(listened, Some(&parcels)).await }
+        }))
         .await;
         for (at, answer) in relisten.into_iter().zip(answers) {
             match answer {
@@ -210,6 +211,11 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
             topic,
             envelope,
         } = received;
+        if topic == bus::parcel_topic(self.buses[at].bus.prefix(), &self.settings.federation) {
+            // Done with at once: its sender repeats until it hears back (decision 549).
+            self.take_parcel(at, &topic, &envelope);
+            return Some(handle);
+        }
         let name = &self.buses[at].name;
         let prefix_reserved = bus::reserved(self.buses[at].bus.prefix(), &topic);
         if prefix_reserved {

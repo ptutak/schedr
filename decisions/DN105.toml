@@ -1,0 +1,28 @@
+title = "Parcels: a depot declared once in a deployment; Parcels' own outbox limit"
+date = 2026-12-07
+by = "user"  # user, claude
+on = "D549"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+A depot is declared once in a deployment (the user: "a Depot decides once; you can only have one
+Depot(\"orders\"), 2 depots is a parse error"): its read rule lives in that one declaration, DAGs
+share it by importing it, and a second `Depot` of the name is an error on the DAG using it, at
+definition within a file and in the master's validation across files (each reader reports where
+its depot was declared). Corrects DN104, which merged several declarations' rules (ALL unless
+every one said FIRST, noted by a side agent as decided in passing). Parcels count against a limit
+of their own, `[parcels] outbox_max` (100,000), those still repeating and not past their
+deadline, a send past it refused with 429; messages keep `[messages] outbox_max` alone (a side
+agent's note: Parcels kept for days to an unreachable federation would block every message).
+Statements changed: `parcels/depots/declared`, `parcels/depots/read-by`, `parcels/routing/resend`.
+Not chosen: one shared limit (L2, as M5.5c1's rework briefly made it).
+'''
+history = "JOURNAL.md#DN105"
+changes = ["parcels/depots/declared", "parcels/depots/read-by", "parcels/routing/resend"]
+diff = [
+  "-- `parcels/depots/declared` [decided M5.5d] (D549, DN104): `Depot(\"orders\")` names a depot in DAG code, its readers declare reading it; a deployment's depots and the senders their readers accept are gathered when its DAGs are parsed (paused DAGs included), as listening is (`messages/receiving/listening`); one name in several files is one depot, a shared file declaring it reading nothing.",
+  "+- `parcels/depots/declared` [decided M5.5d] (D549, DN104, DN105): `Depot(\"orders\")` declares a depot once in a deployment, its read rule with it; DAGs share it by importing that declaration, its readers declaring reading it; a second `Depot` of the same name, in the same file or another, is an error on the DAG using it, at definition within one file and when the master validates a parse across files, naming both places; a deployment's depots and the senders their readers accept are gathered when its DAGs are parsed (paused DAGs included), as listening is (`messages/receiving/listening`).",
+  "-- `parcels/depots/read-by` [decided M5.5d] (DN104): `Depot(\"orders\", read=ReadBy.ALL)` (the default) makes a Parcel `read` once every DAG's copy is settled, `ReadBy.FIRST` once the first is; its repeats and probes are answered with that state.",
+  "+- `parcels/depots/read-by` [decided M5.5d] (DN104, DN105): `Depot(\"orders\", read=ReadBy.ALL)` (the default), given in its one declaration, makes a Parcel `read` once every DAG's copy is settled, `ReadBy.FIRST` once the first is; its repeats and probes are answered with that state.",
+  "-- `parcels/routing/resend` [decided M5.5c] (D549, DN101): A sent Parcel stays in its deployment's outbox, under its limits (`messages/sending/outbox`: past `outbox_max` a send is refused with 429, nothing dropped), until the receipt its sender waits for arrives: before `delivered` it is resent whole with the same ID, after it (waiting for `read`) a probe is sent; repeats back off from 10 s doubling to 5 min (hidden) and stop at that receipt or at the Parcel's deadline, whichever comes first: the node's `max_wait` end, or `outbox_max_age` from sending for a send from code; nothing is repeated past the deadline.",
+  "+- `parcels/routing/resend` [decided M5.5c] (D549, DN101, DN105): A sent Parcel stays in its deployment's outbox until the receipt its sender waits for arrives, at most `[parcels] outbox_max` (100,000) still repeating, none past its deadline counted (past it a Parcel send is refused with 429, nothing dropped; messages keep their own `[messages] outbox_max`, so Parcels piling up never block them): before `delivered` it is resent whole with the same ID, after it (waiting for `read`) a probe is sent; repeats back off from 10 s doubling to 5 min (hidden) and stop at that receipt or at the Parcel's deadline, whichever comes first: the node's `max_wait` end, or `outbox_max_age` from sending for a send from code; nothing is repeated past the deadline.",
+]

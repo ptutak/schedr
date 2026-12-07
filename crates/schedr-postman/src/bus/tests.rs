@@ -25,6 +25,7 @@ fn sb(federation: &str, sender: &str, postman: &str, payload: &[u8], topic: &str
         postman,
         payload,
         topic,
+        kind: None,
     })
 }
 
@@ -304,5 +305,161 @@ fn its_own_is_its_key_and_its_id() {
             &reader("acme", own.as_deref(), &peers)
         ),
         Opened::Message(_, Some(Unverified::BadSignature))
+    ));
+}
+
+/// Decision 549: a Parcel's kind is signed after the five parts; a message has none, so its
+/// bytes, and every signature a 1.4.0 postman made, are as before.
+#[test]
+fn a_kind_is_signed_after_the_five_parts_and_a_message_has_none() {
+    let five = sb("f", "s", "p", b"x", "t");
+    let with_kind = signed_bytes(&Signed {
+        federation: "f",
+        sender: "s",
+        postman: "p",
+        payload: b"x",
+        topic: "t",
+        kind: Some("probe"),
+    });
+    assert_eq!(with_kind[..five.len()], five[..]);
+    let mut tail = 5_u64.to_be_bytes().to_vec();
+    tail.extend_from_slice(b"probe");
+    assert_eq!(with_kind[five.len()..], tail[..]);
+}
+
+fn probe() -> ParcelWire {
+    ParcelWire::Probe {
+        id: "p1".to_owned(),
+        to_federation: "acme".to_owned(),
+        to_sender: "us".to_owned(),
+        deadline: jiff::Timestamp::UNIX_EPOCH,
+    }
+}
+
+#[test]
+fn a_parcel_opens_verified_only_and_its_kind_must_be_its_payloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = keys(&dir, "peer");
+    let peers = [Peer::new("other", &[peer.public()])];
+    let topic = parcel_topic("schedr-", "acme");
+    let envelope = seal_parcel(&peer, ("other", "x", "pp"), &probe(), &topic).unwrap();
+    let opened = open_parcel(&envelope, &topic, &reader("acme", None, &peers));
+    assert_eq!(
+        opened,
+        OpenedParcel::Verified(Box::new(probe()), "other".to_owned(), "x".to_owned())
+    );
+    // On another topic the signature doesn't hold.
+    let elsewhere = open_parcel(
+        &envelope,
+        "schedr-.post.evil",
+        &reader("acme", None, &peers),
+    );
+    assert_eq!(
+        elsewhere,
+        OpenedParcel::Unverified(Unverified::BadSignature)
+    );
+    // A kind header changed breaks the signature too.
+    let mut relabelled = envelope.clone();
+    relabelled.kind = Some("parcel".to_owned());
+    assert_eq!(
+        open_parcel(&relabelled, &topic, &reader("acme", None, &peers)),
+        OpenedParcel::Unverified(Unverified::BadSignature)
+    );
+    // An unknown key: dropped, never delivered unverified as a message would be.
+    assert_eq!(
+        open_parcel(&envelope, &topic, &reader("acme", None, &[])),
+        OpenedParcel::Unverified(Unverified::UnknownKey)
+    );
+}
+
+#[test]
+fn a_signed_kind_that_isnt_its_payloads_is_not_a_parcel() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = keys(&dir, "peer");
+    let peers = [Peer::new("other", &[peer.public()])];
+    let topic = parcel_topic("schedr-", "acme");
+    // Signed as a `parcel` but carrying a probe: the payload's tag decides nothing alone.
+    let payload = serde_json::to_vec(&probe()).unwrap();
+    let signature = peer.sign(&signed_bytes(&Signed {
+        federation: "other",
+        sender: "x",
+        postman: "pp",
+        payload: &payload,
+        topic: &topic,
+        kind: Some("parcel"),
+    }));
+    let envelope = Envelope {
+        payload,
+        federation: Some("other".to_owned()),
+        sender: Some("x".to_owned()),
+        postman: Some("pp".to_owned()),
+        key_id: key_id(&peer.public()),
+        signature: Some(base64::engine::general_purpose::STANDARD.encode(signature)),
+        kind: Some("parcel".to_owned()),
+    };
+    let opened = open_parcel(&envelope, &topic, &reader("acme", None, &peers));
+    assert!(
+        matches!(opened, OpenedParcel::Bad(ref why) if why.contains("isn't its payload's")),
+        "{opened:?}"
+    );
+}
+
+#[test]
+fn a_parcel_topic_is_reserved_under_its_prefix() {
+    assert_eq!(parcel_topic("schedr-", "acme-eu"), "schedr-.post.acme-eu");
+    assert!(reserved("schedr-", &parcel_topic("schedr-", "acme-eu")));
+}
+
+/// Decision note 108 (Grok's security review of M5.5c): a trusted peer's key signs only as its
+/// own federation, its peer entry's name. Signed as another (or as the reader's own), a
+/// message is unverified and a Parcel dropped; a key two entries list verifies as either.
+#[test]
+fn a_peers_key_signs_only_as_its_own_federation() {
+    let dir = tempfile::tempdir().unwrap();
+    let globex = keys(&dir, "globex");
+    let peers = [
+        Peer::new("globex", &[globex.public()]),
+        Peer::new("acme", &[keys(&dir, "acme").public()]),
+    ];
+    for federation in ["globex", "acme", "reader"] {
+        let envelope = seal(
+            &globex,
+            (federation, "prod", "p1"),
+            &message("m1"),
+            "schedr-orders",
+        )
+        .unwrap();
+        let Opened::Message(opened, found) =
+            open(&envelope, "schedr-orders", &reader("reader", None, &peers))
+        else {
+            panic!("not a message")
+        };
+        if federation == "globex" {
+            assert_eq!(
+                (found, opened.federation.as_deref()),
+                (None, Some("globex"))
+            );
+        } else {
+            assert_eq!(
+                (found, opened.federation, opened.own),
+                (Some(Unverified::OtherFederation), None, false),
+                "globex's key signing as {federation}"
+            );
+        }
+    }
+    let topic = parcel_topic("schedr-", "reader");
+    let as_acme = seal_parcel(&globex, ("acme", "prod", "p1"), &probe(), &topic).unwrap();
+    assert_eq!(
+        open_parcel(&as_acme, &topic, &reader("reader", None, &peers)),
+        OpenedParcel::Unverified(Unverified::OtherFederation)
+    );
+    // A key listed under two entries (moved between federations) verifies as either.
+    let shared = [
+        Peer::new("globex", &[globex.public()]),
+        Peer::new("acme", &[globex.public()]),
+    ];
+    assert!(matches!(
+        open_parcel(&as_acme, &topic, &reader("reader", None, &shared)),
+        OpenedParcel::Verified(..)
     ));
 }

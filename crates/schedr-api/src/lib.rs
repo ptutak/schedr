@@ -21,6 +21,7 @@ pub mod logs;
 pub mod messages;
 pub mod metrics;
 pub mod named_events;
+pub mod parcels;
 pub mod routes;
 pub mod series;
 pub mod state;
@@ -90,6 +91,8 @@ pub use state::ApiState;
         named_events::post_event,
         named_events::list_events,
         messages::send_message,
+        parcels::send_parcel,
+        parcels::get_parcel,
         routes::drain_worker,
         routes::resume_worker,
         routes::list_connections,
@@ -283,6 +286,11 @@ pub fn router(state: ApiState) -> Router {
             "/api/v1/messages",
             post(messages::send_message).layer(axum::extract::DefaultBodyLimit::max(event_body)),
         )
+        .route(
+            "/api/v1/parcels",
+            post(parcels::send_parcel).layer(axum::extract::DefaultBodyLimit::max(event_body)),
+        )
+        .route("/api/v1/parcels/{id}", get(parcels::get_parcel))
         .merge(run_routes())
         .merge(trigger_routes())
         .merge(metrics_routes())

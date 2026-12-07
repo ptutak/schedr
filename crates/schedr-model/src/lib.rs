@@ -18,6 +18,7 @@ pub mod messages;
 pub mod metric_doc;
 pub mod notify;
 pub mod params;
+pub mod parcels;
 pub mod runner;
 pub mod schema;
 pub mod secret;
