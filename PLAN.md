@@ -315,7 +315,7 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.4k | oauth2-proxy in the chart, an option | done 2026-12-06 | D546 |
 | M5.4l | Example values for the chart | done 2026-12-06 |  |
 | M5.4m | The postman's next round at once when there is mail | done 2026-12-06 |  |
-| R1.4 | Release 1.4.0 | planned |  |
+| R1.4 | Release 1.4.0 | done 2026-12-07 |  |
 | M5.5a | schedr-postman replays old messages from Kafka | planned |  |
 | M5.5b | Sign-in without a mesh: oauth2-proxy in schedr's own pod, and outside Kubernetes | planned | D548 |
 

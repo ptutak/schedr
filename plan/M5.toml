@@ -1413,7 +1413,8 @@ user, 2026-12-07); `v1.4.0` tagged on 3837dbd1 once CI, the full Stress and chao
 done_when = '''
 1.4.0 on PyPI and its images on ghcr.io; the chaos on kind passing on its commit.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-07
 
 [[steps]]
 id = "M5.5a"
