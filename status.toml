@@ -1,18 +1,19 @@
 # STATUS.md's notes: only what the records can't show. `make records` writes STATUS.md from the
 # plan, decisions, questions, bugs, JOURNAL.md and this file. Rewrite it at each step's or
 # session's end (never append): what's half-done, what waits for the user, the rules in force.
-updated = 2026-12-06
+updated = 2026-12-07
 
 in_progress = [
-    "1.4.0 under way (the user, 2026-12-02): v1.4.0rc1 tagged; M5.4i to M5.4m done and pushed, decisions 547 (the trust model; human in the loop dropped) and 548 (sign-in without a mesh, M5.5b; LDAP dropped); B320 and B321 fixed. Next: CI, scenario 26 paired against v1.4.0rc1 on CI (run 47657618252), then 1.4.0 (no rc2: no migration changed after rc1).",
-    "Unattended to 1.4.0 (the user, 2026-12-06): Istio (sidecar and ambient) in local kind clusters schedr-mesh and schedr-ambient allowed; Claude pushes the release tags once CI, Stress, chaos and kind pass; every new bug fixed before 1.4.0.",
+    "1.4.0 tagged (2026-12-07, v1.4.0 on 3837dbd1): CI and the full Stress with chaos passed (run 47726230303); kind not run again on the final images (the user, 2026-12-07: it passed in both modes at M5.4k, the chart unchanged since but its version). The Release workflow (run 47736858969) waits for the user's approval of the pypi environment; then R1.4 is done (1.4.0 on PyPI, its images on ghcr.io).",
+    "Work pauses after 1.4.0 (the user, 2026-12-06): no next step started. Next in the plan, when the user resumes: M5.5a (Kafka replay) and M5.5b (sign-in without a mesh, decision 548), then M6.",
+    "Fixed on the way to 1.4.0 (2026-12-07): B322 (a burst of run triggers failing behind Postgres's notify lock: a request no longer waits for its notification, sent by a task of its own; reads and a write's start wait for a connection two query limits), B323 (scenario 24's round p99 exact), B324 (a query cut off by its limit closes its connection). agy's four reviews of B322 and B324 ended on a round scoring 4 or less.",
+    "Left for the user: Grok's third idea on B322, `schedr_changes` announced once per master round instead of by each commit's triggers (shorter holds of the notify lock, the live UI told once a round): a decision on the live updates' design, not taken.",
     "Allocators (the user, 2026-12-06): jemalloc and mimalloc, each paired against main on scenarios 01, 02 and 26 (Stress runs 47636498107, 47642235002), within noise or slower: both dropped, their branches deleted; the tables in JOURNAL.md.",
     "Left for the user (2026-12-04): Grok's third review of M5.4d2 found a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key (as the UI port's); overrule if wanted. Grok's second review of M5.4e: a new Kafka group's start is the log's end sampled a few broker calls after its first assignment, so a message published within those milliseconds is skipped (as Kafka's own `latest` does, a little wider); rejected under DN92; kept as it is (the user, 2026-12-04).",
     "Small decisions of M5.4h, the user may overrule: `[postman] bind` (the view port's address, all interfaces by default), the view on port 8085, make standalone-separate-ui's ports (UI + 2 for the postman UI, main + 97 and + 98), scenario 26's warm-up message left out of the numbers, its load beside each bus path alike.",
-    "Disk (2026-12-05): C: at about 89 GB free. Claude checks C: after each step and stops below 10 GB free; the user deletes.",
-    "To measure on CI, paired against v1.3.0rc1 (-f base=v1.3.0rc1 -f pairs=3): scenario 24 (rc2 was 16 % slower; fewer trigger reads, decision note 64's writer and the looks claimed only when needed were measured locally by profiling only), and 14 and 15b.",
+    "Disk (2026-12-07): C: at about 15 GB free (the WSL disk inside has 726 GB; freed space returns to C: only when the WSL disk file is compacted). Claude stops below 10 GB free; the user deletes.",
     "Scenario 14 (quiet DAGs) fails now and then in the quick profile only: the 2026-11-24 nightly 45394831223 (round ratio 6.2) and the 2026-12-01 nightly 46726358719 (4.4); every full run passes (about 1.25). Not logged as a bug (the user, 2026-12-01).",
-    "Older backup branches left from earlier steps (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5.",
+    "Backup branches left (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5, backup/b322-b324 (the squash of B322 to B324, pushed).",
 ]
 
 waiting = []
@@ -28,7 +29,7 @@ rules = [
 ]
 
 colleagues = """
-agy is out of quota until about 2026-12-08: M5.4h was reviewed by Codex (then Grok for security). agy (2026-12-05): M5.4f in three rounds (10, 6, 4 findings). M5.4g: agy's first round 12 findings; its second round stopped on its quota (resets about 2026-12-08), its five unfinished proofs taken as leads, all five real; Codex then reviewed (3 findings, then none, then the view-port change). Grok's independent security review of M5.4g: 9 findings, 4 new. Usage logged in each skill's USAGE.md.
+agy reviewed B322 and B324 in four rounds (2026-12-06 and 07): 3, 3, 5 (one pre-existing: B324's `atomically`), 2 findings, severities falling; Grok found B322's cause. Usage logged in each skill's USAGE.md.
 """
 
 resume = "claude --resume d9e526b0-15b2-46f6-a593-f483ae56ad60"

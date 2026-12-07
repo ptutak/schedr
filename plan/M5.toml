@@ -1405,7 +1405,10 @@ The first candidate wasn't cut after M5.4d: `v1.4.0rc1` right after M5.4h, migra
 the full Stress, chaos and kind on it; 1.4.0 on the user's word (Q41 A, the user, 2026-12-05). The word given (the user, 2026-12-06):
 after `v1.4.0rc1` passes, M5.4i and M5.4j, then a second candidate only if a migration changed
 after rc1, else 1.4.0, the tags pushed by Claude once CI, Stress, chaos and kind pass; every bug
-found on the way fixed first, B38, B39, B306, B314 and B315 left open.
+found on the way fixed first, B38, B39, B306, B314 and B315 left open. On the way: B320 to
+B324 fixed, B325 and B326 (flaky tests) left open as those (the user, 2026-12-07); kind not run
+again on the final images, passing in both modes at M5.4k with the chart unchanged since (the
+user, 2026-12-07); `v1.4.0` tagged on 3837dbd1 once CI, the full Stress and chaos passed.
 '''
 done_when = '''
 1.4.0 on PyPI and its images on ghcr.io; the chaos on kind passing on its commit.
