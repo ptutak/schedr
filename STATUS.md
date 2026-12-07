@@ -10,7 +10,7 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
 each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
 federations' postmen and the trust between them.
-- **Then:** M5.5a, M5.5b, M6.1, M6.2, M6.3.
+- **Then:** M5.5b, M6.1, M6.2, M6.3, M6.4.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 7; first: B326 (low/possible), B325 (low/possible), B315 (low/possible), B314 (low/possible), B39 (low/possible) (`BUGS.md`).
@@ -29,7 +29,7 @@ federations' postmen and the trust between them.
 ## In progress
 
 - 1.4.0 released (2026-12-07): v1.4.0 on 3837dbd1; the Release workflow (run 47736858969) passed every job after the user approved the pypi environment: on PyPI, its images on ghcr.io, the GitHub release and the pages. R1.4 done. Kind not run again on the final images (the user, 2026-12-07: it passed in both modes at M5.4k, the chart unchanged since but its version).
-- Work pauses after 1.4.0 (the user, 2026-12-06): no next step started. Next in the plan, when the user resumes: M5.5a (Kafka replay) and M5.5b (sign-in without a mesh, decision 548), then M6.
+- Work pauses after 1.4.0 (the user, 2026-12-06): no next step started. Next in the plan, when the user resumes: M5.5b (sign-in without a mesh, decision 548), then M6; M5.5a (Kafka replay) dropped (the user, 2026-12-07).
 - Fixed on the way to 1.4.0 (2026-12-07): B322 (a burst of run triggers failing behind Postgres's notify lock: a request no longer waits for its notification, sent by a task of its own; reads and a write's start wait for a connection two query limits), B323 (scenario 24's round p99 exact), B324 (a query cut off by its limit closes its connection). agy's four reviews of B322 and B324 ended on a round scoring 4 or less.
 - Left for the user: Grok's third idea on B322, `schedr_changes` announced once per master round instead of by each commit's triggers (shorter holds of the notify lock, the live UI told once a round): a decision on the live updates' design, not taken.
 - Allocators (the user, 2026-12-06): jemalloc and mimalloc, each paired against main on scenarios 01, 02 and 26 (Stress runs 47636498107, 47642235002), within noise or slower: both dropped, their branches deleted; the tables in JOURNAL.md.

@@ -25,7 +25,7 @@ One line per decision; the file `decisions/D<n>.toml` has its summary, and its `
 
 ## Unverified claims
 
-Active decisions with a claim nobody found in the code yet (`unverified`): D57, D65, D66, D129, D192, D221, D222, D242, D243, D245, D262, D294, D303, D408, D425, D516, D537, D538.
+Active decisions with a claim nobody found in the code yet (`unverified`): D57, D65, D66, D129, D192, D221, D222, D242, D243, D245, D262, D294, D303, D425, D516, D537, D538.
 
 ## Decision notes
 

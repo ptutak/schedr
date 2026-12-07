@@ -1425,12 +1425,13 @@ Kafka bus from a time or an offset (a name or prefix to narrow it), verified and
 inboxes that take them as any read. Kafka only for now, said so in its help and the guide;
 RabbitMQ later if needed (a stream queue, opt-in: its own design question then). To design
 first: a consumer group of its own, so the postman's commits are untouched; messages older than
-`inbox_max_age`; runs a replay starts (a dry run listing what it would deliver).
+`inbox_max_age`; runs a replay starts (a dry run listing what it would deliver). Dropped (the
+user, 2026-12-07).
 '''
 done_when = '''
 a replay over a test Kafka delivers what a deployment missed and nothing it already has.
 '''
-status = "planned"
+status = "dropped"
 
 [[steps]]
 id = "M5.5b"
