@@ -13,7 +13,7 @@ federations' postmen and the trust between them.
 - **Then:** R1.4, M5.5a, M5.5b, M6.1, M6.2.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
-- **Open bugs:** 5; first: B315 (low/possible), B314 (low/possible), B39 (low/possible), B38 (low/possible), B306 (low/rare) (`BUGS.md`).
+- **Open bugs:** 7; first: B326 (low/possible), B325 (low/possible), B315 (low/possible), B314 (low/possible), B39 (low/possible) (`BUGS.md`).
 
 ## Recent
 

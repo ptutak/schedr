@@ -1,0 +1,11 @@
+title = "agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load"
+severity = "low"
+probability = "possible"
+kind = "tests"
+summary = "the test drives the agent against a scripted master (no database) and waits 10 s for a stop and a heartbeat; under `make check`'s coverage build the agent sent its Register and Warnings and nothing more in those 10 s; alone it passes in 1.6 s (5 of 5), and in 3 runs of the agent suite it didn't fail"
+found = 2026-12-07
+suspected = false
+details = '''
+- **Found:** `make check` on 2026-12-07 (the squashed B322 and B323 commits, which don't touch the agent): `crates/schedr-agent/src/agent/tests.rs:1004`, `the agent didn't send what was expected` with only Register and Warnings seen. Cause not known: timing under load or a race the load exposes.
+- **A fix:**
+'''

@@ -53,11 +53,25 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
-| 2 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
-| 3 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 4 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-| 5 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+| 1 | B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load | 2 | low | possible | tests |
+| 2 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
+| 3 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
+| 4 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
+| 5 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 6 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 7 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+
+## B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load
+
+- **Rating:** severity **low**, probability **possible**, tests (score 2): the watchers' integration test failed once in 3 runs of the schedr-agent suite (5.2 s), and passed alone 6 of 6 (2.6 to 3.0 s).
+- **Found:** three runs of `cargo nextest run -p schedr-agent` on 2026-12-07; the run's output was filtered to its summary, so the panic message wasn't kept. The test uses no database. Cause not known.
+- **A fix:**
+
+## B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load
+
+- **Rating:** severity **low**, probability **possible**, tests (score 2): the test drives the agent against a scripted master (no database) and waits 10 s for a stop and a heartbeat; under `make check`'s coverage build the agent sent its Register and Warnings and nothing more in those 10 s; alone it passes in 1.6 s (5 of 5), and in 3 runs of the agent suite it didn't fail.
+- **Found:** `make check` on 2026-12-07 (the squashed B322 and B323 commits, which don't touch the agent): `crates/schedr-agent/src/agent/tests.rs:1004`, `the agent didn't send what was expected` with only Register and Warnings seen. Cause not known: timing under load or a race the load exposes.
+- **A fix:**
 
 ## B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected)
 
