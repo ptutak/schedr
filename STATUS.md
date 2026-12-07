@@ -45,7 +45,7 @@ Nothing.
 ## Rules in force
 
 - Each plan step is pushed by Claude once done and checked (review ended, make check, records, squash, undone gate); anything else waits for the user's word (the user, 2026-12-02).
-- Before a release, every bug found is fixed, none logged, but B306, B38, B39, B314 and B315 (the user, 2026-12-02 and 2026-12-05).
+- Before a release, every bug found is fixed, none logged, but B306, B38, B39, B314, B315, B325 and B326 (the user, 2026-12-02, 2026-12-05 and 2026-12-07: the flaky tests B325 and B326 in B306, B314 and B315's category).
 - Profiling runs locally (stress scenarios with timers or statement counts on one build); a comparison of versions is a paired run on CI, never local (the user, 2026-12-01).
 - The spec says what is true now (decision 544, the user, 2026-12-03, in AI_INSTRUCTIONS.md): read the area's statements before claiming anything; a decision names the statements it changes, agreed first, then `spec.py decide`; the map's edges are added as steps touch an area (option A: shared decisions stand in meanwhile).
 - Reading a review (the user, 2026-12-03, in AI_INSTRUCTIONS.md): each finding's problem first, my own solution, then the reviewer's; every option says whose it is.
