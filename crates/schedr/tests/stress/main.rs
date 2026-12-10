@@ -154,7 +154,13 @@ fn stress_27_parcels() {
 /// and started again: each still taken once, none lost (see [`parcels::parcels_chaos`]).
 #[test]
 fn stress_28_parcels_chaos() {
-    parcels::parcels_chaos("28_parcels_chaos");
+    parcels::parcels_chaos("28_parcels_chaos", "kafka");
+}
+
+/// Scenario 28b (M5.5e, the user, 2026-12-10): scenario 28 over RabbitMQ.
+#[test]
+fn stress_28b_parcels_chaos_rabbitmq() {
+    parcels::parcels_chaos("28b_parcels_chaos_rabbitmq", "rabbitmq");
 }
 
 /// Scenario 1c (M5.2e, decision 509): short tasks and long ones together, the long ones in

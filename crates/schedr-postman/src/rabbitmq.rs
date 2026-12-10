@@ -52,6 +52,13 @@ impl std::fmt::Debug for RabbitBus {
     }
 }
 
+/// Whether a binding is made on a connection just made, whose queue may be a new one.
+#[derive(Clone, Copy)]
+enum Anew {
+    Yes,
+    No,
+}
+
 /// A connection, its channels, the consumer and what its queue is bound to.
 struct Link {
     connection: Connection,
@@ -172,18 +179,29 @@ impl RabbitBus {
             publishing,
             reading,
         };
-        self.bind(&mut link, &wanted).await?;
+        self.bind(&mut link, &wanted, Anew::Yes).await?;
         Ok(link)
     }
 
-    /// Binds the queue to `wanted` and unbinds the rest of what it was bound to.
-    async fn bind(&self, link: &mut Link, wanted: &BTreeSet<String>) -> Result<(), String> {
+    /// Binds the queue to `wanted` and unbinds the rest of what it was bound to. On a new
+    /// connection every wanted key is bound again: the queue may be a new one (a broker
+    /// restarted without its data declares it anew, unbound), and binding twice is harmless.
+    async fn bind(
+        &self,
+        link: &mut Link,
+        wanted: &BTreeSet<String>,
+        anew: Anew,
+    ) -> Result<(), String> {
         let bound = self
             .bound
             .lock()
             .map_err(|_| "poisoned".to_owned())?
             .clone();
-        for key in wanted.difference(&bound) {
+        let to_bind: Vec<&String> = match anew {
+            Anew::Yes => wanted.iter().collect(),
+            Anew::No => wanted.difference(&bound).collect(),
+        };
+        for key in to_bind {
             link.reading
                 .queue_bind(
                     self.queue.as_str().into(),
@@ -364,8 +382,10 @@ impl Bus for RabbitBus {
             .chain(parcels.map(str::to_owned))
             .collect();
         wanted.clone_into(&mut *self.wanted.lock().map_err(|_| "poisoned".to_owned())?);
-        self.on_link(async move |bus: &Self, link: &mut Link| bus.bind(link, &wanted).await)
-            .await
+        self.on_link(async move |bus: &Self, link: &mut Link| {
+            bus.bind(link, &wanted, Anew::No).await
+        })
+        .await
     }
 
     async fn publish(

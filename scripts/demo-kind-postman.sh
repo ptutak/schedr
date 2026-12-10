@@ -3,8 +3,9 @@
 # LOCAL kind cluster. Four standalone releases without a UI of their own: federation acme,
 # standalones s1 and s2 with postman-a, both sending; federation globex, s3 with postman-b,
 # sending; federation initech, s4 with postman-c, the fan-in, taking both federations' messages
-# over Kafka and verifying acme's and globex's signatures. One Kafka pod (a small manifest,
-# scripts/demo-kind-kafka.yaml). A `mode: ui` release over the four standalones, and one over the
+# over a bus, verifying acme's and globex's signatures: Kafka (one pod, a small manifest,
+# scripts/demo-kind-kafka.yaml) or, with BUS=rabbitmq, RabbitMQ (scripts/demo-kind-rabbitmq.yaml;
+# M5.5e). A `mode: ui` release over the four standalones, and one over the
 # three postmen: the federated postman UI, drawing the three federations, the broker and the
 # trust between them. s1, s2 and s3 each send `demo.order` every minute; s4's `take` runs for
 # each. The script waits until s4 took a message from each of s1, s2 and s3, then forwards the
@@ -14,7 +15,8 @@
 # Usage: scripts/demo-kind-postman.sh [up|down]   (`make image` and `make server-image` built
 #        this commit's images; the release images before 1.4.0 have no view port)
 #   up (default)           bring it up, kept between runs
-#   down                   remove its releases, Kafka and Secrets; the cluster is kept
+#   down                   remove its releases, the broker and Secrets; the cluster is kept
+#   BUS=kafka              the postmen's bus: kafka or rabbitmq
 #   DELETE_CLUSTER=1       with down, delete the cluster too
 #   CLUSTER=schedr-demo    the kind cluster
 #   UI_PORT=8082           the UI over the standalones, on 127.0.0.1
@@ -27,6 +29,7 @@ set -euo pipefail
 CLUSTER=${CLUSTER:-schedr-demo}
 CONTEXT=kind-$CLUSTER
 NAMESPACE=schedr-messages
+BUS=${BUS:-kafka}
 UI_PORT=${UI_PORT:-8082}
 POSTMAN_UI_PORT=${POSTMAN_UI_PORT:-8083}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -35,6 +38,10 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/scripts/kind-lib.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+case $BUS in
+    kafka | rabbitmq) ;;
+    *) fail "BUS is kafka or rabbitmq, got $BUS" ;;
+esac
 
 STANDALONES=(s1 s2 s3 s4)
 # Each postman: its release, its federation and the standalones it serves.
@@ -42,15 +49,22 @@ POSTMEN=("postman-a acme s1,s2" "postman-b globex s3" "postman-c initech s4")
 RELEASES=(ui postman-ui postman-a postman-b postman-c s1 s2 s3 s4)
 
 down() {
+    # No cluster, nothing of the demo's to remove (a first run, or one deleted since).
+    if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+        say "no kind cluster $CLUSTER: nothing to remove"
+        return 0
+    fi
     require_local_context
-    say "removing the demo's releases, Kafka and Secrets from $NAMESPACE"
+    say "removing the demo's releases, its broker and Secrets from $NAMESPACE"
     for release in "${RELEASES[@]}"; do h uninstall "$release" --wait >/dev/null 2>&1 || true; done
+    # Either bus's, whichever the last run used.
     k delete -f "$ROOT/scripts/demo-kind-kafka.yaml" --ignore-not-found >/dev/null
+    k delete -f "$ROOT/scripts/demo-kind-rabbitmq.yaml" --ignore-not-found >/dev/null
     for s in "${STANDALONES[@]}"; do
         k delete pvc "data-$s-schedr-0" --ignore-not-found >/dev/null
     done
     k delete secret mailbox-tokens ui-tokens postman-view postman-key-a postman-key-b \
-        postman-key-c --ignore-not-found >/dev/null
+        postman-key-c rabbitmq-schedr --ignore-not-found >/dev/null
     if [ "${DELETE_CLUSTER:-}" = 1 ]; then kind delete cluster --name "$CLUSTER"; fi
 }
 
@@ -84,9 +98,15 @@ start_kind_node
 k get namespace "$NAMESPACE" >/dev/null 2>&1 || kubectl --context "$CONTEXT" create namespace "$NAMESPACE"
 load_images "$IMAGE" "$SERVER_IMAGE"
 
-say "Kafka: one pod in KRaft mode"
-k apply -f "$ROOT/scripts/demo-kind-kafka.yaml" >/dev/null
-k rollout status deploy/kafka --timeout 5m >/dev/null
+if [ "$BUS" = kafka ]; then
+    say "Kafka: one pod in KRaft mode"
+else
+    say "RabbitMQ: one pod, its user's password in the Secret rabbitmq-schedr"
+    k get secret rabbitmq-schedr >/dev/null 2>&1 \
+        || k create secret generic rabbitmq-schedr --from-literal=password=schedr >/dev/null
+fi
+k apply -f "$ROOT/scripts/demo-kind-$BUS.yaml" >/dev/null
+k rollout status "deploy/$BUS" --timeout 5m >/dev/null
 
 say "the Secrets: mailbox and UI tokens per standalone, view tokens per postman, the postmen's keys"
 # Each Secret made where missing, one by one: a run stopped between two makes the rest next time
@@ -168,14 +188,20 @@ done
 for entry in "${POSTMEN[@]}"; do
     read -r release federation served <<<"$entry"
     x=${release#postman-}
-    say "$release: federation $federation, serving $served, on Kafka"
+    say "$release: federation $federation, serving $served, on $BUS"
     values=(--set mode=postman --set tls.mode=mesh
         --set postman.id="$federation-postman" --set postman.federation="$federation"
         --set postman.keySecret.name="postman-key-$x" --set postman.keySecret.key=postman.key
         --set postman.view.tokenSecret.name=postman-view --set postman.view.tokenSecret.key="$x"
-        --set 'postman.buses[0].name=main' --set 'postman.buses[0].kind=kafka'
-        --set-string 'postman.buses[0].kafka.bootstrap\.servers=kafka:9092'
-        --set-string 'postman.buses[0].kafka.auto\.offset\.reset=earliest')
+        --set 'postman.buses[0].name=main' --set "postman.buses[0].kind=$BUS")
+    if [ "$BUS" = kafka ]; then
+        values+=(--set-string 'postman.buses[0].kafka.bootstrap\.servers=kafka:9092'
+            --set-string 'postman.buses[0].kafka.auto\.offset\.reset=earliest')
+    else
+        values+=(--set-string 'postman.buses[0].rabbitmq.url=amqp://schedr@rabbitmq:5672/%2f'
+            --set 'postman.buses[0].passwordSecret.name=rabbitmq-schedr'
+            --set 'postman.buses[0].passwordSecret.key=password')
+    fi
     i=0
     for s in ${served//,/ }; do
         values+=(--set "postman.deployments[$i].name=$s"

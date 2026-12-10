@@ -283,42 +283,48 @@ pub fn parcels(scenario: &'static str) {
     crate::finish(&a.stress, report, &["success"]);
 }
 
-/// Scenario 28: Parcels over Kafka under chaos: as they flow, the sending postman killed and
-/// started again, then `b`'s master (holding copies for its runs), then the taking postman;
-/// each Parcel still taken once, every copy read, the sender told of each.
-pub fn parcels_chaos(scenario: &'static str) {
+/// Scenarios 28 and 28b: Parcels over `bus` (`kafka`, `rabbitmq`: M5.5e, the user, 2026-12-10)
+/// under chaos: as they flow, the sending postman killed and started again, then `b`'s master
+/// (holding copies for its runs), then the taking postman; each Parcel still taken once, every
+/// copy read, the sender told of each.
+pub fn parcels_chaos(scenario: &'static str, bus: &str) {
     let size = Size::get();
     let (tasks, each) = sizes(size);
     let count = tasks * each;
     let mut report = Report::new(scenario);
     report.set("parcels", as_f64(count));
     // A taking run lasts a while, so copies are held as the master dies.
-    let (a, mut b) = deployments(&["kafka"], tasks, each, "sleep 1");
+    let (a, mut b) = deployments(&[bus], tasks, each, "sleep 1");
     let dir = a.stress.cluster.dir.path().to_owned();
-    let mut postmen = postmen_for("kafka", &a, &b, &dir);
-    let (dag, depot) = ("take_kafka", "orders_kafka");
-    warm_up(&a.stress, &b.stress, "kafka", dag, depot);
+    let mut postmen = postmen_for(bus, &a, &b, &dir);
+    let (dag, depot, send) = (
+        format!("take_{bus}"),
+        format!("orders_{bus}"),
+        format!("send_{bus}"),
+    );
+    let (dag, depot) = (dag.as_str(), depot.as_str());
+    warm_up(&a.stress, &b.stress, bus, dag, depot);
     let began = Instant::now();
-    a.stress.trigger(&["send_kafka".to_owned()], 1);
-    let sending = (&a.stress, "send_kafka");
+    a.stress.trigger(std::slice::from_ref(&send), 1);
+    let sending = (&a.stress, send.as_str());
     let at = |part: usize| 1 + count * part / 4;
     wait_for_taken(&b.stress, dag, at(1), sending);
     postmen[0].restart(Duration::from_secs(5));
     report.set("sender_postman_killed_s", began.elapsed().as_secs_f64());
-    wait_for_taken(&b.stress, dag, at(2), (&a.stress, "send_kafka"));
+    wait_for_taken(&b.stress, dag, at(2), sending);
     let killed = b.restart_master();
     b.stress.killed.extend(killed);
     report.set("taker_master_killed_s", began.elapsed().as_secs_f64());
-    wait_for_taken(&b.stress, dag, at(3), (&a.stress, "send_kafka"));
+    wait_for_taken(&b.stress, dag, at(3), sending);
     postmen[1].restart(Duration::from_secs(5));
     report.set("taker_postman_killed_s", began.elapsed().as_secs_f64());
-    wait_for_taken(&b.stress, dag, count + 1, (&a.stress, "send_kafka"));
+    wait_for_taken(&b.stress, dag, count + 1, sending);
     b.stress
         .wait_for_runs(count + 1, 30 * crate::MINUTE, |_| {});
     report.set("all_taken_s", began.elapsed().as_secs_f64());
     report.broken(exactly_once(&a.stress, &b.stress, dag, depot, count + 1));
-    repeats(&mut report, &a.stress, "kafka", depot);
-    sending_run(&mut report, &a.stress, "kafka", "send_kafka");
+    repeats(&mut report, &a.stress, bus, depot);
+    sending_run(&mut report, &a.stress, bus, &send);
     let late = b.stress.db.floats(&format!(
         "SELECT EXTRACT(EPOCH FROM triggered_at)::float8 \
          - (event->'data'->'data'->>'sent')::float8 FROM runs \

@@ -1595,12 +1595,13 @@ federations joined over it, and the same bursts and counts as over Kafka (every 
 once and starting one run, every Parcel told `delivered` and starting one run, every run
 successful) while RabbitMQ's pod, the sending postman and the receiving deployment are killed and
 the taking postman is cut off. RabbitMQ without disk loses what it holds when killed, as the
-demo's Kafka does: killed during the Parcels' burst only. A failure found is a bug, fixed in this
-step with a test that fails first.
+demo's Kafka does: killed during the Parcels' burst only. And Stress scenario 28 (Parcels under
+chaos: postmen and the taking master killed) over RabbitMQ too, as 28b (the user, 2026-12-10). A
+failure found is a bug, fixed in this step with a test that fails first.
 '''
 done_when = '''
-make chaos-kind runs both buses (or one chosen) and passes over each; the guide's chaos section
-names both.
+make chaos-kind runs both buses (or one chosen) and passes over each; Stress scenario 28b passes
+on CI; the guide names both.
 '''
 status = "planned"
 
@@ -1633,9 +1634,15 @@ with them), M5.5e (chaos over RabbitMQ, the user, 2026-12-10) and M5.5b (sign-in
 mesh). Its last step before the release is the library
 updates (`AI_PROJECT.md`, Release: every Rust crate and Python package at its newest version
 published at least two weeks before), then the release as `AI_PROJECT.md` says: a candidate
-first, as migration 0006 is new (decision 498).
+first, as migration 0006 is new (decision 498). The Helm chart published with it (the user,
+2026-12-10, option A): the release job packages `charts/schedr` and pushes it to
+`oci://ghcr.io/ptutak/charts` (the images' registry and login), its version the release's in
+SemVer (`1.5.0-rc1` for the candidate, the Python and image versions staying `1.5.0rc1`); the
+guide installs from there; built before rc1 so the candidate tries it. Not chosen: a chart
+repository on GitHub Pages (chart-releaser: a branch, a site and an action more).
 '''
 done_when = '''
-1.5.0 on PyPI and its images on ghcr.io, its libraries updated by the two-week rule.
+1.5.0 on PyPI, its images and its Helm chart on ghcr.io, its libraries updated by the two-week
+rule.
 '''
 status = "planned"

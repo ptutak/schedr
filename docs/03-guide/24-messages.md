@@ -22,7 +22,11 @@ messages itself. Between federations, each postman publishes on its buses and re
 its federated UI on 8084. `make demo-kind-postman` runs three federations on a local kind
 cluster: standalones s1 and s2 (federation acme) and s3 (globex) each send `demo.order` every
 minute over Kafka to s4 (initech), which takes them and verifies their signatures. Their UI is
-on 8082 and the federated postman UI on 8083. `make demo-kind-postman-down` removes it.
+on 8082 and the federated postman UI on 8083; `BUS=rabbitmq make demo-kind-postman` runs it over
+RabbitMQ instead. `make demo-kind-postman-down` removes it. `make chaos-kind` sends a burst of
+events and one of Parcels between them over each bus in turn, while it kills pods and the broker
+and cuts a postman off, and checks each arrived once and started one run (`BUSES=rabbitmq` for
+one bus).
 
 ## A message's way
 

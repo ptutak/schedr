@@ -652,13 +652,13 @@ demo-kind:       ## The Kubernetes extension on a local kind cluster (M5.2i7): t
 demo-kind-down:  ## Remove what demo-kind started but the cluster (DELETE_CLUSTER=1 deletes it too)
 	CONTAINER=$(CONTAINER) scripts/demo-kind.sh down
 
-demo-kind-postman: image server-image ## Messages between three federations on a local kind cluster (M5.4h): four standalones, three postmen, Kafka, a UI over the standalones on 8082 and the federated postman UI on 8083
+demo-kind-postman: image server-image ## Messages between three federations on a local kind cluster (M5.4h): four standalones, three postmen, Kafka (BUS=rabbitmq: RabbitMQ), a UI over the standalones on 8082 and the federated postman UI on 8083
 	CONTAINER=$(CONTAINER) scripts/demo-kind-postman.sh up
 
 demo-kind-postman-down: ## Remove what demo-kind-postman started but the cluster (DELETE_CLUSTER=1 deletes it too)
 	CONTAINER=$(CONTAINER) scripts/demo-kind-postman.sh down
 
-chaos-kind: image server-image ## Events and Parcels between federations under failures, on demo-kind-postman's kind cluster (M5.5d5): pods killed, a postman cut off, each counted on both sides
+chaos-kind: image server-image ## Events and Parcels between federations under failures, on demo-kind-postman's kind cluster (M5.5d5), over Kafka then RabbitMQ (M5.5e; BUSES=rabbitmq for one): pods and the broker killed, a postman cut off, each counted on both sides
 	CONTAINER=$(CONTAINER) scripts/chaos-kind.sh
 
 # The stress suite (crates/schedr/tests/stress, PLAN.md 2.10b): Postgres and a PgBouncer in

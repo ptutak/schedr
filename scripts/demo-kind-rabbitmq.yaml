@@ -1,0 +1,58 @@
+# The postman demo's RabbitMQ (scripts/demo-kind-postman.sh with BUS=rabbitmq; M5.5e, the user,
+# 2026-12-10): one pod, no persistence, the image `make test-integration` uses, its user schedr
+# (password schedr, the Secret rabbitmq-schedr the demo makes). A demo only: one node, plain
+# AMQP, nothing kept across a restart.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+spec:
+  selector:
+    app: rabbitmq
+  ports:
+    - name: tcp-amqp
+      port: 5672
+      targetPort: 5672
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rabbitmq
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rabbitmq
+  template:
+    metadata:
+      labels:
+        app: rabbitmq
+    spec:
+      # The image's own user (rabbitmq, 100:101) owning its data from the start: in kind's
+      # rootless-podman node the image's switch to it left /var/lib/rabbitmq's cookie unreadable
+      # (eacces), and the broker restarted in a loop.
+      securityContext:
+        runAsUser: 100
+        runAsGroup: 101
+        fsGroup: 101
+      volumes:
+        - name: data
+          emptyDir: {}
+      containers:
+        - name: rabbitmq
+          image: docker.io/library/rabbitmq:4.4.1-alpine@sha256:c71e1fed771e837b535e8dc6f54f09b6048190b71e85003d02afc07e6542f0df
+          ports:
+            - containerPort: 5672
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/rabbitmq}
+          env:
+            - {name: RABBITMQ_DEFAULT_USER, value: schedr}
+            - {name: RABBITMQ_DEFAULT_PASS, value: schedr}
+          readinessProbe:
+            exec:
+              command: [rabbitmq-diagnostics, -q, ping]
+            periodSeconds: 5
+            timeoutSeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
