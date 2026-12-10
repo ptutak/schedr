@@ -139,7 +139,7 @@ fn exactly_once(a: &Stress, b: &Stress, dag: &str, depot: &str, count: usize) ->
             "SELECT COUNT(*) FROM parcel_copies WHERE dag_id = '{dag}' AND state <> 'read'"
         ));
         let untold = a.db.count(&format!(
-            "SELECT COUNT(*) FROM parcels_out WHERE depot = '{depot}' AND state = 'sending'"
+            "SELECT COUNT(*) FROM parcels_out WHERE depot = '{depot}' AND state IN ('sending', 'expired')"
         ));
         if unread == 0 && untold == 0 {
             break;
@@ -147,7 +147,7 @@ fn exactly_once(a: &Stress, b: &Stress, dag: &str, depot: &str, count: usize) ->
         if Instant::now() > deadline {
             broken.push(format!(
                 "{dag}: {unread} copies not read after their runs ended, {untold} Parcels \
-                 never told `delivered`"
+                 never told `delivered` (or expired)"
             ));
             break;
         }

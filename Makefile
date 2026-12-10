@@ -822,6 +822,8 @@ chart-check:     ## Lint the Helm chart and render it with its main combinations
 	charts/schedr/ci/test-distributed.sh
 	: "mode postman and mailbox.enabled (decision note 85): what renders, what is refused"
 	charts/schedr/ci/test-postman.sh
+	: "oauth2-proxy without a mesh (decision 548): in each reached role's pod, schedr behind it"
+	charts/schedr/ci/test-oauth2-meshless.sh
 	: "the data volume writable: fsGroup 0, except on OpenShift, which sets its own"
 	helm template t charts/schedr | grep -q 'fsGroup: 0'
 	! helm template t charts/schedr --api-versions security.openshift.io/v1 | grep -q fsGroup
@@ -902,14 +904,12 @@ chart-check:     ## Lint the Helm chart and render it with its main combinations
 	helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/service/schedr/oauth2/callback --set oauth2Proxy.existingSecret=op --set istio.authorizationPolicy.sameNamespace=false \
 		--set 'oauth2Proxy.gatewayNamespaces[0]=istio-ingress' | grep -q -- '- istio-ingress'
 	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/service/schedr/oauth2/callback --set oauth2Proxy.existingSecret=op --set istio.authorizationPolicy.sameNamespace=false >/dev/null 2>&1
-	! helm template t charts/schedr --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/service/schedr/oauth2/callback --set oauth2Proxy.existingSecret=op --set istio.authorizationPolicy.sameNamespace=false --set 'oauth2Proxy.gatewayNamespaces[0]=g' >/dev/null 2>&1
 	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true \
 		--set 'oauth2Proxy.gatewayNamespaces[0]=g' >/dev/null 2>&1
 	: "nothing on the proxy's path lets a request through without the token's claims (Codex's and"
-	: "Grok's reviews of M5.4k): refused with sameNamespace, without istio.enabled, without requireJwt"
+	: "Grok's reviews of M5.4k): refused with sameNamespace, without requireJwt (without istio.enabled:"
+	: "the proxy in each reached role's pod, decision 548, test-oauth2-meshless.sh)"
 	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' >/dev/null 2>&1
-	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' --set istio.authorizationPolicy.sameNamespace=false \
-		--set istio.enabled=false >/dev/null 2>&1
 	! helm template t charts/schedr -f charts/schedr/ci/istio-ambient-values.yaml --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=https://kc/r --set oauth2Proxy.redirectUrl=https://h/oauth2/callback --set oauth2Proxy.existingSecret=op --set 'oauth2Proxy.gatewayNamespaces[0]=g' --set istio.authorizationPolicy.sameNamespace=false \
 		--set istio.authorizationPolicy.api.requireJwt=false >/dev/null 2>&1
 	: "each e-mail domain a flag of its own, no wildcard beside it; names within 63 for a long release"

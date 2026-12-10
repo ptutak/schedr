@@ -102,3 +102,136 @@ async fn a_queue_the_broker_lost_is_bound_again_on_the_next_connection() {
         .queue_delete(queue.as_str().into(), QueueDeleteOptions::default())
         .await;
 }
+
+/// B345: connecting bound every key one after another under one timeout, so a postman listening
+/// to more names than it could bind in that time never connected, each attempt starting over.
+/// Each call to the broker waits the timeout now, not the whole: 1000 keys, each bind answered
+/// well within 300 ms, all of them not (some 10 s here).
+#[tokio::test]
+async fn binding_more_keys_than_fit_in_one_timeout_still_connects() {
+    let (url, password) = broker();
+    let prefix = format!("{}-", unique("t"));
+    let queue = unique("q");
+    let bus = RabbitBus::new(
+        &url,
+        Some(password.clone()),
+        &prefix,
+        &queue,
+        10,
+        Duration::from_millis(300),
+    )
+    .unwrap();
+    let names: BTreeSet<String> = (0..1000).map(|i| format!("orders.k{i}")).collect();
+    let start = Instant::now();
+    bus.listen(&names, None).await.unwrap();
+    let took = start.elapsed();
+    // The queue lost, as a broker restarted without its data leaves it: the next connection
+    // binds all 1000 again.
+    let mut uri: AMQPUri = url.parse().unwrap();
+    uri.authority.userinfo.password = password;
+    let other = Connection::connect_uri(uri, ConnectionProperties::default())
+        .await
+        .unwrap();
+    other
+        .create_channel()
+        .await
+        .unwrap()
+        .queue_delete(queue.as_str().into(), QueueDeleteOptions::default())
+        .await
+        .unwrap();
+    let start = Instant::now();
+    while bus.read(10).await.is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(30), "never noticed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let envelope = Envelope {
+        payload: b"last".to_vec(),
+        ..Envelope::default()
+    };
+    let topic = bus.topic("orders.k999");
+    let start = Instant::now();
+    loop {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "never connected again (binding 1000 keys took {took:?} the first time)"
+        );
+        if bus.read(10).await.is_ok() && bus.publish(&topic, "k", &envelope).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(10), "never read");
+        let read = bus.read(10).await.unwrap_or_default();
+        if read.iter().any(|r| r.envelope.payload == b"last") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let cleanup = other.create_channel().await.unwrap();
+    let _ = cleanup
+        .queue_delete(queue.as_str().into(), QueueDeleteOptions::default())
+        .await;
+}
+
+/// Codex's review of M5.5b: a publish connecting again started its confirms' time before
+/// connecting, and binding 1000 keys used it up: the confirm "never came", the new connection
+/// was dropped, and the next publish connected again, the same way, for ever. The confirms'
+/// time starts once connected.
+#[tokio::test]
+async fn a_publish_connecting_again_has_its_confirms_time_after_connecting() {
+    let (url, password) = broker();
+    let prefix = format!("{}-", unique("t"));
+    let queue = unique("q");
+    let bus = RabbitBus::new(
+        &url,
+        Some(password.clone()),
+        &prefix,
+        &queue,
+        10,
+        Duration::from_millis(300),
+    )
+    .unwrap();
+    let names: BTreeSet<String> = (0..1000).map(|i| format!("orders.k{i}")).collect();
+    bus.listen(&names, None).await.unwrap();
+    let mut uri: AMQPUri = url.parse().unwrap();
+    uri.authority.userinfo.password = password;
+    let other = Connection::connect_uri(uri, ConnectionProperties::default())
+        .await
+        .unwrap();
+    other
+        .create_channel()
+        .await
+        .unwrap()
+        .queue_delete(queue.as_str().into(), QueueDeleteOptions::default())
+        .await
+        .unwrap();
+    let start = Instant::now();
+    while bus.read(10).await.is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(30), "never noticed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // No read connecting first: the publish does, binding all 1000 again.
+    let envelope = Envelope {
+        payload: b"first".to_vec(),
+        ..Envelope::default()
+    };
+    let topic = bus.topic("orders.k1");
+    let start = Instant::now();
+    let mut tries = Vec::new();
+    loop {
+        assert!(
+            start.elapsed() < Duration::from_secs(90),
+            "never published: {tries:?}"
+        );
+        match bus.publish(&topic, "k", &envelope).await {
+            Ok(_) => break,
+            Err(e) => tries.push(e),
+        }
+    }
+    let cleanup = other.create_channel().await.unwrap();
+    let _ = cleanup
+        .queue_delete(queue.as_str().into(), QueueDeleteOptions::default())
+        .await;
+}

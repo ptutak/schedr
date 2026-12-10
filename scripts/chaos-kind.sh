@@ -32,6 +32,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 [[ $COUNT =~ ^[0-9]+$ ]] && [ "$COUNT" -ge 1 ] && [ "$COUNT" -le 200 ] \
     || fail "COUNT is a number from 1 to 200, got $COUNT"
+[ -n "${BUSES// /}" ] || fail "BUSES names at least one bus (kafka, rabbitmq), got none"
 for bus in $BUSES; do
     case $bus in
         kafka | rabbitmq) ;;
@@ -186,7 +187,7 @@ chaos_on() {
         | python3 -c 'import json, sys; print(json.load(sys.stdin)["runs"][0]["run_id"])')
     told() {
         api s1 "/api/v1/runs/$sending/parcels" \
-            | python3 -c 'import json, sys; print(sum(p["state"] != "sending" for p in json.load(sys.stdin)))'
+            | python3 -c 'import json, sys; print(sum(p["state"] not in ("sending", "expired") for p in json.load(sys.stdin)))'
     }
     wait_for told "$COUNT" 15
     echo "over $BUS: each of $COUNT Parcels told delivered to s1, and started one successful run on s4"

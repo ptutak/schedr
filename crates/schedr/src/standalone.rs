@@ -508,6 +508,18 @@ impl Standalone {
             mailbox.set_ip(address);
         }
     }
+
+    /// `[webserver] api_bind` and `mailbox_bind` where set, over 127.0.0.1 or `--listen`'s
+    /// address (decision 550): e.g. the API on 127.0.0.1 behind a sign-in proxy in its pod,
+    /// the mailbox and ops ports on every interface.
+    pub fn bound_as_configured(&mut self, webserver: &schedr_config::config::WebserverSection) {
+        if let Some(address) = webserver.api_bind {
+            self.http.set_ip(address);
+        }
+        if let (Some(address), Some((mailbox, _))) = (webserver.mailbox_bind, &mut self.mailbox) {
+            mailbox.set_ip(address);
+        }
+    }
 }
 
 /// Standalone's mailbox port, when `[webserver] mailbox_token_file` is set: plain HTTP on
@@ -735,6 +747,7 @@ pub async fn command(
     if let Some(address) = listen {
         setup.listen_on(address);
     }
+    setup.bound_as_configured(&config.webserver);
     let secrets = crate::private_files::secret_files(&[
         (
             "[webserver.auth] users_file",

@@ -1209,3 +1209,49 @@ async fn a_read_never_waits_for_a_join() {
         "started beside the read, joined once started"
     );
 }
+
+/// B344: librdkafka queues events of its own (statistics, logs, rebalances) beside messages and
+/// errors, and rust-rdkafka answers a zero-timeout poll that consumed one with `None`, as it
+/// answers an empty queue. A read stopping at the first `None` left what came behind such an
+/// event queued: a message unread, an outage's `AllBrokersDown` unseen (so never `stale`).
+/// Statistics every 50 ms put one in front of nearly every fetch.
+#[tokio::test]
+async fn a_read_gets_past_librdkafkas_own_events() {
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_with(
+        &cluster,
+        "schedr-acme.p",
+        &[("statistics.interval.ms", "50")],
+        Duration::from_secs(10),
+    );
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
+        .await
+        .unwrap();
+    assigned(&bus).await;
+    for n in 0..5 {
+        bus.publish("schedr-orders", "k", &envelope(n))
+            .await
+            .unwrap();
+        // Fetched by librdkafka's own thread meanwhile, statistics queued beside it.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let read = bus.read(100).await.unwrap();
+        assert!(
+            read.iter().any(|r| r.envelope == envelope(n)),
+            "message {n}, fetched, not read: {} read",
+            read.len()
+        );
+        bus.done(&read.iter().map(|r| r.handle).collect::<Vec<_>>())
+            .await
+            .unwrap();
+    }
+    // An outage: the one read after it sees the error, behind the statistics, and marks stale.
+    cluster.broker_down(1).unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let _ = bus.read(100).await;
+    assert!(
+        bus.stale.load(std::sync::atomic::Ordering::Acquire),
+        "every broker away, not marked stale"
+    );
+    cluster.broker_up(1).unwrap();
+}

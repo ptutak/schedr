@@ -1059,6 +1059,9 @@ fn test_config(config: &Config, roots: Vec<Root>, data: &Path) -> Config {
     let loopback = std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST);
     local.master.bind = loopback;
     local.webserver.bind = loopback;
+    local.webserver.api_bind = None;
+    local.webserver.ui_bind = None;
+    local.webserver.mailbox_bind = None;
     local.ops.bind = loopback;
     local.worker.log_bind = loopback;
     local.webserver.auth = schedr_config::config::AuthSection::default();

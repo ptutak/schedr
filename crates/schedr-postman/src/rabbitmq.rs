@@ -59,6 +59,13 @@ enum Anew {
     No,
 }
 
+/// How long work on the connection may wait: `timeout` in all, or for each call to the broker.
+#[derive(Clone, Copy)]
+enum Limit {
+    Whole,
+    EachCall,
+}
+
 /// A connection, its channels, the consumer and what its queue is bound to.
 struct Link {
     connection: Connection,
@@ -106,25 +113,27 @@ impl RabbitBus {
         })
     }
 
-    /// Connects, declares the exchange and the queue, binds what is wanted and starts reading.
+    /// Connects, declares the exchange and the queue, binds what is wanted and starts reading;
+    /// each call to the broker waits `timeout` at most, not the whole (B345: binding many keys
+    /// one after another took longer than one timeout, and every attempt started over).
     async fn connect(&self) -> Result<Link, String> {
-        let failed = |what: &str| {
-            let what = what.to_owned();
-            move |e: lapin::Error| format!("{what}: {e}")
-        };
-        let connection = Connection::connect_uri(self.uri.clone(), ConnectionProperties::default())
-            .await
-            .map_err(failed("connecting failed"))?;
-        let publishing = connection
-            .create_channel()
-            .await
-            .map_err(failed("a channel"))?;
-        publishing
-            .confirm_select(ConfirmSelectOptions::default())
-            .await
-            .map_err(failed("publisher confirms"))?;
-        publishing
-            .exchange_declare(
+        let connection = self
+            .within(
+                "connecting failed",
+                Connection::connect_uri(self.uri.clone(), ConnectionProperties::default()),
+            )
+            .await?;
+        let publishing = self
+            .within("a channel", connection.create_channel())
+            .await?;
+        self.within(
+            "publisher confirms",
+            publishing.confirm_select(ConfirmSelectOptions::default()),
+        )
+        .await?;
+        self.within(
+            "declaring the exchange `schedr`",
+            publishing.exchange_declare(
                 EXCHANGE.into(),
                 ExchangeKind::Topic,
                 ExchangeDeclareOptions {
@@ -132,28 +141,29 @@ impl RabbitBus {
                     ..ExchangeDeclareOptions::default()
                 },
                 FieldTable::default(),
-            )
-            .await
-            .map_err(failed("declaring the exchange `schedr`"))?;
-        let reading = connection
-            .create_channel()
-            .await
-            .map_err(failed("a channel"))?;
-        reading
-            .basic_qos(self.prefetch, BasicQosOptions::default())
-            .await
-            .map_err(failed("setting its prefetch"))?;
-        reading
-            .queue_declare(
+            ),
+        )
+        .await?;
+        let reading = self
+            .within("a channel", connection.create_channel())
+            .await?;
+        self.within(
+            "setting its prefetch",
+            reading.basic_qos(self.prefetch, BasicQosOptions::default()),
+        )
+        .await?;
+        self.within(
+            "declaring its queue",
+            reading.queue_declare(
                 self.queue.as_str().into(),
                 QueueDeclareOptions {
                     durable: true,
                     ..QueueDeclareOptions::default()
                 },
                 FieldTable::default(),
-            )
-            .await
-            .map_err(failed("declaring its queue"))?;
+            ),
+        )
+        .await?;
         // The last connection's deliveries are the broker's again: their ackers go with it, so
         // acking one never fails this connection's (agy's second review of M5.4e).
         self.ackers
@@ -165,27 +175,43 @@ impl RabbitBus {
             .lock()
             .map_err(|_| "poisoned".to_owned())?
             .clone();
-        let mut link = Link {
-            consumer: reading
-                .basic_consume(
+        let consumer = self
+            .within(
+                "reading its queue",
+                reading.basic_consume(
                     self.queue.as_str().into(),
                     "".into(),
                     BasicConsumeOptions::default(),
                     FieldTable::default(),
-                )
-                .await
-                .map_err(failed("reading its queue"))?,
+                ),
+            )
+            .await?;
+        let mut link = Link {
             connection,
             publishing,
             reading,
+            consumer,
         };
         self.bind(&mut link, &wanted, Anew::Yes).await?;
         Ok(link)
     }
 
-    /// Binds the queue to `wanted` and unbinds the rest of what it was bound to. On a new
-    /// connection every wanted key is bound again: the queue may be a new one (a broker
-    /// restarted without its data declares it anew, unbound), and binding twice is harmless.
+    /// `call` to the broker, waiting `timeout` at most; its failure says `what` failed.
+    async fn within<T>(
+        &self,
+        what: &str,
+        call: impl std::future::Future<Output = Result<T, lapin::Error>>,
+    ) -> Result<T, String> {
+        tokio::time::timeout(self.timeout, call)
+            .await
+            .map_err(|_| format!("{what}: no answer within {:?}", self.timeout))?
+            .map_err(|e| format!("{what}: {e}"))
+    }
+
+    /// Binds the queue to `wanted` and unbinds the rest of what it was bound to, each call
+    /// waiting `timeout` at most. On a new connection every wanted key is bound again: the
+    /// queue may be a new one (a broker restarted without its data declares it anew, unbound),
+    /// and binding twice is harmless.
     async fn bind(
         &self,
         link: &mut Link,
@@ -202,31 +228,36 @@ impl RabbitBus {
             Anew::No => wanted.difference(&bound).collect(),
         };
         for key in to_bind {
-            link.reading
-                .queue_bind(
+            // Taken as bound before it is sent: a bind the broker made whose answer was lost is
+            // still unbound once no longer wanted (Codex's review of M5.5b); unbinding one never
+            // made is harmless.
+            self.bound
+                .lock()
+                .map_err(|_| "poisoned".to_owned())?
+                .insert(key.clone());
+            self.within(
+                &format!("binding {key}"),
+                link.reading.queue_bind(
                     self.queue.as_str().into(),
                     EXCHANGE.into(),
                     key.as_str().into(),
                     QueueBindOptions::default(),
                     FieldTable::default(),
-                )
-                .await
-                .map_err(|e| format!("binding {key}: {e}"))?;
-            self.bound
-                .lock()
-                .map_err(|_| "poisoned".to_owned())?
-                .insert(key.clone());
+                ),
+            )
+            .await?;
         }
         for key in bound.difference(wanted) {
-            link.reading
-                .queue_unbind(
+            self.within(
+                &format!("unbinding {key}"),
+                link.reading.queue_unbind(
                     self.queue.as_str().into(),
                     EXCHANGE.into(),
                     key.as_str().into(),
                     FieldTable::default(),
-                )
-                .await
-                .map_err(|e| format!("unbinding {key}: {e}"))?;
+                ),
+            )
+            .await?;
             self.bound
                 .lock()
                 .map_err(|_| "poisoned".to_owned())?
@@ -236,9 +267,12 @@ impl RabbitBus {
     }
 
     /// Runs `work` on the connection, made first if there is none; a failure drops it, so
-    /// the next call connects again. Waits `timeout` at most.
+    /// the next call connects again. Connecting waits `timeout` at most for each of its calls
+    /// to the broker; `work` waits `timeout` at most in all, or for each call where it says
+    /// so itself ([`Limit::EachCall`]: binding).
     async fn on_link<T>(
         &self,
+        limit: Limit,
         work: impl AsyncFnOnce(&Self, &mut Link) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut link = self.link.lock().await;
@@ -248,17 +282,21 @@ impl RabbitBus {
         {
             *link = None;
         }
-        let result = tokio::time::timeout(self.timeout, async {
+        let result = async {
             if link.is_none() {
                 *link = Some(self.connect().await?);
             }
-            match link.as_mut() {
-                Some(l) => work(self, l).await,
-                None => Err("not connected".to_owned()),
+            let Some(l) = link.as_mut() else {
+                return Err("not connected".to_owned());
+            };
+            match limit {
+                Limit::Whole => tokio::time::timeout(self.timeout, work(self, l))
+                    .await
+                    .unwrap_or_else(|_| Err(format!("no answer within {:?}", self.timeout))),
+                Limit::EachCall => work(self, l).await,
             }
-        })
-        .await
-        .unwrap_or_else(|_| Err(format!("no answer within {:?}", self.timeout)));
+        }
+        .await;
         if result.is_err() {
             *link = None;
         }
@@ -382,7 +420,7 @@ impl Bus for RabbitBus {
             .chain(parcels.map(str::to_owned))
             .collect();
         wanted.clone_into(&mut *self.wanted.lock().map_err(|_| "poisoned".to_owned())?);
-        self.on_link(async move |bus: &Self, link: &mut Link| {
+        self.on_link(Limit::EachCall, async move |bus: &Self, link: &mut Link| {
             bus.bind(link, &wanted, Anew::No).await
         })
         .await
@@ -417,14 +455,17 @@ impl Bus for RabbitBus {
         let Some(first) = items.first() else {
             return Vec::new();
         };
-        let deadline = tokio::time::Instant::now() + self.timeout;
+        // From when sending starts, not before connecting: connecting again waits for each of its
+        // calls, and could leave the confirms no time (Codex's review of M5.5b).
+        let mut deadline = tokio::time::Instant::now() + self.timeout;
         // Kept outside the call on the connection: if sending stalls past its time or the
         // connection fails, what was published before still has its confirm waited for (Codex's
         // second round on the batching), and the one it stopped at fails, the rest not tried.
         let mut confirms = Vec::with_capacity(items.len());
         let mut refused = None;
         let sent = self
-            .on_link(async |_: &Self, link: &mut Link| {
+            .on_link(Limit::Whole, async |_: &Self, link: &mut Link| {
+                deadline = tokio::time::Instant::now() + self.timeout;
                 for item in items {
                     match link
                         .publishing
@@ -481,7 +522,7 @@ impl Bus for RabbitBus {
             return Ok(Vec::new());
         }
         let deliveries = self
-            .on_link(async move |_: &Self, link: &mut Link| {
+            .on_link(Limit::Whole, async move |_: &Self, link: &mut Link| {
                 let mut out = Vec::new();
                 while out.len() < most {
                     match link.consumer.next().now_or_never() {

@@ -2621,7 +2621,7 @@ pub async fn webserver(config: &Config) -> Result<(), AppError> {
         schedr_agent::memory::this_node,
         until(stop.clone()),
     ));
-    let address = SocketAddr::new(config.webserver.bind, config.webserver.port);
+    let address = config.webserver.api_address();
     let listener = listen(address).await?;
     let bound = listener.local_addr().unwrap_or(address);
     let auth = role_auth(
@@ -2643,7 +2643,7 @@ pub async fn webserver(config: &Config) -> Result<(), AppError> {
     watch_tls(tls.as_ref(), config, &stop);
     let ui_port = match (&tls, config.webserver.ui_port_in_mesh) {
         (Some(_), _) => {
-            let address = SocketAddr::new(config.webserver.bind, config.webserver.ui_port);
+            let address = config.webserver.ui_address();
             let ui_listener = listen(address).await?;
             tracing::info!(
                 "schedr webserver: the API for `schedr ui` on https://{} (mTLS, its \
@@ -2654,7 +2654,7 @@ pub async fn webserver(config: &Config) -> Result<(), AppError> {
             Some(ui_listener)
         }
         (None, true) => {
-            let address = SocketAddr::new(config.webserver.bind, config.webserver.ui_port);
+            let address = config.webserver.ui_address();
             let ui_listener = listen(address).await?;
             tracing::warn!(
                 "schedr webserver: the API for `schedr ui` on http://{} trusting the mesh \
@@ -2691,7 +2691,7 @@ pub async fn webserver(config: &Config) -> Result<(), AppError> {
 ///
 /// As [`listen`], or the token file can't be read.
 pub async fn mailbox_port(config: &Config, tls: Option<&Tls>) -> Result<Option<Mailbox>, AppError> {
-    let address = SocketAddr::new(config.webserver.bind, config.webserver.mailbox_port);
+    let address = config.webserver.mailbox_address();
     let proof = if let Some(tls) = tls {
         MailboxProof::Certificate(tls.clone())
     } else if config.webserver.mailbox_port_in_mesh {

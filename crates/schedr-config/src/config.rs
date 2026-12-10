@@ -1526,6 +1526,18 @@ pub struct WebserverSection {
     /// The address `schedr webserver` listens on (all interfaces by default; `schedr
     /// standalone` always listens on 127.0.0.1).
     pub bind: IpAddr,
+    /// The address of the REST API's port, `port`; `bind` when unset (decision 550). Behind a
+    /// sign-in proxy in the same pod or host, 127.0.0.1: the proxy the only way in, the
+    /// other ports still reachable. Standalone too, over `--listen`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_bind: Option<IpAddr>,
+    /// The address of `ui_port`; `bind` when unset (decision 550).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_bind: Option<IpAddr>,
+    /// The address of `mailbox_port`; `bind` when unset (decision 550). Standalone too, over
+    /// `--listen`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mailbox_bind: Option<IpAddr>,
     /// The HTTP port of the REST API (and later the UI).
     pub port: u16,
     /// The port serving the whole API to `schedr ui` alone, its calls there passing the user's
@@ -1578,12 +1590,35 @@ pub struct WebserverSection {
     pub auth: AuthSection,
 }
 
+impl WebserverSection {
+    /// Where the REST API listens: `api_bind`, else `bind`, on `port`.
+    #[must_use]
+    pub fn api_address(&self) -> std::net::SocketAddr {
+        std::net::SocketAddr::new(self.api_bind.unwrap_or(self.bind), self.port)
+    }
+
+    /// Where `ui_port` listens: `ui_bind`, else `bind`.
+    #[must_use]
+    pub fn ui_address(&self) -> std::net::SocketAddr {
+        std::net::SocketAddr::new(self.ui_bind.unwrap_or(self.bind), self.ui_port)
+    }
+
+    /// Where `mailbox_port` listens: `mailbox_bind`, else `bind`.
+    #[must_use]
+    pub fn mailbox_address(&self) -> std::net::SocketAddr {
+        std::net::SocketAddr::new(self.mailbox_bind.unwrap_or(self.bind), self.mailbox_port)
+    }
+}
+
 impl Default for WebserverSection {
     /// All interfaces, port 8080, live pages refreshed every 15 s when changes can't be
     /// followed.
     fn default() -> Self {
         Self {
             bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            api_bind: None,
+            ui_bind: None,
+            mailbox_bind: None,
             port: 8080,
             worker_request_timeout: Duration::from_secs(30),
             connection_test_timeout: Duration::from_mins(1),

@@ -13,15 +13,15 @@ federations' postmen and the trust between them.
 - **Then:** M5.5e, M5.5b, R1.5, M6.1, M6.2.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
-- **Open bugs:** 11; first: B344 (high/likely), B342 (low/possible), B339 (low/possible), B338 (low/possible), B326 (low/possible) (`BUGS.md`).
+- **Open bugs:** 11; first: B346 (low/possible), B342 (low/possible), B339 (low/possible), B338 (low/possible), B326 (low/possible) (`BUGS.md`).
 
 ## Recent
 
+- D550 (2026-12-10): The webserver's three ports each with an address of its own
 - DN125 (2026-12-10): A depot's readers disagreeing are a warning among the master's problems, in the Status block (adds to D549)
 - DN124 (2026-12-10): A depot's read rules are checked within a parse; across parses its readers disagreeing read it all, shown as a problem (adds to D549)
 - DN123 (2026-12-10): A Kafka join is never waited for: a start not committed is tried again, a restart or renewal before it starts at the log's end (adds to D543)
 - DN122 (2026-12-10): A Kafka bus makes its clients anew after reading nothing for 10 minutes, the wait doubling while quiet (adds to D543)
-- DN121 (2026-12-10): Declarations of a depot may be several; they must agree on its read rule (adds to D549)
 - M5.5d (2026-12-10): Parcels between deployments: the DAG side (Parcel node, depots' readers, settling, replies)
 - R1.4 (2026-12-07): Release 1.4.0
 - M5.5c (2026-12-07): Parcels between deployments: the transport (routing, receipts, resends, depots' storage)

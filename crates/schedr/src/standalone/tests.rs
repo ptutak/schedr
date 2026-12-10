@@ -272,3 +272,34 @@ fn listen_moves_every_port_the_mailbox_too() {
     assert_eq!(setup.grpc.ip(), local);
     assert_eq!(setup.logs.ip(), local);
 }
+
+/// Decision 550: `[webserver] api_bind` and `mailbox_bind` over `--listen`'s address, e.g. the
+/// API on 127.0.0.1 behind a sign-in proxy in its pod, the mailbox and ops ports reachable.
+#[test]
+fn api_bind_and_mailbox_bind_win_over_listen() {
+    let mut configured = config();
+    configured.webserver.mailbox_token_file = Some(PathBuf::from("/etc/schedr/postman-token"));
+    let local: IpAddr = "127.0.0.1".parse().unwrap();
+    let any: IpAddr = "0.0.0.0".parse().unwrap();
+    configured.webserver.api_bind = Some(local);
+    let mut setup = plan(&configured, &env(&[("HOME", "/h")])).unwrap();
+    setup.listen_on(any);
+    setup.bound_as_configured(&configured.webserver);
+    assert_eq!(setup.http.ip(), local);
+    assert_eq!(setup.ops.ip(), any);
+    assert_eq!(setup.mailbox.as_ref().unwrap().0.ip(), any);
+    // Unset: `--listen`'s address stays.
+    let mut plain = plan(&config(), &env(&[("HOME", "/h")])).unwrap();
+    plain.listen_on(any);
+    plain.bound_as_configured(&config().webserver);
+    assert_eq!(plain.http.ip(), any);
+    let mut mailbox = configured.clone();
+    mailbox.webserver.mailbox_bind = Some("10.0.0.5".parse().unwrap());
+    let mut setup = plan(&mailbox, &env(&[("HOME", "/h")])).unwrap();
+    setup.listen_on(any);
+    setup.bound_as_configured(&mailbox.webserver);
+    assert_eq!(
+        setup.mailbox.as_ref().unwrap().0.ip().to_string(),
+        "10.0.0.5"
+    );
+}

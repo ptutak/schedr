@@ -1,13 +1,14 @@
-{{- /* oauth2-proxy in front of the web UI (values: oauth2Proxy; plan step M5.4k). */}}
+{{- /* oauth2-proxy in front of the web UI in a mesh (values: oauth2Proxy; plan step M5.4k).
+Without one it is a container in each reached role's pod (_oauth2proxy.tpl; decision 548). */}}
 {{- with .Values.oauth2Proxy }}
-{{- if .enabled }}
+{{- if and .enabled (eq $.Values.mode "postman") }}
+{{- fail "oauth2Proxy: mode postman serves no web UI; turn it off" }}
+{{- end }}
+{{- if and .enabled $.Values.istio.enabled }}
 {{- $fullname := include "schedr.fullname" $ }}
 {{- /* Its objects' name, the release's part cut so it stays within 63 characters. */}}
 {{- $name := printf "%s-oauth2-proxy" ($fullname | trunc 50 | trimSuffix "-") }}
 {{- $istio := $.Values.istio }}
-{{- if eq $.Values.mode "postman" }}
-{{- fail "oauth2Proxy: mode postman serves no web UI; turn it off" }}
-{{- end }}
 {{- /* Istio alone decides who reaches the UI, by a valid token with the claims (decision 546):
 nothing on the proxy's path may let a request through without one (Codex's and Grok's reviews of
 M5.4k). */}}
@@ -77,7 +78,7 @@ spec:
             - --pass-authorization-header=true
             - --cookie-refresh={{ .cookieRefresh }}
             - --cookie-expire={{ .cookieExpire }}
-            - --cookie-secure=true
+            - --cookie-secure={{ .cookieSecure }}
             - --cookie-samesite=lax
             {{- range required "oauth2Proxy.emailDomains: who may sign in, e.g. [\"*\"] or [example.com]" .emailDomains }}
             - --email-domain={{ . }}

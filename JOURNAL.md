@@ -5231,3 +5231,14 @@ publication) and C (patch the spots); the user chose A. The prediction (`depots_
 Codex's second review of DN121 (DN124) found no warning in the master; the user asked for it
 in the event log, meaning the Deployments page's Status block. The review series ends here (the
 user: the next review omitted).
+
+### <a id="D550"></a>2026-12-10: The webserver's three ports each with an address of its own
+
+Building M5.5b (decision 548: schedr on 127.0.0.1 behind oauth2-proxy without a mesh): `[webserver]
+bind` is one address for the API's port, `schedr ui`'s port (`ui_port`, decision 36) and the
+postman's mailbox port (`mailbox_port`, decision note 58). The last two serve other schedr
+processes in other pods, guarded by mTLS or their tokens, and can't move to 127.0.0.1 with the
+API. Claude proposed `api_bind` alone (A), or `bind` meaning the API's port only (B), or one
+address per port (C). The user chose C: "add all 3, we'll need them eventually in distributed mode
+with app enabled without Istio". `api_bind`, `ui_bind` and `mailbox_bind` in `[webserver]`, each
+`bind` when unset; the chart sets `api_bind` to 127.0.0.1 where oauth2-proxy runs in the pod.

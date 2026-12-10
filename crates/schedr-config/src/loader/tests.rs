@@ -2187,3 +2187,28 @@ fn the_parcels_section_has_its_defaults_and_reads_its_contacts() {
     .unwrap();
     assert_eq!(config.parcels.contacts["billing"], "acme-eu/prod-eu");
 }
+
+/// Decision 550: the webserver's three ports each on an address of its own, `bind` where unset.
+#[test]
+fn each_webserver_port_listens_on_its_own_address_or_bind() {
+    let defaults = load(None, &env(&[]), &[]).unwrap();
+    assert_eq!(defaults.webserver.api_address().to_string(), "0.0.0.0:8080");
+    assert_eq!(defaults.webserver.ui_address().to_string(), "0.0.0.0:8083");
+    assert_eq!(
+        defaults.webserver.mailbox_address().to_string(),
+        "0.0.0.0:8084"
+    );
+    let config = load(
+        None,
+        &env(&[
+            ("SCHEDR_CONFIG__WEBSERVER__BIND", "10.0.0.5"),
+            ("SCHEDR_CONFIG__WEBSERVER__API_BIND", "127.0.0.1"),
+            ("SCHEDR_CONFIG__WEBSERVER__MAILBOX_BIND", "::"),
+        ]),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(config.webserver.api_address().to_string(), "127.0.0.1:8080");
+    assert_eq!(config.webserver.ui_address().to_string(), "10.0.0.5:8083");
+    assert_eq!(config.webserver.mailbox_address().to_string(), "[::]:8084");
+}

@@ -3,6 +3,11 @@
 {{- $fullname := include "schedr.fullname" . }}
 {{- $u := .Values.ui }}
 {{- $uiAuth := include "schedr.uiAuth" . | fromJson }}
+{{- /* oauth2-proxy in this pod, no mesh (decision 548): the UI on 127.0.0.1 behind it. */}}
+{{- $proxied := include "schedr.oauth2ProxyInPod" . }}
+{{- if $proxied }}
+{{- $uiAuth = include "schedr.authBehindProxy" (list . $uiAuth "ui") | fromYaml }}
+{{- end }}
 {{- $distributed := eq .Values.mode "distributed" }}
 {{- $ns := .Release.Namespace }}
 {{- $api := printf "%s.%s.svc.%s" $fullname $ns .Values.clusterDomain }}
@@ -128,6 +133,11 @@ spec:
             - name: SCHEDR_CONFIG__OPS__PORT
               value: {{ .Values.service.opsPort | quote }}
             {{- include "schedr.authEnv" (list . $uiAuth "UI") | trim | nindent 12 }}
+            {{- if $proxied }}
+            # Reached through the proxy alone.
+            - name: SCHEDR_CONFIG__UI__BIND
+              value: "127.0.0.1"
+            {{- end }}
             {{- if $mtls }}
             {{- include "schedr.tlsEnv" (list . "ui") | trim | nindent 12 }}
             {{- end }}
@@ -136,8 +146,10 @@ spec:
             {{- . | nindent 12 }}
             {{- end }}
           ports:
+            {{- if not $proxied }}
             - name: http-ui
               containerPort: {{ .Values.service.uiPort }}
+            {{- end }}
             - name: http-ops
               containerPort: {{ .Values.service.opsPort }}
           readinessProbe:
@@ -181,6 +193,9 @@ spec:
               readOnly: true
             {{- end }}
             {{- include "schedr.authMount" $uiAuth | trim | nindent 12 }}
+        {{- if $proxied }}
+        {{- include "schedr.oauth2ProxyContainer" (list . .Values.service.uiPort "http-ui") | nindent 8 }}
+        {{- end }}
       volumes:
         - name: config
           configMap:

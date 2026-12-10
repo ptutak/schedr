@@ -454,11 +454,16 @@ worker:
   tolerations: []
   affinity: {}
 
-# oauth2-proxy in front of the web UI (decision M5.4k): it signs a person in with an OIDC issuer
-# (Keycloak) and passes their ID token on as `Authorization: Bearer`, which Istio checks at the UI
-# as at the API (istio.requestAuthentication and istio.authorizationPolicy are required). The
-# chart's VirtualService (istio.virtualService) sends /api/ to the webserver and the rest through
-# the proxy; behind a prefix, the proxy returns a person where they started after sign-in.
+# oauth2-proxy signing people in with an OIDC issuer (Keycloak, Dex). In a mesh (istio.enabled;
+# decision M5.4k) a Deployment of its own in front of the web UI: it passes the person's ID token
+# on as `Authorization: Bearer`, which Istio checks at the UI as at the API
+# (istio.requestAuthentication and istio.authorizationPolicy are required); the chart's
+# VirtualService (istio.virtualService) sends /api/ to the webserver and the rest through the
+# proxy; behind a prefix, it returns a person where they started after sign-in. Without a mesh
+# (decision 548) a container in the pod of each role people reach (the UI, the webserver, a
+# standalone), on the port its Service targets: schedr behind it on 127.0.0.1 in proxy_header
+# mode, taking the name the proxy passes on (X-Forwarded-User); the issuer's tokens are let
+# through as `Authorization: Bearer` for the API and the CLI once the proxy verified them.
 oauth2Proxy:
   enabled: false
   image:
@@ -483,6 +488,8 @@ oauth2Proxy:
   # minute, and an expired token is refused at the pod.
   cookieRefresh: 4m
   cookieExpire: 8h
+  # The cookie sent over HTTPS only: false only where people reach it over plain HTTP (a test).
+  cookieSecure: true
   scope: "openid profile email"
   # Who may sign in by their e-mail's domain, each a flag of its own: ["*"] anyone the issuer
   # signs in, or e.g. [example.com]. Istio's claims (istio.authorizationPolicy.api.claims) still
@@ -490,11 +497,12 @@ oauth2Proxy:
   emailDomains: ["*"]
   # More flags, e.g. [--whitelist-domain=.example.com].
   extraArgs: []
-  # Who may reach the proxy: the ingress gateway's identities, e.g.
+  # In a mesh: who may reach the proxy: the ingress gateway's identities, e.g.
   # [cluster.local/ns/istio-ingress/sa/istio-ingressgateway], and/or its namespaces, e.g.
   # [istio-ingress]. One of them is required.
   gatewayPrincipals: []
   gatewayNamespaces: []
+  # In a mesh: its Deployment's replicas (without one, each role's pod has its own proxy).
   replicas: 1
   resources:
     requests: {cpu: 10m, memory: 32Mi}

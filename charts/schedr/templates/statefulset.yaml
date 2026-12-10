@@ -63,6 +63,12 @@ spec:
             - name: data
               mountPath: /var/lib/schedr
       {{- end }}
+      {{- /* oauth2-proxy in this pod, no mesh (decision 548): the API on 127.0.0.1 behind it. */}}
+      {{- $proxied := include "schedr.oauth2ProxyInPod" . }}
+      {{- $auth := .Values.webserver.auth }}
+      {{- if $proxied }}
+      {{- $auth = include "schedr.authBehindProxy" (list . .Values.webserver.auth "webserver") | fromYaml }}
+      {{- end }}
       containers:
         - name: schedr
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
@@ -89,7 +95,13 @@ spec:
             - name: SCHEDR_CONFIG__WEBSERVER__PORT
               value: {{ .Values.service.apiPort | quote }}
             {{- include "schedr.databaseEnv" . | trim | nindent 12 }}
-            {{- include "schedr.authEnv" (list . .Values.webserver.auth "WEBSERVER") | trim | nindent 12 }}
+            {{- include "schedr.authEnv" (list . $auth "WEBSERVER") | trim | nindent 12 }}
+            {{- if $proxied }}
+            # Reached through the proxy alone (decision 550), over --listen: the mailbox and
+            # ops ports stay on every interface.
+            - name: SCHEDR_CONFIG__WEBSERVER__API_BIND
+              value: "127.0.0.1"
+            {{- end }}
             {{- with include "schedr.secretStorageEnv" (list . true) | trim }}
             {{- . | nindent 12 }}
             {{- end }}
@@ -104,8 +116,10 @@ spec:
               value: /etc/schedr/mailbox-token/{{ include "schedr.tokenKey" .Values.mailbox.tokenSecret.key }}
             {{- end }}
           ports:
+            {{- if not $proxied }}
             - name: http-api
               containerPort: {{ .Values.service.apiPort }}
+            {{- end }}
             - name: http-ops
               containerPort: {{ .Values.service.opsPort }}
             {{- if $mailbox }}
@@ -148,10 +162,13 @@ spec:
               mountPath: /etc/schedr/mailbox-token
               readOnly: true
             {{- end }}
-            {{- include "schedr.authMount" .Values.webserver.auth | trim | nindent 12 }}
+            {{- include "schedr.authMount" $auth | trim | nindent 12 }}
             {{- with include "schedr.secretStorageMounts" . | trim }}
             {{- . | nindent 12 }}
             {{- end }}
+        {{- if $proxied }}
+        {{- include "schedr.oauth2ProxyContainer" (list . .Values.service.apiPort "http-api") | nindent 8 }}
+        {{- end }}
         {{- with include "schedr.gitSync" . | trim }}
         {{- . | nindent 8 }}
         {{- end }}
@@ -162,7 +179,7 @@ spec:
       {{- if $mailbox }}
       {{- $volumes = printf "%s\n%s" $volumes (include "schedr.tokenVolume" (list "mailbox-token" .Values.mailbox.tokenSecret.name .Values.mailbox.tokenSecret.key)) | trim }}
       {{- end }}
-      {{- with include "schedr.authVolume" .Values.webserver.auth | trim }}
+      {{- with include "schedr.authVolume" $auth | trim }}
       {{- $volumes = printf "%s\n%s" $volumes . | trim }}
       {{- end }}
       {{- with include "schedr.secretStorageVolumes" . | trim }}

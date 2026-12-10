@@ -159,16 +159,73 @@ pub struct Tracking {
     events: Mutex<Vec<Event>>,
 }
 
+thread_local! {
+    /// How many of librdkafka's own events a poll on this thread served without handing them
+    /// over (B344): a poll serving one answers `None`, as an empty queue does, and a read tells
+    /// the two apart by this count. Per thread: a poll serves its events on the thread calling
+    /// it, while librdkafka may call the same callbacks from threads of its own at any time,
+    /// which would make an empty queue look busy.
+    static SERVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+impl Tracking {
+    /// One of librdkafka's own events served (a log line, statistics, a rebalance, a commit's
+    /// answer).
+    fn served_one() {
+        SERVED.with(|served| served.set(served.get().wrapping_add(1)));
+    }
+
+    /// How many were served on this thread so far.
+    fn served() -> u64 {
+        SERVED.with(std::cell::Cell::get)
+    }
+}
+
 /// One thing librdkafka said.
 enum Event {
     /// These partitions are no longer this consumer's.
     Revoked(Vec<(String, i32)>),
 }
 
-impl ClientContext for Tracking {}
+impl ClientContext for Tracking {
+    /// As rust-rdkafka's own, through tracing; counted.
+    fn log(&self, level: rdkafka::config::RDKafkaLogLevel, fac: &str, log_message: &str) {
+        use rdkafka::config::RDKafkaLogLevel as Level;
+        Self::served_one();
+        match level {
+            Level::Emerg | Level::Alert | Level::Critical | Level::Error => {
+                tracing::error!(target: "librdkafka", "librdkafka: {fac} {log_message}");
+            }
+            Level::Warning => {
+                tracing::warn!(target: "librdkafka", "librdkafka: {fac} {log_message}");
+            }
+            Level::Notice | Level::Info => {
+                tracing::info!(target: "librdkafka", "librdkafka: {fac} {log_message}");
+            }
+            Level::Debug => {
+                tracing::debug!(target: "librdkafka", "librdkafka: {fac} {log_message}");
+            }
+        }
+    }
+
+    /// Statistics, where `statistics.interval.ms` asks for them: logged as they come; counted.
+    fn stats_raw(&self, statistics: &[u8]) {
+        Self::served_one();
+        tracing::info!(
+            target: "librdkafka",
+            "librdkafka statistics: {}",
+            String::from_utf8_lossy(statistics)
+        );
+    }
+}
 
 impl ConsumerContext for Tracking {
+    fn commit_callback(&self, _: rdkafka::error::KafkaResult<()>, _: &TopicPartitionList) {
+        Self::served_one();
+    }
+
     fn pre_rebalance(&self, _: &BaseConsumer<Self>, rebalance: &Rebalance<'_>) {
+        Self::served_one();
         if let Rebalance::Revoke(list) = rebalance {
             let gone = list
                 .elements()
@@ -593,17 +650,31 @@ impl KafkaBus {
         let mut failed = None;
         // Held for the read: a message borrows its consumer.
         let consumer = self.consumer();
+        // The last poll answered `None` with nothing counted.
+        let mut empty = false;
         for _ in 0..READ_EVENTS_MOST {
             if most > 0 && read.len() >= most {
                 break;
             }
+            let served = Tracking::served();
             let polled = consumer.poll(Duration::ZERO);
             // A partition taken away during this poll is forgotten before what it returned is
             // recorded, never after (agy's second review of M5.4e).
             self.apply_events(&mut offsets);
             let Some(polled) = polled else {
+                // One of librdkafka's own events served: more may be queued behind it, a
+                // message or an outage's error (B344: the read stopped there, leaving them).
+                // One served without a callback (an OAUTHBEARER token refresh, rust-rdkafka's
+                // own) isn't counted: a second empty answer in a row is the queue's end
+                // (Codex's review of M5.5b); on an empty queue it costs nothing.
+                let counted = Tracking::served() != served;
+                if counted || !empty {
+                    empty = !counted;
+                    continue;
+                }
                 break;
             };
+            empty = false;
             let message = match polled {
                 Ok(message) => message,
                 // A topic listened to that nobody published on yet.

@@ -53,7 +53,7 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B344: B337's test reads nothing after a Kafka outage on CI's runner, every time, never locally | 9 | high | likely | reliability |
+| 1 | B346: chaos-kind can pass with a burst already delivered before its first fault | 2 | low | possible | tests |
 | 2 | B342: a Postgres test of an atomic write waiting for a connection times out under load (Suspected) | 2 | low | possible | tests |
 | 3 | B339: a journal writer test of a request not waiting for another group fails under load (Suspected) | 2 | low | possible | tests |
 | 4 | B338: an agent test of a waiting assignment starting when a slot frees fails under load (Suspected) | 2 | low | possible | tests |
@@ -65,14 +65,11 @@ step touches their code or the user schedules them.
 | 10 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
 | 11 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
 
-## B344: B337's test reads nothing after a Kafka outage on CI's runner, every time, never locally
+## B346: chaos-kind can pass with a burst already delivered before its first fault
 
-- **Rating:** severity **high**, probability **likely**, reliability (score 9): `kafka::tests::a_read_drains_the_errors_an_outage_queued` gets nothing (`Ok(0)`) from its one read after the mock broker's 4 s outage on CI's runner, three runs in a row (48539559520, 48546508970, 48551232995), while a fresh reader of another group reads the message at that moment; it passes locally every time. CI's timeline (48573137795) shows the consumer stuck: for 30 s every read is `Ok(0)` with its one partition assigned at position 1, never fetching; `after_an_outage_its_clients_are_made_anew_and_read_on` failed in the same run ("marked stale", tests.rs:908), likely the same recovery path.
-- **Found:** CI's rust job after M5.5d's push (2026-12-10); the test came with B337's fix and had never run on CI.
-- **Tried:** waiting for the broker to serve the message again (another group reads it) and for the partition, then 3 s (f2ea463e): still `Ok(0)`; a group session of 45 s outliving the outage (a49a7c29; a 9 s outage with the old 6 s session failed locally, but with `Err`, not CI's `Ok(0)`): still `Ok(0)`; a slow reconnect backoff forced locally didn't reproduce it.
-- **Next:** the test, on a miss, reads on for 30 s and fails with the timeline (each read, the assignment, the position), run on CI: a late fetch or a consumer that never recovers.
-- **Evidence (run 48573137795, 4575aa1b):** the message never came within 30 s; each read `Ok(0)`, assigned 1 partition, position `[(0, Offset(1))]` throughout. A bus bug, not the test's timing. The same run: `after_an_outage_its_clients_are_made_anew_and_read_on` panicked "marked stale" at kafka/tests.rs:908.
-- **A fix:** find why a consumer assigned its partition after an outage stops fetching (Grok's bug hunt).
+- **Rating:** severity **low**, probability **possible**, tests (score 2): scripts/chaos-kind.sh triggers each burst and kills its first pod 5 s later, checking nothing is still in flight then; a small COUNT (1 to a few) or a fast cluster delivers it all first, and the run passes without a fault overlapping any traffic.
+- **Found:** Codex's review of M5.5e (finding 2), with a stub of the script's orchestration delivering at once (COUNT=1): every fault met nothing outstanding and the run passed. Predates M5.5e (the Kafka run had the same schedule). With the default COUNT=100 the burst does overlap: the first RabbitMQ run lost 19 Parcels to the broker's restart.
+- **A fix:** check before each fault that part of the burst is still outstanding (as Stress 28 waits for partial progress), and send one more after recovery.
 
 ## B342: a Postgres test of an atomic write waiting for a connection times out under load (Suspected)
 
