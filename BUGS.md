@@ -53,17 +53,24 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B346: chaos-kind can pass with a burst already delivered before its first fault | 2 | low | possible | tests |
-| 2 | B342: a Postgres test of an atomic write waiting for a connection times out under load (Suspected) | 2 | low | possible | tests |
-| 3 | B339: a journal writer test of a request not waiting for another group fails under load (Suspected) | 2 | low | possible | tests |
-| 4 | B338: an agent test of a waiting assignment starting when a slot frees fails under load (Suspected) | 2 | low | possible | tests |
-| 5 | B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load | 2 | low | possible | tests |
-| 6 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
-| 7 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
-| 8 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
-| 9 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 10 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-| 11 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+| 1 | B347: make test-integration's RabbitMQ can fail to start in rootless podman: its cookie unreadable (eacces) | 2 | low | possible | tests |
+| 2 | B346: chaos-kind can pass with a burst already delivered before its first fault | 2 | low | possible | tests |
+| 3 | B342: a Postgres test of an atomic write waiting for a connection times out under load (Suspected) | 2 | low | possible | tests |
+| 4 | B339: a journal writer test of a request not waiting for another group fails under load (Suspected) | 2 | low | possible | tests |
+| 5 | B338: an agent test of a waiting assignment starting when a slot frees fails under load (Suspected) | 2 | low | possible | tests |
+| 6 | B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load | 2 | low | possible | tests |
+| 7 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
+| 8 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
+| 9 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
+| 10 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 11 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 12 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+
+## B347: make test-integration's RabbitMQ can fail to start in rootless podman: its cookie unreadable (eacces)
+
+- **Rating:** severity **low**, probability **possible**, tests (score 2): The RabbitMQ image run as the Makefile runs it (podman run --rm, its anonymous volume at /var/lib/rabbitmq) sometimes exits at start with `Error when reading /var/lib/rabbitmq/.erlang.cookie: eacces` in rootless podman; whatever waits for it to answer then waits for ever (the local test run hung an hour). Seen twice on this machine (2026-12-10), as the kind demo's pod met it (fixed there in M5.5e).
+- **Found:** running the RabbitMQ bus's real-broker tests by hand, as `make test-integration` starts the broker (Makefile, the integration and stress recipes); started again with `--user 100:101 --tmpfs /var/lib/rabbitmq:rw,mode=0777` it came up in 2 s.
+- **A fix:** the same in the Makefile's two RabbitMQ runs, and a wait that gives up when the container has exited.
 
 ## B346: chaos-kind can pass with a burst already delivered before its first fault
 

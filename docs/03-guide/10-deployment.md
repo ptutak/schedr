@@ -476,8 +476,8 @@ webserver:
 ```
 
 Istio, not the proxy, decides who reaches the UI: by a valid token carrying the claims, and
-nothing on the proxy's path may let a request through without one. So the chart refuses
-`oauth2Proxy` without `istio.enabled` and Istio's token and authorization policies, with
+nothing on the proxy's path may let a request through without one. So with `istio.enabled` the
+chart refuses `oauth2Proxy` without Istio's token and authorization policies, with
 `authorizationPolicy.sameNamespace` (the proxy is in the namespace: that rule would let what it
 forwards through without the claims) or with `api.requireJwt: false`; also without the issuer, the
 redirect URL or the Secret, and without saying who may reach the proxy: the ingress gateway's
@@ -529,6 +529,54 @@ containers and stops after schedr, so neither the migration nor a drain needs an
 The chart's settings are for **classic sidecars** (older Istio, OpenShift Service Mesh 2), and
 harmless otherwise. Which your cluster runs shows in the pod: `istio-proxy` among the init
 containers is native, among the containers classic.
+
+### Signing in without a mesh
+
+Without Istio, `oauth2Proxy.enabled` puts oauth2-proxy inside the pod of each role people reach
+(the UI, the webserver, a standalone) instead of in a Deployment of its own (decision 548). The
+proxy takes the port the role's Service targets; schedr listens on 127.0.0.1 behind it, in
+`proxy_header` mode, and takes the name the proxy passes on. Nothing reaches schedr around the
+proxy: no network policy needed, which the chart can't check the cluster enforces.
+
+```yaml
+oauth2Proxy:
+  enabled: true
+  provider: oidc                        # keycloak-oidc for Keycloak
+  issuer: https://dex.example.com/dex
+  redirectUrl: https://schedr.example.com/oauth2/callback
+  existingSecret: schedr-oauth2-proxy   # client-id, client-secret, cookie-secret
+```
+
+```text
+browser, CLI ─► Service ─► pod: oauth2-proxy :4180 ─► schedr on 127.0.0.1
+```
+
+- **People sign in through the issuer** (Keycloak, Dex, or another OIDC issuer; a directory
+  such as LDAP through one of them: schedr reads no LDAP). The proxy passes the user's name on
+  as `X-Forwarded-User` (their e-mail by default), and drops any copy a person sends.
+- **The CLI and the API take the issuer's tokens**: a request with `Authorization: Bearer
+  <ID token>` is let through once the proxy has checked it (the issuer's signature, its
+  audience the proxy's client, not expired). `schedr --token` (or `SCHEDR_TOKEN`) sends one.
+- **Only the proxy's own headers name the user.** `webserver.auth.identityHeader` (and the
+  UI's) may be `X-Forwarded-User` (the default), `X-Forwarded-Email` or
+  `X-Forwarded-Preferred-Username`; another a person could send themselves, so the chart
+  refuses it, as it refuses a sign-in of schedr's own (`basic`) beside the proxy.
+- **The webserver's other ports stay reachable.** Only the API's moves to 127.0.0.1
+  (`[webserver] api_bind`); the port for `schedr ui` and the postman's mailbox port keep their
+  own addresses (`ui_bind`, `mailbox_bind`, each `bind` when unset; decision 550).
+- **A separate UI reaches it over mTLS only.** A `schedr ui` proves itself to a webserver by a
+  certificate (`tls.mode app`) or by a token on the API port; the proxy would send that token's
+  calls to sign-in. So in mode distributed with the UI, the chart wants `tls.mode app`, and it
+  refuses `webserver.uiTokenSecret`. In a mesh none of this applies: there the UI's token works
+  as before.
+- **Plain HTTP only for a try-out**: the proxy's cookie is sent over HTTPS only, unless
+  `oauth2Proxy.cookieSecure: false`.
+
+Outside Kubernetes it is the same beside each schedr process: the proxy on the host or in the
+process's network namespace, schedr on 127.0.0.1 in `proxy_header` mode (a standalone's
+default address). `examples/oauth2-proxy/compose.yaml` runs a standalone this way with Dex as
+the issuer; `scripts/proxy-compose.sh` signs in through it, and `scripts/kind-proxy.sh` through
+the chart's on a kind cluster.
 
 ### On a laptop
 

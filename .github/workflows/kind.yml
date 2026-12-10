@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [kind-standby, kind-distributed, kind-standalone, kind-kill, kind-postman, chaos-kind]
+        script: [kind-standby, kind-distributed, kind-standalone, kind-kill, kind-postman, chaos-kind, kind-proxy, proxy-compose]
     name: ${{ matrix.script }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,9 +101,10 @@ jobs:
         # KEEP: the cluster stays for the logs below, gone with the runner.
         env:
           SCRIPT: ${{ matrix.script }}
-        # A released image before 1.4.0 has no schedr-postman, nor one before 1.5.0 Parcels:
-        # kind-postman and chaos-kind run on this commit's images only (Grok's review of M5.4d2).
-        if: (matrix.script != 'kind-postman' && matrix.script != 'chaos-kind') || inputs.version == ''
+        # A released image before 1.4.0 has no schedr-postman, nor one before 1.5.0 Parcels or
+        # [webserver] api_bind: kind-postman, chaos-kind, kind-proxy and proxy-compose run on this commit's
+        # images only (Grok's review of M5.4d2).
+        if: (matrix.script != 'kind-postman' && matrix.script != 'chaos-kind' && matrix.script != 'kind-proxy' && matrix.script != 'proxy-compose') || inputs.version == ''
         run: CONTAINER=docker KEEP=1 "scripts/$SCRIPT.sh"
       - name: What the cluster looked like
         if: failure()
@@ -111,7 +112,7 @@ jobs:
           mkdir -p target/kind-logs
           cluster=$(kind get clusters | head -1)
           kind export logs --name "$cluster" target/kind-logs || true
-          kubectl --context "kind-$cluster" -n schedr get pods,events -o wide || true
+          kubectl --context "kind-$cluster" get pods,events -A -o wide || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

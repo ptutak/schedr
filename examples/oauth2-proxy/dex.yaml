@@ -1,0 +1,21 @@
+# Dex for examples/oauth2-proxy/compose.yaml: one user in its own password database, one client
+# (oauth2-proxy's), its password grant on so a CLI can get a token without a browser.
+issuer: http://127.0.0.1:5556/dex
+storage: {type: memory}
+web: {http: 0.0.0.0:5556}
+oauth2:
+  skipApprovalScreen: true
+  grantTypes: [authorization_code, refresh_token, password]
+  passwordConnector: local
+enablePasswordDB: true
+staticPasswords:
+  # Password: `password` (Dex's own example hash).
+  - email: tester@example.com
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: tester
+    userID: 08a8684b-db88-4b73-90a9-3cd1661f5466
+staticClients:
+  - id: schedr-ui
+    secret: example-secret
+    name: schedr
+    redirectURIs: [http://127.0.0.1:8080/oauth2/callback]

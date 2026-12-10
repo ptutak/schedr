@@ -1,0 +1,68 @@
+# Signing in to a standalone through oauth2-proxy without Kubernetes (decision 548, plan step
+# M5.5b): schedr listens on 127.0.0.1 only (a standalone's default) in proxy_header mode, and
+# oauth2-proxy, in schedr's network namespace, is the one way in: the host's port 8080 is the
+# proxy's. Dex is the OIDC issuer here, in that namespace too so the browser and the proxy reach
+# it at the same address (http://127.0.0.1:5556/dex); a real one lives elsewhere. Its user:
+# tester@example.com, password `password`.
+#
+#   SCHEDR_IMAGE=localhost/schedr:<version> docker compose -f examples/oauth2-proxy/compose.yaml up
+#   then http://127.0.0.1:8080; the CLI with a token: schedr --server http://127.0.0.1:8080 --token <Dex's ID token>
+#
+# The images are pinned as the chart and the tests pin them. scripts/proxy-compose.sh runs this
+# and signs in through it (the Kind workflow).
+name: schedr-oauth2-proxy
+
+services:
+  schedr:
+    image: ${SCHEDR_IMAGE:?the schedr image, e.g. localhost/schedr:1.5.0 from make image}
+    # Without --listen: every port on 127.0.0.1, inside this namespace.
+    command: [standalone, --migrate]
+    environment:
+      SCHEDR_DAG_PATH: /dags
+      # Who the person is: the name oauth2-proxy passes on, X-Forwarded-User. Only from
+      # 127.0.0.1, which only the proxy beside it reaches.
+      SCHEDR_CONFIG__WEBSERVER__AUTH__MODE: proxy_header
+    volumes:
+      - ../daily_report.py:/dags/daily_report.py:ro,z
+    # The namespace's ports, published here: the proxy's as 8080, Dex's for its sign-in page.
+    ports:
+      - "127.0.0.1:8080:4180"
+      - "127.0.0.1:5556:5556"
+
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
+    command: [dex, serve, /etc/dex/config.yaml]
+    network_mode: service:schedr
+    volumes:
+      - ./dex.yaml:/etc/dex/config.yaml:ro,z
+
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:01da265f8e371e6d3043b97829e171f3e4d53f9dc3817be15fb4fc29c92fe2a6
+    network_mode: service:schedr
+    depends_on: [dex]
+    command:
+      - --http-address=0.0.0.0:4180
+      - --provider=oidc
+      - --oidc-issuer-url=http://127.0.0.1:5556/dex
+      - --redirect-url=http://127.0.0.1:8080/oauth2/callback
+      - --code-challenge-method=S256
+      - --upstream=http://127.0.0.1:8080/
+      # The issuer's tokens as `Authorization: Bearer` for the API and the CLI, once verified.
+      - --skip-jwt-bearer-tokens=true
+      - --pass-user-headers=true
+      # The person's e-mail as X-Forwarded-User (else the issuer's subject ID).
+      - --prefer-email-to-user=true
+      - --skip-auth-strip-headers=true
+      - --email-domain=*
+      - --skip-provider-button=true
+      - --scope=openid profile email
+      # Plain HTTP on this machine: in production, HTTPS and a secure cookie.
+      - --cookie-secure=false
+    environment:
+      OAUTH2_PROXY_CLIENT_ID: schedr-ui
+      OAUTH2_PROXY_CLIENT_SECRET: example-secret
+      # An example's: generate your own (python3 -c 'import os,base64;
+      # print(base64.urlsafe_b64encode(os.urandom(32)).decode())').
+      OAUTH2_PROXY_COOKIE_SECRET: dGhpcyBpcyBhbiBleGFtcGxlLCBub3QgYSBzZWNyZXQ=
+    # Dex answering first: the proxy reads its discovery at start.
+    restart: on-failure

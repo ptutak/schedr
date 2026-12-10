@@ -65,4 +65,28 @@ refused "service.apiPort is 4180" "${PROXY[@]}" --set service.apiPort=4180
 refused "service.uiPort is 4180" "${PROXY[@]}" "${DIST[@]}" --set service.uiPort=4180
 refused "oauth2Proxy.issuer" --set oauth2Proxy.enabled=true --set oauth2Proxy.redirectUrl=http://h/oauth2/callback --set oauth2Proxy.existingSecret=op
 refused "oauth2Proxy.existingSecret" --set oauth2Proxy.enabled=true --set oauth2Proxy.issuer=http://i --set oauth2Proxy.redirectUrl=http://h/oauth2/callback
+# What the proxy sets, set again in config or env: refused (Grok's review of M5.5b).
+refused "leave config.UI__BIND out" "${PROXY[@]}" "${DIST[@]}" --set-string config.UI__BIND=0.0.0.0
+refused "leave config.WEBSERVER__AUTH__MODE out" "${PROXY[@]}" --set-string config.WEBSERVER__AUTH__MODE=none
+refused "leave env SCHEDR_CONFIG__WEBSERVER__API_BIND out" "${PROXY[@]}" --set 'env[0].name=SCHEDR_CONFIG__WEBSERVER__API_BIND' --set 'env[0].value=0.0.0.0'
+# However spelled: lower case, dots, a section above the setting (Codex's third round).
+refused "leave config.webserver__api_bind out" "${PROXY[@]}" --set-string config.webserver__api_bind=0.0.0.0
+refused "leave env schedr_config__webserver__auth__allow_remote out" "${PROXY[@]}" --set 'env[0].name=schedr_config__webserver__auth__allow_remote' --set 'env[0].value=true'
+refused "leave config.WEBSERVER__AUTH out" "${PROXY[@]}" --set-string 'config.WEBSERVER__AUTH={identity_header="X-Actor"}'
+refused "leave config.UI out" "${PROXY[@]}" "${DIST[@]}" --set-string 'config.UI={bind="0.0.0.0"}'
+# Others of the same sections stay the operator's.
+render "${PROXY[@]}" --set-string config.WEBSERVER__CONNECTION_TEST_TIMEOUT=2m
+has 'SCHEDR_CONFIG__WEBSERVER__CONNECTION_TEST_TIMEOUT' "another webserver setting"
 echo "ok: refusals"
+
+# The user named by e-mail; a gateway's routes to the Services the proxy is behind, not to a
+# proxy Service of its own (Grok's review of M5.5b).
+render "${PROXY[@]}"
+has "--prefer-email-to-user=true" "the e-mail as the user"
+render "${PROXY[@]}" "${DIST[@]}" --set istio.virtualService.enabled=true --set 'istio.virtualService.hosts[0]=h' --set 'istio.virtualService.gateways[0]=g'
+lacks "t-schedr-oauth2-proxy" "a gateway's routes"
+has "host: t-schedr-ui.ns.svc" "a gateway's routes to the UI"
+# Behind a prefix, every route tells the proxy the address as asked (X-Forwarded-Uri).
+render "${PROXY[@]}" "${DIST[@]}" --set istio.virtualService.enabled=true --set 'istio.virtualService.hosts[0]=h' --set 'istio.virtualService.gateways[0]=g' --set istio.virtualService.prefix=/service/schedr/
+[ "$(count 'X-Forwarded-Uri')" = 2 ] || fail "behind a prefix: X-Forwarded-Uri not on both routes"
+echo "ok: the user's e-mail, a gateway's routes"

@@ -309,7 +309,7 @@ API's port, and those answers carry the same headers.
 
 With `mode = "none"`, a role listening beyond localhost warns that it signs no one in:
 
-- the webserver, on `[webserver] bind` and `port` (all interfaces, 8080);
+- the webserver, on `[webserver] api_bind` (else `bind`) and `port` (all interfaces, 8080);
 - `schedr ui`, on `[ui] bind` and `port` (all interfaces, 8082);
 - `schedr standalone` with `--listen` beyond localhost (its pages are on the API's port).
 

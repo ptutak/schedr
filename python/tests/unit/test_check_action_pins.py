@@ -478,6 +478,7 @@ def test_a_compose_images_default_and_a_merged_image_are_checked() -> None:
         "services:\n"
         "  default:\n    image: ${DB_IMAGE:-docker.io/library/postgres:17.6}\n"
         "  bare:\n    image: ${DB_IMAGE}\n"
+        "  required:\n    image: ${SCHEDR_IMAGE:?the schedr image, e.g. localhost/schedr:1.5.0}\n"
         "  own:\n    image: ${DEMO_IMAGE-localhost/schedr-demo:latest}\n"
         "  merged:\n    <<: *db\n    environment: {}\n"
         f"  pinned:\n    <<: *db\n    image: docker.io/library/postgres:17.6@sha256:{DIGEST}\n"
@@ -488,6 +489,8 @@ def test_a_compose_images_default_and_a_merged_image_are_checked() -> None:
     assert "postgres:17.6" in errors[0]
     assert "compose.yaml:2" in errors[1]
     assert "postgres:latest" in errors[1]
+    # `${NAME:?message}`: required, the user's choice, as a variable without a default.
+    assert not any("SCHEDR_IMAGE" in error for error in errors), errors
 
 
 def test_this_repository_is_pinned() -> None:

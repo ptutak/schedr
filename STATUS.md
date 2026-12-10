@@ -10,10 +10,10 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
 each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
 federations' postmen and the trust between them.
-- **Then:** M5.5e, M5.5b, R1.5, M6.1, M6.2.
+- **Then:** R1.5, M6.1, M6.2, M6.3, M6.4.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
-- **Open bugs:** 11; first: B346 (low/possible), B342 (low/possible), B339 (low/possible), B338 (low/possible), B326 (low/possible) (`BUGS.md`).
+- **Open bugs:** 12; first: B347 (low/possible), B346 (low/possible), B342 (low/possible), B339 (low/possible), B338 (low/possible) (`BUGS.md`).
 
 ## Recent
 
@@ -22,13 +22,13 @@ federations' postmen and the trust between them.
 - DN124 (2026-12-10): A depot's read rules are checked within a parse; across parses its readers disagreeing read it all, shown as a problem (adds to D549)
 - DN123 (2026-12-10): A Kafka join is never waited for: a start not committed is tried again, a restart or renewal before it starts at the log's end (adds to D543)
 - DN122 (2026-12-10): A Kafka bus makes its clients anew after reading nothing for 10 minutes, the wait doubling while quiet (adds to D543)
+- M5.5e (2026-12-10): Chaos over RabbitMQ: events and Parcels between federations while the broker and postmen fail
 - M5.5d (2026-12-10): Parcels between deployments: the DAG side (Parcel node, depots' readers, settling, replies)
-- R1.4 (2026-12-07): Release 1.4.0
-- M5.5c (2026-12-07): Parcels between deployments: the transport (routing, receipts, resends, depots' storage)
+- M5.5b (2026-12-10): Sign-in without a mesh: oauth2-proxy in schedr's own pod, and outside Kubernetes
 
 ## In progress
 
-- M5.5d done (2026-12-10): Parcels between deployments, the DAG side (d1 Python API, d2 master with holds and returns, d3 task API, CLI and UI, d4 guide, d5 chaos-kind). Its decisions while building and reviewing: DN112 to DN125 (the user's: DN120 settling only at a run's end, DN121 several declarations read alike, DN122 a Kafka bus renewed after 10 quiet minutes, DN123 a Kafka join never waited for and retried, DN124 depots' read rules refused within a parse only and shown across, DN125 that warning in the Status block). Reviews: settling 18 rounds (the last none), Kafka 5 (9, 9, 5, 3, 2), depots 2 (7, then 1; the user ended it). Next: M5.5e (chaos over RabbitMQ, the user, 2026-12-10), M5.5b (sign-in without a mesh: Dex, the same oauth2Proxy block), R1.5 (library updates, majors too, then 1.5.0rc1), then the flaky bugs B338, B339, B342.
+- M5.5d, M5.5e and M5.5b done (2026-12-10). M5.5e: chaos over RabbitMQ as over Kafka (both passed on CI, Stress 28 and 28b too); it found the RabbitMQ bus not binding again after a broker lost its queue (fixed), and B345 (binds under one timeout, fixed). B344 fixed (Grok's finding): a Kafka read stopped at librdkafka's own events. M5.5b: oauth2-proxy in each reached role's pod without a mesh (D548), the webserver's ports each on an address of its own (D550, the user), tested on kind and in a Compose example with Dex; reviews Codex 6, Grok (security) 3, Codex 2 (ended by score). Next: R1.5 (library updates, majors too, the Helm chart to oci://ghcr.io/ptutak/charts, then 1.5.0rc1), then the flaky bugs B338, B339, B342, and B346, B347.
 - 1.4.0 released (2026-12-07) on 3837dbd1; R1.4 done.
 - Left for the user: Grok's third idea on B322, `schedr_changes` announced once per master round instead of by each commit's triggers: a decision on the live updates' design, not taken.
 - Left for the user (2026-12-04): Grok's third review of M5.4d2 (a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key); overrule if wanted.
@@ -36,7 +36,8 @@ federations' postmen and the trust between them.
 - Small decisions the user may overrule: M5.4h's `[postman] bind`, view port 8085, make standalone-separate-ui's ports, scenario 26's warm-up left out; M5.5c's: a read copy always counted even if its DAG is paused later (DN107), a Parcel deadline past longest_wait accepted on the node side with the too_far hint on the run (DN109, option A).
 - Disk (2026-12-07): C: at about 15 GB free. Claude stops below 10 GB free; the user deletes.
 - Scenario 14 (quiet DAGs) fails now and then in the quick profile only; not logged as a bug (the user, 2026-12-01).
-- Backup branches left (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5, backup/b322-b324, backup/M5.5c.
+- Backup branches left (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5, backup/b322-b324, backup/M5.5c, backup/m5.5e-push, backup/m5.5b-push.
+- Left for the user (2026-12-10): without a mesh a separate schedr ui reaches a proxied deployment over mTLS only (refused with its token: Codex's idea of a token-checked UI port not taken); with a mesh unchanged.
 
 ## Waiting for the user
 
@@ -44,6 +45,7 @@ Nothing.
 
 ## Rules in force
 
+- Unattended run (the user, 2026-12-10, before sleeping): M5.5b's push, then R1.5's candidate 1.5.0rc1 (the Helm chart to oci://ghcr.io/ptutak/charts with it; published once it passes: tag, PyPI, ghcr.io), then every open bug fixed but B38 and B39 (a bug whose cause isn't found after a real attempt, Grok's and Claude's: what was found logged in JOURNAL.md, its record removed, the run goes on), then the library updates (majors too; one too large left at its old version and named), then 1.5.0 published straight after them, no rc2.
 - Bugs (the user, 2026-12-09): a behaviour bug found (B327 on) is fixed before moving on; a test flaking only under load is logged and fixed after the 1.5.0 candidate (B338, B339 and the like).
 - Unattended run (the user, 2026-12-09, before sleeping): run to the end of M5.5 (d, then b) and R1.5's candidate, then stop unless a decision is needed. The answers: publish 1.5.0rc1 once it passes (tag, PyPI, ghcr.io); the Parcel guide pages pushed with M5.5d, read after; M5.5b stops and waits if oauth2-proxy doesn't check bearer tokens itself and pass X-Forwarded-User; library updates take majors too, fixing the code, one too large left at its old version and named. Defaults kept: protocol 2.4, no safety net on decision 487. O1 to O3 accepted (decision note 117): only a round clears marks, a step's success settles through the runs noted in memory with a full pass at start and takeover (the user's), a paired Stress run without Parcels shows no slowdown before the push.
 - Each plan step is pushed by Claude once done and checked (review ended, make check, records, squash, undone gate); anything else waits for the user's word (the user, 2026-12-02).

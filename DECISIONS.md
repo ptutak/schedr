@@ -163,9 +163,9 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
-| D550 | 2026-12-10 | user | planned (M5.5b) | deployment | The webserver's three ports each with an address of its own: api_bind, ui_bind, mailbox_bind |
+| D550 | 2026-12-10 | user | built M5.5b | deployment | The webserver's three ports each with an address of its own: api_bind, ui_bind, mailbox_bind |
 | D549 | 2026-12-07 | user | built M5.5d | parcels | Parcels: addressed data between deployments, confirmed and resent (TCP beside events' UDP); depots, receipts, replies |
-| D548 | 2026-12-06 | user | planned (M5.5b) | deployment | oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in |
+| D548 | 2026-12-06 | user | built M5.5b | deployment | oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in |
 | D547 | 2026-12-06 | user | rule | deployment | schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped |
 | D546 | 2026-12-06 | user | built M5.4k | deployment | The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on |
 | D545 | 2026-12-06 | user | built M5.4i | deployment | The chart joins Istio in ambient mode by default, the sidecar the option |

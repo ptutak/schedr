@@ -2632,7 +2632,7 @@ pub async fn webserver(config: &Config) -> Result<(), AppError> {
         auth_timings(&config.timings, &config.limits),
     )?;
     if config.webserver.auth.mode == AuthMode::None
-        && let Some(warning) = no_auth_warning(bound, "set [webserver] bind = \"127.0.0.1\"")
+        && let Some(warning) = no_auth_warning(bound, "set [webserver] api_bind = \"127.0.0.1\"")
     {
         tracing::warn!("{warning}");
     }

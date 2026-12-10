@@ -632,8 +632,10 @@ def values_errors(text: str, display: str) -> list[str]:
     return sorted(errors, key=lambda error: int(error.removeprefix(f"{display}:").split(":")[0]))
 
 
-# A compose variable as the whole value: `${NAME}`, `${NAME:-default}` or `${NAME-default}`.
-COMPOSE_VARIABLE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-(?P<default>[^}]*))?\}")
+# A compose variable as the whole value: `${NAME}`, `${NAME:-default}` or `${NAME-default}`;
+# `${NAME:?message}` (or `${NAME?message}`) is required, the user's to set, as one without a
+# default.
+COMPOSE_VARIABLE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::?-(?P<default>[^}]*)|:?\?[^}]*)?\}")
 
 
 def _mapping_child(node: yaml.Node | None, key: str) -> yaml.Node | None:

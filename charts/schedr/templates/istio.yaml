@@ -52,7 +52,9 @@ spec:
   {{- /* oauth2-proxy in front of the web UI: the API straight to the webserver (the CLI and
   Swagger UI bring their own token), the rest through the proxy. */}}
   {{- $proxy := printf "%s-oauth2-proxy" ($fullname | trunc 50 | trimSuffix "-") }}
-  {{- if $.Values.oauth2Proxy.enabled }}
+  {{- /* Only in the mesh: without it the proxy is in each role's pod, behind the Services
+  above (Grok's review of M5.5b: routed to a Service that isn't there). */}}
+  {{- if and $.Values.oauth2Proxy.enabled $.Values.istio.enabled }}
   {{- $routes = list (list "/" $proxy 4180) }}
   {{- if $api }}
   {{- $routes = prepend $routes (list "/api/" $fullname $.Values.service.apiPort) }}
@@ -72,7 +74,9 @@ spec:
         request:
           set:
             X-Forwarded-Prefix: {{ $prefix | quote }}
-            {{- if eq (index $route 1) $proxy }}
+            {{- /* oauth2-proxy's, in a mesh, or every route's where it is in the roles' pods
+            (Codex's third round of M5.5b: after sign-in, back outside the prefix). */}}
+            {{- if or (eq (index $route 1) $proxy) (include "schedr.oauth2ProxyInPod" $) }}
             # The address as the person asked for it, prefix and all: where the proxy returns
             # them after sign-in (it sees the path without the prefix). Envoy works out a route's
             # headers before it rewrites the path, so :path is still the original here.

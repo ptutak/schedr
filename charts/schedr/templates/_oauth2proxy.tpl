@@ -60,8 +60,11 @@ the name of the port the Service targets).
     # The issuer's tokens as `Authorization: Bearer`, for the API and the CLI: let through
     # once the proxy verified them (its issuer, audience the client, signature, expiry).
     - --skip-jwt-bearer-tokens=true
-    # Who it is, to schedr: X-Forwarded-User (and -Email); a client's own copies dropped.
+    # Who it is, to schedr: X-Forwarded-User, the person's e-mail (the issuer's subject ID
+    # where the token has none; Grok's review of M5.5b: by default the subject ID alone); a
+    # client's own copies dropped.
     - --pass-user-headers=true
+    - --prefer-email-to-user=true
     - --skip-auth-strip-headers=true
     - --cookie-refresh={{ .cookieRefresh }}
     - --cookie-expire={{ .cookieExpire }}
@@ -112,6 +115,30 @@ proxy's own, 4180.
 {{- end -}}
 {{- if .Values.webserver.uiTokenSecret.name -}}
 {{- fail "oauth2Proxy without a mesh: webserver.uiTokenSecret can't be used: a UI elsewhere calls the API port with that token, which the proxy in front of it sends to sign-in" -}}
+{{- end -}}
+{{- /* What the proxy in the pod sets for schedr, not to be set again in config or env:
+appended after it in a role's environment, the operator's would win, reopening the port around
+the proxy or letting a client name the user (Grok's review of M5.5b). However spelled, as the
+configuration's loader takes it: any case, `.` for `__`, or a section above the setting
+(`WEBSERVER__AUTH`, `UI`) holding it (Codex's third round of M5.5b). */ -}}
+{{- $owned := list "ui__bind" "ui__auth__mode" "ui__auth__allow_remote" "ui__auth__identity_header" "webserver__api_bind" "webserver__auth__mode" "webserver__auth__allow_remote" "webserver__auth__identity_header" -}}
+{{- $keys := list -}}
+{{- range $key, $_ := .Values.config -}}
+{{- $keys = append $keys (list (printf "config.%s" $key) $key) -}}
+{{- end -}}
+{{- range .Values.env -}}
+{{- $name := .name | default "" -}}
+{{- if hasPrefix "schedr_config__" (lower $name) -}}
+{{- $keys = append $keys (list (printf "env %s" $name) (substr 15 (len $name) $name)) -}}
+{{- end -}}
+{{- end -}}
+{{- range $entry := $keys -}}
+{{- $key := index $entry 1 | lower | replace "." "__" -}}
+{{- range $owned -}}
+{{- if or (eq $key .) (hasPrefix (printf "%s__" $key) .) -}}
+{{- fail (printf "oauth2Proxy without a mesh sets %s itself (schedr behind the proxy, on 127.0.0.1, in proxy_header mode): leave %s out (the identity header: webserver.auth.identityHeader, ui.auth.identityHeader)" . (index $entry 0)) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- range $name, $port := dict "apiPort" .Values.service.apiPort "uiPort" .Values.service.uiPort "opsPort" .Values.service.opsPort "mailboxPort" .Values.service.mailboxPort "webserverUiPort" .Values.service.webserverUiPort -}}
 {{- if eq (int $port) 4180 -}}

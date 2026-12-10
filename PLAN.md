@@ -319,8 +319,8 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.5a | schedr-postman replays old messages from Kafka | dropped |  |
 | M5.5c | Parcels between deployments: the transport (routing, receipts, resends, depots' storage) | done 2026-12-07 |  |
 | M5.5d | Parcels between deployments: the DAG side (Parcel node, depots' readers, settling, replies) | done 2026-12-10 | D549 |
-| M5.5e | Chaos over RabbitMQ: events and Parcels between federations while the broker and postmen fail | planned |  |
-| M5.5b | Sign-in without a mesh: oauth2-proxy in schedr's own pod, and outside Kubernetes | planned | D548, D550 |
+| M5.5e | Chaos over RabbitMQ: events and Parcels between federations while the broker and postmen fail | done 2026-12-10 |  |
+| M5.5b | Sign-in without a mesh: oauth2-proxy in schedr's own pod, and outside Kubernetes | done 2026-12-10 | D548, D550 |
 | R1.5 | Release 1.5.0 | planned |  |
 
 ## M6: Airflow migration tools

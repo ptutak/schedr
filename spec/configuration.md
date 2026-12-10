@@ -16,4 +16,4 @@
 ## shown
 
 - `configuration/shown/masked-at-source` [built] (D122): Each node supplies its own effective configuration to the API and the Deployments page, masking secrets before it leaves the process.
-- `configuration/webserver/binds` [decided M5.5b] (D550): The webserver's three ports each listen on an address of their own: the API's on `[webserver] api_bind`, `schedr ui`'s on `ui_bind`, the postman's mailbox port on `mailbox_bind`, each `[webserver] bind` when unset.
+- `configuration/webserver/binds` [built] (D550): The webserver's three ports each listen on an address of their own: the API's on `[webserver] api_bind`, `schedr ui`'s on `ui_bind`, the postman's mailbox port on `mailbox_bind`, each `[webserver] bind` when unset.
