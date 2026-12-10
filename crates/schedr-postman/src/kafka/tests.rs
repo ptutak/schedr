@@ -834,10 +834,54 @@ async fn a_read_drains_the_errors_an_outage_queued() {
     // The bus's own fetch: librdkafka fetches ahead on its thread, without a read.
     tokio::time::sleep(Duration::from_secs(3)).await;
     let read = bus.read(100).await;
-    assert!(
-        matches!(&read, Ok(read) if read.iter().any(|r| r.envelope == envelope(1))),
-        "one read after the outage: {:?}",
-        read.map(|r| r.len())
+    if matches!(&read, Ok(read) if read.iter().any(|r| r.envelope == envelope(1))) {
+        return;
+    }
+    // B344: missed on CI's runner only. Read on and say what happened, so the failure tells a
+    // late fetch from a consumer that never recovers.
+    let mut timeline = vec![format!(
+        "first read: {:?}, assigned {:?}, position {:?}",
+        read.map(|r| r.len()),
+        bus.assigned().map(|a| a.count()),
+        bus.consumer().position().ok().map(|p| format!(
+            "{:?}",
+            p.elements()
+                .iter()
+                .map(|e| (e.partition(), e.offset()))
+                .collect::<Vec<_>>()
+        )),
+    )];
+    let start = Instant::now();
+    let mut came = None;
+    while start.elapsed() < Duration::from_secs(30) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let read = bus.read(100).await;
+        let got = matches!(&read, Ok(read) if read.iter().any(|r| r.envelope == envelope(1)));
+        timeline.push(format!(
+            "{:.1} s: {:?}, assigned {:?}, position {:?}",
+            start.elapsed().as_secs_f64(),
+            read.map(|r| r.len()),
+            bus.assigned().map(|a| a.count()),
+            bus.consumer().position().ok().map(|p| format!(
+                "{:?}",
+                p.elements()
+                    .iter()
+                    .map(|e| (e.partition(), e.offset()))
+                    .collect::<Vec<_>>()
+            )),
+        ));
+        if got {
+            came = Some(start.elapsed());
+            break;
+        }
+    }
+    panic!(
+        "one read after the outage missed the message; it came {}:\n{}",
+        came.map_or_else(
+            || "never within 30 s".to_owned(),
+            |t| format!("{:.1} s later", t.as_secs_f64())
+        ),
+        timeline.join("\n")
     );
 }
 

@@ -53,16 +53,25 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B342: a Postgres test of an atomic write waiting for a connection times out under load (Suspected) | 2 | low | possible | tests |
-| 2 | B339: a journal writer test of a request not waiting for another group fails under load (Suspected) | 2 | low | possible | tests |
-| 3 | B338: an agent test of a waiting assignment starting when a slot frees fails under load (Suspected) | 2 | low | possible | tests |
-| 4 | B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load | 2 | low | possible | tests |
-| 5 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
-| 6 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
-| 7 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
-| 8 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 9 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-| 10 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+| 1 | B344: B337's test reads nothing after a Kafka outage on CI's runner, every time, never locally | 6 | medium | likely | tests |
+| 2 | B342: a Postgres test of an atomic write waiting for a connection times out under load (Suspected) | 2 | low | possible | tests |
+| 3 | B339: a journal writer test of a request not waiting for another group fails under load (Suspected) | 2 | low | possible | tests |
+| 4 | B338: an agent test of a waiting assignment starting when a slot frees fails under load (Suspected) | 2 | low | possible | tests |
+| 5 | B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load | 2 | low | possible | tests |
+| 6 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
+| 7 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
+| 8 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
+| 9 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 10 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 11 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+
+## B344: B337's test reads nothing after a Kafka outage on CI's runner, every time, never locally
+
+- **Rating:** severity **medium**, probability **likely**, tests (score 6): `kafka::tests::a_read_drains_the_errors_an_outage_queued` gets nothing (`Ok(0)`) from its one read after the mock broker's 4 s outage on CI's runner, three runs in a row (48539559520, 48546508970, 48551232995), while a fresh reader of another group reads the message at that moment; it passes locally every time. Either the test's timing or a consumer slow or stuck after an outage (B337's kind): not known yet.
+- **Found:** CI's rust job after M5.5d's push (2026-12-10); the test came with B337's fix and had never run on CI.
+- **Tried:** waiting for the broker to serve the message again (another group reads it) and for the partition, then 3 s (f2ea463e): still `Ok(0)`; a group session of 45 s outliving the outage (a49a7c29; a 9 s outage with the old 6 s session failed locally, but with `Err`, not CI's `Ok(0)`): still `Ok(0)`; a slow reconnect backoff forced locally didn't reproduce it.
+- **Next:** the test, on a miss, reads on for 30 s and fails with the timeline (each read, the assignment, the position), run on CI: a late fetch or a consumer that never recovers.
+- **A fix:** from that evidence.
 
 ## B342: a Postgres test of an atomic write waiting for a connection times out under load (Suspected)
 
