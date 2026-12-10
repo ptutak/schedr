@@ -7,9 +7,10 @@
 
 A tag is ``vX.Y.Z`` or, for a rehearsal on TestPyPI, ``vX.Y.ZrcN``. It must name the version in
 the tree: the Cargo workspace's ``X.Y.Z`` or ``X.Y.Z-rcN`` (the Python package takes its
-version from there, written ``X.Y.ZrcN`` by maturin), and the chart's ``appVersion`` must be
-the Python form, the tag its images default to. Standard library only: the workflow runs
-it before anything is installed.
+version from there, written ``X.Y.ZrcN`` by maturin); the chart's ``appVersion`` must be
+the Python form, the tag its images default to, and its own ``version`` Cargo's (SemVer, as
+Helm wants it: the chart is published to ``oci://ghcr.io/<owner>/charts``). Standard library
+only: the workflow runs it before anything is installed.
 """
 
 from __future__ import annotations
@@ -93,6 +94,13 @@ def check(tag: str, root: Path | None = None) -> Release:
             f'`{tag}` needs appVersion: "{release.version}" in charts/schedr/Chart.yaml, '
             f"which has {app_version!r}: the chart's images default to that tag"
         )
+    own = re.search(r'^version:\s*"?([^"\s]+)"?\s*$', chart, re.MULTILINE)
+    chart_version = own[1] if own else None
+    if chart_version != release.cargo_version:
+        raise ReleaseError(
+            f"`{tag}` needs version: {release.cargo_version} in charts/schedr/Chart.yaml, "
+            f"which has {chart_version!r}: the chart is published under that version"
+        )
     notes(release, root)
     return release
 
@@ -144,6 +152,7 @@ def main(argv: list[str]) -> int:
                 print(f"version={release.version}")
                 print(f"series={release.series}")
                 print(f"prerelease={prerelease}")
+                print(f"chart={release.cargo_version}")
             case ["notes", tag]:
                 print(notes(parse_tag(tag)), end="")
             case ["wheels", tag, directory]:

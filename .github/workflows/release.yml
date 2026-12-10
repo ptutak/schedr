@@ -2,9 +2,10 @@ name: Release
 
 # A pushed tag releases (decisions 153-163, archive/PROJECT.md: Packaging and releases):
 #   vX.Y.Z     PyPI (environment `pypi`, approved by the maintainer), a GitHub Release, the
-#              images tagged X.Y.Z and X.Y, the docs on GitHub Pages
+#              images tagged X.Y.Z and X.Y, the Helm chart X.Y.Z, the docs on GitHub Pages
 #   vX.Y.ZrcN  the rehearsal: TestPyPI (environment `testpypi`), a GitHub pre-release, the
-#              images tagged X.Y.ZrcN only
+#              images tagged X.Y.ZrcN only, the Helm chart X.Y.Z-rcN
+# The chart goes to oci://ghcr.io/<owner>/charts (the user, 2026-12-10, option A).
 # The tag must name the version in Cargo.toml (`X.Y.Z` or `X.Y.Z-rcN`) and have a
 # CHANGELOG.md section. All of CI runs on the tag first; its wheels are what is published.
 on:
@@ -32,6 +33,7 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       series: ${{ steps.check.outputs.series }}
       prerelease: ${{ steps.check.outputs.prerelease }}
+      chart: ${{ steps.check.outputs.chart }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: check
@@ -171,9 +173,31 @@ jobs:
             done
           done
 
+  # The Helm chart, once the images it names exist: oci://ghcr.io/<owner>/charts/schedr, its
+  # version the release's in SemVer (X.Y.Z-rcN for a rehearsal), its appVersion the images' tag.
+  chart:
+    needs: [version, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      CHART_VERSION: ${{ needs.version.outputs.chart }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v4.3.0
+      - run: helm lint charts/schedr
+      - run: helm package charts/schedr --destination dist
+      - run: echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: helm push "dist/schedr-$CHART_VERSION.tgz" "oci://ghcr.io/$GITHUB_REPOSITORY_OWNER/charts"
+
   # Last, once everything it announces exists.
   github-release:
-    needs: [version, dist, images]
+    needs: [version, dist, images, chart]
     runs-on: ubuntu-latest
     permissions:
       contents: write

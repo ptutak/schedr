@@ -236,7 +236,14 @@ image of your own built `FROM` it:
 no wheel, so no compiler ends up in your image (on the glibc base nearly every library has
 one; on `-alpine`, the builder takes its packages from apk and looks for musl wheels).
 
-**The chart.** `charts/schedr/` with `mode: standalone`:
+**The chart.** Each release publishes it to `oci://ghcr.io/ptutak/charts`, its version the
+release's (`1.5.0`; a candidate's `1.5.0-rc1`), its images the release's by default:
+
+```bash
+helm install schedr oci://ghcr.io/ptutak/charts/schedr --version 1.5.0 -f my-values.yaml
+```
+
+The same chart is `charts/schedr/` in the repository. With `mode: standalone`:
 
 - one replica (a StatefulSet) with a ReadWriteOnce volume on block storage for the data
   directory (task logs, the worker's journal, and on SQLite the database). SQLite runs in

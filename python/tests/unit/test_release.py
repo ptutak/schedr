@@ -48,6 +48,7 @@ def tree(
     dynamic: bool = True,
     changelog: str = CHANGELOG,
     app_version: str | None = None,
+    chart_version: str | None = None,
 ) -> Path:
     (tmp_path / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
     pyproject = '[project]\nname = "schedr"\n'
@@ -56,8 +57,9 @@ def tree(
     (tmp_path / "CHANGELOG.md").write_text(changelog)
     (tmp_path / "charts" / "schedr").mkdir(parents=True, exist_ok=True)
     app = version.replace("-rc", "rc") if app_version is None else app_version
+    chart = version if chart_version is None else chart_version
     (tmp_path / "charts" / "schedr" / "Chart.yaml").write_text(
-        f'apiVersion: v2\nname: schedr\nversion: 0.1.0\nappVersion: "{app}"\n'
+        f'apiVersion: v2\nname: schedr\nversion: {chart}\nappVersion: "{app}"\n'
     )
     return tmp_path
 
@@ -103,6 +105,9 @@ def test_the_tag_must_match_the_tree(tmp_path: Path) -> None:
         release().ReleaseError, match=r'appVersion: "0\.1\.0rc1" .* has \'0\.1\.0\''
     ):
         release().check("v0.1.0rc1", tree(tmp_path, "0.1.0-rc1", app_version="0.1.0"))
+    # The chart's own version: SemVer, as Cargo's (published to oci://ghcr.io/<owner>/charts).
+    with pytest.raises(release().ReleaseError, match=r"version: 0\.1\.0-rc1 .* has '1\.4\.0'"):
+        release().check("v0.1.0rc1", tree(tmp_path, "0.1.0-rc1", chart_version="1.4.0"))
     with pytest.raises(release().ReleaseError, match=r"no `## 0\.3\.0` section"):
         release().check("v0.3.0", tree(tmp_path, "0.3.0"))
 
@@ -165,7 +170,9 @@ def test_the_command_line_prints_the_outputs(
 ) -> None:
     monkeypatch.setattr(release(), "ROOT", tree(tmp_path, "0.1.0-rc1"))
     assert release().main(["check", "v0.1.0rc1"]) == 0
-    assert capsys.readouterr().out == "version=0.1.0rc1\nseries=0.1\nprerelease=true\n"
+    assert capsys.readouterr().out == (
+        "version=0.1.0rc1\nseries=0.1\nprerelease=true\nchart=0.1.0-rc1\n"
+    )
     assert release().main(["check", "v0.1.0"]) == 1
     assert "needs version" in capsys.readouterr().err
     assert release().main(["notes", "v0.1.0"]) == 0

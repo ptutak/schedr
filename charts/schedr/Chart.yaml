@@ -1,9 +1,9 @@
 apiVersion: v2
 name: schedr
 description: >-
-  schedr, a job scheduler for Python scripts, Bash and DAGs. mode standalone: every role in one
-  pod, on SQLite (its volume) or Postgres (see archive/PROJECT.md, Components and roles: production
-  path); mode distributed comes with step 2.11.
+  schedr, a job scheduler for Python scripts, Bash and DAGs: mode standalone (every role in one
+  pod, on SQLite in its volume or Postgres), mode distributed (the master, webserver, workers and
+  the web UI as roles of their own), mode ui and mode postman.
 type: application
 version: 1.4.0
 appVersion: "1.4.0"
