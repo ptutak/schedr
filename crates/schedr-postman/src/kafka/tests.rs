@@ -788,12 +788,19 @@ fn a_commit_never_answered_doesnt_hold_the_runtime_or_the_bus_at_the_end() {
 /// at each error, reads waited out by the postman fell ever further behind, and the rebalance
 /// queued after them never ran. The read waits until the broker serves the message again (a
 /// reader of another group reads it) and the bus holds its partition, not a fixed 3 s: how
-/// soon fetching resumes after the outage is the runner's (CI had read nothing yet).
+/// soon fetching resumes after the outage is the runner's (CI had read nothing yet). Its group
+/// session outlives the outage: one lapsed (CI's slower runner, past 6 s) rejoins only through
+/// polls, which only a read makes, and nothing would be fetched behind the errors meanwhile.
 #[tokio::test]
 async fn a_read_drains_the_errors_an_outage_queued() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
-    let bus = bus_on(&cluster, "schedr-acme.p");
+    let bus = bus_with(
+        &cluster,
+        "schedr-acme.p",
+        &[("session.timeout.ms", "45000")],
+        Duration::from_secs(10),
+    );
     bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
         .await
         .unwrap();
