@@ -700,3 +700,44 @@ async fn a_deployment_refusing_messages_still_gets_parcels() {
     postman.round(now).await;
     assert_eq!(fake.0.lock().unwrap().parcel_calls, [("us".to_owned(), 1)]);
 }
+
+/// B340 (decision note 119): a Parcel to its own federation is delivered here at once; it is
+/// told carried to the deployment that sent it only once every bus took it, so it comes again
+/// whole (and is published again) after a bus refused it.
+#[tokio::test]
+async fn a_parcel_is_told_carried_only_once_every_bus_took_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let parcel = || vec![out("parcel", "p1", ("acme", "prod-us"), Some("orders"))];
+    fake.with(|b| {
+        b.sender.insert("eu".to_owned(), "prod-eu".to_owned());
+        b.sender.insert("us".to_owned(), "prod-us".to_owned());
+        b.parcels_out.insert("eu".to_owned(), parcel());
+    });
+    let (kafka, rabbit) = (FakeBus::default(), FakeBus::default());
+    rabbit.with(|w| w.refusing = true);
+    let mut postman = bus_postman(
+        &fake,
+        &[("kafka", &kafka), ("rabbit", &rabbit)],
+        keys(&dir, "own"),
+        Vec::new(),
+        100,
+    );
+    let start = Instant::now();
+    postman.round(start).await;
+    assert_eq!(
+        fake.0.lock().unwrap().parcels_in.len(),
+        1,
+        "delivered here at once"
+    );
+    assert_eq!(fake.0.lock().unwrap().carried, vec![], "one bus refused it");
+    rabbit.with(|w| w.refusing = false);
+    fake.with(|b| {
+        b.parcels_out.insert("eu".to_owned(), parcel());
+    });
+    postman.round(start + Duration::from_secs(11)).await;
+    assert_eq!(
+        fake.0.lock().unwrap().carried,
+        [("eu".to_owned(), "p1".to_owned())]
+    );
+}

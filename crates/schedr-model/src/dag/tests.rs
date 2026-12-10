@@ -2,6 +2,7 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 
 use super::*;
+use crate::parcels::{DagDepot, ParcelAddress, ParcelAwaits, ParcelTo, READER_MOST, ReadBy};
 use crate::task::{CommandLine, TaskKind, TaskSettings};
 use crate::types::TypeDesc;
 use crate::value::Template;
@@ -22,6 +23,7 @@ fn empty_task(name: &str) -> Task {
         secrets: Vec::new(),
         connections: Vec::new(),
         cleanup: None,
+        parcels: None,
     }
 }
 
@@ -65,6 +67,8 @@ fn dag() -> Dag {
             edge("a", "b", EdgeKind::Order),
         ],
         groups: Vec::new(),
+        depots: Vec::new(),
+        replies: Vec::new(),
     }
 }
 
@@ -111,6 +115,7 @@ fn round_trips_through_json() {
         secrets: Vec::new(),
         connections: Vec::new(),
         cleanup: None,
+        parcels: None,
     });
     let json = serde_json::to_string(&original).unwrap();
     assert_eq!(serde_json::from_str::<Dag>(&json).unwrap(), original);
@@ -331,4 +336,77 @@ fn a_dag_listens_for_a_message_only_as_its_messages_take_it() {
     assert_eq!(dag.listens_for("orders.paid", &other), None);
     assert_eq!(dag.listens_for("orders.paid", &unverified), None);
     assert_eq!(dag.listens_for("ordersx", &local), None);
+}
+
+/// Decision 549 (M5.5d): a DAG reading a depot and a reply box, each through its one reader,
+/// a Parcels trigger, a wait and a send, read back as written, defaults left out.
+#[test]
+fn parcels_read_back_as_written() {
+    let written = json!({
+        "produced_by": "0.1",
+        "id": "intake",
+        "location": {"root": "etl-repo", "path": "intake.py"},
+        "trigger": {"kind": "parcels", "depot": "orders"},
+        "tasks": [
+            {"id": "send", "kind": "parcel",
+             "address": {"to": {"to": {"contact": "billing"}, "depot": "invoices"}},
+             "data": {"literal": 1}, "wait_for": "read",
+             "settings": empty_task("x").settings, "output_type": {"type": "str"}},
+            {"id": "answer", "kind": "wait_for_parcels", "reader": {"replies": "send"},
+             "settings": empty_task("x").settings, "output_type": {"type": "str"}},
+            {"id": "reply", "kind": "parcel",
+             "address": {"reply_to": {"literal": "x"}}, "data": {"literal": 2},
+             "settings": empty_task("x").settings, "output_type": {"type": "str"},
+             "parcels": {"reader": {"depot": "orders"}, "param": "got"}}
+        ],
+        "edges": [],
+        "depots": [{
+            "name": "orders", "read_by": "at_least_one",
+            "declared": {"file": "depots.py", "line": 3},
+            "reader": {"senders": ["acme-us/*"], "all": true, "most": 10, "settled_by": "reply"}
+        }],
+        "replies": [{"parcel": "send", "reader": {}}]
+    });
+    let dag: Dag = serde_json::from_value(written.clone()).unwrap();
+    assert_eq!(dag.depots[0].read_by, ReadBy::AtLeastOne);
+    assert_eq!(dag.replies[0].reader.most, READER_MOST);
+    assert!(matches!(
+        dag.tasks[0].kind,
+        TaskKind::Parcel {
+            wait_for: ParcelAwaits::Read,
+            ..
+        }
+    ));
+    let back = serde_json::to_value(&dag).unwrap();
+    assert_eq!(back["depots"], written["depots"]);
+    assert_eq!(back["trigger"], written["trigger"]);
+    assert_eq!(
+        back["tasks"][2]["parcels"],
+        json!({"reader": {"depot": "orders"}, "param": "got"})
+    );
+    // Defaults left out: `read_by` all, `wait_for` delivered.
+    let mut plain = written;
+    plain["depots"][0]["read_by"] = json!("all");
+    plain["tasks"][0]["wait_for"] = json!("delivered");
+    let back = serde_json::to_value(serde_json::from_value::<Dag>(plain).unwrap()).unwrap();
+    assert_eq!(back["depots"][0]["read_by"], json!("all"));
+    assert_eq!(back["tasks"][0]["wait_for"], json!("delivered"));
+}
+
+/// Decision 549: a depot named as an event is, an address with no wildcard, and a `Parcel`
+/// either addressed or a reply: anything else doesn't read.
+#[test]
+fn a_bad_depot_address_or_both_addresses_dont_read() {
+    let depot =
+        |name: &str| json!({"name": name, "declared": {"file": "d.py", "line": 1}, "reader": {}});
+    assert!(serde_json::from_value::<DagDepot>(depot("orders.eu")).is_ok());
+    for bad in ["", "orders.", "a*", "or ders"] {
+        assert!(
+            serde_json::from_value::<DagDepot>(depot(bad)).is_err(),
+            "{bad}"
+        );
+    }
+    assert!(serde_json::from_value::<ParcelTo>(json!({"address": "acme-eu/*"})).is_err());
+    let both = json!({"to": {"to": {"address": "a/b"}, "depot": "d"}, "reply_to": {"literal": 1}});
+    assert!(serde_json::from_value::<ParcelAddress>(both).is_err());
 }

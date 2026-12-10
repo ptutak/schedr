@@ -1,0 +1,27 @@
+title = "Parcels: a task's parcels= waits up to max_wait; no trigger function reads a depot"
+date = 2026-12-08
+by = "user"  # user, claude
+on = "D549"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+Two uses of a depot's reader, settled while building M5.5d's master. A task's
+`@task(parcels=...)` starts its first attempt only once its reader takes something (its first
+parameter is a Parcel, or a list with `all=True`), so it could wait for ever, holding its run
+and `max_active_runs`: the user chose T1, the step takes `max_wait` (`[sensors]
+default_max_wait` when not given) and fails, saying so, when nothing came. A trigger function's
+`wait_for=` on a reader would be handed a Parcel by a call, which is neither a step nor a run,
+so nothing settled it: the user chose G4, no trigger function reads a depot (an error at
+definition); `trigger=depot.parcels(...)` starts a run per Parcel and filtering is the run's
+first step ("we can live with that"). Statements changed: `parcels/depots/uses`,
+`wait-steps/steps/options`. Not chosen: T2 (start at once with whatever is there, the parameter
+optional), T3 (wait for ever); G1 (the Parcel moved from the call to the run it starts, a third
+kind of holder), G2 (read when the call returns).
+'''
+history = "JOURNAL.md#DN114"
+changes = ["parcels/depots/uses", "wait-steps/steps/options"]
+diff = [
+  "-- `parcels/depots/uses` [decided M5.5d] (D549, DN104): A depot's reader is a trigger (`Dag(trigger=orders.parcels(...))`, one run per Parcel, taken as the run is created), a wait the master holds (`wait_for(orders.parcels(...))`, taken when its step's turn comes, no worker or slot, `Waited` and `max_wait` as any wait), a sensor's or trigger function's `wait_for=` (handed the Parcel; `NOT_YET` returns it unread), or a task's `@task(parcels=orders.parcels(...))`, the Parcels taken when its first attempt starts and handed to it as an argument, to a script's operator as `schedr-ctx parcels list`; nothing reads a depot from task code.",
+  "+- `parcels/depots/uses` [decided M5.5d] (D549, DN104, DN114): A depot's reader is a trigger (`Dag(trigger=orders.parcels(...))`, one run per Parcel, taken as the run is created; filtering or shaping is the run's own first step), a wait the master holds (`wait_for(orders.parcels(...))`, taken when its step's turn comes, no worker or slot, `Waited` and `max_wait` as any wait), a sensor's `wait_for=` (handed the Parcel; `NOT_YET` returns it unread, and a later one is taken), or a task's `@task(parcels=orders.parcels(...))`, the Parcels taken when its first attempt starts (it starts once its reader takes something; none within its `max_wait`, `[sensors] default_max_wait` when not given, and the step fails saying so) and handed to it as an argument, to a script's operator as `schedr-ctx parcels list`; nothing reads a depot from task code, nor a trigger function: `wait_for=` on a reader is an error at definition.",
+  "-- `wait-steps/steps/options` [built] (D323, D325): Wait steps take `max_wait` (tasks `timeout`; giving the other kind's key is an error), no cleanup options, preload or `fresh_process`; `StepDefaults` supplies both kinds' settings; limits follow step, group, DAG, then `[sensors] default_max_wait`.",
+  "+- `wait-steps/steps/options` [decided M5.5d] (D323, D325, DN114): Wait steps take `max_wait` (tasks `timeout`; giving the other kind's key is an error, but a task with `parcels=` takes both: `max_wait` for its Parcels, `timeout` for its attempts), no cleanup options, preload or `fresh_process`; `StepDefaults` supplies both kinds' settings; limits follow step, group, DAG, then `[sensors] default_max_wait`.",
+]

@@ -32,4 +32,4 @@ unverified = ["`create_service(MyService())`, not chosen"]
 history = "JOURNAL.md#D537"  # <a id="D537"></a> starts its JOURNAL.md entry
 step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
 code = ["python/schedr_extension/_typed.py::connect_service", "python/schedr_extension/_typed.py::serve_service", "python/schedr_extension/_typed.py::implemented", "python/schedr_extension/_typed.py::at_version", "python/schedr/_build.py::services_of"]
-checked = 2026-12-03
+checked = 2026-12-09

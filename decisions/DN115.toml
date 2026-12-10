@@ -1,0 +1,17 @@
+title = "Parcels from the CLI: schedr parcels send and show, as schedr-ctx sends them"
+date = 2026-12-08
+by = "user"  # user, claude
+on = "D549"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The user (2026-12-08): the `schedr` CLI offers what `schedr-ctx` offers, so a person sends
+Parcels as a script does: `schedr parcels send` (to a deployment's depot, or `--reply-to` a
+received Parcel) and `schedr parcels show <id>` (its state and receipts), over the API M5.5c
+built (`POST /api/v1/parcels`, `GET /api/v1/parcels/{id}`), as `schedr messages send` sends
+messages. Built in M5.5d's d3. Statement added: `parcels/sending/cli`.
+'''
+history = "JOURNAL.md#DN115"
+changes = ["parcels/sending/cli"]
+diff = [
+  "+- `parcels/sending/cli` [decided M5.5d] (DN115): `schedr parcels send --to <federation/sender> --depot <depot> [--data JSON|@file] [--key K] [--in-reply-to ID] [--wait-for delivered|read]`, or `--reply-to <ID>` in place of `--to` and `--depot`, sends a Parcel through `POST /api/v1/parcels` and prints its ID; `schedr parcels show <id>` prints its state and receipts; it needs `[messages] sender`, as the API does.",
+]

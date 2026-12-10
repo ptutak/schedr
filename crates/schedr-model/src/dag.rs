@@ -184,6 +184,12 @@ pub struct Dag {
     /// The channels it notifies, and of which events (`Dag(notify=...)`, decision 409).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notify: Vec<crate::notify::NotifyEntry>,
+    /// The depots it reads, each with its one reader (decision 549, decision note 104).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depots: Vec<crate::parcels::DagDepot>,
+    /// The reply boxes of its `Parcel` nodes it reads, each with its one reader.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<crate::parcels::DagReplies>,
 }
 
 /// The run parameters a DAG takes (`Dag(params=SomeDataclass)`, decision 138).

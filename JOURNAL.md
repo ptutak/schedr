@@ -5131,3 +5131,103 @@ Found closing M5.5c's records: `parcels/depots/max-returns` counts a copy's retu
 returns only when the run holding it fails, which `parcels/depots/held` (M5.5d) builds. Chosen
 R1: the statement moves to M5.5d. Not chosen: R2 (a return function in M5.5c's storage with no
 caller yet). Statement changed: `parcels/depots/max-returns`.
+
+### <a id="DN112"></a>2026-12-08: Kafka commits wait for the broker on a thread of the bus's own (B328) (decision note 112; adds to D543)
+
+### <a id="DN113"></a>2026-12-08: Parcels: a final partly_read is a receipt state of its own, partly_read_final (decision note 113; corrects D549)
+
+### <a id="DN114"></a>2026-12-08: Parcels: a task's parcels= waits up to max_wait; no trigger function reads a depot (decision note 114; corrects D549)
+
+### <a id="DN115"></a>2026-12-08: Parcels from the CLI: schedr parcels send and show, as schedr-ctx sends them (decision note 115; adds to D549)
+
+### <a id="DN116"></a>2026-12-08: Settling reads what ended; Parcels and events tested under load and failures (decision note 116; adds to D549)
+
+The user chose from Claude's tables (B332, Stress, kind chaos): A, A and C; and asked where
+settling runs: a master round (the dispatcher's assign part), never the postman's. B332 is fixed
+as A (commit 9cf919fa); d5 adds Stress 27 and 28 and `make chaos-kind` with its CI workflow.
+
+### <a id="DN117"></a>2026-12-09: Settling reads runs marked open that ended (B332 by C) (decision note 117; adds to D549)
+
+2026-12-09: rounds 9 to 12 on C kept a high or critical finding each (7, 6, 4, 4); Claude had
+kept fixing past the three-round rule and said so, naming where they came from (two writers of
+the mark, the master and deliveries, locking runs and task instances in different orders) and
+offering master-only marks, two transactions, or retention-only boxes. The user chose
+master-only marks, and asked that every review round's series table be printed in the chat
+(AI_INSTRUCTIONS.md, the colleague skills).
+
+Claude laid out the reworks (C, B, A, E) with their reads and writes per round and tick; the
+user asked whether C gains either way (yes where copies are many or runs end often, two small
+writes more per holding run otherwise, reasoned not measured: Stress 27 can compare), and chose
+C without waiting for the eighth review, whose two low findings were about tests (one moot under
+C, one added).
+
+### <a id="DN118"></a>2026-12-09: A task's Parcel ID from its key, else its content; a task's reply_to finds its own run's copy first (decision note 118; adds to D549)
+agy's review of M5.5d1 and d3 found a refused send using up its number, so a task retrying it in
+its code sent a later Parcel twice on the task's retry; Claude's fix (a refused number given
+back) left the other pattern, a task skipping a refused send, sending the next one twice, as a
+side agent noted. Claude laid out four shapes (key else content, content alone, the order with
+the number kept, the order with it freed) with a table of common situations; the user chose
+key else content. On `reply_to`, a side agent raised that whether a task may answer another
+run's Parcel is a trust question; Claude laid out A (own run first, then the deployment), B (own
+run only) and C (own DAG only); the user chose A.
+
+### <a id="DN119"></a>2026-12-09: A sent Parcel goes out whole until every bus of its postman took it (B340) (decision note 119; adds to D549)
+The user asked whether a postman should stop delivering Parcels while a broker it has is down,
+and hold Parcels for a local deployment that is down. Claude read the guarantee
+(`parcels/guarantee/no-silent-loss`, `parcels/routing/resend`): it lives in the sender's outbox
+and its repeats, the postmen and buses being transport; a down deployment is already waited
+for and timed out by its sender. Reading `publish_parcels` found B340. The user proposed marking
+in the database the buses a Parcel missed; Claude offered a single flag (E), the user accepted,
+then asked how one flag tells which broker is down: it doesn't need to, the postman publishing
+again on all its buses, which drop what they had by ID.
+
+### <a id="DN120"></a>2026-12-10: A run's Parcel copies are settled only once it has ended; settled_by decides read or returned there (decision note 120; adds to D549)
+M5.5d2's review series kept bringing a high or critical finding a round from round 9 to 16.
+Claude grouped rounds 9-15 by cause: most came from settling while the run still moved, the rest
+from lock order between webservers and the master and from which instance may take. Claude
+proposed settle requests written by each ending (B); the user asked to settle everything only
+when nothing moves any more, at the run's end, then whether `settled_by` could go (a chained run
+settling early instead), and kept it: a `settled_by` step that succeeded settles its copies read
+even when the run fails, decided at the run's end. Claude first offered a lock on a reply's run
+as well; decision note 117 already has a reply's delivery take no lock on its run (the lock-order
+findings' fix), its box closed by the boxes pass once the run ended, so none was added.
+
+### <a id="DN121"></a>2026-12-10: Declarations of a depot may be several; they must agree on its read rule (decision note 121; adds to D549)
+agy's third review of M5.5d1 and d3 found the "declared once" check comparing places that can't
+be compared: a parse knows only its own root, so a file in another root is recorded by its bare
+name, missing two roots' own `depots.py:1` and refusing one shared declaration imported from a
+subfolder. Claude offered to name the root in each place (A), the module (B), or to log it (C);
+the user asked how a sender tells two `Depot("orders")` apart. It doesn't: one depot a name per
+deployment. Claude then offered D, comparing read rules instead of places, which the user took.
+
+### <a id="DN122"></a>2026-12-10: A Kafka bus makes its clients anew after reading nothing for 10 minutes, the wait doubling while quiet (decision note 122; adds to D543)
+Codex's second review of B337's Kafka fixes (agy out of quota) found as many problems as agy's
+first, nearly all in the stall watchdog. The user asked what B gives (recovery from a partition
+silently stuck on a recreated topic's stale leader epoch when no outage was seen) and wanted it
+simpler if at all. Claude offered a look-out client checking log ends; the user cut it to "just
+reconnect when nothing moved", accepting needless rebalances on quiet postmen; a side agent noted
+the count is per postman, so one stuck topic among busy ones goes unnoticed, which the user
+accepted as rare (only a topic recreated by hand while Kafka stays up), raising the wait to 10
+minutes.
+
+### <a id="DN123"></a>2026-12-10: A Kafka join is never waited for: a start not committed is tried again, a restart or renewal before it starts at the log's end (decision note 123; adds to D543)
+Codex's fourth Kafka round (the first of B343's fix) found a renewal skipping a message on a
+partition assigned but not yet read from whose start wasn't committed. Claude's fix (wait for
+every assigned partition) drew a side agent's note: the commit goes through the very client a
+renewal replaces, so a client stuck right after an assignment would never be renewed. The user,
+who had set C (commit without waiting, the loss accepted) as the switch if B343's fix showed more
+gaps, chose C; a second side note showed C as first built never retried a failed commit, and the
+user asked to simply retry: the broker's call takes out what it couldn't commit, a later read
+joins it again. `messages/bus/joining` changed to say so.
+
+### <a id="DN124"></a>2026-12-10: A depot's read rules are checked within a parse; across parses its readers disagreeing read it all, shown as a problem (decision note 124; adds to D549)
+Codex's first review of DN121 found the parse-time check across roots wrong in four ways, all
+from predicting which DAGs would be active once a parse was published. Claude, by the
+three-rounds rule, offered A (refuse only what's known, show the rest), B (refuse at
+publication) and C (patch the spots); the user chose A. The prediction (`depots_elsewhere`,
+`depots_kept`) was removed; each reader's rule reaches the Deployments page.
+
+### <a id="DN125"></a>2026-12-10: A depot's readers disagreeing are a warning among the master's problems, in the Status block (decision note 125; adds to D549)
+Codex's second review of DN121 (DN124) found no warning in the master; the user asked for it
+in the event log, meaning the Deployments page's Status block. The review series ends here (the
+user: the next review omitted).

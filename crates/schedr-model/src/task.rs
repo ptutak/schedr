@@ -370,6 +370,10 @@ pub struct SensorWaitFor {
     /// The event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<EventNamed>,
+    /// The Parcels of one of the DAG's readers (decision 549): handed one; `NOT_YET` returns it
+    /// unread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parcels: Option<crate::parcels::ReaderRef>,
     /// The function's parameter given the run.
     pub param: String,
     /// `@sensor(wait_for=..., timeout=...)`: how long one call may take, in milliseconds; one
@@ -526,6 +530,38 @@ pub enum TaskKind {
     WaitForEvent {
         /// Which event.
         event: EventNamed,
+        /// How long it waits, in milliseconds; `None`: the master's `[sensors] default_max_wait`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_wait_ms: Option<u64>,
+    },
+    /// `wait_for(orders.parcels(...))` (decision 549): waits for a Parcel the DAG's reader takes,
+    /// ended by the master with no process and no slot when its step's turn comes. Its value is
+    /// the Parcel (or a list, `all=True`); `TimedOut` after `max_wait`.
+    WaitForParcels {
+        /// Which reader.
+        reader: crate::parcels::ReaderRef,
+        /// How long it waits, in milliseconds; `None`: the master's `[sensors] default_max_wait`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_wait_ms: Option<u64>,
+    },
+    /// `Parcel(...)` (decision 549): sends a Parcel, carried out by the master with no process
+    /// and no slot, held until its sender is told what it waits for: `Delivered`, `Read`,
+    /// `PartlyRead` (waiting for `Read`, nothing counted left open), else `TimedOut` at
+    /// `max_wait`. Its value is the Parcel's ID.
+    Parcel {
+        /// Where it goes.
+        address: crate::parcels::ParcelAddress,
+        /// Its data: a literal or from upstream.
+        data: Value,
+        /// Its key, the author's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Value>,
+        /// The Parcel it refers to (not a reply's: that is `reply_to`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_reply_to: Option<Value>,
+        /// The receipt it waits for.
+        #[serde(default)]
+        wait_for: crate::parcels::ParcelAwaits,
         /// How long it waits, in milliseconds; `None`: the master's `[sensors] default_max_wait`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_wait_ms: Option<u64>,
@@ -739,6 +775,10 @@ pub struct Task {
     /// Its cleanup, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup: Option<TaskCleanup>,
+    /// `@task(parcels=orders.parcels(...))` (decision 549): the reader whose Parcels its first
+    /// attempt takes, handed to it as an argument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parcels: Option<crate::parcels::TaskParcels>,
 }
 
 impl Task {
@@ -854,7 +894,33 @@ impl Task {
                 .chain(planned_for)
                 .flat_map(Value::references)
                 .collect(),
-            TaskKind::Empty | TaskKind::FirstOf { .. } | TaskKind::WaitFor { .. } => Vec::new(),
+            TaskKind::Parcel {
+                address,
+                data,
+                key,
+                in_reply_to,
+                ..
+            } => {
+                let address = match address {
+                    crate::parcels::ParcelAddress::To {
+                        to: crate::parcels::ParcelTo::Value(to),
+                        ..
+                    }
+                    | crate::parcels::ParcelAddress::ReplyTo(to) => Some(to),
+                    crate::parcels::ParcelAddress::To { .. } => None,
+                };
+                std::iter::once(data)
+                    .chain(key)
+                    .chain(in_reply_to)
+                    .chain(address)
+                    .flat_map(Value::references)
+                    .collect()
+            }
+            // A reader's key and `in_reply_to` are the DAG's reader's, read for the run.
+            TaskKind::Empty
+            | TaskKind::FirstOf { .. }
+            | TaskKind::WaitFor { .. }
+            | TaskKind::WaitForParcels { .. } => Vec::new(),
         }
     }
 }

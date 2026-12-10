@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator
 
-from schedr import Event, TimedOut
+from schedr import Event, ReceivedParcel, TimedOut
 from schedr._model import registry
 from schedr.testing import RunResult, run_dag
 
@@ -53,6 +53,20 @@ EVENTS: dict[str, Event[Any]] = {
     ),
     "big_orders": Event("01a1b600-0000-7000-8000-000000000000", 42, at=FOR),
     "plain_trigger_demo": Event("a.csv", "a.csv", at=FOR),
+    # A Parcel as a Parcels trigger hands it over (`federation/sender/id` its key).
+    "take_orders": Event(
+        "acme-us/prod-us/01a1b600-0000-7000-8000-0000000000aa",
+        ReceivedParcel(
+            id="01a1b600-0000-7000-8000-0000000000aa",
+            sender="acme-us/prod-us",
+            depot="orders",
+            key="order-1",
+            in_reply_to=None,
+            data={"sku": "A-1", "qty": 2},
+            received_at=FOR,
+        ),
+        at=FOR,
+    ),
 }
 
 
@@ -157,6 +171,20 @@ def _check_plain_pokes(dag_id: str, result: RunResult) -> None:
         assert result.tasks["read_report"].output == "a.csv"
 
 
+def _check_parcels(dag_id: str, result: RunResult) -> None:
+    """No postman runs: the order isn't delivered; a Parcel taken is handled and answered."""
+    if dag_id == "send_order":
+        assert result.tasks["parcel_orders"].outcome == "TimedOut"
+        assert result.tasks["undelivered"].output == "not delivered in time"
+        assert result.tasks["parcel_orders_replies"].state == "skipped"
+        assert result.tasks["confirmed"].state == "skipped"
+    else:
+        assert result.tasks["handle"].output == (
+            "order order-1 from acme-us/prod-us: {'qty': 2, 'sku': 'A-1'}"
+        )
+        assert result.tasks["reply"].outcome == "TimedOut"
+
+
 EXAMPLE_CHECKS: dict[str, Callable[[str, RunResult], None]] = {
     "notifications.py": _check_notifications,
     "chained_runs.py": _check_chained,
@@ -164,6 +192,7 @@ EXAMPLE_CHECKS: dict[str, Callable[[str, RunResult], None]] = {
     "mapped_process.py": _check_mapped_process,
     "sensors.py": _check_sensors,
     "plain_pokes.py": _check_plain_pokes,
+    "parcels.py": _check_parcels,
 }
 """Each example's own checks, by file, beyond every task ending well."""
 
@@ -172,6 +201,8 @@ def _configure(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The master's configuration an example needs, next to it (`make standalone` reads it too)."""
     if path.name == "notifications.py":
         monkeypatch.setenv("SCHEDR_CONFIG_FILE", str(Path(__file__).parent / "standalone.toml"))
+    if path.name == "parcels.py":
+        monkeypatch.setenv("SCHEDR_CONFIG_FILE", str(Path(__file__).parent / "parcels.toml"))
 
 
 def _connections(path: Path, api: str, inbox: Path) -> dict[str, dict[str, object]] | None:

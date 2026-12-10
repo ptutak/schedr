@@ -17,4 +17,4 @@ history = "archive/PROJECT.md#D128"
 step = "M4.4b"
 also = ["deployment", "configuration"]
 code = ["crates/schedr-ui/src/deployments.rs::graph", "crates/schedr-ui/src/deployments.rs::lay_out"]
-checked = 2026-12-05
+checked = 2026-12-10

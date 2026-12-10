@@ -10,7 +10,7 @@ endif
 # the integration tests run the binary installed in the environment, rebuilt by the sync.
 unexport UV_NO_SYNC
 
-.PHONY: demo-kind demo-kind-down demo-kind-postman demo-kind-postman-down distributed standalone-clean image-slim image-alpine image-slim-alpine server-image-alpine demo demo-image demo-check demo-down demo-clean help setup fmt fmt-check lint schema schema-check bugs bugs-check undone-check records records-check third-party third-party-check docs docs-dist docs-serve test test-rust test-python test-integration test-ui upgrade-check stressstandalone standalone-separate-ui showcase smoke smoke-musl image server-image image-requirements chart-check pin-check check clean target-size
+.PHONY: demo-kind demo-kind-down demo-kind-postman demo-kind-postman-down chaos-kind distributed standalone-clean image-slim image-alpine image-slim-alpine server-image-alpine demo demo-image demo-check demo-down demo-clean help setup fmt fmt-check lint schema schema-check bugs bugs-check undone-check records records-check third-party third-party-check docs docs-dist docs-serve test test-rust test-python test-integration test-ui upgrade-check stressstandalone standalone-separate-ui showcase smoke smoke-musl image server-image image-requirements chart-check pin-check check clean target-size
 
 help:            ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-12s %s\n",$$1,$$2}'
@@ -658,6 +658,9 @@ demo-kind-postman: image server-image ## Messages between three federations on a
 demo-kind-postman-down: ## Remove what demo-kind-postman started but the cluster (DELETE_CLUSTER=1 deletes it too)
 	CONTAINER=$(CONTAINER) scripts/demo-kind-postman.sh down
 
+chaos-kind: image server-image ## Events and Parcels between federations under failures, on demo-kind-postman's kind cluster (M5.5d5): pods killed, a postman cut off, each counted on both sides
+	CONTAINER=$(CONTAINER) scripts/chaos-kind.sh
+
 # The stress suite (crates/schedr/tests/stress, PLAN.md 2.10b): Postgres and a PgBouncer in
 # transaction pooling in front of it (any database name passed through), on a network of their
 # own; one scenario at a time. `STRESS_PROFILE=full` for the large one, `STRESS=<name>` for some
@@ -703,8 +706,8 @@ stress:          ## Run the stress suite (STRESS_PROFILE=quick|full, STRESS=<fil
 	export SCHEDR_TEST_PYTHON=$$(uv run python -c 'import sys; print(sys.executable)'); \
 	export SCHEDR_STRESS_PROFILE=$(STRESS_PROFILE); \
 	test -x "$$SCHEDR_TEST_PYTHON"; \
-	: "Kafka and RabbitMQ for scenario 26 (messages; Q40 A): only when the filter takes it"; \
-	case "$(STRESS)" in ''|*messages*|*26*) \
+	: "Kafka and RabbitMQ for scenarios 26 to 28 (messages, Parcels; Q40 A): only when the filter takes them"; \
+	case "$(STRESS)" in ''|*messages*|*parcels*|*26*|*27*|*28*) \
 		kafka_port=$$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'); \
 		$(CONTAINER) run -d --rm --name $$kafka -p 127.0.0.1:$$kafka_port:$$kafka_port \
 			-e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \

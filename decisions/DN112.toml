@@ -1,0 +1,22 @@
+title = "Kafka commits wait for the broker on a thread of the bus's own (B328)"
+date = 2026-12-08
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+B328: the postman's Kafka bus ran librdkafka's sync commit on tokio's blocking pool, waiting
+only its own 30 s, while the call waits for the broker with no limit: a broker that stops
+answering wedged every later read and commit and the postman's stop. Option A (asynchronous
+commits, the result reported later) can't be done safely without `unsafe`: rust-rdkafka never
+delivers the result without `offset_commit_cb` or a commit queue, and a read-back (agy's review)
+can't tell an old retried commit landing after a newer one. The user chose B: each commit waits
+for the broker's answer on a thread the bus owns, in order; the bus's reads and the postman's
+stop never wait for it. Statement changed: `messages/bus/commit`. Not chosen: A with one
+`unsafe` block (`rd_kafka_commit_queue`), C (only the stop bounded, the freeze kept).
+'''
+history = "JOURNAL.md#DN112"
+changes = ["messages/bus/commit"]
+diff = [
+  "-- `messages/bus/commit` [built] (DN88): A postman commits a Kafka offset, or acks a RabbitMQ delivery, only once every one of its deployments that listens took the message; a deployment down holds the commit until it is left out. Repeats are dropped by envelope ID. A message leaves its outbox only once every bus accepted it (Kafka `acks=all`, RabbitMQ publisher confirms).",
+  "+- `messages/bus/commit` [decided M5.5d] (DN88, DN112): A postman commits a Kafka offset, or acks a RabbitMQ delivery, only once every one of its deployments that listens took the message; a deployment down holds the commit until it is left out. Repeats are dropped by envelope ID. A message leaves its outbox only once every bus accepted it (Kafka `acks=all`, RabbitMQ publisher confirms). A Kafka commit waits for the broker's answer on a thread of the bus's own: a broker that stops answering delays commits, never the bus's reads nor the postman's stop.",
+]

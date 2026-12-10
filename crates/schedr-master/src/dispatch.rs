@@ -63,6 +63,7 @@ use crate::workers::{Needs, Workers};
 
 pub(crate) mod chained;
 mod event_wait;
+pub mod parcels;
 pub(crate) use event_wait::event_value;
 #[cfg(test)]
 mod tests;
@@ -480,6 +481,16 @@ pub enum Weakened {
     TriggerLease,
 }
 
+/// The wait steps a round unparks first: a failed turn's park is remembered here only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Unpark {
+    /// These, whose turn failed after their park committed (B330).
+    These(BTreeSet<String>),
+    /// Every parked one: a new dispatcher, or its master taking the lead again, doesn't know
+    /// which turns another master (or it before its lease lapsed) left so.
+    All,
+}
+
 /// Tasks given to workers and their reports handled.
 #[derive(Debug)]
 pub struct Dispatcher {
@@ -498,6 +509,8 @@ pub struct Dispatcher {
     switch_off_after: u32,
     /// How long a wait step without a `max_wait` waits (`[sensors] default_max_wait`).
     sensor_max_wait: Duration,
+    /// What sending Parcels needs (decision 549).
+    parcels: parcels::ParcelSettings,
     /// Workers that rejected a task instance for a worker-specific reason, with the detail.
     rejections: BTreeMap<String, BTreeMap<String, String>>,
     /// Task instances a worker gave back from its queue (decision 509): the next assignment
@@ -607,6 +620,9 @@ pub struct Dispatcher {
     /// The run each `@sensor(wait_for=...)` assigned this round is given, by instance
     /// (decision 353): its function's first argument.
     handing: BTreeMap<String, serde_json::Value>,
+    /// The wait steps unparked at the next round's start (B330, agy's third review of
+    /// M5.5d2).
+    unpark: Unpark,
     /// Tells the master's trigger loop to look (decision 486): a watcher slot or a trigger's
     /// state changed in memory only, with no write to wake it (Grok's review of M5.1f2).
     trigger_wake: std::sync::Arc<tokio::sync::Notify>,
@@ -794,6 +810,7 @@ impl Dispatcher {
             trigger_cancel_grace: cancel_grace,
             switch_off_after: 3,
             sensor_max_wait: Duration::from_hours(24),
+            parcels: parcels::ParcelSettings::default(),
             rejections: BTreeMap::new(),
             withdrawn: BTreeSet::new(),
             code_missing: BTreeMap::new(),
@@ -815,6 +832,7 @@ impl Dispatcher {
             adopted_unrecorded: BTreeSet::new(),
             set_aside: BTreeMap::new(),
             handing: BTreeMap::new(),
+            unpark: Unpark::All,
             trigger_wake: std::sync::Arc::default(),
             trigger_release_at: TriggerReleaseAt::default(),
             handed_call_min: DEFAULT_HANDED_CALL_MIN,
@@ -852,6 +870,13 @@ impl Dispatcher {
     #[must_use]
     pub const fn with_sensor_max_wait(mut self, max_wait: Duration) -> Self {
         self.sensor_max_wait = max_wait;
+        self
+    }
+
+    /// What sending Parcels needs: the sender name, the contacts, the outbox's limit.
+    #[must_use]
+    pub fn with_parcels(mut self, parcels: parcels::ParcelSettings) -> Self {
+        self.parcels = parcels;
         self
     }
 
@@ -1651,6 +1676,12 @@ impl Dispatcher {
         self.assign_round(in_round, now, outgoing).await
     }
 
+    /// Its master took the lead again: every parked wait step is unparked at the next round's
+    /// start.
+    pub fn lead_taken(&mut self) {
+        self.unpark = Unpark::All;
+    }
+
     /// A round's first part of the dispatcher's: runs prepared, due retries queued.
     ///
     /// # Errors
@@ -1663,6 +1694,18 @@ impl Dispatcher {
         outgoing: &mut Vec<Outgoing>,
     ) -> Result<(), DispatchError> {
         outgoing.append(&mut self.stops);
+        // A wait step whose turn failed after its park (B330): unparked first, so this round's
+        // read finds it (one read before the round's lock finds it a round later). Taking the
+        // lead, every parked one: which turns failed isn't known.
+        match &self.unpark {
+            Unpark::All => self.db.unpark_all_waits().await?,
+            Unpark::These(ids) if !ids.is_empty() => {
+                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                self.db.unpark_waits(&ids).await?;
+            }
+            Unpark::These(_) => {}
+        }
+        self.unpark = Unpark::These(BTreeSet::new());
         // Only a group's own writes are read back by (M4B.3); a round's aren't kept.
         self.witnesses.clear();
         self.take_back_found(in_round, now).await?;
@@ -1779,10 +1822,24 @@ impl Dispatcher {
             .into_iter()
             .filter(|r| !self.set_aside.contains_key(&r.instance_id))
             .partition(|r| r.dag.task(&r.task_id).is_some_and(waits_for_a_run));
-        let (chained, mut ready): (Vec<ReadyInstance>, Vec<ReadyInstance>) = ready
+        // Held Parcels whose run ended read or returned first, so a wait this round takes what
+        // came back (decision 549): only runs that ended, nothing moving any more (decision note
+        // 120; B332, decision note 117); the rest is the retention job's full pass.
+        self.db
+            .settle_parcels(
+                self.parcels.max_returns,
+                self.parcels.settle_batch,
+                schedr_db::parcels::holds::Settling::Due,
+            )
+            .await?;
+        let (chained, ready): (Vec<ReadyInstance>, Vec<ReadyInstance>) = ready
             .into_iter()
             .partition(|r| r.dag.task(&r.task_id).is_some_and(starts_a_run));
         self.chained_into(in_round, now, &chained, outgoing).await?;
+        let (sending, mut ready): (Vec<ReadyInstance>, Vec<ReadyInstance>) = ready
+            .into_iter()
+            .partition(|r| r.dag.task(&r.task_id).is_some_and(sends_a_parcel));
+        self.parcels_into(in_round, now, &sending, outgoing).await?;
         self.handing.clear();
         // The `@sensor(wait_for=...)`s whose run has come are assigned with the others.
         ready.extend(self.wait_for_runs(in_round, now, &waits).await?);
@@ -1999,71 +2056,118 @@ impl Dispatcher {
         let mut reasons = Waits::default();
         let mut handed = Vec::new();
         for waiting in waits {
-            let (run_of, max_wait_ms) = match waiting.dag.task(&waiting.task_id).map(|t| &t.kind) {
-                Some(TaskKind::WaitFor {
-                    run_of,
-                    max_wait_ms,
-                }) => (run_of, max_wait_ms),
-                Some(TaskKind::WaitForEvent { event, max_wait_ms }) => {
-                    self.wait_for_event(in_round, waiting, event, *max_wait_ms, now, &mut reasons)
-                        .await?;
-                    continue;
-                }
-                Some(TaskKind::Sensor {
-                    wait_for: Some(wait_for),
-                    max_wait_ms,
-                    ..
-                }) => {
-                    if self
-                        .sensor_run(in_round, waiting, wait_for, *max_wait_ms, now, &mut reasons)
-                        .await?
-                    {
-                        handed.push(waiting.clone());
+            // Its park commits before its look (decision 487: a post meanwhile wakes it); a
+            // write after it failing leaves it parked, so it is unparked next round (B330, agy's
+            // second review of M5.5d2: one transaction for both hid the park from a wake).
+            match self.wait_turn(in_round, now, waiting, &mut reasons).await {
+                Ok(true) => handed.push(waiting.clone()),
+                Ok(false) => {}
+                Err(error) => {
+                    if let Unpark::These(ids) = &mut self.unpark {
+                        ids.insert(waiting.instance_id.clone());
                     }
-                    continue;
+                    return Err(error);
                 }
-                _ => continue,
-            };
-            let Some(since) = self.db.ready_since(&waiting.instance_id).await? else {
-                continue;
-            };
-            let deadline = self.deadline(since, *max_wait_ms);
-            // Parked before the look (decision 487): looked at again at its deadline, or when a
-            // run or task of that DAG ends.
-            self.db
-                .park_wait(
-                    &waiting.instance_id,
-                    deadline,
-                    (Some(run_of.dag.as_str()), None),
-                )
-                .await?;
-            let found = self
-                .matching_run(run_of, waiting.planned_for, since, None, deadline)
-                .await?;
-            let ended = match decide(found.as_ref()) {
-                Some(ended) => ended,
-                None if now >= deadline => WaitEnd::TimedOut,
-                None => {
-                    let reason = self.wait_reason(run_of).await?;
-                    if waiting.queued_reason.as_deref() != Some(reason.as_str()) {
-                        reasons.add(waiting, reason, now);
-                    }
-                    continue;
-                }
-            };
-            self.whole(async |me| {
-                let (_, stops) = me
-                    .execution
-                    .wait_ended(in_round, &waiting.run_id, &waiting.task_id, ended, now)
-                    .await?;
-                me.stop(&waiting.run_id, &stops).await
-            })
-            .await?;
+            }
         }
         if !reasons.is_empty() {
             self.store_waits(&reasons, now).await?;
         }
         Ok(handed)
+    }
+
+    /// One `wait_for` step's turn of a round (see [`Self::wait_for_runs`]): whether it is to be
+    /// assigned (a sensor or task handed what it waited for).
+    async fn wait_turn(
+        &mut self,
+        in_round: &InRound,
+        now: Timestamp,
+        waiting: &ReadyInstance,
+        reasons: &mut Waits,
+    ) -> Result<bool, DispatchError> {
+        if let Some(parcels) = waiting
+            .dag
+            .task(&waiting.task_id)
+            .and_then(|t| t.parcels.as_ref())
+        {
+            let parcels = parcels.clone();
+            if self
+                .task_parcels(in_round, waiting, &parcels, now, reasons)
+                .await?
+            {
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        let (run_of, max_wait_ms) = match waiting.dag.task(&waiting.task_id).map(|t| &t.kind) {
+            Some(TaskKind::WaitFor {
+                run_of,
+                max_wait_ms,
+            }) => (run_of, max_wait_ms),
+            Some(TaskKind::WaitForEvent { event, max_wait_ms }) => {
+                self.wait_for_event(in_round, waiting, event, *max_wait_ms, now, reasons)
+                    .await?;
+                return Ok(false);
+            }
+            Some(TaskKind::WaitForParcels {
+                reader,
+                max_wait_ms,
+            }) => {
+                self.wait_for_parcels(in_round, waiting, reader, *max_wait_ms, now, reasons)
+                    .await?;
+                return Ok(false);
+            }
+            Some(TaskKind::Sensor {
+                wait_for: Some(wait_for),
+                max_wait_ms,
+                ..
+            }) => {
+                if self
+                    .sensor_run(in_round, waiting, wait_for, *max_wait_ms, now, reasons)
+                    .await?
+                {
+                    return Ok(true);
+                }
+                return Ok(false);
+            }
+            _ => return Ok(false),
+        };
+        let Some(since) = self.db.ready_since(&waiting.instance_id).await? else {
+            return Ok(false);
+        };
+        let deadline = self.deadline(since, *max_wait_ms);
+        // Parked before the look (decision 487): looked at again at its deadline, or when a
+        // run or task of that DAG ends.
+        self.db
+            .park_wait(
+                &waiting.instance_id,
+                deadline,
+                (Some(run_of.dag.as_str()), None),
+            )
+            .await?;
+        let found = self
+            .matching_run(run_of, waiting.planned_for, since, None, deadline)
+            .await?;
+        let ended = match decide(found.as_ref()) {
+            Some(ended) => ended,
+            None if now >= deadline => WaitEnd::TimedOut,
+            None => {
+                let reason = self.wait_reason(run_of).await?;
+                if waiting.queued_reason.as_deref() != Some(reason.as_str()) {
+                    reasons.add(waiting, reason, now);
+                }
+                return Ok(false);
+            }
+        };
+        self.whole(async |me| {
+            let (_, stops) = me
+                .execution
+                .wait_ended(in_round, &waiting.run_id, &waiting.task_id, ended, now)
+                .await?;
+            me.stop(&waiting.run_id, &stops).await
+        })
+        .await?;
+        Ok(false)
     }
 
     /// An `@sensor(wait_for=...)` queued (decision 353): once a matching run has ended (one its
@@ -2079,10 +2183,19 @@ impl Dispatcher {
         now: Timestamp,
         reasons: &mut Waits,
     ) -> Result<bool, DispatchError> {
-        let Some(wait) = self.db.sensor_wait(&waiting.instance_id, now).await? else {
+        let Some(wait) = self
+            .db
+            .sensor_wait(&waiting.instance_id, now, schedr_db::run_of::WaitBy::Turn)
+            .await?
+        else {
             return Ok(false);
         };
         let deadline = self.deadline(wait.since, max_wait_ms);
+        if let Some(reader) = &wait_for.parcels {
+            return self
+                .sensor_parcels(in_round, waiting, reader, &wait, (deadline, now), reasons)
+                .await;
+        }
         let run_of = match wait_for.source() {
             Some(WaitSource::RunOf(run_of)) => run_of,
             Some(WaitSource::Event(event)) => {
@@ -3495,7 +3608,7 @@ impl Dispatcher {
         // An `@sensor(wait_for=...)`'s runs from when it began to wait, over its calls (353).
         let first = if wait_for.is_some() {
             self.db
-                .sensor_wait(&ready.instance_id, now)
+                .sensor_wait(&ready.instance_id, now, schedr_db::run_of::WaitBy::Claimed)
                 .await?
                 .map(|wait| wait.since)
         } else if let Some(first) = self
@@ -3634,6 +3747,22 @@ impl Dispatcher {
             return Ok(());
         }
         let mut task = task.clone();
+        // A task's `parcels=` (decision 549): what its reader took, to its parameter; a
+        // script's on its assignment, read by `schedr-ctx parcels list`.
+        if let (Some(parcels), Some(value)) = (&task.parcels, handed) {
+            match &mut task.kind {
+                schedr_model::TaskKind::Python { arguments, .. } => {
+                    arguments.insert(
+                        parcels.param.clone(),
+                        schedr_model::value::Value::Literal(value.clone()),
+                    );
+                }
+                schedr_model::TaskKind::Script { .. } => {
+                    message.parcels_json = serde_json::to_vec(value).unwrap_or_default();
+                }
+                _ => {}
+            }
+        }
         if let schedr_model::TaskKind::Sensor {
             max_wait_ms,
             wait_for,
@@ -5325,6 +5454,8 @@ impl Dispatcher {
             cleanup_only: None,
             resource_cleanup: ready.dag.resource_of_cleanup(&ready.task_id).is_some(),
             first_started: None,
+            // Filled with what a script's reader took (`keep_deadline`).
+            parcels_json: Vec::new(),
         }
     }
 }
@@ -5349,6 +5480,7 @@ fn as_sent(task: &schedr_model::Task) -> schedr_model::Task {
         cleanup: task.cleanup.clone(),
         secrets: task.secrets.clone(),
         connections: task.connections.clone(),
+        parcels: task.parcels.clone(),
     }
 }
 
@@ -5699,16 +5831,24 @@ const fn starts_a_run(task: &schedr_model::Task) -> bool {
     matches!(task.kind, TaskKind::TriggerDag { .. })
 }
 
+/// Whether a task is a `Parcel` node, which the master carries out (decision 549).
+const fn sends_a_parcel(task: &schedr_model::Task) -> bool {
+    matches!(task.kind, TaskKind::Parcel { .. })
+}
+
 fn waits_for_a_run(task: &schedr_model::Task) -> bool {
-    matches!(
-        task.kind,
-        TaskKind::WaitFor { .. }
-            | TaskKind::WaitForEvent { .. }
-            | TaskKind::Sensor {
-                wait_for: Some(_),
-                ..
-            }
-    )
+    // A task with `parcels=` too: its first attempt waits for them (decision 549).
+    task.parcels.is_some()
+        || matches!(
+            task.kind,
+            TaskKind::WaitFor { .. }
+                | TaskKind::WaitForEvent { .. }
+                | TaskKind::WaitForParcels { .. }
+                | TaskKind::Sensor {
+                    wait_for: Some(_),
+                    ..
+                }
+        )
 }
 
 /// Whether a run found (or its task) has ended, whatever its state: an `@sensor(wait_for=...)`

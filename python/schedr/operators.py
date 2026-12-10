@@ -685,6 +685,34 @@ def add_script(builder: _build.DagBuilder, task_id: str, job: str, settings: Scr
     return task_id
 
 
+def _script_reader(
+    parcels: object, max_wait: timedelta | None, task_id: str
+) -> _build.ReaderSource | None:
+    """A script's ``parcels=`` (decision 549), its Parcels read by ``schedr-ctx parcels list``.
+
+    Args:
+        parcels: What was given: a Parcels reader, or nothing.
+        max_wait: How long its first attempt waits: only with a reader, as a task's.
+        task_id: The script's task, for the messages.
+
+    Returns:
+        The reader, or nothing.
+
+    Raises:
+        TypeError: ``parcels=`` isn't a reader, or ``max_wait`` is given without one.
+    """
+    from schedr.parcels import ParcelReader  # noqa: PLC0415 (it imports this module)
+
+    if parcels is not None and not isinstance(parcels, ParcelReader):
+        raise TypeError(
+            f"ScriptOperator `{task_id}`: `parcels=` takes a Parcels reader, "
+            f"orders.parcels(...), got {parcels!r}"
+        )
+    if max_wait is not None and parcels is None:
+        raise TypeError(f"ScriptOperator `{task_id}`: only a script with `parcels=` has `max_wait`")
+    return parcels
+
+
 class ScriptOperator[E: Outcome = DefaultOutcome](_ProcessOperator[E]):
     """Runs a script declared in a ``schedr.toml`` of a script root (decision 293).
 
@@ -724,6 +752,11 @@ class ScriptOperator[E: Outcome = DefaultOutcome](_ProcessOperator[E]):
         cleanup_retry_delay: The delay before each of its retries.
         cleanup_anywhere: Whether it may run on another worker when this one is lost.
         uses: The resources it needs (decision 259).
+        parcels: A depot's or reply box's reader, ``orders.parcels(...)`` (decision 549): its
+            first attempt starts once the reader takes Parcels, which the script reads with
+            ``schedr-ctx parcels list``.
+        max_wait: How long its first attempt waits for them (``parcels=`` only);
+            ``[sensors] default_max_wait`` when not given.
 
     Raises:
         RuntimeError: Outside ``with Dag(...)``.
@@ -757,10 +790,13 @@ class ScriptOperator[E: Outcome = DefaultOutcome](_ProcessOperator[E]):
         cleanup_retry_delay: timedelta | None = None,
         cleanup_anywhere: bool | None = None,
         uses: Sequence[object] | None = None,
+        parcels: object = None,
+        max_wait: timedelta | None = None,
     ) -> None:
         """Records the script task in the DAG being defined."""
         builder = _build.require_active("ScriptOperator")
         task_id = builder.qualified(task_id)
+        reader = _script_reader(parcels, max_wait, task_id)
         add_script(
             builder,
             task_id,
@@ -786,9 +822,14 @@ class ScriptOperator[E: Outcome = DefaultOutcome](_ProcessOperator[E]):
                     cleanup_retry_delay=cleanup_retry_delay,
                     cleanup_anywhere=cleanup_anywhere,
                     uses=None if uses is None else tuple(uses),
+                    max_wait=max_wait,
+                    parcels=reader,
+                    parcels_param=None if reader is None else "",
                 ),
             ),
         )
+        if reader is not None:
+            reader.use(builder, f"step `{task_id}`", task_id)
         self._task_id = task_id
         self._dag = builder
 

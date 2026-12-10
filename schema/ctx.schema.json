@@ -240,6 +240,28 @@
           "type": "object"
         },
         {
+          "description": "The Parcels the task's reader took, as a Python task's parameter is given them.",
+          "properties": {
+            "more": {
+              "default": false,
+              "description": "More follow: ask again from past this page.",
+              "type": "boolean"
+            },
+            "parcels": {
+              "description": "The Parcels (JSON), a page of them."
+            },
+            "type": {
+              "const": "parcels",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "parcels"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Why the resource's value can't be reported or read; the connection stays open.",
           "properties": {
             "reason": {
@@ -613,6 +635,26 @@
           "properties": {
             "type": {
               "const": "resource_get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Parcels the task's `parcels=` reader took (`schedr-ctx parcels list`, decision 549):\na script's way to them. In pages, each within one message (agy's review of M5.5d1 and\nd3: they may hold more than [`MAX_CTX_MESSAGE_SIZE`]).",
+          "properties": {
+            "from": {
+              "default": 0,
+              "description": "The first Parcel of the page (0 for the first).",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "parcels_get",
               "type": "string"
             }
           },

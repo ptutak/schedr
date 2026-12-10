@@ -16,6 +16,7 @@ mod check;
 mod cuts;
 mod load;
 mod messages;
+mod parcels;
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -140,6 +141,20 @@ fn stress_01_throughput() {
 #[test]
 fn stress_26_messages() {
     messages::messages("26_messages", messages::scenario_1_dags);
+}
+
+/// Scenario 27 (M5.5d5): Parcels between two deployments over the postman alone, Kafka and
+/// RabbitMQ: latency, throughput, each taken once (see [`parcels::parcels`]).
+#[test]
+fn stress_27_parcels() {
+    parcels::parcels("27_parcels");
+}
+
+/// Scenario 28 (M5.5d5): Parcels over Kafka while the postmen and the taking master are killed
+/// and started again: each still taken once, none lost (see [`parcels::parcels_chaos`]).
+#[test]
+fn stress_28_parcels_chaos() {
+    parcels::parcels_chaos("28_parcels_chaos");
 }
 
 /// Scenario 1c (M5.2e, decision 509): short tasks and long ones together, the long ones in

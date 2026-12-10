@@ -20,6 +20,9 @@
 #   UI_PORT=8082           the UI over the standalones, on 127.0.0.1
 #   POSTMAN_UI_PORT=8083   the federated postman UI, on 127.0.0.1
 #   IMAGE, SERVER_IMAGE    the images (see scripts/kind-lib.sh); CONTAINER=podman the tool
+#   EXTRA_SENDERS, EXTRA_TAKER  folders of more DAG files for s1 to s3, and for s4
+#                          (`make chaos-kind`'s)
+#   NO_FORWARD=1           stop once s4 took the messages: no port forwards (`make chaos-kind`)
 set -euo pipefail
 CLUSTER=${CLUSTER:-schedr-demo}
 CONTEXT=kind-$CLUSTER
@@ -143,6 +146,8 @@ def take(key: str, federation: str | None, sender: str | None, verified: bool) -
 with Dag("take", trigger=EventNamed("demo.order")):
     take(dag_ctx.event.key, dag_ctx.event.federation, dag_ctx.event.sender, dag_ctx.event.verified)
 PY
+if [ -n "${EXTRA_SENDERS:-}" ]; then cp "$EXTRA_SENDERS"/*.py "$WORK/senders/"; fi
+if [ -n "${EXTRA_TAKER:-}" ]; then cp "$EXTRA_TAKER"/*.py "$WORK/taker/"; fi
 "$ROOT/charts/schedr/dags-values.sh" "$WORK/senders" > "$WORK/senders.yaml"
 "$ROOT/charts/schedr/dags-values.sh" "$WORK/taker" > "$WORK/taker.yaml"
 
@@ -243,6 +248,7 @@ for s in s1 s2 s3; do
     took "$s" || fail "s4 took nothing from $s: $(k logs deploy/postman-c-schedr-postman --tail=30 2>&1)"
 done
 echo "s4 took messages from s1 and s2 (acme) and s3 (globex), verified by their signatures"
+if [ "${NO_FORWARD:-}" = 1 ]; then exit 0; fi
 
 say "the UIs: http://127.0.0.1:$UI_PORT (the four standalones), http://127.0.0.1:$POSTMAN_UI_PORT (the federated postman UI); Ctrl-C stops"
 k port-forward svc/ui-schedr-ui "$UI_PORT:8082" >/dev/null &

@@ -205,3 +205,161 @@ async fn a_pass_ages_parcels_with_the_inbox_and_forgets_what_no_one_may_ask_of()
         }
     );
 }
+
+/// B332, decision note 117: the pass's full settling takes what no round reads, a copy held
+/// for a run that is gone: back unread, a return counted.
+#[tokio::test]
+async fn a_pass_settles_a_copy_whose_run_is_gone() {
+    use schedr_db::parcels::holds::{Source, Take};
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
+        unreachable!()
+    };
+    sqlx::query("INSERT INTO dags (dag_id, first_seen_at) VALUES ('intake', '2026-11-01')")
+        .execute(pool)
+        .await
+        .unwrap();
+    let senders = vec![schedr_model::parcels::SenderPattern::new("*/*").unwrap()];
+    db.set_depot_readers(
+        "intake",
+        &[schedr_db::parcels::DepotReader {
+            depot: "orders".to_owned(),
+            senders: senders.clone(),
+            read_by: schedr_db::parcels::ReadBy::All,
+        }],
+    )
+    .await
+    .unwrap();
+    let data = serde_json::json!(1);
+    let item = schedr_db::parcels::Delivered {
+        id: "0193a000-0000-7000-8000-000000000001",
+        what: schedr_db::parcels::Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+        federation: "acme",
+        sender: "us",
+        own: false,
+        key: None,
+        in_reply_to: None,
+        deadline: "2026-11-30T00:00:00Z".parse().unwrap(),
+    };
+    db.receive_parcels(
+        &[item],
+        "2026-11-01T00:00:00Z".parse().unwrap(),
+        std::num::NonZeroU64::new(10).unwrap(),
+        schedr_db::parcels::Deadlines {
+            skew: jiff::SignedDuration::from_hours(1),
+            longest_wait: jiff::SignedDuration::from_hours(365 * 24),
+        },
+    )
+    .await
+    .unwrap();
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &senders,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    };
+    let gone = "0193a000-0000-7000-8000-0000000000d1";
+    assert_eq!(db.take_parcels(gone, &take).await.unwrap().len(), 1);
+    let settings = RetentionSettings::default()
+        .with_parcel_cap(std::num::NonZeroU64::new(10).unwrap())
+        .with_parcel_returns(3);
+    let now = "2026-11-02T00:00:00Z".parse().unwrap();
+    let metrics = MasterMetrics::default();
+    let done = pass(&db, &settings, now, || true, &metrics).await.unwrap();
+    assert_eq!(done.parcels_settled, 1);
+    let (state, returns): (String, i32) =
+        sqlx::query_as("SELECT state, returns FROM parcel_copies")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!((state.as_str(), returns), ("unread", 1));
+}
+
+/// agy's ninth review of M5.5d2: the pass settles before it promotes, so the room an orphan's
+/// expiry frees under the cap goes to a waiting copy in the same pass.
+#[tokio::test]
+async fn a_pass_promotes_the_room_its_settling_freed() {
+    use schedr_db::parcels::holds::{Source, Take};
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
+        unreachable!()
+    };
+    sqlx::query("INSERT INTO dags (dag_id, first_seen_at) VALUES ('intake', '2026-11-01')")
+        .execute(pool)
+        .await
+        .unwrap();
+    let senders = vec![schedr_model::parcels::SenderPattern::new("*/*").unwrap()];
+    db.set_depot_readers(
+        "intake",
+        &[schedr_db::parcels::DepotReader {
+            depot: "orders".to_owned(),
+            senders: senders.clone(),
+            read_by: schedr_db::parcels::ReadBy::All,
+        }],
+    )
+    .await
+    .unwrap();
+    let data = serde_json::json!(1);
+    let item = schedr_db::parcels::Delivered {
+        id: "0193a000-0000-7000-8000-000000000001",
+        what: schedr_db::parcels::Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+        federation: "acme",
+        sender: "us",
+        own: false,
+        key: None,
+        in_reply_to: None,
+        deadline: "2026-11-30T00:00:00Z".parse().unwrap(),
+    };
+    let mut second = item.clone();
+    second.id = "0193a000-0000-7000-8000-000000000002";
+    db.receive_parcels(
+        &[item, second],
+        "2026-11-01T00:00:00Z".parse().unwrap(),
+        std::num::NonZeroU64::new(10).unwrap(),
+        schedr_db::parcels::Deadlines {
+            skew: jiff::SignedDuration::from_hours(1),
+            longest_wait: jiff::SignedDuration::from_hours(365 * 24),
+        },
+    )
+    .await
+    .unwrap();
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &senders,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    };
+    // The second waits for room, as a DAG at its cap of 1 has it wait.
+    sqlx::query(
+        "UPDATE parcel_copies SET state = 'waiting' \
+         WHERE parcel_id = '0193a000-0000-7000-8000-000000000002'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let gone = "0193a000-0000-7000-8000-0000000000d1";
+    assert_eq!(db.take_parcels(gone, &take).await.unwrap().len(), 1);
+    let settings = RetentionSettings::default()
+        .with_parcel_cap(std::num::NonZeroU64::new(1).unwrap())
+        .with_parcel_returns(1);
+    let now = "2026-11-02T00:00:00Z".parse().unwrap();
+    let metrics = MasterMetrics::default();
+    let done = pass(&db, &settings, now, || true, &metrics).await.unwrap();
+    assert_eq!((done.parcels_settled, done.parcels_promoted), (1, 1));
+}

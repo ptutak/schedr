@@ -93,6 +93,7 @@ use schedr_model::runner::CleanupHandle;
 use crate::cli::{
     CleanupCommand, ConnectionArgs, DagCtxCommand, ExtensionCtxCommand, GetCommand,
     ResourceCommand, SecretCommand, TaskCtxCommand, TaskEventsCommand, TaskMessagesCommand,
+    TaskParcelsCommand,
 };
 
 #[cfg(test)]
@@ -189,6 +190,9 @@ pub fn run_task_ctx(
         }
         TaskCtxCommand::Messages { command } => {
             run_task_ctx_messages(command, env, version, (out, err))
+        }
+        TaskCtxCommand::Parcels { command } => {
+            run_task_ctx_parcels(command, env, version, (out, err))
         }
         command @ (TaskCtxCommand::Status { .. }
         | TaskCtxCommand::Link { .. }
@@ -675,6 +679,99 @@ pub fn run_task_ctx_messages(
         .map_err(|e| format!("can't write output: {e}"))
 }
 
+/// `schedr task-ctx parcels send`: the Parcel sent through the task's agent, which numbers it
+/// for its ID (`parcels/addressing/id`); its ID printed. `parcels list`: the Parcels the task's
+/// `parcels=` reader took, as one line of JSON (a script's way to them).
+///
+/// # Errors
+///
+/// Data that isn't JSON, or the API's refusal.
+pub fn run_task_ctx_parcels(
+    command: &TaskParcelsCommand,
+    env: &BTreeMap<String, String>,
+    version: &str,
+    (out, err): (&mut impl Write, &mut impl Write),
+) -> Result<(), String> {
+    let (to, depot, reply_to, data, key, in_reply_to, wait_for, idempotency_key) = match command {
+        TaskParcelsCommand::List => {
+            let mut stream = connect(env, Ctx::Task)?;
+            // In pages, each within one message, printed as one list.
+            let mut parcels = Vec::new();
+            loop {
+                let from = parcels.len();
+                let answer = call(&mut stream, version, &CtxRequest::ParcelsGet { from })?;
+                let more = matches!(answer, CtxAnswer::Parcels { more: true, .. });
+                match values(answer)? {
+                    Value::Array(page) if !page.is_empty() || !more => parcels.extend(page),
+                    // One Parcel (a reader without `all=True`): printed as it came.
+                    one @ Value::Object(_) if from == 0 && !more => {
+                        return out
+                            .write_all(format!("{one}\n").as_bytes())
+                            .map_err(|e| format!("can't write output: {e}"));
+                    }
+                    _ => {
+                        return Err("the agent answered an empty page with more to come".to_owned());
+                    }
+                }
+                if !more {
+                    break;
+                }
+            }
+            let parcels = Value::Array(parcels);
+            return out
+                .write_all(format!("{parcels}\n").as_bytes())
+                .map_err(|e| format!("can't write output: {e}"));
+        }
+        TaskParcelsCommand::Send {
+            to,
+            depot,
+            reply_to,
+            data,
+            key,
+            in_reply_to,
+            wait_for,
+            idempotency_key,
+        } => (
+            to,
+            depot,
+            reply_to,
+            data,
+            key,
+            in_reply_to,
+            wait_for,
+            idempotency_key,
+        ),
+    };
+    let data =
+        given_event_data(data.as_deref()).map_err(|why| why.replace("--event-data", "--data"))?;
+    let mut body = serde_json::json!({"data": data.unwrap_or_default()});
+    for (name, value) in [
+        ("to", to),
+        ("depot", depot),
+        ("reply_to", reply_to),
+        ("key", key),
+        ("in_reply_to", in_reply_to),
+        ("wait_for", wait_for),
+    ] {
+        if let Some(value) = value {
+            body[name] = Value::String(value.clone());
+        }
+    }
+    let request = CtxRequest::ApiCall {
+        method: "POST".to_owned(),
+        path: "/api/v1/parcels".to_owned(),
+        body: Some(body),
+        idempotency_key: idempotency_key.clone(),
+    };
+    let answer = api_call(env, version, &request, err)?;
+    let id = answer
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the API's answer names no Parcel: {answer}"))?;
+    out.write_all(format!("{id}\n").as_bytes())
+        .map_err(|e| format!("can't write output: {e}"))
+}
+
 /// `text` as a query's value: all but unreserved characters percent-encoded.
 fn query_value(text: &str) -> String {
     text.bytes().fold(String::new(), |mut encoded, byte| {
@@ -834,6 +931,9 @@ fn values(answer: CtxAnswer) -> Result<Value, String> {
     match answer {
         CtxAnswer::Params { params } => Ok(schedr_model::params::shown(&params)),
         CtxAnswer::Run(run) => serde_json::to_value(run).map_err(|e| e.to_string()),
+        // In the Python codec, as a task is handed them: unwrapped as params are (agy's review
+        // of M5.5d1 and d3).
+        CtxAnswer::Parcels { parcels, .. } => Ok(schedr_model::params::shown(&parcels)),
         CtxAnswer::Error { reason } | CtxAnswer::Refused { reason } => Err(reason),
         CtxAnswer::Welcome => Err("the agent answered `welcome` to a request".to_owned()),
         CtxAnswer::ApiAnswer { .. } => {

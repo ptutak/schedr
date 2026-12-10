@@ -327,6 +327,12 @@ impl MasterCore {
             self.event_named_pass(dag, queued_of(dag.dag.id.as_str()), now)
                 .await?;
         }
+        for dag in active
+            .iter()
+            .filter(|a| matches!(a.dag.trigger, Trigger::Parcels { .. }))
+        {
+            Box::pin(self.parcels_pass(dag, queued_of(dag.dag.id.as_str()), now)).await?;
+        }
         let records = self.pass_triggers(&mut reads).await?;
         Box::pin(self.store_next_looks(&active, &records, &looks, now)).await
     }
@@ -495,6 +501,112 @@ impl MasterCore {
             self.db.set_run_of_seen(id, &source, &last).await?;
         }
         Ok(())
+    }
+
+    /// A DAG started by its depot's Parcels (decision 549, `parcels/depots/uses`): a run per
+    /// Parcel its reader takes, taken as the run is created: the copy held for the run's ID
+    /// before the run is stored, both under the core's lock, so the round's settling never
+    /// comes between; a copy held for a run never stored (the store failed) goes back unread
+    /// with the next settling. Paused or held, it starts none: the copies wait.
+    async fn parcels_pass(
+        &self,
+        dag: &ActiveDag,
+        queued: i64,
+        now: Timestamp,
+    ) -> Result<(), CoreError> {
+        use schedr_db::parcels::holds::{Source, Take};
+        let Trigger::Parcels { depot } = &dag.dag.trigger else {
+            return Ok(());
+        };
+        let id = dag.dag.id.as_str();
+        if dag.paused || dag.held.is_some() {
+            return Ok(());
+        }
+        let room = self.pass_room(queued);
+        if room == 0 {
+            return Ok(());
+        }
+        let Some(reader) = dag
+            .dag
+            .depots
+            .iter()
+            .find(|d| &d.name == depot)
+            .map(|d| &d.reader)
+        else {
+            return Ok(());
+        };
+        // No run exists yet to read a reference for: a trigger's key is a literal.
+        let literal = |value: Option<&schedr_model::value::Value>| match value {
+            Some(schedr_model::value::Value::Literal(serde_json::Value::String(text))) => {
+                Some(text.clone())
+            }
+            _ => None,
+        };
+        let key = literal(reader.key.as_ref());
+        // A Parcel ID as stored, canonical (the parse refused one that isn't; agy's second
+        // review of M5.5d2: upper case matched nothing on SQLite).
+        let in_reply_to = match literal(reader.in_reply_to.as_ref())
+            .map(|id| crate::dispatch::parcels::parcel_ref(&id))
+            .transpose()
+        {
+            Ok(id) => id,
+            Err(why) => {
+                tracing::warn!(dag = id, "its Parcels trigger's in_reply_to: {why}");
+                return Ok(());
+            }
+        };
+        let take = Take {
+            dag_id: id,
+            source: Source::Depot(depot.as_str()),
+            senders: &reader.senders,
+            key: key.as_deref(),
+            in_reply_to: in_reply_to.as_deref(),
+            most: room,
+            settled_by: reader.settled_by.as_ref().map(TaskId::as_str),
+            after: None,
+        };
+        // Read together, stored together (as `EventNamed`'s runs, B319): the runs and each
+        // copy held for its run in one transaction, so a copy is never held for a run that
+        // isn't stored.
+        let found = self.db.unread_parcels(&take).await?;
+        if found.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<String> = found
+            .iter()
+            .map(|_| uuid::Uuid::now_v7().to_string())
+            .collect();
+        let events: Vec<(RunEvent, bool)> = found
+            .iter()
+            .map(|parcel| {
+                // A take of its own each time: a Parcel back unread after a run failed starts
+                // its next run under the key `<Parcel>#<returns>` (agy's review of M5.5d2).
+                let mut key = format!("{}/{}/{}", parcel.federation, parcel.sender, parcel.id);
+                if parcel.returns > 0 {
+                    key = format!("{key}#{}", parcel.returns);
+                }
+                let event = RunEvent {
+                    key,
+                    data: crate::dispatch::parcels::parcel_value(parcel),
+                    at: Some(parcel.received_at),
+                    name: Some(depot.as_str().to_owned()),
+                    message: None,
+                };
+                (event, true)
+            })
+            .collect();
+        let holds: Vec<(&schedr_db::parcels::holds::TakenParcel, &str)> =
+            found.iter().zip(ids.iter().map(String::as_str)).collect();
+        let last_planned_for = self.db.trigger(id).await?.and_then(|r| r.last_planned_for);
+        let settled_by = reader.settled_by.as_ref().map(TaskId::as_str);
+        Box::pin(self.db.atomically(async {
+            self.scheduler
+                .event_runs_as(dag, &events, Some(&ids), last_planned_for, now)
+                .await?;
+            self.db.hold_parcels(id, settled_by, &holds).await?;
+            Ok::<_, CoreError>(())
+        }))
+        .await
     }
 
     /// A DAG started by `RunOf` (decision 353): a run per run of the other DAG (or its task)

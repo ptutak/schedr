@@ -455,7 +455,7 @@ def test_timeout_is_refused_on_a_wait_step_and_max_wait_on_a_task() -> None:
         sensor(timeout=timedelta(seconds=1))(fn)  # type: ignore[call-overload]
     with pytest.raises(TypeError, match="has `max_wait`"):
         sensor(fn).override(timeout=timedelta(seconds=1))
-    with pytest.raises(TypeError, match="only a wait step has `max_wait`"):
+    with pytest.raises(TypeError, match="or a task with `parcels=`, has `max_wait`"):
         plain.override(max_wait=timedelta(seconds=1))
 
 

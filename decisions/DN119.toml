@@ -1,0 +1,27 @@
+title = "A sent Parcel goes out whole until every bus of its postman took it (B340)"
+date = 2026-12-09
+by = "user"  # user, claude
+on = "D549"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The user (2026-12-09), on Parcels while a broker is down, after Claude found B340 (a Parcel to
+its own federation delivered here, its publish skipped by a bus in its wait, never published:
+the local `delivered` turned its sender to probes): a federation can't know whether a Parcel
+delivered here must also reach another postman's deployments of the name, so what a bus missed
+is kept and published again, a bus treated as a destination that must accept it. Kept in the
+sending deployment's outbox, which outlives a postman: one flag, `carried`, set when its postman
+tells it every bus it has took the Parcel (Claude's E; the user's own A kept the names of the
+buses owed). Until then the Parcel goes out whole on its repeats, its receipt in or not, and is
+published again on every bus (one that took it already drops the repeat by ID); its repeats
+stop once its receipt and its carriage are both in, or at its deadline. Local deliveries never
+wait for a bus. Not chosen: the buses owed by name (A: no repeats on a bus that took it, the
+deployment knowing its postman's bus names); the local `delivered` held until every bus took it
+(B: no schema, but a run's `Delivered` waiting for a broker); local deliveries stopped while a
+bus is down (the user's first thought).
+'''
+history = "JOURNAL.md#DN119"
+changes = ["parcels/routing/resend"]
+diff = [
+  "-- `parcels/routing/resend` [built] (D549, DN101, DN105): A sent Parcel stays in its deployment's outbox until the receipt its sender waits for arrives, at most `[parcels] outbox_max` (100,000) still repeating, none past its deadline counted (past it a Parcel send is refused with 429, nothing dropped; messages keep their own `[messages] outbox_max`, so Parcels piling up never block them): before `delivered` it is resent whole with the same ID, after it (waiting for `read`) a probe is sent; repeats back off from 10 s doubling to 5 min (hidden) and stop at that receipt or at the Parcel's deadline, whichever comes first: the node's `max_wait` end, or `outbox_max_age` from sending for a send from code; nothing is repeated past the deadline.",
+  "+- `parcels/routing/resend` [decided M5.5d] (D549, DN101, DN105, DN119): A sent Parcel stays in its deployment's outbox until the receipt its sender waits for arrives, at most `[parcels] outbox_max` (100,000) still repeating, none past its deadline counted (past it a Parcel send is refused with 429, nothing dropped; messages keep their own `[messages] outbox_max`, so Parcels piling up never block them): before `delivered`, and until its postman tells it every bus it has took it (`carried`, B340), it is resent whole with the same ID, the postman publishing it again on every bus; after both (waiting for `read`) a probe is sent; repeats back off from 10 s doubling to 5 min (hidden) and stop once that receipt and its carriage are in, or at the Parcel's deadline, whichever comes first: the node's `max_wait` end, or `outbox_max_age` from sending for a send from code; nothing is repeated past the deadline.",
+]

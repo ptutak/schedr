@@ -137,6 +137,8 @@ pub struct Hub {
     /// let start), Prepare and Assign. None: due (at the start, leading again, after a failed
     /// round).
     slow_last: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    /// The lead taken again: the next round tells the dispatcher first (its parked waits).
+    lead_taken: Arc<AtomicBool>,
     /// The Commands part is due at once: a command was announced.
     commands_due: Arc<AtomicBool>,
     /// The messages that wait for a worker before it is taken for one that stopped reading.
@@ -230,6 +232,7 @@ impl Hub {
             assignments_per_round: core.assignments_per_round(),
             results: Arc::default(),
             slow_last: Arc::default(),
+            lead_taken: Arc::default(),
             commands_due: Arc::new(AtomicBool::new(true)),
             stream_buffer: core.settings().worker_stream_buffer.max(1),
             timings: core.settings().timings,
@@ -332,8 +335,9 @@ impl Hub {
         });
         self.metrics.leading.set(i64::from(leads));
         if changed && leads {
-            // Leading again: the first round runs every part.
+            // Leading again: the first round runs every part, and looks at every parked wait.
             *lock_slow(&self.slow_last) = None;
+            self.lead_taken.store(true, Ordering::SeqCst);
             tracing::info!("the master's lease is renewed: leading again");
             self.problems.clear(ProblemKind::Lease);
         } else if changed {
@@ -453,6 +457,7 @@ impl Hub {
                     parcels_expired = pass.parcels_expired,
                     parcels_forgotten = pass.parcels_forgotten,
                     parcels_promoted = pass.parcels_promoted,
+                    parcels_settled = pass.parcels_settled,
                     "retention deleted what [retention] and [messages] no longer keep"
                 ),
                 Ok(_) => {}
@@ -674,6 +679,9 @@ impl Hub {
                     .await?
             {
                 self.triggers_due.notify_one();
+            }
+            if self.lead_taken.swap(false, Ordering::SeqCst) {
+                self.core_for("round").await.lead_taken();
             }
             // The workers' results first: their runs moved forward here (M5.2cB), before any
             // other part (M5.2cB4).
@@ -1271,7 +1279,7 @@ impl Hub {
             ApiCallPlan::Run(job) => {
                 let hub = self.clone();
                 tokio::spawn(async move {
-                    let answer = job.run().await;
+                    let answer = (*job).run().await;
                     hub.deliver(vec![answer]);
                 });
                 Ok(Vec::new())

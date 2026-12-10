@@ -60,8 +60,10 @@ pub struct Plan {
     pub buses: Vec<BusPlan>,
     /// The most messages read from one bus that wait, and read in a round.
     pub bus_most: (usize, usize),
-    /// How long a bus may take to accept or connect.
-    pub bus_timeout: Duration,
+    /// The longest a bus call may take (`POSTMAN__BUS_TIMEOUT`), and how long a Kafka bus may
+    /// read nothing of what waits for it before it makes new clients (`POSTMAN__KAFKA_STALL`,
+    /// B337).
+    pub bus_timing: (Duration, Duration),
     /// Its report's longest period, its buses as the report says them, and the most names it
     /// counts apart (decision notes 94 and 95).
     pub reporting: (Duration, Vec<schedr_api::messages::BusReport>, usize),
@@ -189,15 +191,22 @@ impl BusPlan {
     ///
     /// [`StartError::Config`] saying what librdkafka or the URL refused, or that this build has
     /// no such driver.
-    pub fn open(&self, waiting_most: usize, timeout: Duration) -> Result<Driver, StartError> {
+    pub fn open(
+        &self,
+        waiting_most: usize,
+        (timeout, stall): (Duration, Duration),
+    ) -> Result<Driver, StartError> {
         let refused =
             |e: String| StartError::Config(format!("[[postman.buses]] `{}`: {e}", self.name));
         #[cfg(not(feature = "rabbitmq"))]
         let _ = waiting_most;
+        #[cfg(not(feature = "kafka"))]
+        let _ = stall;
         match &self.broker {
             #[cfg(feature = "kafka")]
             Broker::Kafka(properties) => {
                 kafka::KafkaBus::new(properties, &self.prefix, &self.reader, timeout)
+                    .map(|bus| bus.stalled_after(stall))
                     .map(|bus| Driver::Kafka(Box::new(bus)))
                     .map_err(refused)
             }
@@ -329,7 +338,7 @@ impl Plan {
                 config.limits.postman_bus_pending,
                 config.limits.postman_bus_read,
             ),
-            bus_timeout: timings.postman_bus_timeout,
+            bus_timing: (timings.postman_bus_timeout, timings.postman_kafka_stall),
             reporting: (
                 timings.postman_report_every,
                 section.buses.iter().map(report::bus_report).collect(),
@@ -492,7 +501,7 @@ pub async fn run<M: Mailbox, B: bus::Bus>(
                     () = tokio::time::sleep_until(until) => break,
                     () = &mut stop => return,
                     () = tokio::time::sleep(peek) => {
-                        if postman.peek(Instant::now()) {
+                        if postman.peek() {
                             break;
                         }
                     }

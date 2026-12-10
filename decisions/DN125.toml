@@ -1,0 +1,18 @@
+title = "A depot's readers disagreeing are a warning among the master's problems, in the Status block"
+date = 2026-12-10
+by = "user"  # user, claude
+on = "D549"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The user (2026-12-10), as Codex's second review of DN121 found the master never warned of
+depots whose readers disagree (only a Parcel's arrival did, in the process receiving it): the
+warning shown in the Deployments page's Status block. The leading master looks at each refresh
+of the DAG list and keeps it among its problems (a warning, cleared once they agree), which its
+heartbeat writes and the Status block and its panel show; its log says it when it changes.
+'''
+history = "JOURNAL.md#DN125"
+changes = ["parcels/depots/declared"]
+diff = [
+  "-- `parcels/depots/declared` [decided M5.5d] (D549, DN104, DN105, DN121, DN124): `Depot(\"orders\", read=...)` names a deployment's depot and its read rule; a deployment has one depot of a name, which a sender addresses by name, however many `Depot`s declare it (in several files, roots or DAGs), and they must agree on its read rule: one disagreeing is an error on the DAG using it, at definition within one process and when the master validates a parse's files, naming each rule and where it is declared; parses aren't checked against each other (other roots, files kept from an earlier parse): where the readers stored disagree, the depot is read `all`, warned in the master's log, and the Deployments page marks each reader's declared rule; declaring it once and importing it where it is read is advised, not required; a deployment's depots and the senders their readers accept are gathered when its DAGs are parsed (paused DAGs included), as listening is (`messages/receiving/listening`).",
+  "+- `parcels/depots/declared` [decided M5.5d] (D549, DN104, DN105, DN121, DN124, DN125): `Depot(\"orders\", read=...)` names a deployment's depot and its read rule; a deployment has one depot of a name, which a sender addresses by name, however many `Depot`s declare it (in several files, roots or DAGs), and they must agree on its read rule: one disagreeing is an error on the DAG using it, at definition within one process and when the master validates a parse's files, naming each rule and where it is declared; parses aren't checked against each other (other roots, files kept from an earlier parse): where the readers stored disagree, the depot is read `all`, a warning of the master's (its log, and the Deployments page's Status block), and the Deployments page marks each reader's declared rule; declaring it once and importing it where it is read is advised, not required; a deployment's depots and the senders their readers accept are gathered when its DAGs are parsed (paused DAGs included), as listening is (`messages/receiving/listening`).",
+]

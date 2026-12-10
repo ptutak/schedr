@@ -11,10 +11,12 @@ use crate::query::{db_time, from_json, in_tx, on_pool, parse_time, sql, sql_text
 /// Clears what waits for an event named `$name` once it is stored, in transaction `$tx`: its
 /// triggers' listeners, looked at by the master's trigger loop (decision 486: their stored next
 /// time cleared, once until the loop has looked, so a burst writes each row once), and the
-/// `wait_for` steps waiting for it (decision 487), looked at by the next round. Gives what it
-/// woke: (listeners, waiters). A macro: a transaction's connection is each backend's own type.
+/// `wait_for` steps waiting for it (decision 487), looked at by the next round. Notes in
+/// `$woken` (a [`Woken`]) what it woke and the name, which [`Database::tell_woken`] wakes again
+/// once the transaction committed (B331). A macro: a transaction's connection is each
+/// backend's own type.
 macro_rules! wake {
-    ($tx:ident, $backend:ident, $name:expr) => {{
+    ($tx:ident, $backend:ident, $name:expr, $woken:expr) => {{
         // A name, or a prefix (ending with `.`, decision note 72) the name starts with.
         const LISTENERS: &str = "UPDATE dag_triggers SET next_fire_at = NULL \
             WHERE (event_name = $1 OR (event_name LIKE '%.' \
@@ -34,10 +36,86 @@ macro_rules! wake {
             .execute(&mut *$tx)
             .await?
             .rows_affected();
-        (listeners > 0, waiters > 0)
+        let woken: &mut crate::named_events::Woken = $woken;
+        woken.note($name, listeners > 0, waiters > 0);
     }};
 }
-pub(crate) use wake;
+
+/// [`wake!`] for every name of `$names` (a `BTreeSet<String>`) at once: two statements, however
+/// many (agy's third and fourth reviews of M5.5d2: a statement pair per name or per item made a
+/// batch's transaction hundreds of statements). Noted in `$woken` as `wake!` does.
+macro_rules! wake_many {
+    ($tx:ident, $backend:ident, $names:expr, $woken:expr) => {{
+        // As `wake!`'s, a name or a prefix ending with `.`, for each name given.
+        const LISTENERS: &str = "UPDATE dag_triggers SET next_fire_at = NULL \
+            WHERE next_fire_at IS NOT NULL \
+            AND (event_name IN (SELECT value FROM {json_each}($1{json})) \
+                OR (event_name LIKE '%.' AND EXISTS (SELECT 1 FROM {json_each}($1{json}) n \
+                    WHERE substr(n.value, 1, length(event_name)) = event_name)))";
+        const WAITERS: &str = "UPDATE task_instances SET look_at = NULL \
+            WHERE look_at IS NOT NULL \
+            AND (waits_event IN (SELECT value FROM {json_each}($1{json})) \
+                OR (waits_event LIKE '%.' AND EXISTS (SELECT 1 FROM {json_each}($1{json}) n \
+                    WHERE substr(n.value, 1, length(waits_event)) = waits_event)))";
+        let names: &std::collections::BTreeSet<String> = $names;
+        if !names.is_empty() {
+            let json = crate::query::to_json(names);
+            let listeners = crate::query::query(crate::query::sql($backend, LISTENERS))
+                .bind(&json)
+                .execute(&mut *$tx)
+                .await?
+                .rows_affected();
+            let waiters = crate::query::query(crate::query::sql($backend, WAITERS))
+                .bind(&json)
+                .execute(&mut *$tx)
+                .await?
+                .rows_affected();
+            let woken: &mut crate::named_events::Woken = $woken;
+            for name in names {
+                woken.again(name);
+            }
+            woken.cleared(listeners > 0, waiters > 0);
+        }
+    }};
+}
+pub(crate) use wake_many;
+
+/// What a transaction's wakes ([`wake!`]) cleared, and the names they woke.
+#[derive(Debug, Default)]
+pub(crate) struct Woken {
+    names: std::collections::BTreeSet<String>,
+    listeners: bool,
+    waiters: bool,
+}
+
+impl Woken {
+    /// Notes a wake of `name` and what it cleared.
+    pub(crate) fn note(&mut self, name: &str, listeners: bool, waiters: bool) {
+        self.names.insert(name.to_owned());
+        self.listeners |= listeners;
+        self.waiters |= waiters;
+    }
+
+    /// Notes `name` to wake again once committed, nothing cleared now: a delivery answered as
+    /// stored already, whose first commit's answer may have been lost before its wakes were
+    /// woken again (agy's third review of M5.5d2).
+    pub(crate) fn again(&mut self, name: &str) {
+        self.names.insert(name.to_owned());
+    }
+
+    /// Notes what a wake cleared: listeners, waiting steps.
+    pub(crate) fn cleared(&mut self, listeners: bool, waiters: bool) {
+        self.listeners |= listeners;
+        self.waiters |= waiters;
+    }
+
+    /// Adds `other`'s.
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.names.extend(other.names);
+        self.listeners |= other.listeners;
+        self.waiters |= other.waiters;
+    }
+}
 
 /// A named event (`n`) nothing still works on: no waiting step it was handed to (deleting it
 /// would give that step's retry another, Codex's review of M4.14), no `@trigger(wait_for=...)`
@@ -358,42 +436,57 @@ impl Database {
         let id = Uuid::now_v7().to_string();
         let data = to_json(event.data);
         // What it woke (decision 486): its triggers' listeners, its waiting steps.
-        let mut woke = (false, false);
-        let earlier: Option<(String, String, String, String)> = in_tx!(self, |tx, backend| {
-            let inserted = crate::query::query(sql(backend, INSERT))
-                .bind(&id)
-                .bind(event.name)
-                .bind(event.key)
-                .bind(&data)
-                .bind(db_time(event.at))
-                .bind(db_time(now))
-                .bind(posted_by)
-                .bind(request_key)
-                // Announced by the master's round (EVENT_POSTED, M5.2i8).
-                .bind(false)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-            if inserted == 1 {
-                woke = wake!(tx, backend, event.name);
-                None
-            } else {
-                Some(
-                    crate::query::query_as(sql(backend, BY_KEY))
-                        .bind(posted_by)
-                        .bind(request_key)
-                        .fetch_one(&mut *tx)
-                        .await?,
-                )
-            }
-        });
+        let mut woke = crate::named_events::Woken::default();
+        // Inside a scope: what it woke is told once it committed, also when the commit's
+        // answer was lost (agy's fourth review of M5.5d2).
+        let earlier = self
+            .waking(async {
+                let earlier: Option<(String, String, String, String)> =
+                    in_tx!(self, |tx, backend| {
+                        let inserted = crate::query::query(sql(backend, INSERT))
+                            .bind(&id)
+                            .bind(event.name)
+                            .bind(event.key)
+                            .bind(&data)
+                            .bind(db_time(event.at))
+                            .bind(db_time(now))
+                            .bind(posted_by)
+                            .bind(request_key)
+                            // Announced by the master's round (EVENT_POSTED, M5.2i8).
+                            .bind(false)
+                            .execute(&mut *tx)
+                            .await?
+                            .rows_affected();
+                        if inserted == 1 {
+                            wake!(tx, backend, event.name, &mut woke);
+                            None
+                        } else {
+                            Some(
+                                crate::query::query_as(sql(backend, BY_KEY))
+                                    .bind(posted_by)
+                                    .bind(request_key)
+                                    .fetch_one(&mut *tx)
+                                    .await?,
+                            )
+                        }
+                    });
+                if earlier.is_none() {
+                    self.tell_woken(std::mem::take(&mut woke)).await;
+                }
+                Ok(earlier)
+            })
+            .await?;
         let Some((earlier, name, key, stored)) = earlier else {
-            self.tell_woken(woke);
             return Ok(Posted::New(id));
         };
         let stored: serde_json::Value = from_json("named_events.data", &stored)?;
         Ok(
             if name == event.name && key == event.key && &stored == event.data {
+                // Its first post's commit answer may have been lost before its wake was woken
+                // again: woken again now.
+                let mut again = Woken::default();
+                again.again(event.name);
+                self.tell_woken(again).await;
                 Posted::Again(earlier)
             } else {
                 Posted::KeyTaken
@@ -703,17 +796,76 @@ impl Database {
 }
 
 impl Database {
-    /// Tells the master what storing events woke, once committed: the waiting steps are the
-    /// round's, told at once in this process (a standalone); the master elsewhere by the
-    /// notification, which says what to look at. Nothing woken, nothing sent.
-    pub(crate) fn tell_woken(&self, woke: (bool, bool)) {
+    /// Tells the master what storing events woke, once committed: inside
+    /// [`Database::atomically`], when its transaction has; else now, the caller's own having
+    /// committed. See [`Database::woken_committed`].
+    pub(crate) async fn tell_woken(&self, woken: Woken) {
+        if let Some(scope) = crate::scope::current(self) {
+            scope.hold_woken(woken);
+        } else {
+            self.woken_committed(woken).await;
+        }
+    }
+
+    /// Runs `work`, a transaction waking what waits and its [`Self::tell_woken`], in
+    /// [`Database::atomically`]: what it woke is told once committed, also when the commit's
+    /// answer was lost (the scope counts it stored), which a bare `in_tx!` skipped (agy's fourth
+    /// review of M5.5d2).
+    ///
+    /// # Errors
+    ///
+    /// `work`'s, or the scope's [`DbError`].
+    pub(crate) async fn waking<T>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, DbError>>,
+    ) -> Result<T, DbError> {
+        Box::pin(self.atomically(work)).await
+    }
+
+    /// What a committed transaction's wakes woke: on Postgres its names woken again first
+    /// (B331: a wake doesn't see a step's park committed after it but before the delivery did,
+    /// while that step's look missed the delivery, so it slept to its `max_wait`; woken after
+    /// the commit, a park committed before is cleared, one committed after is followed by a
+    /// look that sees the delivery). SQLite's writes are one at a time: a park waits for the
+    /// delivery's commit. Then the waiting steps are the round's, told at once in this process
+    /// (a standalone); the master elsewhere by the notification, which says what to look at.
+    /// Nothing woken, nothing sent. A wake again that fails is logged: what it would clear wakes
+    /// at its `max_wait`, as before.
+    pub(crate) async fn woken_committed(&self, mut woken: Woken) {
         use crate::commands::Announcer;
-        if woke.1 {
+        if matches!(self.pool(), crate::database::Pool::Postgres(_)) && !woken.names.is_empty() {
+            let names = std::mem::take(&mut woken.names);
+            match self.wake_again(&names).await {
+                Ok(again) => woken.merge(again),
+                Err(error) => tracing::warn!(
+                    "waking {} event names again after their commit failed: {error}",
+                    names.len()
+                ),
+            }
+        }
+        if woken.waiters {
             self.waits_woken();
         }
         self.announce(
-            if woke.0 { Announcer::TRIGGERS } else { 0 }
-                | if woke.1 { Announcer::WAITERS } else { 0 },
+            if woken.listeners {
+                Announcer::TRIGGERS
+            } else {
+                0
+            } | if woken.waiters { Announcer::WAITERS } else { 0 },
         );
+    }
+
+    /// [`wake!`] for every name of `names` at once: two statements, under a batch's limits (a
+    /// received batch may wake hundreds; agy's third review of M5.5d2).
+    async fn wake_again(
+        &self,
+        names: &std::collections::BTreeSet<String>,
+    ) -> Result<Woken, DbError> {
+        let mut again = Woken::default();
+        in_tx!(self, crate::query::BATCH_LIMITS, |tx, backend| {
+            wake_many!(tx, backend, names, &mut again);
+        });
+        again.names.clear();
+        Ok(again)
     }
 }

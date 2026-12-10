@@ -40,6 +40,16 @@ pub struct SensorWait {
     pub waited: Option<(String, Timestamp)>,
 }
 
+/// Who reads a sensor's wait: a turn, only for an instance that may still run, or an
+/// assignment, for the instance it just claimed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitBy {
+    /// A wait turn's, the instance queued.
+    Turn,
+    /// An assignment's, the instance claimed in its transaction.
+    Claimed,
+}
+
 impl Database {
     /// The run of `dag` that `matching` picks (the newest planned for the moment, or the first to
     /// end after it), with its state, or `task`'s state in it; none yet: empty.
@@ -106,6 +116,53 @@ impl Database {
             .collect()
     }
 
+    /// Unparks every parked wait step, so the next round looks at each once (a look finding
+    /// nothing parks it again): a master taking the lead doesn't know which turns another, or
+    /// it before its lease lapsed, left parked after failing (agy's third review of M5.5d2).
+    /// Reads first: writes nothing when none is parked.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if a statement fails.
+    pub async fn unpark_all_waits(&self) -> Result<(), DbError> {
+        const ANY: &str = "SELECT EXISTS (SELECT 1 FROM task_instances \
+            WHERE state = 'queued' AND look_at IS NOT NULL)";
+        const UNPARK: &str = "UPDATE task_instances SET look_at = NULL \
+            WHERE state = 'queued' AND look_at IS NOT NULL";
+        let any: bool = crate::query::on_pool!(self, |pool, backend| {
+            crate::query::query_scalar(sql(backend, ANY))
+                .fetch_one(pool)
+                .await?
+        });
+        if any {
+            in_tx!(self, |tx, backend| {
+                crate::query::query(sql(backend, UNPARK))
+                    .execute(&mut *tx)
+                    .await?;
+            });
+        }
+        Ok(())
+    }
+
+    /// Unparks wait steps still queued (`ids`), so the next round looks at them: their turn
+    /// failed after their park (B330). Writes nothing when none is parked.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if the statement fails.
+    pub async fn unpark_waits(&self, ids: &[&str]) -> Result<(), DbError> {
+        const UNPARK: &str = "UPDATE task_instances SET look_at = NULL \
+            WHERE id IN (SELECT value{uuid} FROM {json_each}($1{json})) \
+            AND state = 'queued' AND look_at IS NOT NULL";
+        in_tx!(self, |tx, backend| {
+            crate::query::query(sql(backend, UNPARK))
+                .bind(crate::query::to_json(&ids))
+                .execute(&mut *tx)
+                .await?;
+        });
+        Ok(())
+    }
+
     /// Parks a `wait_for` step the master holds before looking at it (decision 487): the round
     /// skips it until `look_at` (its `max_wait` deadline), or until what it waits for, run or
     /// task of DAG `waits_dag` ending or event `waits_event` posted, clears it. Stored first, so
@@ -141,7 +198,13 @@ impl Database {
     ///
     /// [`DbError`] if the query fails or the stored time doesn't read.
     pub async fn ready_since(&self, instance_id: &str) -> Result<Option<Timestamp>, DbError> {
-        const SINCE: &str = "SELECT {ts<}ready_at{>ts} FROM task_instances WHERE id = $1{uuid} AND ready_at IS NOT NULL";
+        // Only while it may still run: a cancelling one has no turn (agy's fifteenth review of
+        // M5.5d2: it timed out as a success).
+        const SINCE: &str = concat!(
+            "SELECT {ts<}t.ready_at{>ts} FROM task_instances t JOIN runs r ON r.id = t.run_id \
+             WHERE t.id = $1{uuid} AND t.ready_at IS NOT NULL AND ",
+            crate::query::may_run!()
+        );
         let row: Option<(String,)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, SINCE))
                 .bind(instance_id)
@@ -355,15 +418,37 @@ impl Database {
         &self,
         instance_id: &str,
         now: Timestamp,
+        by: WaitBy,
     ) -> Result<Option<SensorWait>, DbError> {
         // From when it was queued, not when a round first looked (a round's write may have
         // failed); written once, then only read (Grok's review of M4.11d2).
-        const START: &str = "UPDATE task_instances \
-            SET waiting_since = COALESCE(ready_at, $2{ts}) \
-            WHERE id = $1{uuid} AND waiting_since IS NULL";
-        const READ: &str = "SELECT {ts<}waiting_since{>ts}, handed_run, {ts<}handed_at{>ts}, \
-            waited_run, {ts<}waited_at{>ts} FROM task_instances \
-            WHERE id = $1{uuid} AND waiting_since IS NOT NULL";
+        // A turn's, only while it may still run: one cancelling, or cancelled since the round's
+        // reads, has nothing to start (agy's fourteenth and fifteenth reviews of M5.5d2). An
+        // assignment's acts on the instance it just claimed, running (agy's sixteenth: with the
+        // turn's condition its deadline read nothing, and the sensor got the shortest wait).
+        macro_rules! start {
+            ($holder:expr) => {
+                concat!(
+                    "UPDATE task_instances SET waiting_since = COALESCE(ready_at, $2{ts}) \
+                     WHERE id = $1{uuid} AND waiting_since IS NULL AND EXISTS (SELECT 1 \
+                     FROM task_instances t JOIN runs r ON r.id = t.run_id \
+                     WHERE t.id = $1{uuid} AND ",
+                    $holder,
+                    ")"
+                )
+            };
+        }
+        macro_rules! read {
+            ($holder:expr) => {
+                concat!(
+                    "SELECT {ts<}t.waiting_since{>ts}, t.handed_run, {ts<}t.handed_at{>ts}, \
+                     t.waited_run, {ts<}t.waited_at{>ts} FROM task_instances t \
+                     JOIN runs r ON r.id = t.run_id \
+                     WHERE t.id = $1{uuid} AND t.waiting_since IS NOT NULL AND ",
+                    $holder
+                )
+            };
+        }
         type Row = (
             String,
             Option<String>,
@@ -371,8 +456,15 @@ impl Database {
             Option<String>,
             Option<String>,
         );
+        let (starting, reading) = match by {
+            WaitBy::Turn => (
+                start!(crate::query::may_run!()),
+                read!(crate::query::may_run!()),
+            ),
+            WaitBy::Claimed => (start!("t.state = 'running'"), read!("t.state = 'running'")),
+        };
         let read: Option<Row> = on_pool!(self, |pool, backend| {
-            crate::query::query_as(sql(backend, READ))
+            crate::query::query_as(sql(backend, reading))
                 .bind(instance_id)
                 .fetch_optional(pool)
                 .await?
@@ -381,15 +473,21 @@ impl Database {
             Some(row)
         } else {
             in_tx!(self, |tx, backend| {
-                crate::query::query(sql(backend, START))
+                let started = crate::query::query(sql(backend, starting))
                     .bind(instance_id)
                     .bind(db_time(now))
                     .execute(&mut *tx)
-                    .await?;
-                crate::query::query_as(sql(backend, READ))
-                    .bind(instance_id)
-                    .fetch_optional(&mut *tx)
                     .await?
+                    .rows_affected();
+                // Nothing started: it may not wait (agy's sixteenth review: no second read).
+                if started == 0 {
+                    None
+                } else {
+                    crate::query::query_as(sql(backend, reading))
+                        .bind(instance_id)
+                        .fetch_optional(&mut *tx)
+                        .await?
+                }
             })
         };
         let pair = |run: Option<String>, at: Option<String>, what| match (run, at) {

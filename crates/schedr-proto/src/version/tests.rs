@@ -8,10 +8,10 @@ const fn v(major: u32, minor: u32) -> ProtocolVersion {
 }
 
 #[test]
-fn the_current_version_is_2_3() {
-    // 2.3 for 1.3.0: a connection's number in `Register` (decision 525), moved once for the
-    // release.
-    assert_eq!(PROTOCOL_VERSION, v(2, 3));
+fn the_current_version_is_2_4() {
+    // 2.4 for 1.5.0: a script's Parcels on its assignment (`parcels_json`, decision 549), moved
+    // once for the release; 2.3 was 1.3.0's (a connection's number in `Register`, decision 525).
+    assert_eq!(PROTOCOL_VERSION, v(2, 4));
 }
 
 #[test]

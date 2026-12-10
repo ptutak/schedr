@@ -144,3 +144,16 @@ fn a_key_holds_nothing_a_terminal_would_act_on() {
 fn a_triggers_kind_is_the_uis(#[case] trigger: Trigger, #[case] kind: Option<&str>) {
     assert_eq!(trigger.kind(), kind);
 }
+
+/// Decision 549: a Parcels trigger's run brings the Parcel it was started for, its event (a
+/// task reads it as `dag_ctx.event.data`); a schedule's brings none.
+#[test]
+fn a_parcels_triggers_run_brings_its_parcel_as_its_event() {
+    let parcels: Trigger = serde_json::from_value(serde_json::json!({
+        "kind": "parcels",
+        "depot": "orders"
+    }))
+    .unwrap();
+    assert!(parcels.brings_event());
+    assert!(!cron().brings_event());
+}

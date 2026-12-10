@@ -85,6 +85,15 @@ impl TaskApi for RouterTaskApi {
             };
             // As `schedr ui`'s port marks its requests: the user is the one named.
             http.extensions_mut().insert(ProvenUi);
+            // A task's Parcel: the ID the master computed (`parcels/addressing/id`), out of
+            // reach of a person's request.
+            if let Some(parcel) = request.parcel {
+                http.extensions_mut()
+                    .insert(schedr_api::parcels::TaskParcel {
+                        id: parcel.id,
+                        run_id: parcel.run_id,
+                    });
+            }
             let response = match self.router.clone().oneshot(http).await {
                 Ok(response) => response,
                 Err(never) => match never {},

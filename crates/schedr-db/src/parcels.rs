@@ -15,11 +15,13 @@ use crate::database::{Database, DbError};
 use crate::messages::Retry;
 use crate::query::{db_time, from_json, in_tx, parse_time, sql, sql_text, to_json};
 
+pub mod holds;
+pub mod nodes;
 mod received;
 #[cfg(test)]
 mod tests;
 
-pub use received::{DepotReader, KeptReceipt};
+pub use received::{DepotRead, DepotReader, DepotReaderCopies, HeldCopy, KeptReceipt};
 
 /// Which receipt stops a sent Parcel's repeats (decision 549).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,11 +53,11 @@ impl Awaits {
 
     /// Whether `state` ends the repeats of a Parcel waiting for this (agy's third review of
     /// M5.5c): any state at or past `delivered` for `Delivered` (a lost `delivered` followed by
-    /// `partly_read` too); `read` or `expired` for `Read` (`partly_read` probes on).
-    pub(crate) fn met_by(self, state: OutState) -> bool {
+    /// `partly_read` too); a final state for `Read` (`partly_read` probes on, DN113).
+    pub(crate) const fn met_by(self, state: OutState) -> bool {
         match self {
-            Self::Delivered => state >= OutState::Delivered,
-            Self::Read => matches!(state, OutState::Read | OutState::Expired),
+            Self::Delivered => !matches!(state, OutState::Sending),
+            Self::Read => state.is_final(),
         }
     }
 }
@@ -71,6 +73,91 @@ pub struct Deadlines {
     pub longest_wait: SignedDuration,
 }
 
+/// A received Parcel's data cleared once none of its copies is open (`parcels/receipts/
+/// tombstones`: a read or expired Parcel keeps its ID and state, no data), of the Parcels given
+/// as `$1` (their IDs, JSON) and `$2` (their `federation/sender/id` keys, JSON): the IDs narrow
+/// it through the index, the keys pick each sender's (no name holds a `/`, decision note 57).
+pub(crate) const CLEAR_DONE: &str = "UPDATE depot_parcels SET data = NULL \
+    WHERE id IN (SELECT value{uuid} FROM {json_each}($1{json})) \
+    AND from_federation || '/' || from_sender || '/' || id{text} \
+    IN (SELECT value FROM {json_each}($2{json})) AND data IS NOT NULL \
+    AND NOT EXISTS (SELECT 1 FROM parcel_copies c WHERE c.parcel_id = depot_parcels.id \
+    AND c.from_federation = depot_parcels.from_federation \
+    AND c.from_sender = depot_parcels.from_sender \
+    AND c.state IN ('waiting', 'unread', 'held'))";
+
+/// What sent a Parcel within its task: the node itself, or the task's code or its cleanup's
+/// (counted apart, from 0 each try), each send known by its [`Sent`] (decision note 118).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentFrom<'a> {
+    /// A `Parcel` node.
+    Node,
+    /// The task's code.
+    Code(Sent<'a>),
+    /// The task's cleanup.
+    Cleanup(Sent<'a>),
+}
+
+/// A task's send as its ID knows it: its `key=`, else its content and which send of that same
+/// content within the attempt it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent<'a> {
+    /// The key the task gave.
+    Key(&'a str),
+    /// Its content (the request's JSON, its fields in order) and its count among the same.
+    Content(&'a str, u32),
+}
+
+/// A Parcel's ID, computed from where it is sent (`parcels/addressing/id`): the sending run,
+/// its node or task and map index, and what sent it ([`SentFrom`]). A retry computes the same,
+/// so the inbox drops the repeat. A version 8 UUID of SHA-256 over the parts, each ended by a
+/// zero byte (none holds one).
+#[must_use]
+pub fn parcel_id(run_id: &str, task_id: &str, map_index: i32, sent: SentFrom<'_>) -> String {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    hash.update(b"schedr parcel id 2\0");
+    for part in [run_id, task_id] {
+        hash.update(part.as_bytes());
+        hash.update(b"\0");
+    }
+    hash.update(map_index.to_be_bytes());
+    let by = match sent {
+        SentFrom::Node => {
+            hash.update(b"node");
+            None
+        }
+        SentFrom::Code(by) => {
+            hash.update(b"code\0");
+            Some(by)
+        }
+        SentFrom::Cleanup(by) => {
+            hash.update(b"cleanup\0");
+            Some(by)
+        }
+    };
+    match by {
+        None => {}
+        Some(Sent::Key(key)) => {
+            hash.update(b"key\0");
+            hash.update(key.as_bytes());
+            hash.update(b"\0");
+        }
+        Some(Sent::Content(content, count)) => {
+            hash.update(b"content\0");
+            hash.update(content.as_bytes());
+            hash.update(b"\0");
+            hash.update(count.to_be_bytes());
+        }
+    }
+    let digest = hash.finalize();
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_custom_bytes(bytes)
+        .into_uuid()
+        .to_string()
+}
+
 /// Where a sent Parcel stands, as its receipts say: it only moves forward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OutState {
@@ -81,6 +168,9 @@ pub enum OutState {
     /// Some DAGs' copies read, not all (`ReadBy::All`, decision note 107); never `expired`
     /// after it.
     PartlyRead,
+    /// `PartlyRead` with no counted copy left open, the rest expired (DN113): final, as
+    /// `Read` and `Expired` are.
+    PartlyReadFinal,
     /// Its depot's rule met (`parcels/depots/read-by`).
     Read,
     /// It aged out unread, or came back too many times.
@@ -93,6 +183,7 @@ impl OutState {
             "sending" => Self::Sending,
             "delivered" => Self::Delivered,
             "partly_read" => Self::PartlyRead,
+            "partly_read_final" => Self::PartlyReadFinal,
             "read" => Self::Read,
             "expired" => Self::Expired,
             other => {
@@ -109,9 +200,16 @@ impl OutState {
             Self::Sending => "sending",
             Self::Delivered => "delivered",
             Self::PartlyRead => "partly_read",
+            Self::PartlyReadFinal => "partly_read_final",
             Self::Read => "read",
             Self::Expired => "expired",
         }
+    }
+
+    /// Whether nothing moves it any more: `read`, `expired`, `partly_read_final` (DN113).
+    #[must_use]
+    pub const fn is_final(self) -> bool {
+        matches!(self, Self::PartlyReadFinal | Self::Read | Self::Expired)
     }
 }
 
@@ -372,6 +470,8 @@ pub enum Said {
     Delivered,
     /// `partly_read` (decision note 107).
     PartlyRead,
+    /// `partly_read_final` (DN113).
+    PartlyReadFinal,
     /// `read`.
     Read,
     /// `expired`.
@@ -387,6 +487,7 @@ impl Said {
         match self {
             Self::Delivered => "delivered",
             Self::PartlyRead => "partly_read",
+            Self::PartlyReadFinal => "partly_read_final",
             Self::Read => "read",
             Self::Expired => "expired",
             Self::NotHere => "not_here",
@@ -399,6 +500,7 @@ impl Said {
         match self {
             Self::Delivered => Some(OutState::Delivered),
             Self::PartlyRead => Some(OutState::PartlyRead),
+            Self::PartlyReadFinal => Some(OutState::PartlyReadFinal),
             Self::Read => Some(OutState::Read),
             Self::Expired => Some(OutState::Expired),
             Self::NotHere | Self::Full => None,
@@ -472,6 +574,22 @@ const SEND_BY_KEY: &str = "SELECT id{text}, to_federation, to_sender, depot, key
 /// counts (decision note 105; messages keep their own limit).
 const PARCELS_WAITING: &str =
     "SELECT COUNT(*) FROM parcels_out WHERE next_try_at IS NOT NULL AND deadline > $1{ts}";
+// A run sending a Parcel marked open, as it gets a reply box, so a round closes the box when
+// the run ends (decision note 117). Only the master sends with a run (a `Parcel` node, a task's
+// send through it): only the master writes marks (the user, 2026-12-09).
+const MARK_SENDER: &str =
+    "UPDATE runs SET parcels_open = TRUE WHERE id = $1{uuid} AND NOT parcels_open";
+/// Marks `$run` (an `Option<&str>`, a sent Parcel's run) open, as [`MARK_SENDER`] says.
+macro_rules! mark_sender {
+    ($tx:expr, $backend:expr, $run:expr) => {
+        if let Some(run_id) = $run {
+            crate::query::query(sql($backend, MARK_SENDER))
+                .bind(run_id)
+                .execute(&mut *$tx)
+                .await?;
+        }
+    };
+}
 const SEND_INSERT: &str = "INSERT INTO parcels_out (id, to_federation, to_sender, depot, key, \
     in_reply_to, data, sent_at, deadline, sent_by, run_id, awaits, state, tries, \
     next_try_at, request_key) VALUES ($1{uuid}, $2, $3, $4, $5, $6{uuid}, $7{json}, \
@@ -559,6 +677,7 @@ impl Database {
                         .await?
                         .rows_affected();
                     if inserted == 1 {
+                        mark_sender!(tx, backend, parcel.run_id);
                         let row: Option<OutRow> = crate::query::query_as(sql(backend, SEND_BY_ID))
                             .bind(parcel.id)
                             .fetch_optional(&mut *tx)
@@ -592,8 +711,8 @@ impl Database {
     }
 
     /// At most `limit` repeats due by `now`, oldest due first, each given its next by `repeat`
-    /// in the same transaction (`parcels/routing/resend`): the whole Parcel before `delivered`,
-    /// a probe after. A Parcel past its deadline repeats no more. On Postgres rows another call
+    /// in the same transaction (`parcels/routing/resend`): the whole Parcel before `delivered`
+    /// or before it is carried (B340), a probe after. A Parcel past its deadline repeats no more. On Postgres rows another call
     /// is giving out are skipped, so two copies of a postman don't take the same.
     ///
     /// # Errors
@@ -609,7 +728,8 @@ impl Database {
             WHERE next_try_at IS NOT NULL AND deadline <= $1{ts}";
         const DUE: &str = "SELECT id{text}, to_federation, to_sender, depot, key, \
             in_reply_to{text}, data{text}, {ts<}sent_at{>ts}, {ts<}deadline{>ts}, state, awaits, \
-            tries FROM parcels_out WHERE next_try_at <= $1{ts} ORDER BY next_try_at, id LIMIT $2";
+            tries, carried FROM parcels_out WHERE next_try_at <= $1{ts} ORDER BY next_try_at, id \
+            LIMIT $2";
         const TRIED: &str = "UPDATE parcels_out SET tries = $1, \
             next_try_at = CASE WHEN deadline <= $2{ts} THEN NULL ELSE $2{ts} END \
             WHERE id IN (SELECT value{uuid} FROM {json_each}($3{json}))";
@@ -626,6 +746,7 @@ impl Database {
             String,
             String,
             i32,
+            bool,
         );
         let rows: Vec<Row> = in_tx!(self, |tx, backend| {
             crate::query::query(sql(backend, STOP))
@@ -664,7 +785,8 @@ impl Database {
                 let parcel = out_parcel((
                     row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9, row.10,
                 ))?;
-                Ok(if parcel.state == OutState::Sending {
+                // Whole until delivered, and until every bus of its postman took it (B340).
+                Ok(if parcel.state == OutState::Sending || !row.12 {
                     Due::Whole(parcel)
                 } else {
                     Due::Probe {

@@ -24,6 +24,7 @@ fn info() -> CtxInfo {
         resource: None,
         api: None,
         max_connections: MAX_CONNECTIONS,
+        parcels: None,
         reports: None,
     }
 }
@@ -557,4 +558,61 @@ async fn a_command_task_is_refused_an_extensions_requests_naming_where_they_are(
         reason.contains("`task-ctx extension notify`") && reason.contains("`task-ctx notify`"),
         "{reason}"
     );
+}
+
+/// agy's review of M5.5d1 and d3: Parcels over one context message come in pages, each within
+/// it, together all of them in order; one Parcel alone over it is refused, naming it.
+#[test]
+fn a_scripts_parcels_come_in_pages_within_one_message() {
+    let big = "x".repeat(300 * 1024);
+    let parcels: Vec<serde_json::Value> = (0..5)
+        .map(|n| serde_json::json!({"id": format!("p{n}"), "data": big}))
+        .collect();
+    let all = serde_json::Value::Array(parcels.clone());
+    let mut got = Vec::new();
+    let mut pages = 0;
+    loop {
+        let CtxAnswer::Parcels {
+            parcels: page,
+            more,
+        } = parcels_page(&all, got.len())
+        else {
+            panic!("not a page");
+        };
+        let bytes = serde_json::to_vec(&page).unwrap().len();
+        assert!(
+            bytes < usize::try_from(MAX_CTX_MESSAGE_SIZE).unwrap(),
+            "{bytes}"
+        );
+        got.extend(page.as_array().unwrap().clone());
+        pages += 1;
+        if !more {
+            break;
+        }
+    }
+    assert_eq!(got, parcels);
+    assert!(pages > 1);
+    let huge = serde_json::json!([{"id": "p9", "data": "x".repeat(2 * 1024 * 1024)}]);
+    let CtxAnswer::Error { reason } = parcels_page(&huge, 0) else {
+        panic!("not refused");
+    };
+    assert!(reason.contains("p9"), "{reason}");
+}
+
+/// agy's second review of M5.5d1 and d3: a reader without `all=True` hands one Parcel, an
+/// object, not a list: given whole, never as an empty page.
+#[test]
+fn a_scripts_single_parcel_comes_whole() {
+    let one = serde_json::json!({"id": "p1", "data": 1});
+    let CtxAnswer::Parcels { parcels, more } = parcels_page(&one, 0) else {
+        panic!("not a page");
+    };
+    assert_eq!((parcels, more), (one, false));
+    // One over what a context message takes is refused naming it (agy's third review).
+    let size = usize::try_from(MAX_CTX_MESSAGE_SIZE).unwrap();
+    let big = serde_json::json!({"id": "p2", "data": "x".repeat(size)});
+    let CtxAnswer::Error { reason } = parcels_page(&big, 0) else {
+        panic!("not refused");
+    };
+    assert!(reason.contains("Parcel p2 is"), "{reason}");
 }

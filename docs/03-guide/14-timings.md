@@ -143,6 +143,7 @@ accepted, so an old deployment starts, and have no effect.
 | `SCHEDR_HIDDEN__POSTMAN__OUT_FIRST` | 10 s | How long a deployment refusing deliveries in a row is left out at first; doubled each time. |
 | `SCHEDR_HIDDEN__POSTMAN__OUT_MOST` | 10 min | The longest a deployment is left out. |
 | `SCHEDR_HIDDEN__POSTMAN__BUS_TIMEOUT` | 30 s | The longest a bus may take to accept what `schedr-postman` publishes, or to connect. |
+| `SCHEDR_HIDDEN__POSTMAN__KAFKA_STALL` | 10 min | How long a Kafka bus may read nothing before it makes its clients anew (B337: librdkafka ignores a topic recreated with a lower leader epoch for as long as a client lives), doubled after each renewal that read nothing since, to an hour; also the least between two renewals after every broker was away. Each renewal rebalances the postman's group for a few seconds. |
 | `SCHEDR_HIDDEN__POSTMAN__REPORT_EVERY` | 30 s | The longest between two reports a `schedr-postman` copy sends a deployment for its Deployments page; a change but the counts sends one at once. |
 | `SCHEDR_HIDDEN__EVENTS__FUTURE_TOLERANCE` | 1 min | How far ahead of the clock a posted event's `at` may be, posted to a webserver or by a task through its master; later is refused. Set it on both roles. |
 

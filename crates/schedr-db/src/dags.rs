@@ -904,6 +904,10 @@ impl Database {
         const NO_LISTENERS: &str = "DELETE FROM event_listeners WHERE dag_id = $1";
         const LISTENER: &str =
             "INSERT INTO event_listeners (dag_id, listened, messages) VALUES ($1, $2, $3{json})";
+        // The depots it reads (decision 549), written again from its current code, as listening.
+        const NO_READERS: &str = "DELETE FROM depot_readers WHERE dag_id = $1";
+        const READER: &str = "INSERT INTO depot_readers (dag_id, depot, senders, read_by) \
+            VALUES ($1, $2, $3{json}, $4)";
         // As retention's: not one a new run's foreign key waits for.
         const LOCK: &str = "SELECT dag_id FROM dags WHERE dag_id = $1 FOR NO KEY UPDATE";
         let now = db_time(now);
@@ -923,6 +927,10 @@ impl Database {
                     }
                 };
                 crate::query::query(sql(backend, NO_LISTENERS))
+                    .bind(dag_id)
+                    .execute(&mut *tx)
+                    .await?;
+                crate::query::query(sql(backend, NO_READERS))
                     .bind(dag_id)
                     .execute(&mut *tx)
                     .await?;
@@ -988,6 +996,24 @@ impl Database {
                             .bind(parse_id)
                             .execute(&mut *tx)
                             .await?;
+                        for depot in &dag.depots {
+                            let senders: Vec<&str> = depot
+                                .reader
+                                .senders
+                                .iter()
+                                .map(schedr_model::parcels::SenderPattern::as_str)
+                                .collect();
+                            crate::query::query(sql(backend, READER))
+                                .bind(dag.id.as_str())
+                                .bind(depot.name.as_str())
+                                .bind(to_json(&senders))
+                                .bind(match depot.read_by {
+                                    schedr_model::parcels::ReadBy::All => "all",
+                                    schedr_model::parcels::ReadBy::AtLeastOne => "at_least_one",
+                                })
+                                .execute(&mut *tx)
+                                .await?;
+                        }
                         for (listened, messages) in listeners(dag) {
                             crate::query::query(sql(backend, LISTENER))
                                 .bind(dag.id.as_str())
@@ -1054,11 +1080,29 @@ impl Database {
 /// What a DAG's trigger waits for, a name or a prefix (decision 486: a post of it clears that
 /// trigger's stored look): `EventNamed`'s, or an `@trigger(wait_for=EventNamed(...))`'s (B310);
 /// from [`Dag::listened`], the one rule of what a DAG listens to.
-fn trigger_listens(dag: &Dag) -> Option<&str> {
+fn trigger_listens(dag: &Dag) -> Option<String> {
+    // A depot's Parcels (decision 549): woken by a Parcel stored there, as a post wakes a name.
+    let depot = match &dag.trigger {
+        schedr_model::Trigger::Parcels { depot } => Some(depot.as_str()),
+        schedr_model::Trigger::Event { task, .. } => match &task.kind {
+            schedr_model::task::TaskKind::Sensor {
+                wait_for: Some(wait_for),
+                ..
+            } => match &wait_for.parcels {
+                Some(schedr_model::parcels::ReaderRef::Depot(depot)) => Some(depot.as_str()),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(depot) = depot {
+        return Some(format!("@depot:{depot}"));
+    }
     dag.listened()
         .into_iter()
         .find(|(_, how)| *how == schedr_model::dag::Listens::Trigger)
-        .map(|(event, _)| event.of.as_str())
+        .map(|(event, _)| event.of.as_str().to_owned())
 }
 
 /// A DAG's `event_listeners` rows: each `EventNamed` taking messages (decision note 54: one

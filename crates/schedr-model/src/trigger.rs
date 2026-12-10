@@ -95,6 +95,12 @@ pub enum Trigger {
         /// Which events: its name (a trigger takes no key).
         event: crate::task::EventNamed,
     },
+    /// `trigger=orders.parcels(...)` (decision 549): a run per Parcel the DAG's reader of this
+    /// depot takes, taken as the run is created.
+    Parcels {
+        /// The depot, read through the DAG's reader of it.
+        depot: crate::parcels::DepotName,
+    },
 }
 
 /// The longest key an event may have, in bytes: it is stored with every event and sent back as a
@@ -206,9 +212,9 @@ pub struct MessageOrigin {
 
 impl Trigger {
     /// Its kind as the UI names it and `dag_triggers.kind` stores it (decision 459):
-    /// `schedule` (cron, every, once), `run_of`, `chained` or `event` (by a trigger or by name);
-    /// `None` for no trigger. A change of kind pauses it; another trigger of the same kind
-    /// keeps its switch.
+    /// `schedule` (cron, every, once), `run_of`, `chained` or `event` (by a trigger, by name or
+    /// by a depot's Parcels); `None` for no trigger. A change of kind pauses it; another
+    /// trigger of the same kind keeps its switch.
     #[must_use]
     pub const fn kind(&self) -> Option<&'static str> {
         match self {
@@ -216,7 +222,8 @@ impl Trigger {
             Self::Cron { .. } | Self::Every { .. } | Self::Once { .. } => Some("schedule"),
             Self::RunOf { .. } => Some("run_of"),
             Self::Chained { .. } => Some("chained"),
-            Self::Event { .. } | Self::EventNamed { .. } => Some("event"),
+            // A run per arrival, as an event's: stored as `event` (0001's CHECK, released).
+            Self::Event { .. } | Self::EventNamed { .. } | Self::Parcels { .. } => Some("event"),
         }
     }
 
@@ -255,7 +262,10 @@ impl Trigger {
     pub const fn brings_event(&self) -> bool {
         matches!(
             self,
-            Self::Event { .. } | Self::RunOf { .. } | Self::EventNamed { .. }
+            Self::Event { .. }
+                | Self::RunOf { .. }
+                | Self::EventNamed { .. }
+                | Self::Parcels { .. }
         )
     }
 
@@ -270,7 +280,8 @@ impl Trigger {
             | Self::Once { .. }
             | Self::Event { .. }
             | Self::RunOf { .. }
-            | Self::EventNamed { .. } => false,
+            | Self::EventNamed { .. }
+            | Self::Parcels { .. } => false,
         }
     }
 
@@ -286,7 +297,8 @@ impl Trigger {
             | Self::Chained { .. }
             | Self::Once { .. }
             | Self::RunOf { .. }
-            | Self::EventNamed { .. } => None,
+            | Self::EventNamed { .. }
+            | Self::Parcels { .. } => None,
         }
     }
 
@@ -299,7 +311,8 @@ impl Trigger {
             | Self::Chained { .. }
             | Self::Once { .. }
             | Self::RunOf { .. }
-            | Self::EventNamed { .. } => None,
+            | Self::EventNamed { .. }
+            | Self::Parcels { .. } => None,
         }
     }
 }

@@ -18,12 +18,29 @@ pub const TASK_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/events"),
     ("GET", "/api/v1/events"),
     ("POST", "/api/v1/messages"),
+    ("POST", PARCELS),
     ("POST", NOTIFICATIONS),
 ];
+
+/// A Parcel a task sends (decision 549, `parcels/sending/from-code`): its ID computed by the
+/// master from the attempt's run, task and map index and the count the worker numbered it with
+/// (`parcels/addressing/id`), so a retry sends the same ID.
+pub const PARCELS: &str = "/api/v1/parcels";
 
 /// A task's own notification: `{"channel": ..., "text": ..., "data": ...}`, answered 202 once
 /// queued.
 pub const NOTIFICATIONS: &str = "/api/v1/notifications";
+
+/// A Parcel a task sends, as the master gives it to the API: its ID
+/// (`parcels/addressing/id`) and its run, whose end closes its reply box
+/// (`parcels/replies/box`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskParcel {
+    /// Its ID.
+    pub id: String,
+    /// The sending attempt's run.
+    pub run_id: String,
+}
 
 /// A request a task made, as the router gets it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +55,9 @@ pub struct TaskApiRequest {
     pub idempotency_key: Option<String>,
     /// Who makes it: `task:<dag>/<run>/<task>` or `trigger:<dag>`, recorded as the user.
     pub caller: String,
+    /// A task's send to [`PARCELS`]: the ID the master computed and the sending run; none
+    /// otherwise.
+    pub parcel: Option<TaskParcel>,
 }
 
 /// What the router answered.
@@ -94,8 +114,8 @@ impl ApiJob {
 pub enum ApiCallPlan {
     /// Refused: the answer.
     Answered(Box<Outgoing>),
-    /// To run.
-    Run(ApiJob),
+    /// To run (boxed: a task's Parcel makes it the larger by far).
+    Run(Box<ApiJob>),
 }
 
 fn answer(worker_id: &str, request_id: u64, status: u16, body: Vec<u8>) -> Outgoing {
@@ -173,6 +193,11 @@ impl NotifyRequest {
     }
 }
 
+/// A call's path without its query.
+fn bare(path: &str) -> &str {
+    path.split_once('?').map_or(path, |(bare, _)| bare)
+}
+
 fn refusal(why: &str) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({ "error": why })).unwrap_or_default()
 }
@@ -221,7 +246,7 @@ impl MasterCore {
         Ok(vec![
             match self.plan_api_call(worker_id, call, now).await? {
                 ApiCallPlan::Answered(answer) => *answer,
-                ApiCallPlan::Run(job) => job.run().await,
+                ApiCallPlan::Run(job) => (*job).run().await,
             },
         ])
     }
@@ -281,19 +306,100 @@ impl MasterCore {
         let Some(api) = self.task_api.clone() else {
             return refuse(503, "this master serves no API to tasks");
         };
+        let (body, parcel) = if bare(&call.path) == PARCELS {
+            match self.parcel_send(&call).await? {
+                Ok((body, parcel)) => (body, Some(parcel)),
+                Err((status, why)) => return refuse(status, &why),
+            }
+        } else {
+            (call.body_json.clone(), None)
+        };
         let request = TaskApiRequest {
             method: call.method.to_ascii_uppercase(),
             path: call.path.clone(),
-            body: call.body_json.clone(),
+            body,
             idempotency_key: Some(call.idempotency_key.clone()).filter(|key| !key.is_empty()),
             caller,
+            parcel,
         };
-        Ok(ApiCallPlan::Run(ApiJob {
+        Ok(ApiCallPlan::Run(Box::new(ApiJob {
             api,
             request,
             worker_id: worker_id.to_owned(),
             request_id: call.request_id,
-        }))
+        })))
+    }
+
+    /// A task's Parcel (`parcels/addressing/id`): the body without the count the worker added
+    /// (`sent`), and the ID computed from the attempt's run, task and map index and that count;
+    /// refused for a trigger (not an attempt: no ID would be the same on its next call).
+    async fn parcel_send(
+        &self,
+        call: &pb::ApiCall,
+    ) -> Result<Result<(Vec<u8>, TaskParcel), (u16, String)>, CoreError> {
+        if !call.trigger_dag_id.is_empty() {
+            return Ok(Err((
+                403,
+                "a trigger function sends no Parcels: a task does, its Parcel's ID the same when \
+                 retried"
+                    .to_owned(),
+            )));
+        }
+        let hold = HoldId::parse(&call.attempt_id);
+        let Some(attempt) = self.db.attempt(hold.attempt()).await? else {
+            return Ok(Err((
+                403,
+                "no open attempt of this worker makes it".to_owned(),
+            )));
+        };
+        let mut body: serde_json::Value = match serde_json::from_slice(&call.body_json) {
+            Ok(body @ serde_json::Value::Object(_)) => body,
+            _ => return Ok(Err((400, "the Parcel is a JSON object".to_owned()))),
+        };
+        // The agent's, never the task's: it sets both on every send (a cleanup's numbered apart,
+        // agy's review of M5.5d1 and d3).
+        let cleanup = body
+            .as_object_mut()
+            .and_then(|fields| fields.remove("cleanup"))
+            .is_some_and(|cleanup| cleanup == serde_json::Value::Bool(true));
+        let sent = body
+            .as_object_mut()
+            .and_then(|fields| fields.remove("sent"))
+            .and_then(|sent| sent.as_u64())
+            .and_then(|sent| u32::try_from(sent).ok());
+        let Some(sent) = sent else {
+            return Ok(Err((
+                400,
+                "the worker numbered no Parcel (`sent`): it is older than this master; upgrade \
+                 the worker"
+                    .to_owned(),
+            )));
+        };
+        // Its key when given, else its content and its count among the same (decision note
+        // 118): a retry's IDs the same whatever it refused, skipped or reordered.
+        let content = serde_json::to_string(&body).unwrap_or_default();
+        let key = body.get("key").and_then(serde_json::Value::as_str);
+        let by = match key {
+            Some(key) => schedr_db::parcels::Sent::Key(key),
+            None => schedr_db::parcels::Sent::Content(&content, sent),
+        };
+        let id = schedr_db::parcels::parcel_id(
+            &attempt.run_id,
+            attempt.task_id.as_str(),
+            attempt.map_index,
+            if cleanup {
+                schedr_db::parcels::SentFrom::Cleanup(by)
+            } else {
+                schedr_db::parcels::SentFrom::Code(by)
+            },
+        );
+        Ok(Ok((
+            serde_json::to_vec(&body).unwrap_or_default(),
+            TaskParcel {
+                id,
+                run_id: attempt.run_id,
+            },
+        )))
     }
 
     /// A task's own notification (decision 421): to a channel of its DAG, or a server one,

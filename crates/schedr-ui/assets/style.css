@@ -470,6 +470,14 @@ td.connection-result .warning-text, td.connection-result .dim { font-size: 0.9em
 .resource-state.cleanup_cancelled { color: var(--waiting); }
 .resource-state.setting_up, .resource-state.cleaning_up { color: var(--running); }
 .resource-state.waiting_for_users { color: var(--resource); }
+/* A sent Parcel's state (decision 549): read green, partly read and delivered on their way,
+   expired red; its receipts and hints a line each. */
+.parcel-state { font-weight: 600; }
+.parcel-state.read { color: var(--ok); }
+.parcel-state.sending, .parcel-state.delivered { color: var(--running); }
+.parcel-state.partly_read, .parcel-state.partly_read_final { color: var(--waiting); }
+.parcel-state.expired { color: var(--failed); }
+table.parcels .receipt, table.depots .held { white-space: nowrap; }
 .resource-state.not_needed { color: var(--dim); }
 .resource-note { color: var(--dim); }
 .cleanup.ok { color: var(--ok); }

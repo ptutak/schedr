@@ -1,13 +1,14 @@
 # STATUS.md's notes: only what the records can't show. `make records` writes STATUS.md from the
 # plan, decisions, questions, bugs, JOURNAL.md and this file. Rewrite it at each step's or
 # session's end (never append): what's half-done, what waits for the user, the rules in force.
-updated = 2026-12-07
+updated = 2026-12-10
 
 in_progress = [
-    "M5.5c done (2026-12-07): Parcels between deployments, the transport: storage and the mailbox port (c1), the postman's round (c2); decision notes 105 to 111 taken building it (the user's: L1, C3, E3, P1, D1 with 7 days, S1, R1). agy reviewed it in six rounds (13, 8, 3, 2, 4, 1 findings; the last scoring 3), Grok gave a second security review (4 findings: 2 agy's too, 2 became DN108 and DN109). Next: M5.5d (d1 the Python API, d2 the master with holds and returns, d3 the task API and the UI, d4 the guide and a Stress scenario), then M5.5b, then M6.",
+    "M5.5d done (2026-12-10): Parcels between deployments, the DAG side (d1 Python API, d2 master with holds and returns, d3 task API, CLI and UI, d4 guide, d5 chaos-kind). Its decisions while building and reviewing: DN112 to DN125 (the user's: DN120 settling only at a run's end, DN121 several declarations read alike, DN122 a Kafka bus renewed after 10 quiet minutes, DN123 a Kafka join never waited for and retried, DN124 depots' read rules refused within a parse only and shown across, DN125 that warning in the Status block). Reviews: settling 18 rounds (the last none), Kafka 5 (9, 9, 5, 3, 2), depots 2 (7, then 1; the user ended it). Next: M5.5e (chaos over RabbitMQ, the user, 2026-12-10), M5.5b (sign-in without a mesh: Dex, the same oauth2Proxy block), R1.5 (library updates, majors too, then 1.5.0rc1), then the flaky bugs B338, B339, B342.",
     "1.4.0 released (2026-12-07) on 3837dbd1; R1.4 done.",
     "Left for the user: Grok's third idea on B322, `schedr_changes` announced once per master round instead of by each commit's triggers: a decision on the live updates' design, not taken.",
     "Left for the user (2026-12-04): Grok's third review of M5.4d2 (a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key); overrule if wanted.",
+    "Small decisions the user may overrule (2026-12-09, found writing the Parcels guide's example): a reply box's reader orders itself after its Parcel, once delivered (a plain >> from it, decision 324), the master having refused it unordered; a Parcels trigger's run reads its Parcel as dag_ctx.event.data (a ReceivedParcel), and a run of such a DAG started by hand needs an event, as an EventNamed DAG's; examples/parcels.toml gives the docs example a sender name.",
     "Small decisions the user may overrule: M5.4h's `[postman] bind`, view port 8085, make standalone-separate-ui's ports, scenario 26's warm-up left out; M5.5c's: a read copy always counted even if its DAG is paused later (DN107), a Parcel deadline past longest_wait accepted on the node side with the too_far hint on the run (DN109, option A).",
     "Disk (2026-12-07): C: at about 15 GB free. Claude stops below 10 GB free; the user deletes.",
     "Scenario 14 (quiet DAGs) fails now and then in the quick profile only; not logged as a bug (the user, 2026-12-01).",
@@ -15,10 +16,16 @@ in_progress = [
 ]
 
 waiting = [
-    "B328 (high, reliability; predates M5.5c, from M5.4e): a Kafka commit the bus gave up on waits with no limit on tokio's blocking pool, wedging the bus and hanging the postman's stop. The fix's shape and its timing are the user's (A: async commit with its callback, Grok's, recommended; B: a thread of its own and a rebuilt consumer; C: a bounded runtime shutdown only).",
 ]
 
+# The user's answers for M5.5b (2026-12-10): Dex as the tests' OIDC issuer (kind and the Compose
+# example); the same `oauth2Proxy` block, rendered as a container in each reached role's pod when
+# `istio.enabled` is off (schedr on 127.0.0.1, proxy_header). Defaults taken: oauth2-proxy's image
+# pinned by digest; the CLI's token in tests by Dex's password grant; the stop rule stands.
+
 rules = [
+    "Bugs (the user, 2026-12-09): a behaviour bug found (B327 on) is fixed before moving on; a test flaking only under load is logged and fixed after the 1.5.0 candidate (B338, B339 and the like).",
+    "Unattended run (the user, 2026-12-09, before sleeping): run to the end of M5.5 (d, then b) and R1.5's candidate, then stop unless a decision is needed. The answers: publish 1.5.0rc1 once it passes (tag, PyPI, ghcr.io); the Parcel guide pages pushed with M5.5d, read after; M5.5b stops and waits if oauth2-proxy doesn't check bearer tokens itself and pass X-Forwarded-User; library updates take majors too, fixing the code, one too large left at its old version and named. Defaults kept: protocol 2.4, no safety net on decision 487. O1 to O3 accepted (decision note 117): only a round clears marks, a step's success settles through the runs noted in memory with a full pass at start and takeover (the user's), a paired Stress run without Parcels shows no slowdown before the push.",
     "Each plan step is pushed by Claude once done and checked (review ended, make check, records, squash, undone gate); anything else waits for the user's word (the user, 2026-12-02).",
     "Before a release, every bug found is fixed, none logged, but B306, B38, B39, B314, B315, B325 and B326 (the user, 2026-12-02, 2026-12-05 and 2026-12-07: the flaky tests B325 and B326 in B306, B314 and B315's category).",
     "Profiling runs locally (stress scenarios with timers or statement counts on one build); a comparison of versions is a paired run on CI, never local (the user, 2026-12-01).",

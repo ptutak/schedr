@@ -1,0 +1,33 @@
+title = "A task's Parcel ID from its key, else its content; a task's reply_to finds its own run's copy first"
+date = 2026-12-09
+by = "user"  # user, claude
+on = "D549"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The user (2026-12-09), after agy's review of M5.5d1 and d3 found that numbering a task's
+Parcels by the order of its sends duplicated one on a retry whether a refused send was retried
+in the task's code (its number used up) or skipped (its number given to the next): a task's
+Parcel ID comes from the sending run, task and map index, whether its cleanup sent it, and its
+`key=` when the task gives one, else its content (address, depot, `reply_to`, `in_reply_to`,
+data, `wait_for`) and which identical send of the attempt it is. A retry sends the same IDs
+whatever it refused, skipped or reordered; the same key with other content is refused (409),
+never sent twice; a send without a key whose data changes on a retry is a new Parcel. A
+cleanup's sends are counted apart, the same on every try and on any worker.
+
+The user, the same day, on who may answer a received Parcel (option A of three): a task's
+`reply_to` finds the copy its own run holds first, then one of its DAG's copies, then any this
+deployment received; several senders' at the first level found are refused, naming them (DN110).
+Not chosen: only the run holding the Parcel (B), only its DAG (C).
+
+Not chosen: the n-th send of the attempt, a refused one keeping its number (as built in M5.5d3)
+or giving it back (agy's and Claude's), each duplicating one of the two patterns; the content
+alone, a key counted as one more field (a retry whose data drifts sent twice even with a key).
+'''
+history = "JOURNAL.md#DN118"
+changes = ["parcels/addressing/id", "parcels/replies/reply"]
+diff = [
+  "-- `parcels/addressing/id` [decided M5.5d] (D549): A Parcel's ID is computed from the sending run, node and map index (a task's send: the attempt's task, map index and a counter), so a retry sends the same ID and the inbox drops the repeat.",
+  "+- `parcels/addressing/id` [decided M5.5d] (D549, DN118): A Parcel's ID is computed from the sending run, node and map index; a task's send from its task and map index, whether its cleanup sent it, and its `key=` when given, else its content (address, depot, `reply_to`, `in_reply_to`, data, `wait_for`) and which identical send of the attempt it is: a retry sends the same IDs whatever it refused, skipped or reordered, and the inbox drops the repeat; the same key with other content is refused (409).",
+  "-- `parcels/replies/reply` [decided M5.5d] (D549, DN103): `parcel.reply(data)` in a task sends a new Parcel to the received one's sender with `in_reply_to` filled; in a DAG a reply is a node, `Parcel(reply_to=answer, data=...)`, `answer` a received Parcel upstream (a wait's or a reader's value). It travels on the sender federation's topic to the answered Parcel's ID, not to a depot, and is itself a Parcel, with its receipts, that can be answered.",
+  "+- `parcels/replies/reply` [decided M5.5d] (D549, DN103, DN118): `parcel.reply(data)` in a task sends a new Parcel to the received one's sender with `in_reply_to` filled; in a DAG a reply is a node, `Parcel(reply_to=answer, data=...)`, `answer` a received Parcel upstream (a wait's or a reader's value). A task's `reply_to` finds the copy its own run holds first, then one of its DAG's copies, then any received here. It travels on the sender federation's topic to the answered Parcel's ID, not to a depot, and is itself a Parcel, with its receipts, that can be answered.",
+]

@@ -82,7 +82,9 @@ reads from any of them to its own deployments. It never relays from one bus to a
   with its own key and naming its own id).
 - **Commits.** A postman commits a Kafka offset, or acknowledges a RabbitMQ delivery, only once
   every deployment of its own that listens took the message. A message leaves its outbox only
-  once every bus accepted it.
+  once every bus accepted it. A Kafka commit waits for the broker's answer on a thread of the
+  bus's own: a broker that stops answering delays commits, never reading nor the postman's
+  stop.
 - **Joining.** A postman reads what is published from when it joins. A new Kafka group starts at
   the log's end; a RabbitMQ message no queue takes is counted (`schedr_postman_unrouted`) and
   warned about.

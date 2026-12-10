@@ -20,6 +20,7 @@ in a thread, so a trigger's loop goes on meanwhile.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 from dataclasses import dataclass
 from datetime import datetime
@@ -37,15 +38,18 @@ __all__ = [
     "PostedEvent",
     "SentMessage",
     "aevents",
+    "aparcel",
     "apost_event",
     "asend",
     "events",
+    "parcel",
     "post_event",
     "send",
 ]
 
 _EVENTS = "/api/v1/events"
 _MESSAGES = "/api/v1/messages"
+_PARCELS = "/api/v1/parcels"
 _NOTIFICATIONS = "/api/v1/notifications"
 _CTX_FD_ENV = "SCHEDR_CTX_FD"
 _TIMEOUT = 100.0
@@ -376,6 +380,50 @@ class Client:
         answer = self.request("POST", _MESSAGES, json=body, idempotency_key=idempotency_key)
         return SentMessage.from_json(_object(answer))
 
+    def parcel(
+        self,
+        to: str | None,
+        depot: str | None,
+        data: object = None,
+        *,
+        key: str | None = None,
+        in_reply_to: str | None = None,
+        reply_to: str | None = None,
+        wait_for: str | None = None,
+    ) -> str:
+        """Sends a Parcel to a depot of one deployment, or a reply (decision 549).
+
+        It waits in this deployment's outbox and is repeated until its receipt comes; this
+        returns once it is queued, waiting for nothing. From a task, its ID is computed from the
+        task and the order it sends its Parcels in, so a retried task sends the same ones
+        (`parcels/addressing/id`); a trigger function sends none. Needs ``[messages] sender``.
+
+        Args:
+            to: The deployment, ``"federation/sender"``; ``None`` with ``reply_to``.
+            depot: The depot there; ``None`` with ``reply_to``.
+            data: Its data, JSON.
+            key: Its key, your own.
+            in_reply_to: A Parcel it refers to, by its ID.
+            reply_to: A Parcel received here it answers, by its ID: sent to its sender.
+            wait_for: ``"read"`` to repeat it until read; ``"delivered"`` by default.
+
+        Returns:
+            Its ID.
+        """
+        body: dict[str, object] = {"data": data}
+        for name, value in (
+            ("to", to),
+            ("depot", depot),
+            ("key", key),
+            ("in_reply_to", in_reply_to),
+            ("reply_to", reply_to),
+            ("wait_for", wait_for),
+        ):
+            if value is not None:
+                body[name] = value
+        answer = _object(self.request("POST", _PARCELS, json=body))
+        return str(answer["id"])
+
     def notify(self, channel: str, *, text: str | None = None, data: object = None) -> None:
         """Sends a message to a notification channel, from a running task (decision 421).
 
@@ -488,6 +536,61 @@ async def asend(
     client = Client()
     return await asyncio.to_thread(
         client.send, name, data, key=key, at=at, idempotency_key=idempotency_key
+    )
+
+
+def parcel(
+    to: str,
+    depot: str,
+    data: object = None,
+    *,
+    key: str | None = None,
+    in_reply_to: str | None = None,
+    wait_for: str | None = None,
+) -> str:
+    """Sends a Parcel to a depot of one deployment as :meth:`Client.parcel`, from a task.
+
+    Args:
+        to: The deployment, ``"federation/sender"``.
+        depot: The depot there.
+        data: Its data, JSON.
+        key: Its key, your own.
+        in_reply_to: A Parcel it refers to, by its ID.
+        wait_for: ``"read"`` to repeat it until read; ``"delivered"`` by default.
+
+    Returns:
+        Its ID, once it is queued.
+    """
+    return Client().parcel(to, depot, data, key=key, in_reply_to=in_reply_to, wait_for=wait_for)
+
+
+async def aparcel(
+    to: str,
+    depot: str,
+    data: object = None,
+    *,
+    key: str | None = None,
+    in_reply_to: str | None = None,
+    wait_for: str | None = None,
+) -> str:
+    """:func:`parcel` from a coroutine: run in a thread, the loop goes on meanwhile.
+
+    Args:
+        to: The deployment, ``"federation/sender"``.
+        depot: The depot there.
+        data: Its data, JSON.
+        key: Its key, your own.
+        in_reply_to: A Parcel it refers to, by its ID.
+        wait_for: ``"read"`` to repeat it until read; ``"delivered"`` by default.
+
+    Returns:
+        Its ID, once it is queued.
+    """
+    client = Client()
+    return await asyncio.to_thread(
+        functools.partial(
+            client.parcel, to, depot, data, key=key, in_reply_to=in_reply_to, wait_for=wait_for
+        )
     )
 
 

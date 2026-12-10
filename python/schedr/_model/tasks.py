@@ -7,6 +7,7 @@ from typing import Any
 
 from schedr._model.events import EventSpec
 from schedr._model.ids import validate_task_id
+from schedr._model.parcels import ParcelKind, ReaderRef, TaskParcels, WaitForParcelsKind
 from schedr._model.types import TypeDesc
 from schedr._model.values import Reference, SecretDecl, Template, Value
 
@@ -322,6 +323,7 @@ class SensorWaitFor:
         timeout_ms: ``wait_for=..., timeout=...``: how long one call may take.
         event: Which events, for an ``EventNamed``: a name or a prefix, and which messages.
         event_key: Its key; ``None``: any.
+        parcels: Which of the DAG's readers, for a reader's Parcels (decision 549).
     """
 
     dag: str | None
@@ -331,6 +333,7 @@ class SensorWaitFor:
     timeout_ms: int | None = None
     event: EventSpec | None = None
     event_key: Value | None = None
+    parcels: ReaderRef | None = None
 
     def references(self) -> list[Reference]:
         """Its event key's references.
@@ -348,7 +351,9 @@ class SensorWaitFor:
             ``{"event": {"name": ...}, "param": ...}``, with what is set.
         """
         shown: dict[str, Any]
-        if self.event is not None:
+        if self.parcels is not None:
+            shown = {"parcels": self.parcels.to_json(), "param": self.param}
+        elif self.event is not None:
             event = self.event.to_json()
             if self.event_key is not None:
                 event["key"] = self.event_key.to_json()
@@ -749,6 +754,8 @@ type TaskKind = (
     | FirstOfKind
     | WaitForKind
     | WaitForEventKind
+    | WaitForParcelsKind
+    | ParcelKind
     | TriggerDagKind
     | ExtensionKind
 )
@@ -928,6 +935,8 @@ class Task:
         secrets: The secrets it declares (``secrets=``), read on demand.
         connections: The connections it opens (``connections=``), by name (decision 179).
         cleanup: What runs after each of its attempts (``cleanup=``), if anything.
+        parcels: ``@task(parcels=orders.parcels(...))``: the reader whose Parcels its first
+            attempt takes (decision 549).
     """
 
     id: str
@@ -940,6 +949,7 @@ class Task:
     secrets: tuple[SecretDecl, ...] = ()
     connections: tuple[str, ...] = ()
     cleanup: TaskCleanup | None = None
+    parcels: TaskParcels | None = None
 
     def __post_init__(self) -> None:
         """Validates the task ID.
@@ -988,4 +998,6 @@ class Task:
             result["connections"] = list(self.connections)
         if self.cleanup is not None:
             result["cleanup"] = self.cleanup.to_json()
+        if self.parcels is not None:
+            result["parcels"] = self.parcels.to_json()
         return result

@@ -355,7 +355,7 @@ impl Dispatcher {
     /// What `value` stands for in the attempt's run: its `dag_ctx` fields and parameters
     /// filled in, its upstream outputs read; `Err` with why it can't be (validation refuses
     /// templates and secrets).
-    async fn resolve_here(
+    pub(super) async fn resolve_here(
         &self,
         attempt: &ChainedAttempt,
         context: &Context,
@@ -377,7 +377,7 @@ impl Dispatcher {
 
     /// Ends a `TriggerDagOperator`'s attempt and moves its run on, in one transaction; whether
     /// it failed it.
-    async fn end_chained(
+    pub(super) async fn end_chained(
         &mut self,
         in_round: &InRound,
         attempt: &ChainedAttempt,
@@ -418,16 +418,16 @@ impl Dispatcher {
 }
 
 /// An outcome and its value.
-type Ended = (&'static str, Json);
+pub(super) type Ended = (&'static str, Json);
 
-fn succeeded(outcome: &'static str, value: Json) -> (AttemptEnd, Option<Ended>) {
+pub(super) fn succeeded(outcome: &'static str, value: Json) -> (AttemptEnd, Option<Ended>) {
     (
         AttemptEnd::by_master(AttemptStatus::Success),
         Some((outcome, value)),
     )
 }
 
-fn failed(kind: &str, exception: &str, why: &str) -> AttemptEnd {
+pub(super) fn failed(kind: &str, exception: &str, why: &str) -> AttemptEnd {
     AttemptEnd {
         error_kind: Some(kind.to_owned()),
         error_summary: Some(ErrorSummary::json(exception, why)),
@@ -441,13 +441,13 @@ fn timestamp_of(json: &Json) -> Option<Timestamp> {
 }
 
 /// What the run's `dag_ctx` references read: its parameters and event.
-struct Context {
+pub(super) struct Context {
     params: Json,
     event: Option<RunEvent>,
 }
 
 impl Context {
-    async fn read(
+    pub(super) async fn read(
         db: &schedr_db::Database,
         attempt: &ChainedAttempt,
     ) -> Result<Self, DispatchError> {

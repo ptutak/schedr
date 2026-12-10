@@ -53,6 +53,10 @@ async fn run(db: &Database, id: &str, state: &str) {
     .await;
 }
 
+/// Every sender, as a depot reader's: one accepts some, never none.
+static ANY: std::sync::LazyLock<Vec<SenderPattern>> =
+    std::sync::LazyLock::new(|| vec![SenderPattern::new("*/*").unwrap()]);
+
 /// `intake` reads `depot` from `senders`.
 async fn reads(db: &Database, depot: &str, senders: &[&str]) {
     let senders = senders
@@ -213,6 +217,8 @@ async fn a_parcel_repeats_whole_until_delivered_then_probes_until_read_then_stop
     db.send_parcel(&parcel(ID, &data, Awaits::Read), "anna", None, now, 10)
         .await
         .unwrap();
+    // Every bus of its postman took it (B340): its receipts alone decide.
+    db.parcels_carried(&[ID.to_owned()]).await.unwrap();
     let due = db.parcels_due(10, now, REPEAT).await.unwrap();
     assert!(
         matches!(due.as_slice(), [Due::Whole(p)] if p.id == ID),
@@ -268,6 +274,8 @@ async fn a_parcel_waiting_for_delivered_stops_at_it_and_any_parcel_at_its_deadli
     db.send_parcel(&parcel(ID, &data, Awaits::Delivered), "anna", None, now, 10)
         .await
         .unwrap();
+    // Every bus of its postman took it (B340): its receipts alone decide.
+    db.parcels_carried(&[ID.to_owned()]).await.unwrap();
     db.send_parcel(
         &parcel(ID2, &data, Awaits::Delivered),
         "anna",
@@ -277,6 +285,8 @@ async fn a_parcel_waiting_for_delivered_stops_at_it_and_any_parcel_at_its_deadli
     )
     .await
     .unwrap();
+    // Every bus of its postman took it (B340): its receipts alone decide.
+    db.parcels_carried(&[ID2.to_owned()]).await.unwrap();
     db.take_receipts(&[receipt(Said::Delivered)]).await.unwrap();
     let due = db.parcels_due(10, now, REPEAT).await.unwrap();
     assert!(
@@ -581,6 +591,11 @@ async fn a_sent_parcel_is_forgotten_past_its_deadline_once_its_run_ended() {
         &format!("UPDATE runs SET state = 'failed' WHERE id = '{RUN}'"),
     )
     .await;
+    // Its run marked open as it sent (decision note 117): kept until a round closed its box.
+    assert_eq!(age(&db, after, week).await.1, 0);
+    db.settle_parcels(3, 100, crate::parcels::holds::Settling::Due)
+        .await
+        .unwrap();
     assert_eq!(age(&db, after, week).await.1, 1);
     assert_eq!(db.sent_parcel(ID).await.unwrap(), None);
 }
@@ -1009,7 +1024,7 @@ async fn pause(db: &Database, dag: &str) {
 
 /// Decision note 107: under `ReadBy::All` a paused DAG's open or expired copy isn't counted; a
 /// copy read is, paused since or not; `expired` only when no counted copy was read, never after
-/// `partly_read`.
+/// `partly_read`; `partly_read_final` once nothing counted is open (DN113).
 #[tokio::test]
 async fn paused_dags_arent_counted_and_expired_means_none_read() {
     let db = db().await;
@@ -1036,18 +1051,25 @@ async fn paused_dags_arent_counted_and_expired_means_none_read() {
         Answer::Stored(state, why, _) => (state, why),
         other => panic!("not stored: {other:?}"),
     };
-    // fast read, slow's copy expired, nightly paused: partly read, never expired.
+    // fast read, slow's copy open, nightly paused: partly read, never expired.
     copy_state(&db, "fast", "read").await;
     assert_eq!(state(probe_answer(&db).await), (OutState::PartlyRead, None));
+    // slow's copy expired: nothing counted left open, so final (DN113).
     execute(
         &db,
         "UPDATE parcel_copies SET state = 'expired', expired_why = 'aged' WHERE dag_id = 'slow'",
     )
     .await;
-    assert_eq!(state(probe_answer(&db).await), (OutState::PartlyRead, None));
+    assert_eq!(
+        state(probe_answer(&db).await),
+        (OutState::PartlyReadFinal, None)
+    );
     // fast paused after reading: its read still counts.
     pause(&db, "fast").await;
-    assert_eq!(state(probe_answer(&db).await), (OutState::PartlyRead, None));
+    assert_eq!(
+        state(probe_answer(&db).await),
+        (OutState::PartlyReadFinal, None)
+    );
     // Had nothing been read: expired, the paused DAG's unread copy not holding it back.
     execute(
         &db,
@@ -1129,6 +1151,8 @@ async fn a_state_past_what_is_awaited_stops_the_repeats() {
         db.send_parcel(&parcel(id, &data, awaits), "anna", None, now, 10)
             .await
             .unwrap();
+        // Every bus of its postman took it (B340): its receipts alone decide.
+        db.parcels_carried(&[id.to_owned()]).await.unwrap();
         let mut partly = receipt(Said::PartlyRead);
         partly.parcel_id = id;
         db.take_receipts(&[partly]).await.unwrap();
@@ -1216,8 +1240,38 @@ async fn a_received_parcels_id_is_its_senders() {
             .unwrap(),
         [Answer::delivered()]
     );
-    let senders = db.received_parcel_senders(ID).await.unwrap();
+    let senders = db.received_parcel_senders(ID, None).await.unwrap();
     assert_eq!(senders.len(), 2, "{senders:?}");
+    // A run holding one of them answers that one's sender (the user, 2026-12-09: agy's review
+    // of M5.5d1 and d3); another run, none held, finds both still.
+    execute(
+        &db,
+        &format!(
+            "UPDATE parcel_copies SET state = 'held', held_by = '{RUN}', held_run = '{RUN}' \
+             WHERE parcel_id = '{ID}' AND from_sender = 'prod-other'"
+        ),
+    )
+    .await;
+    assert_eq!(
+        db.received_parcel_senders(ID, Some(RUN)).await.unwrap(),
+        [("acme-us".to_owned(), "prod-other".to_owned())]
+    );
+    let other = "0193a000-0000-7000-8000-0000000000ff";
+    assert_eq!(
+        db.received_parcel_senders(ID, Some(other))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    execute(
+        &db,
+        &format!(
+            "UPDATE parcel_copies SET state = 'read', held_by = NULL, held_run = NULL \
+             WHERE parcel_id = '{ID}' AND from_sender = 'prod-other'"
+        ),
+    )
+    .await;
     // The first sender's is still read.
     let Answer::Stored(state, _, _) = probe_answer(&db).await else {
         panic!("not stored")
@@ -1364,7 +1418,1789 @@ async fn two_senders_parcels_of_one_id_expire_and_go_apart() {
         1
     );
     assert_eq!(
-        db.received_parcel_senders(ID).await.unwrap(),
+        db.received_parcel_senders(ID, None).await.unwrap(),
         [("acme-us".to_owned(), "prod-b".to_owned())]
     );
+}
+
+/// M5.5d (`parcels/depots/held`): a reader takes the oldest unread copy, held by what took it;
+/// taking again gives what is held already, and another takes none of it.
+#[tokio::test]
+async fn a_reader_takes_the_oldest_copy_and_again_the_same() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!({"n": 1});
+    let at = ts("2026-12-07T10:00:00Z");
+    for (id, key) in [(ID, "o-1"), (ID2, "o-2")] {
+        let mut item = arriving(
+            id,
+            Incoming::Parcel {
+                depot: "orders",
+                data: &data,
+            },
+        );
+        item.key = Some(key);
+        db.receive_parcels(std::slice::from_ref(&item), at, cap(10), SKEW)
+            .await
+            .unwrap();
+    }
+    let senders = [schedr_model::parcels::SenderPattern::new("acme-us/*").unwrap()];
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &senders,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: Some("store"),
+        after: None,
+    };
+    let step = "0193a000-0000-7000-8000-0000000000b1";
+    let taken = db.take_parcels(step, &take).await.unwrap();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(
+        (
+            taken[0].id.as_str(),
+            taken[0].sender.as_str(),
+            &taken[0].data
+        ),
+        (ID, "prod-us", &data)
+    );
+    assert_eq!(
+        db.take_parcels(step, &take).await.unwrap(),
+        taken,
+        "the same again"
+    );
+    let other = "0193a000-0000-7000-8000-0000000000b2";
+    let by_key = Take {
+        key: Some("o-1"),
+        ..take
+    };
+    assert_eq!(
+        db.take_parcels(other, &by_key).await.unwrap(),
+        [],
+        "held by the first"
+    );
+    let both = Take { most: 10, ..take };
+    let rest = db.take_parcels(other, &both).await.unwrap();
+    assert_eq!(
+        rest.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        [ID2]
+    );
+    let held: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT held_by, settled_by FROM parcel_copies ORDER BY parcel_id")
+            .fetch_all(sqlite(&db))
+            .await
+            .unwrap();
+    assert_eq!(
+        held,
+        [
+            (step.to_owned(), Some("store".to_owned())),
+            (other.to_owned(), Some("store".to_owned()))
+        ]
+    );
+}
+
+/// M5.5d (`parcels/depots/held`, `max-returns`): a held copy is read once its run succeeded,
+/// back unread when it failed first, and dropped `expired` (`returned`) at the third return.
+#[tokio::test]
+async fn held_copies_are_settled_by_their_runs_end() {
+    use crate::parcels::holds::{Settled, Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let at = ts("2026-12-07T10:00:00Z");
+    for id in [ID, ID2] {
+        let item = arriving(
+            id,
+            Incoming::Parcel {
+                depot: "orders",
+                data: &data,
+            },
+        );
+        db.receive_parcels(std::slice::from_ref(&item), at, cap(10), SKEW)
+            .await
+            .unwrap();
+    }
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    };
+    let runs = [
+        "0193a000-0000-7000-8000-0000000000c1",
+        "0193a000-0000-7000-8000-0000000000c2",
+    ];
+    for holder in runs {
+        run(&db, holder, "running").await;
+        assert_eq!(db.take_parcels(holder, &take).await.unwrap().len(), 1);
+    }
+    assert_eq!(
+        db.settle_parcels(3, 100, crate::parcels::holds::Settling::Due)
+            .await
+            .unwrap(),
+        Settled::default()
+    );
+    let end =
+        |id: &str, state: &str| format!("UPDATE runs SET state = '{state}' WHERE id = '{id}'");
+    execute(&db, &end(runs[0], "success")).await;
+    execute(&db, &end(runs[1], "failed")).await;
+    assert_eq!(
+        db.settle_parcels(3, 100, crate::parcels::holds::Settling::Due)
+            .await
+            .unwrap(),
+        Settled {
+            read: 1,
+            returned: 1,
+            ..Settled::default()
+        }
+    );
+    let states = |db: &Database| {
+        let pool = sqlite(db).clone();
+        async move {
+            sqlx::query_as::<_, (String, String, i32)>(
+                "SELECT parcel_id, state, returns FROM parcel_copies ORDER BY parcel_id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        states(&db).await,
+        [
+            (ID.to_owned(), "read".to_owned(), 0),
+            (ID2.to_owned(), "unread".to_owned(), 1)
+        ]
+    );
+    // Returned twice more: dropped at the third.
+    for n in 3..=4 {
+        let holder = format!("0193a000-0000-7000-8000-0000000000c{n}");
+        run(&db, &holder, "running").await;
+        assert_eq!(db.take_parcels(&holder, &take).await.unwrap().len(), 1);
+        execute(&db, &end(&holder, "cancelled")).await;
+        db.settle_parcels(3, 100, crate::parcels::holds::Settling::Due)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        states(&db).await[1],
+        (ID2.to_owned(), "expired".to_owned(), 3)
+    );
+}
+
+/// A copy held for a run that doesn't exist (gone) goes back unread with the next settling, a
+/// return counted (agy's second review of M5.5d2).
+#[tokio::test]
+async fn a_copy_held_by_nothing_is_released() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+        .await
+        .unwrap();
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    };
+    let never_stored = "0193a000-0000-7000-8000-0000000000d1";
+    assert_eq!(db.take_parcels(never_stored, &take).await.unwrap().len(), 1);
+    assert_eq!(
+        db.settle_parcels(3, 100, crate::parcels::holds::Settling::Full)
+            .await
+            .unwrap()
+            .returned,
+        1
+    );
+    let (state, returns): (String, i32) =
+        sqlx::query_as("SELECT state, returns FROM parcel_copies")
+            .fetch_one(sqlite(&db))
+            .await
+            .unwrap();
+    assert_eq!((state.as_str(), returns), ("unread", 1), "a return counted");
+}
+
+/// A sensor's cursor (`NOT_YET` to one copy) is the order copies are taken in: a copy stored in
+/// the same instant, after it by ID, is still taken; the one refused isn't.
+#[tokio::test]
+async fn a_take_after_a_copy_skips_it_but_not_one_stored_in_the_same_instant() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let at = ts("2026-12-07T10:00:00Z");
+    for id in [ID, ID2] {
+        let item = arriving(
+            id,
+            Incoming::Parcel {
+                depot: "orders",
+                data: &data,
+            },
+        );
+        db.receive_parcels(std::slice::from_ref(&item), at, cap(10), SKEW)
+            .await
+            .unwrap();
+    }
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: Some(crate::parcels::holds::After {
+            at,
+            id: ID,
+            federation: "acme-us",
+            sender: "prod-us",
+        }),
+    };
+    let holder = "0193a000-0000-7000-8000-0000000000e1";
+    let taken = db.take_parcels(holder, &take).await.unwrap();
+    assert_eq!(
+        taken.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        [ID2]
+    );
+}
+
+/// DN113: `partly_read_final` is final on the sender's side: a later `read` or `expired`
+/// moves it no more, and it stops the probes of a Parcel waiting for `read`.
+#[tokio::test]
+async fn a_partly_read_final_parcel_moves_no_more_and_stops_its_probes() {
+    let db = db().await;
+    let data = json!(1);
+    db.send_parcel(
+        &parcel(ID, &data, Awaits::Read),
+        "anna",
+        None,
+        ts("2026-12-07T10:00:00Z"),
+        10,
+    )
+    .await
+    .unwrap();
+    // Every bus of its postman took it (B340): its receipts alone decide.
+    db.parcels_carried(&[ID.to_owned()]).await.unwrap();
+    for (said, state) in [
+        (Said::PartlyRead, OutState::PartlyRead),
+        (Said::PartlyReadFinal, OutState::PartlyReadFinal),
+        (Said::Read, OutState::PartlyReadFinal),
+        (Said::Expired, OutState::PartlyReadFinal),
+    ] {
+        db.take_receipts(&[receipt(said)]).await.unwrap();
+        let sent = db.sent_parcel(ID).await.unwrap().unwrap();
+        assert_eq!(sent.state, state, "after {said:?}");
+    }
+    let repeating: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM parcels_out WHERE next_try_at IS NOT NULL")
+            .fetch_all(sqlite(&db))
+            .await
+            .unwrap();
+    assert!(repeating.is_empty(), "{repeating:?}");
+}
+
+/// `parcels/addressing/id`: a Parcel's ID is computed from where it is sent: the same for the
+/// same run, node or task, map index and count; another for any of them changed.
+#[test]
+fn a_parcels_id_is_computed_from_where_it_is_sent() {
+    use crate::parcels::parcel_id;
+    let run = "0193a000-0000-7000-8000-0000000000a1";
+    let node = parcel_id(run, "send", -1, SentFrom::Node);
+    assert_eq!(node, parcel_id(run, "send", -1, SentFrom::Node));
+    assert!(uuid::Uuid::parse_str(&node).is_ok());
+    let code = |by| parcel_id(run, "send", -1, SentFrom::Code(by));
+    // Decision note 118: a task's send by its key, else its content and its count among them.
+    assert_eq!(code(Sent::Key("k")), code(Sent::Key("k")));
+    assert_eq!(code(Sent::Content("{}", 0)), code(Sent::Content("{}", 0)));
+    let others = [
+        parcel_id(
+            "0193a000-0000-7000-8000-0000000000a2",
+            "send",
+            -1,
+            SentFrom::Node,
+        ),
+        parcel_id(run, "sent", -1, SentFrom::Node),
+        parcel_id(run, "send", 0, SentFrom::Node),
+        code(Sent::Key("k")),
+        code(Sent::Key("l")),
+        code(Sent::Content("{}", 0)),
+        code(Sent::Content("{}", 1)),
+        code(Sent::Content("[]", 0)),
+        parcel_id(run, "send", -1, SentFrom::Cleanup(Sent::Key("k"))),
+        parcel_id(run, "send", -1, SentFrom::Cleanup(Sent::Content("{}", 0))),
+    ];
+    let all: std::collections::BTreeSet<&String> = std::iter::once(&node).chain(&others).collect();
+    assert_eq!(all.len(), others.len() + 1, "{all:?}");
+}
+
+/// agy's review of M5.5d2: a reader narrowed to fewer senders than its depot's older copies
+/// came from still takes the newer copies it accepts: the read pages past the others, which
+/// wait (and age) unread.
+#[tokio::test]
+async fn a_narrowed_reader_pages_past_copies_of_senders_it_no_longer_takes() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    // 150 old copies from a sender the reader no longer takes: more than one page.
+    let olds: Vec<String> = (0..150)
+        .map(|n| format!("0193a000-0000-7000-8000-{n:012}"))
+        .collect();
+    for id in &olds {
+        let mut item = arriving(
+            id,
+            Incoming::Parcel {
+                depot: "orders",
+                data: &data,
+            },
+        );
+        item.sender = "legacy";
+        db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(1000), SKEW)
+            .await
+            .unwrap();
+    }
+    let item = arriving(
+        ID2,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.receive_parcels(&[item], ts("2026-12-07T10:00:01Z"), cap(1000), SKEW)
+        .await
+        .unwrap();
+    let senders = [SenderPattern::new("acme-us/prod-us").unwrap()];
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &senders,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    };
+    let holder = "0193a000-0000-7000-8000-0000000000e1";
+    let taken = db.take_parcels(holder, &take).await.unwrap();
+    assert_eq!(
+        taken.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        [ID2]
+    );
+    let unread = db.unread_parcels(&Take { most: 5, ..take }).await.unwrap();
+    assert!(
+        unread.is_empty(),
+        "the others aren't the reader's: {}",
+        unread.len()
+    );
+}
+
+/// agy's review of M5.5d2: a copy settled by a mapped step is read once the step succeeded as a
+/// whole (`map_index = -1`), not at its first instance; a read copy holds no more and its
+/// Parcel, no copy open, keeps no data (`parcels/receipts/tombstones`).
+#[tokio::test]
+async fn a_mapped_settling_step_settles_as_a_whole_and_a_read_parcel_keeps_no_data() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!({"secret": 1});
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+        .await
+        .unwrap();
+    let holder = "0193a000-0000-7000-8000-0000000000c1";
+    run(&db, holder, "running").await;
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: Some("store"),
+        after: None,
+    };
+    assert_eq!(db.take_parcels(holder, &take).await.unwrap().len(), 1);
+    let instance = |n: i32, state: &str| {
+        format!(
+            "INSERT INTO task_instances (id, run_id, task_id, map_index, state, try_number, \
+             updated_at) VALUES ('0193a000-0000-7000-8000-00000000d00{}', '{holder}', 'store', \
+             {n}, '{state}', 0, '2026-12-07T00:00:00Z')",
+            n + 1
+        )
+    };
+    execute(&db, &instance(-1, "success")).await;
+    execute(&db, &instance(0, "success")).await;
+    // Decision note 120: nothing settles while the run goes, its step's success or not.
+    let settle = || db.settle_parcels(3, 100, crate::parcels::holds::Settling::Due);
+    assert_eq!(settle().await.unwrap().read, 0, "the run still goes");
+    execute(
+        &db,
+        &format!("UPDATE runs SET state = 'failed' WHERE id = '{holder}'"),
+    )
+    .await;
+    assert_eq!(
+        settle().await.unwrap().read,
+        1,
+        "its step succeeded as a whole"
+    );
+    let (held_by, kept): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT c.held_by, p.data FROM parcel_copies c JOIN depot_parcels p ON p.id = c.parcel_id",
+    )
+    .fetch_one(sqlite(&db))
+    .await
+    .unwrap();
+    assert_eq!((held_by, kept), (None, None));
+}
+
+/// agy's second review of M5.5d2: two senders' Parcels of one ID stored in the same instant are
+/// two copies, in a total order: a cursor after the first still reaches the other's.
+#[tokio::test]
+async fn copies_of_one_id_from_two_senders_are_both_taken_in_order() {
+    use crate::parcels::holds::{After, Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let at = ts("2026-12-07T10:00:00Z");
+    for sender in ["prod-a", "prod-b"] {
+        let mut item = arriving(
+            ID,
+            Incoming::Parcel {
+                depot: "orders",
+                data: &data,
+            },
+        );
+        item.sender = sender;
+        db.receive_parcels(&[item], at, cap(10), SKEW)
+            .await
+            .unwrap();
+    }
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 5,
+        settled_by: None,
+        after: None,
+    };
+    let all = db.unread_parcels(&take).await.unwrap();
+    assert_eq!(
+        all.iter().map(|p| p.sender.as_str()).collect::<Vec<_>>(),
+        ["prod-a", "prod-b"]
+    );
+    let after = After {
+        at,
+        id: ID,
+        federation: "acme-us",
+        sender: "prod-a",
+    };
+    let rest = db
+        .unread_parcels(&Take {
+            after: Some(after),
+            ..take
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        rest.iter().map(|p| p.sender.as_str()).collect::<Vec<_>>(),
+        ["prod-b"]
+    );
+}
+
+/// agy's second review of M5.5d2: retention keeps a finished run a copy is still held for, until
+/// settling reads it; deleted first, the copy came back unread and was read twice.
+#[tokio::test]
+async fn retention_keeps_a_run_a_copy_is_held_for_until_settled() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+        .await
+        .unwrap();
+    let (held, newer) = (
+        "0193a000-0000-7000-8000-0000000000c1",
+        "0193a000-0000-7000-8000-0000000000c2",
+    );
+    run(&db, held, "running").await;
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    };
+    assert_eq!(db.take_parcels(held, &take).await.unwrap().len(), 1);
+    // Both ended long ago; the newer one is the one retention keeps anyway.
+    run(&db, newer, "success").await;
+    execute(
+        &db,
+        "UPDATE runs SET state = 'success', ended_at = '2026-01-01T00:00:00Z'",
+    )
+    .await;
+    let far = ts("2027-01-01T00:00:00Z");
+    db.delete_old_runs(far, 100).await.unwrap();
+    let left = |db: &Database| {
+        let pool = sqlite(db).clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM runs WHERE id = $1")
+                .bind(held)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(left(&db).await, 1, "kept while its copy is held");
+    assert_eq!(
+        db.settle_parcels(3, 100, crate::parcels::holds::Settling::Due)
+            .await
+            .unwrap()
+            .read,
+        1
+    );
+    db.delete_old_runs(far, 100).await.unwrap();
+    assert_eq!(left(&db).await, 0, "deleted once settled");
+}
+
+/// agy's second review of M5.5d2: a reply box closes once no open run holds its Parcel, also
+/// when the sent Parcel's record is gone already (the retention job's full pass then).
+#[tokio::test]
+async fn a_reply_box_closes_when_its_parcel_is_forgotten_first() {
+    let db = db().await;
+    run(&db, RUN, "running").await;
+    let data = json!(1);
+    let now = ts("2026-12-07T10:00:00Z");
+    let mut sent = parcel(ID, &data, Awaits::Delivered);
+    sent.to_federation = "acme-us";
+    sent.to_sender = "prod-us";
+    sent.run_id = Some(RUN);
+    db.send_parcel(&sent, "task:run/a", None, now, 10)
+        .await
+        .unwrap();
+    let mut reply = arriving(ID2, Incoming::Reply { data: &data });
+    reply.in_reply_to = Some(ID);
+    db.receive_parcels(&[reply], now, cap(10), SKEW)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.settle_parcels(3, 100, crate::parcels::holds::Settling::Due)
+            .await
+            .unwrap()
+            .expired,
+        0,
+        "its run runs"
+    );
+    execute(
+        &db,
+        &format!("UPDATE runs SET state = 'success' WHERE id = '{RUN}'"),
+    )
+    .await;
+    execute(&db, "DELETE FROM parcels_out").await;
+    assert_eq!(
+        db.settle_parcels(3, 100, crate::parcels::holds::Settling::Full)
+            .await
+            .unwrap()
+            .expired,
+        1
+    );
+}
+
+/// agy's third review of M5.5d2: a hold whose run is gone settles as a failed run's: at its
+/// `max_returns`th return it expires (`returned`) and its Parcel's data is cleared.
+#[tokio::test]
+async fn a_hold_whose_run_is_gone_expires_at_its_last_return() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+        .await
+        .unwrap();
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    };
+    let gone = "0193a000-0000-7000-8000-0000000000d1";
+    assert_eq!(db.take_parcels(gone, &take).await.unwrap().len(), 1);
+    execute(&db, "UPDATE parcel_copies SET returns = 2").await;
+    assert_eq!(
+        db.settle_parcels(3, 100, crate::parcels::holds::Settling::Full)
+            .await
+            .unwrap()
+            .expired,
+        1
+    );
+    let (state, why, kept): (String, Option<String>, bool) = sqlx::query_as(
+        "SELECT c.state, c.expired_why, p.data IS NOT NULL FROM parcel_copies c \
+         JOIN depot_parcels p ON p.id = c.parcel_id",
+    )
+    .fetch_one(sqlite(&db))
+    .await
+    .unwrap();
+    assert_eq!(
+        (state.as_str(), why.as_deref(), kept),
+        ("expired", Some("returned"), false)
+    );
+}
+
+/// A step of run [`RUN`] parked on `key` until far ahead: whether it is still parked.
+async fn parked_on(db: &Database, key: &str) -> impl AsyncFn(&Database) -> bool {
+    let id = "0193a000-0000-7000-8000-00000000e001";
+    execute(
+        db,
+        &format!(
+            "INSERT INTO task_instances (id, run_id, task_id, map_index, state, try_number, \
+             updated_at) VALUES ('{id}', '{RUN}', 'wait', -1, 'queued', 0, \
+             '2026-12-07T00:00:00Z')"
+        ),
+    )
+    .await;
+    db.park_wait(id, ts("2026-12-09T00:00:00Z"), (None, Some(key)))
+        .await
+        .unwrap();
+    async move |db: &Database| {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT look_at IS NOT NULL FROM task_instances WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(sqlite(db))
+        .await
+        .unwrap()
+    }
+}
+
+/// agy's third review of M5.5d2: a waiting copy promoted wakes the step parked on its depot.
+#[tokio::test]
+async fn a_promoted_copy_wakes_the_wait_parked_on_its_depot() {
+    let db = db().await;
+    run(&db, RUN, "running").await;
+    // As `a_full_dags_copy_waits_and_is_promoted_as_room_frees`: nightly full, fast with room,
+    // so nightly's copy of the second waits.
+    dag_reads(&db, "nightly", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let at = ts("2026-12-07T10:00:00Z");
+    let parcel = |id| {
+        arriving(
+            id,
+            Incoming::Parcel {
+                depot: "orders",
+                data: &data,
+            },
+        )
+    };
+    db.receive_parcels(&[parcel(ID)], at, cap(1), SKEW)
+        .await
+        .unwrap();
+    dag_reads(&db, "fast", "orders", ReadBy::All).await;
+    db.receive_parcels(&[parcel(ID2)], at, cap(1), SKEW)
+        .await
+        .unwrap();
+    copy_state(&db, "nightly", "read").await;
+    let parked = parked_on(&db, "@depot:orders").await;
+    assert!(parked(&db).await);
+    assert_eq!(db.promote_waiting(cap(1), 100).await.unwrap(), 1);
+    assert!(!parked(&db).await, "still asleep though its copy is unread");
+}
+
+/// The same rule for a reply given back: its reply box's reader is woken, not a depot's.
+#[tokio::test]
+async fn a_reply_given_back_wakes_its_reply_boxs_reader() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    run(&db, RUN, "running").await;
+    let data = json!(1);
+    let now = ts("2026-12-07T10:00:00Z");
+    let mut sent = parcel(ID, &data, Awaits::Delivered);
+    sent.to_federation = "acme-us";
+    sent.to_sender = "prod-us";
+    sent.run_id = Some(RUN);
+    db.send_parcel(&sent, "task:run/a", None, now, 10)
+        .await
+        .unwrap();
+    let mut reply = arriving(ID2, Incoming::Reply { data: &data });
+    reply.in_reply_to = Some(ID);
+    db.receive_parcels(&[reply], now, cap(10), SKEW)
+        .await
+        .unwrap();
+    let holder = "0193a000-0000-7000-8000-0000000000d2";
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Replies(ID),
+        senders: &[],
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    };
+    assert_eq!(db.take_parcels(holder, &take).await.unwrap().len(), 1);
+    let key = format!("@replies:{ID}");
+    let parked = parked_on(&db, &key).await;
+    assert_eq!(db.release_held(holder).await.unwrap(), 1);
+    assert!(!parked(&db).await, "its reply box's reader still asleep");
+}
+
+/// agy's fourth review of M5.5d2: a held copy without its run can't be stored (settling finds
+/// copies through their run; a NULL in retention's `IN` would keep every run).
+#[tokio::test]
+async fn a_held_copy_without_its_run_is_refused() {
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+        .await
+        .unwrap();
+    let refused = sqlx::query(
+        "UPDATE parcel_copies SET state = 'held', held_by = '0193a000-0000-7000-8000-0000000000d3'",
+    )
+    .execute(sqlite(&db))
+    .await;
+    assert!(refused.is_err(), "{refused:?}");
+}
+
+/// agy's third review of M5.5d2: a depot reader accepting no sender reads none, as none is
+/// stored for it.
+#[tokio::test]
+async fn a_depot_reader_accepting_no_sender_reads_none() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+        .await
+        .unwrap();
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &[],
+        key: None,
+        in_reply_to: None,
+        most: 5,
+        settled_by: None,
+        after: None,
+    };
+    assert_eq!(db.unread_parcels(&take).await.unwrap().len(), 0);
+}
+
+/// B332, decision note 117: a round's settling reads a run marked open (it held a copy) once it
+/// ended, then clears its mark.
+#[tokio::test]
+async fn a_rounds_settling_reads_an_open_run_that_ended_and_clears_its_mark() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+        .await
+        .unwrap();
+    run(&db, RUN, "running").await;
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    };
+    assert_eq!(db.take_parcels(RUN, &take).await.unwrap().len(), 1);
+    execute(
+        &db,
+        &format!(
+            "UPDATE runs SET state = 'success', ended_at = '2026-12-07T11:00:00Z' WHERE id = '{RUN}'"
+        ),
+    )
+    .await;
+    // However long ago it ended (no time to miss), the round reads it; its run then drops
+    // out of the next round's read.
+    let settled = db
+        .settle_parcels(3, 100, crate::parcels::holds::Settling::Due)
+        .await
+        .unwrap();
+    assert_eq!(settled.read, 1);
+    let open: bool = sqlx::query_scalar("SELECT parcels_open FROM runs WHERE id = $1")
+        .bind(RUN)
+        .fetch_one(sqlite(&db))
+        .await
+        .unwrap();
+    assert!(!open, "its mark cleared once nothing of it is left");
+}
+
+/// B332: the full pass reads what ended whenever.
+#[tokio::test]
+async fn the_full_settling_pass_reads_an_end_of_long_ago() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+        .await
+        .unwrap();
+    run(&db, RUN, "running").await;
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    };
+    assert_eq!(db.take_parcels(RUN, &take).await.unwrap().len(), 1);
+    execute(
+        &db,
+        &format!(
+            "UPDATE runs SET state = 'success', ended_at = '2026-01-01T00:00:00Z' WHERE id = '{RUN}'"
+        ),
+    )
+    .await;
+    assert_eq!(
+        db.settle_parcels(3, 100, crate::parcels::holds::Settling::Full)
+            .await
+            .unwrap()
+            .read,
+        1
+    );
+}
+
+/// agy's fifth review of M5.5d2: a delivery whose commit's answer was lost still tells what it
+/// woke (its scope counts it stored).
+#[tokio::test]
+async fn a_delivery_whose_commit_answer_was_lost_still_tells_its_wake() {
+    let db = db().await;
+    run(&db, RUN, "running").await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let _parked = parked_on(&db, "@depot:orders").await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.lose_commit_answer();
+    let lost = db
+        .receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+        .await;
+    assert!(lost.is_err(), "{lost:?}");
+    let told = tokio::time::timeout(std::time::Duration::from_secs(1), db.waits_due()).await;
+    assert!(told.is_ok(), "the round wasn't told its wait woke");
+}
+
+/// Decision note 120: a copy a `settled_by` step settles waits for its run's end, then is read
+/// though the run failed.
+#[tokio::test]
+async fn a_copy_its_step_settled_is_read_at_its_runs_end() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+        .await
+        .unwrap();
+    run(&db, RUN, "running").await;
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: Some("store"),
+        after: None,
+    };
+    assert_eq!(db.take_parcels(RUN, &take).await.unwrap().len(), 1);
+    execute(
+        &db,
+        &format!(
+            "INSERT INTO task_instances (id, run_id, task_id, map_index, state, try_number, \
+             updated_at) VALUES ('0193a000-0000-7000-8000-00000000d0f1', '{RUN}', 'store', -1, \
+             'success', 1, '2026-12-07T00:00:00Z')"
+        ),
+    )
+    .await;
+    let settle = || db.settle_parcels(3, 100, crate::parcels::holds::Settling::Due);
+    assert_eq!(settle().await.unwrap().read, 0, "the run still goes");
+    execute(
+        &db,
+        &format!("UPDATE runs SET state = 'failed' WHERE id = '{RUN}'"),
+    )
+    .await;
+    assert_eq!(settle().await.unwrap().read, 1);
+}
+
+/// agy's fourth review of M5.5d2: a reply held by its run, which then failed, expires once with
+/// its box (`aged`), neither given back first nor counted twice.
+#[tokio::test]
+async fn a_reply_held_by_a_failed_run_expires_once_with_its_box() {
+    use crate::parcels::holds::{Settled, Source, Take};
+    let db = db().await;
+    run(&db, RUN, "running").await;
+    let data = json!(1);
+    let now = ts("2026-12-07T10:00:00Z");
+    let mut sent = parcel(ID, &data, Awaits::Delivered);
+    sent.to_federation = "acme-us";
+    sent.to_sender = "prod-us";
+    sent.run_id = Some(RUN);
+    db.send_parcel(&sent, "task:run/a", None, now, 10)
+        .await
+        .unwrap();
+    let mut reply = arriving(ID2, Incoming::Reply { data: &data });
+    reply.in_reply_to = Some(ID);
+    db.receive_parcels(&[reply], now, cap(10), SKEW)
+        .await
+        .unwrap();
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Replies(ID),
+        senders: &[],
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    };
+    assert_eq!(db.take_parcels(RUN, &take).await.unwrap().len(), 1);
+    execute(
+        &db,
+        &format!("UPDATE runs SET state = 'failed' WHERE id = '{RUN}'"),
+    )
+    .await;
+    assert_eq!(
+        db.settle_parcels(3, 100, crate::parcels::holds::Settling::Due)
+            .await
+            .unwrap(),
+        Settled {
+            read: 0,
+            returned: 0,
+            expired: 1,
+            more: false
+        }
+    );
+    let (state, why, returns): (String, Option<String>, i32) =
+        sqlx::query_as("SELECT state, expired_why, returns FROM parcel_copies")
+            .fetch_one(sqlite(&db))
+            .await
+            .unwrap();
+    assert_eq!(
+        (state.as_str(), why.as_deref(), returns),
+        ("expired", Some("aged"), 0)
+    );
+}
+
+/// agy's fourth review of M5.5d2: with nothing parked, unparking every wait writes nothing.
+#[tokio::test]
+async fn unparking_every_wait_writes_nothing_when_none_is_parked() {
+    let db = db().await;
+    db.count_writes();
+    db.unpark_all_waits().await.unwrap();
+    assert_eq!(db.writes(), 0);
+}
+
+/// Decision note 120: a round reads only ended runs' copies; one a `settled_by` step settled in a
+/// run still going waits for that run's end.
+#[tokio::test]
+async fn a_rounds_settling_reads_only_ended_runs() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    for id in [ID, ID2] {
+        let item = arriving(
+            id,
+            Incoming::Parcel {
+                depot: "orders",
+                data: &data,
+            },
+        );
+        db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+            .await
+            .unwrap();
+    }
+    let (stepped, ended) = (RUN, "0193a000-0000-7000-8000-0000000000ab");
+    run(&db, stepped, "running").await;
+    run(&db, ended, "running").await;
+    let take = |settled_by| Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by,
+        after: None,
+    };
+    assert_eq!(
+        db.take_parcels(stepped, &take(Some("store")))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(db.take_parcels(ended, &take(None)).await.unwrap().len(), 1);
+    execute(
+        &db,
+        &format!(
+            "INSERT INTO task_instances (id, run_id, task_id, map_index, state, try_number, \
+             updated_at) VALUES ('0193a000-0000-7000-8000-00000000d0f1', '{stepped}', 'store', \
+             -1, 'success', 1, '2026-12-07T00:00:00Z')"
+        ),
+    )
+    .await;
+    // The stepped run still runs (the step's branch); the other ended (the ended one's).
+    execute(
+        &db,
+        &format!(
+            "UPDATE runs SET state = 'success', ended_at = '2026-12-07T12:00:10Z' \
+             WHERE id = '{ended}'"
+        ),
+    )
+    .await;
+    let settle = || db.settle_parcels(3, 2, crate::parcels::holds::Settling::Due);
+    let ended_pass = settle().await.unwrap();
+    assert_eq!(
+        (ended_pass.read, ended_pass.returned),
+        (1, 0),
+        "the ended run's only"
+    );
+    assert_eq!(
+        settle().await.unwrap().read,
+        0,
+        "the stepped run still goes"
+    );
+    execute(
+        &db,
+        &format!("UPDATE runs SET state = 'failed' WHERE id = '{stepped}'"),
+    )
+    .await;
+    let last = settle().await.unwrap();
+    assert_eq!((last.read, last.more), (1, false));
+}
+
+/// A run that failed after its step settled the copy reads it, in a round's settling.
+#[tokio::test]
+async fn a_copy_its_step_settled_is_read_though_its_run_then_failed() {
+    use crate::parcels::holds::{Source, Take};
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+        .await
+        .unwrap();
+    run(&db, RUN, "running").await;
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: Some("store"),
+        after: None,
+    };
+    assert_eq!(db.take_parcels(RUN, &take).await.unwrap().len(), 1);
+    execute(
+        &db,
+        &format!(
+            "INSERT INTO task_instances (id, run_id, task_id, map_index, state, try_number, \
+             updated_at) VALUES ('0193a000-0000-7000-8000-00000000d0f1', '{RUN}', 'store', -1, \
+             'success', 1, '2026-12-07T00:00:00Z')"
+        ),
+    )
+    .await;
+    execute(
+        &db,
+        &format!(
+            "UPDATE runs SET state = 'failed', ended_at = '2026-12-07T12:00:05Z' WHERE id = '{RUN}'"
+        ),
+    )
+    .await;
+    let settled = db
+        .settle_parcels(3, 10, crate::parcels::holds::Settling::Due)
+        .await
+        .unwrap();
+    assert_eq!((settled.read, settled.returned), (1, 0));
+}
+
+/// agy's seventh review of M5.5d2: closing reply boxes stopped by the batch is more to do too.
+#[tokio::test]
+async fn closing_boxes_stopped_by_the_batch_says_more() {
+    let db = db().await;
+    run(&db, RUN, "running").await;
+    let data = json!(1);
+    let now = ts("2026-12-07T10:00:00Z");
+    let mut sent = parcel(ID, &data, Awaits::Delivered);
+    sent.to_federation = "acme-us";
+    sent.to_sender = "prod-us";
+    sent.run_id = Some(RUN);
+    db.send_parcel(&sent, "task:run/a", None, now, 10)
+        .await
+        .unwrap();
+    // Three replies, a batch of two: one run, below the batch, so only the boxes it closes say
+    // more (agy's fifteenth review: with a batch of one, the run alone said it).
+    for reply_id in [
+        ID2,
+        "0193a000-0000-7000-8000-000000000003",
+        "0193a000-0000-7000-8000-000000000004",
+    ] {
+        let mut reply = arriving(reply_id, Incoming::Reply { data: &data });
+        reply.in_reply_to = Some(ID);
+        db.receive_parcels(&[reply], now, cap(10), SKEW)
+            .await
+            .unwrap();
+    }
+    execute(
+        &db,
+        &format!("UPDATE runs SET state = 'success' WHERE id = '{RUN}'"),
+    )
+    .await;
+    let first = db
+        .settle_parcels(3, 2, crate::parcels::holds::Settling::Due)
+        .await
+        .unwrap();
+    assert_eq!((first.expired, first.more), (2, true));
+    let second = db
+        .settle_parcels(3, 2, crate::parcels::holds::Settling::Due)
+        .await
+        .unwrap();
+    assert_eq!((second.expired, second.more), (1, false));
+}
+
+/// agy's seventh review of M5.5d2, decision note 117: the probe's settling check reads its
+/// partial indexes (open runs that ended, copies a step settles), never a whole table.
+#[tokio::test]
+async fn the_settling_check_reads_its_indexes() {
+    let db = db().await;
+    let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(concat!(
+        "EXPLAIN QUERY PLAN SELECT EXISTS (SELECT 1 ",
+        crate::parcels::holds::settle_from!(),
+        ")"
+    ))
+    .fetch_all(sqlite(&db))
+    .await
+    .unwrap();
+    let details: Vec<&str> = plan.iter().map(|(_, _, _, d)| d.as_str()).collect();
+    assert!(
+        details.iter().all(|d| !d.starts_with("SCAN ")
+            || d.contains(" INDEX ")
+            || ["SCAN settling", "SCAN CONSTANT ROW"].contains(d)),
+        "{details:?}"
+    );
+    assert!(
+        details.iter().any(|d| d.contains("runs_parcels_open")),
+        "{details:?}"
+    );
+}
+
+/// agy's eighth review of M5.5d2, decision note 117: the probe's settling check answers yes for
+/// an open run that ended, and no once the round settled it (its mark cleared) or while it runs.
+#[tokio::test]
+async fn the_settling_check_answers_for_open_runs_that_ended() {
+    use crate::parcels::holds::{Settling, Source, Take};
+    use crate::probe::Check;
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    let now = ts("2026-12-07T10:00:00Z");
+    db.receive_parcels(&[item], now, cap(10), SKEW)
+        .await
+        .unwrap();
+    run(&db, RUN, "running").await;
+    let take = Take {
+        dag_id: "intake",
+        source: Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    };
+    assert_eq!(db.take_parcels(RUN, &take).await.unwrap().len(), 1);
+    let found = async || db.probe(now).await.unwrap().found(Check::ParcelsToSettle);
+    assert!(!found().await, "its run still runs");
+    execute(
+        &db,
+        &format!("UPDATE runs SET state = 'success' WHERE id = '{RUN}'"),
+    )
+    .await;
+    assert!(found().await, "its run ended");
+    db.settle_parcels(3, 100, Settling::Due).await.unwrap();
+    assert!(!found().await, "settled, its mark cleared");
+}
+
+/// A Parcel depot copy unread in `intake`'s `orders`, and the take reading it.
+async fn one_unread(db: &Database) {
+    dag_reads(db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+        .await
+        .unwrap();
+}
+
+fn orders_take() -> crate::parcels::holds::Take<'static> {
+    crate::parcels::holds::Take {
+        dag_id: "intake",
+        source: crate::parcels::holds::Source::Depot("orders"),
+        senders: &ANY,
+        key: None,
+        in_reply_to: None,
+        most: 1,
+        settled_by: None,
+        after: None,
+    }
+}
+
+async fn is_open(db: &Database, run_id: &str) -> bool {
+    sqlx::query_scalar("SELECT parcels_open FROM runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(sqlite(db))
+        .await
+        .unwrap()
+}
+
+/// agy's ninth review of M5.5d2, decision note 117: a Parcels trigger's hold marks its run open,
+/// and a round settles the run's copy once it ended.
+#[tokio::test]
+async fn a_triggers_hold_marks_its_run_open() {
+    let db = db().await;
+    one_unread(&db).await;
+    run(&db, RUN, "running").await;
+    let unread = db.unread_parcels(&orders_take()).await.unwrap();
+    db.hold_parcels("intake", None, &[(&unread[0], RUN)])
+        .await
+        .unwrap();
+    assert!(is_open(&db, RUN).await);
+    execute(
+        &db,
+        &format!("UPDATE runs SET state = 'success' WHERE id = '{RUN}'"),
+    )
+    .await;
+    let settled = db
+        .settle_parcels(3, 100, crate::parcels::holds::Settling::Due)
+        .await
+        .unwrap();
+    assert_eq!(settled.read, 1);
+    assert!(!is_open(&db, RUN).await);
+}
+
+/// agy's ninth review of M5.5d2: a step's take (a task instance holding) marks its run; a hold
+/// given back (`NOT_YET`) leaves the ended run nothing, its mark cleared and the probe quiet.
+#[tokio::test]
+async fn a_released_holds_run_is_cleared_once_it_ended() {
+    use crate::probe::Check;
+    let db = db().await;
+    one_unread(&db).await;
+    run(&db, RUN, "running").await;
+    let task = "0193a000-0000-7000-8000-00000000d0f2";
+    execute(
+        &db,
+        &format!(
+            "INSERT INTO task_instances (id, run_id, task_id, map_index, state, try_number, \
+             updated_at) VALUES ('{task}', '{RUN}', 'wait', -1, 'queued', 1, \
+             '2026-12-07T00:00:00Z')"
+        ),
+    )
+    .await;
+    assert_eq!(
+        db.take_parcels(task, &orders_take()).await.unwrap().len(),
+        1
+    );
+    assert!(is_open(&db, RUN).await, "marked through its task instance");
+    assert_eq!(db.release_held(task).await.unwrap(), 1);
+    execute(
+        &db,
+        &format!("UPDATE runs SET state = 'success' WHERE id = '{RUN}'"),
+    )
+    .await;
+    let now = ts("2026-12-07T11:00:00Z");
+    assert!(db.probe(now).await.unwrap().found(Check::ParcelsToSettle));
+    db.settle_parcels(3, 100, crate::parcels::holds::Settling::Due)
+        .await
+        .unwrap();
+    assert!(!is_open(&db, RUN).await);
+    assert!(!db.probe(now).await.unwrap().found(Check::ParcelsToSettle));
+}
+
+/// agy's ninth review of M5.5d2: a round's pass picks its runs through their partial index.
+#[tokio::test]
+async fn the_pick_reads_its_index() {
+    let db = db().await;
+    let statement = format!(
+        "EXPLAIN QUERY PLAN {}",
+        crate::query::sql(crate::backend::Backend::Sqlite, crate::parcels::holds::PICK).0
+    );
+    let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(statement))
+        .bind(10_i64)
+        .fetch_all(sqlite(&db))
+        .await
+        .unwrap();
+    let details: Vec<&str> = plan.iter().map(|(_, _, _, d)| d.as_str()).collect();
+    assert!(
+        details.iter().any(|d| d.contains("runs_parcels_open")),
+        "{details:?}"
+    );
+}
+
+/// agy's tenth review of M5.5d2, decision note 117: a reply's box closes through the run written
+/// on it, by a round's pass (its run marked as it sent), though the sent Parcel's row was
+/// forgotten first.
+#[tokio::test]
+async fn a_rounds_pass_closes_a_box_whose_parcel_was_forgotten() {
+    let db = db().await;
+    run(&db, RUN, "running").await;
+    let data = json!(1);
+    let now = ts("2026-12-07T10:00:00Z");
+    let mut sent = parcel(ID, &data, Awaits::Delivered);
+    sent.to_federation = "acme-us";
+    sent.to_sender = "prod-us";
+    sent.run_id = Some(RUN);
+    db.send_parcel(&sent, "task:run/a", None, now, 10)
+        .await
+        .unwrap();
+    let mut reply = arriving(ID2, Incoming::Reply { data: &data });
+    reply.in_reply_to = Some(ID);
+    db.receive_parcels(&[reply], now, cap(10), SKEW)
+        .await
+        .unwrap();
+    execute(
+        &db,
+        &format!("UPDATE runs SET state = 'success' WHERE id = '{RUN}'"),
+    )
+    .await;
+    execute(&db, "DELETE FROM parcels_out").await;
+    let settled = db
+        .settle_parcels(3, 100, crate::parcels::holds::Settling::Due)
+        .await
+        .unwrap();
+    assert_eq!(settled.expired, 1, "its box closed");
+}
+
+/// agy's thirteenth review of M5.5d2: closing boxes reads the open replies through their index
+/// (`parcel_copies_box` or `parcel_copies_replies`), never every copy.
+#[tokio::test]
+async fn closing_boxes_reads_its_index() {
+    let db = db().await;
+    // Each with its own binds: the runs and the batch, or the batch alone (agy's fifteenth
+    // review: one bind left the first's batch unbound).
+    let runs = serde_json::to_string(&[RUN]).unwrap();
+    for (statement, runs) in [
+        (crate::parcels::holds::BOXES_DUE, Some(runs.as_str())),
+        (crate::parcels::holds::BOXES_FULL, None),
+    ] {
+        let plan_of = format!(
+            "EXPLAIN QUERY PLAN {}",
+            crate::query::sql(crate::backend::Backend::Sqlite, statement).0
+        );
+        let query = sqlx::query_as(sqlx::AssertSqlSafe(plan_of));
+        let query = match runs {
+            Some(runs) => query.bind(runs),
+            None => query,
+        };
+        let plan: Vec<(i64, i64, i64, String)> =
+            query.bind(10_i64).fetch_all(sqlite(&db)).await.unwrap();
+        let details: Vec<&str> = plan.iter().map(|(_, _, _, d)| d.as_str()).collect();
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains("parcel_copies_box") || d.contains("parcel_copies_replies")),
+            "{details:?}"
+        );
+        assert!(!details.contains(&"SCAN c"), "{details:?}");
+    }
+}
+
+/// agy's review of M5.5d1 and d3: the depots' page lists held copies at most `most` for each
+/// DAG of each depot, so one DAG holding many hides no other's.
+#[tokio::test]
+async fn the_depots_page_lists_each_dags_held_copies() {
+    use std::fmt::Write as _;
+    let db = db().await;
+    let mut statements = String::from(
+        "INSERT INTO dags (dag_id, first_seen_at) VALUES ('audit', '2026-12-07T00:00:00Z'); \
+         INSERT INTO depot_readers (dag_id, depot, senders, read_by) VALUES \
+         ('intake', 'orders', '[\"*/*\"]', 'all'), ('audit', 'orders', '[\"*/*\"]', 'all');",
+    );
+    for (n, dag) in [(1, "intake"), (2, "intake"), (3, "intake"), (4, "audit")] {
+        let id = format!("0193a000-0000-7000-8000-00000000000{n}");
+        write!(
+            statements,
+            "INSERT INTO depot_parcels (id, depot, from_federation, from_sender, own, data, \
+             received_at, deadline, keep_until, read_by) VALUES ('{id}', 'orders', 'acme-us', \
+             'prod-us', 0, '{n}', '2026-12-07T00:00:0{n}Z', '2026-12-20T00:00:00Z', \
+             '2026-12-20T00:00:00Z', 'all'); \
+             INSERT INTO parcel_copies (parcel_id, dag_id, depot, from_federation, from_sender, \
+             received_at, state, held_by, held_run) VALUES ('{id}', '{dag}', 'orders', 'acme-us', \
+             'prod-us', '2026-12-07T00:00:0{n}Z', 'held', '{RUN}', '{RUN}');"
+        )
+        .unwrap();
+    }
+    execute(&db, &statements).await;
+    let depots = db.depots(2).await.unwrap();
+    let held: Vec<(String, usize)> = depots[0]
+        .readers
+        .iter()
+        .map(|r| (r.dag_id.clone(), r.held.len()))
+        .collect();
+    assert_eq!(held, [("audit".to_owned(), 1), ("intake".to_owned(), 2)]);
+}
+
+/// B340 (decision note 119): a Parcel goes out whole until every bus of its postman took it,
+/// its `delivered` in or not; its repeats stop once both are in.
+#[tokio::test]
+async fn a_parcel_repeats_whole_until_carried_and_stops_once_delivered_too() {
+    let db = db().await;
+    let data = json!({"order": 1});
+    let now = ts("2026-12-07T10:00:00Z");
+    db.send_parcel(&parcel(ID, &data, Awaits::Delivered), "anna", None, now, 10)
+        .await
+        .unwrap();
+    db.parcels_due(10, now, REPEAT).await.unwrap();
+    db.take_receipts(&[receipt(Said::Delivered)]).await.unwrap();
+    let due = db
+        .parcels_due(10, ts("2026-12-07T10:00:10Z"), REPEAT)
+        .await
+        .unwrap();
+    assert!(
+        matches!(due.as_slice(), [Due::Whole(_)]),
+        "delivered, not carried: {due:?}"
+    );
+    assert_eq!(db.parcels_carried(&[ID.to_owned()]).await.unwrap(), 1);
+    assert_eq!(
+        db.parcels_carried(&[ID.to_owned()]).await.unwrap(),
+        0,
+        "once"
+    );
+    assert_eq!(
+        db.parcels_due(10, ts("2026-12-07T11:00:00Z"), REPEAT)
+            .await
+            .unwrap(),
+        vec![],
+        "delivered and carried: no more repeats"
+    );
+    // Carried first, delivered after: the receipt stops it.
+    db.send_parcel(
+        &parcel(ID2, &data, Awaits::Delivered),
+        "anna",
+        None,
+        now,
+        10,
+    )
+    .await
+    .unwrap();
+    db.parcels_carried(&[ID2.to_owned()]).await.unwrap();
+    let mut delivered = receipt(Said::Delivered);
+    delivered.parcel_id = ID2;
+    db.take_receipts(&[delivered]).await.unwrap();
+    assert_eq!(
+        db.parcels_due(10, ts("2026-12-07T12:00:00Z"), REPEAT)
+            .await
+            .unwrap(),
+        vec![]
+    );
+}
+
+/// agy's second review of M5.5d1 and d3: readers disagreeing on a depot's read rule (a second
+/// declaration the parse checks missed) store its Parcels read by `all`, whichever comes first.
+#[tokio::test]
+async fn readers_disagreeing_on_the_rule_store_it_read_by_all() {
+    let db = db().await;
+    execute(
+        &db,
+        "INSERT INTO dags (dag_id, first_seen_at) VALUES ('audit', '2026-12-07T00:00:00Z')",
+    )
+    .await;
+    // The first by DAG ID reads `at_least_one`: the first reader's rule alone would store it
+    // so (agy's third review: in the other order the test passed without the check).
+    for (dag, read_by) in [("audit", ReadBy::AtLeastOne), ("intake", ReadBy::All)] {
+        db.set_depot_readers(
+            dag,
+            &[DepotReader {
+                depot: "orders".to_owned(),
+                senders: ANY.clone(),
+                read_by,
+            }],
+        )
+        .await
+        .unwrap();
+    }
+    let data = json!(1);
+    db.receive_parcels(
+        &[arriving(
+            ID,
+            Incoming::Parcel {
+                depot: "orders",
+                data: &data,
+            },
+        )],
+        ts("2026-12-07T10:00:00Z"),
+        cap(10),
+        SKEW,
+    )
+    .await
+    .unwrap();
+    let stored: String = sqlx::query_scalar("SELECT read_by FROM depot_parcels WHERE id = $1")
+        .bind(ID)
+        .fetch_one(sqlite(&db))
+        .await
+        .unwrap();
+    assert_eq!(stored, "all");
+    // The depots page tells the rule applied.
+    let depots = db.depots(10).await.unwrap();
+    assert_eq!(depots[0].read_by, ReadBy::All);
+}
+
+/// agy's second review of M5.5d1 and d3: a task's `reply_to` finds its sender through indexes
+/// (the held copy by its run, the Parcel by its ID and its DAG's copy by its key), never by
+/// reading every copy.
+#[tokio::test]
+async fn a_tasks_reply_lookup_reads_its_indexes() {
+    let db = db().await;
+    for statement in [
+        crate::parcels::received::SENDERS_HELD,
+        crate::parcels::received::SENDERS_OF_DAG,
+    ] {
+        let plan_of = format!(
+            "EXPLAIN QUERY PLAN {}",
+            crate::query::sql(crate::backend::Backend::Sqlite, statement).0
+        );
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(plan_of))
+            .bind(ID)
+            .bind(RUN)
+            .fetch_all(sqlite(&db))
+            .await
+            .unwrap();
+        let details: Vec<&str> = plan.iter().map(|(_, _, _, d)| d.as_str()).collect();
+        assert!(
+            !details
+                .iter()
+                .any(|d| d.starts_with("SCAN parcel_copies") || d.starts_with("SCAN c")),
+            "{details:?}"
+        );
+    }
+}
+
+/// Decision note 120 (Codex's review of it): a named `settled_by` step alone decides at the
+/// run's end, as a whole (`map_index -1`): its success reads the copy though the run failed; a
+/// step skipped or failed returns it though the run succeeded, whatever one of its instances did.
+#[tokio::test]
+async fn a_named_settling_step_alone_decides_at_the_runs_end() {
+    use crate::parcels::holds::{Source, Take};
+    for (store, instance, run_state, read) in [
+        ("success", None, "failed", 1),
+        ("skipped", None, "success", 0),
+        ("failed", Some("success"), "success", 0),
+    ] {
+        let db = db().await;
+        dag_reads(&db, "intake", "orders", ReadBy::All).await;
+        let data = json!(1);
+        let item = arriving(
+            ID,
+            Incoming::Parcel {
+                depot: "orders",
+                data: &data,
+            },
+        );
+        db.receive_parcels(&[item], ts("2026-12-07T10:00:00Z"), cap(10), SKEW)
+            .await
+            .unwrap();
+        run(&db, RUN, "running").await;
+        let take = Take {
+            dag_id: "intake",
+            source: Source::Depot("orders"),
+            senders: &ANY,
+            key: None,
+            in_reply_to: None,
+            most: 1,
+            settled_by: Some("store"),
+            after: None,
+        };
+        assert_eq!(db.take_parcels(RUN, &take).await.unwrap().len(), 1);
+        let mut rows = vec![(-1, store)];
+        rows.extend(instance.map(|state| (0, state)));
+        for (n, (map_index, state)) in rows.into_iter().enumerate() {
+            execute(
+                &db,
+                &format!(
+                    "INSERT INTO task_instances (id, run_id, task_id, map_index, state, \
+                     try_number, updated_at) VALUES ('0193a000-0000-7000-8000-00000000d0f{n}', \
+                     '{RUN}', 'store', {map_index}, '{state}', 1, '2026-12-07T00:00:00Z')"
+                ),
+            )
+            .await;
+        }
+        execute(
+            &db,
+            &format!("UPDATE runs SET state = '{run_state}' WHERE id = '{RUN}'"),
+        )
+        .await;
+        let settled = db
+            .settle_parcels(3, 100, crate::parcels::holds::Settling::Due)
+            .await
+            .unwrap();
+        assert_eq!(
+            (settled.read, settled.returned),
+            (read, 1 - read),
+            "store {store}, run {run_state}"
+        );
+    }
+}
+
+/// Codex's review of DN121: the rule a Parcel is stored with is the one the depots page shows:
+/// over every reader of the depot, not only those accepting its sender.
+#[tokio::test]
+async fn a_parcel_is_stored_with_the_rule_the_page_shows() {
+    let db = db().await;
+    execute(
+        &db,
+        "INSERT INTO dags (dag_id, first_seen_at) VALUES ('audit', '2026-12-07T00:00:00Z')",
+    )
+    .await;
+    let only_others = vec![schedr_model::parcels::SenderPattern::new("other/*").unwrap()];
+    for (dag, senders, read_by) in [
+        ("intake", ANY.clone(), ReadBy::AtLeastOne),
+        ("audit", only_others, ReadBy::All),
+    ] {
+        db.set_depot_readers(
+            dag,
+            &[DepotReader {
+                depot: "orders".to_owned(),
+                senders,
+                read_by,
+            }],
+        )
+        .await
+        .unwrap();
+    }
+    let data = json!(1);
+    db.receive_parcels(
+        &[arriving(
+            ID,
+            Incoming::Parcel {
+                depot: "orders",
+                data: &data,
+            },
+        )],
+        ts("2026-12-07T10:00:00Z"),
+        cap(10),
+        SKEW,
+    )
+    .await
+    .unwrap();
+    let stored: String = sqlx::query_scalar("SELECT read_by FROM depot_parcels WHERE id = $1")
+        .bind(ID)
+        .fetch_one(sqlite(&db))
+        .await
+        .unwrap();
+    let shown = db.depots(10).await.unwrap()[0].read_by;
+    assert_eq!((stored.as_str(), shown), ("all", ReadBy::All));
 }

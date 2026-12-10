@@ -28,4 +28,4 @@ per assignment); keeping 534 and fixing its ten findings in place.
 history = "JOURNAL.md#D535"  # <a id="D535"></a> starts its JOURNAL.md entry
 step = "B304"
 code = ["crates/schedr-model/src/hold.rs::HoldId", "crates/schedr-db/src/attempts.rs::hold", "crates/schedr-master/src/dispatch.rs::finished", "crates/schedr-master/src/core.rs::journal_decision", "crates/schedr-master/src/core.rs::cleanup_may_start"]
-checked = 2026-12-01
+checked = 2026-12-10

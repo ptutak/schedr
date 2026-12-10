@@ -209,10 +209,10 @@ jobs:
           until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres; do sleep 1; done
       - run: uv sync --python 3.14
       - run: echo "SCHEDR_TEST_PYTHON=$(uv run python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
-      # Scenario 26 (messages, Q40 A, the user, 2026-12-05): Kafka and RabbitMQ, for that
-      # scenario only, as `make stress` starts them.
+      # Scenarios 26 to 28 (messages and Parcels, Q40 A, the user, 2026-12-05 and 2026-12-08):
+      # Kafka and RabbitMQ, for those scenarios only, as `make stress` starts them.
       - name: Kafka and RabbitMQ
-        if: contains(matrix.scenario, 'messages')
+        if: contains(matrix.scenario, 'messages') || contains(matrix.scenario, 'parcels')
         run: |
           docker run -d --rm --name kafka -p 127.0.0.1:9092:9092 \
             -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
@@ -366,10 +366,10 @@ jobs:
           docker exec ${{ job.services.postgres.id }} psql -U postgres -c "ALTER SYSTEM SET max_connections = 500"
           docker restart ${{ job.services.postgres.id }}
           until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres; do sleep 1; done
-      # Scenario 26 (messages, Q40 A, the user, 2026-12-05): Kafka and RabbitMQ, for that
-      # scenario only, as `make stress` starts them.
+      # Scenarios 26 to 28 (messages and Parcels, Q40 A, the user, 2026-12-05 and 2026-12-08):
+      # Kafka and RabbitMQ, for those scenarios only, as `make stress` starts them.
       - name: Kafka and RabbitMQ
-        if: contains(matrix.scenario, 'messages')
+        if: contains(matrix.scenario, 'messages') || contains(matrix.scenario, 'parcels')
         run: |
           docker run -d --rm --name kafka -p 127.0.0.1:9092:9092 \
             -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \

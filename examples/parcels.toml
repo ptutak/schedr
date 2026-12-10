@@ -1,0 +1,4 @@
+# The master's configuration examples/docs/parcels.py needs: a sender name, so its DAGs may send
+# Parcels. Read by examples/test_docs.py.
+[messages]
+sender = "prod-us"

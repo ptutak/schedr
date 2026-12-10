@@ -2105,3 +2105,47 @@ async fn a_runs_page_shows_its_timeline_and_says_when_there_is_none() {
         "{html}"
     );
 }
+
+/// `parcels/receipts/kinds`, `/hints`: a run's page lists the Parcels it sent with their
+/// receipts and hints; a run that sent none (or an older webserver) shows no such section.
+#[tokio::test]
+async fn a_runs_page_shows_the_parcels_it_sent_with_their_receipts() {
+    let base = [
+        (
+            "/api/v1/runs/r1",
+            200,
+            json!({"run": run_at("r1", "sync", "running", 2), "tasks": [], "code_hashes": []}),
+        ),
+        (
+            "/api/v1/runs/r1/dag",
+            200,
+            json!({"id": "sync", "tasks": [], "edges": []}),
+        ),
+        ("/api/v1/runs/r1/commands", 200, json!({"commands": []})),
+    ];
+    let mut answers = base.to_vec();
+    answers.push((
+        "/api/v1/runs/r1/parcels",
+        200,
+        json!([{"id": "p1", "to": "acme-eu/prod-eu", "depot": "orders", "data": 1,
+                "sent_at": "2026-10-15T01:00:00Z", "deadline": "2026-10-16T01:00:00Z",
+                "state": "partly_read",
+                "receipts": [
+                    {"said": "delivered", "from": "acme-eu/prod-eu", "postman": "eu-post",
+                     "at": "2026-10-15T01:00:02Z"},
+                    {"said": "not_here", "reason": "no_reader", "from": "acme-eu/dev-eu",
+                     "postman": "eu-post", "at": "2026-10-15T01:00:03Z"}]}]),
+    ));
+    let app = ui(vec![deployment("etl", scripted(&answers))]);
+    let (status, html) = get(&app, "/d/etl/runs/r1", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(texts(&html, "table.parcels .parcel-state"), ["partly read"]);
+    let receipts = texts(&html, "table.parcels .receipt");
+    assert_eq!(receipts.len(), 2, "{receipts:?}");
+    assert!(receipts[0].starts_with("delivered from acme-eu/prod-eu by eu-post"));
+    assert!(receipts[1].starts_with("not here (no_reader) from acme-eu/dev-eu"));
+    let app = ui(vec![deployment("etl", scripted(&base))]);
+    let (status, html) = get(&app, "/d/etl/runs/r1", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(texts(&html, "table.parcels"), Vec::<String>::new());
+}

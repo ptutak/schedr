@@ -828,6 +828,7 @@ fn timing_named<'a>(timings: &'a mut Timings, key: &str) -> Option<&'a mut std::
         "POSTMAN__OUT_FIRST" => &mut timings.postman_out_first,
         "POSTMAN__OUT_MOST" => &mut timings.postman_out_most,
         "POSTMAN__BUS_TIMEOUT" => &mut timings.postman_bus_timeout,
+        "POSTMAN__KAFKA_STALL" => &mut timings.postman_kafka_stall,
         "POSTMAN__REPORT_EVERY" => &mut timings.postman_report_every,
         "MASTER__TIMELINE_WRITE_TIMEOUT" => &mut timings.timeline_write_timeout,
         "MASTER__TIMELINE_PRUNE_INTERVAL" => &mut timings.timeline_prune_interval,

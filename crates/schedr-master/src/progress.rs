@@ -43,7 +43,7 @@ mod tests;
 /// storage that is down, and `import_failed` / `task_not_found`, which new code can fix, are
 /// retried.) A `TriggerDagOperator`'s parameters refused, or a target that takes no such run
 /// (decisions 379, 398); a missing, held or paused target is retried.
-pub const NOT_RETRIED_ERRORS: [&str; 13] = [
+pub const NOT_RETRIED_ERRORS: [&str; 14] = [
     schedr_model::runner::SWITCHED_OFF,
     schedr_model::runner::BLOCKED_EVENT_LOOP,
     "secret_not_found",
@@ -57,6 +57,8 @@ pub const NOT_RETRIED_ERRORS: [&str; 13] = [
     "result_not_stored",
     crate::dispatch::chained::PARAMS_REFUSED,
     crate::dispatch::chained::TARGET_REFUSED,
+    // A Parcel its node can't send fails the same way each time (agy's review of M5.5d2).
+    crate::dispatch::parcels::PARCEL_REFUSED,
 ];
 
 /// What a task's upstream tasks decide for it.

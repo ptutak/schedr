@@ -1164,3 +1164,66 @@ fn a_node_panels_chart_id_is_a_plain_css_id() {
     // A restart, another process: another chart, never the old one kept (Codex's review).
     assert_ne!(id, chart_id("node.s1.webserver", "deployment=s1&process=b"));
 }
+
+/// `parcels/depots/page`: each deployment's depots, a row per DAG reading one, with its
+/// copies and the run holding each held one; none shown when no deployment has a depot.
+#[tokio::test]
+async fn the_deployments_page_lists_each_deployments_depots() {
+    let mut etl = with_deployment(distributed());
+    etl.answers.insert(
+        "/api/v1/depots".to_owned(),
+        (
+            200,
+            json!([{"depot": "orders", "read_by": "at_least_one", "readers": [
+                {"dag": "intake", "read_by": "at_least_one", "waiting": 2, "unread": 5, "held": [
+                    {"parcel": "p1", "sender": "acme-us/prod-us", "run": "r1"}]},
+                {"dag": "audit", "read_by": "at_least_one", "waiting": 0, "unread": 0,
+                 "held": []}]}]),
+        ),
+    );
+    let app = ui(vec![deployment("etl", etl)]);
+    let (_, html) = get(&app, "/deployments", &[]).await;
+    let rows = texts(&html, "table.depots tbody tr td:nth-child(4)");
+    assert_eq!(rows, ["intake", "audit"]);
+    assert_eq!(
+        texts(&html, "table.depots tbody tr:first-child td:nth-child(3)"),
+        ["at least one"]
+    );
+    assert_eq!(
+        attrs(&html, "table.depots .held a", "href"),
+        ["/d/etl/runs/r1"]
+    );
+    assert_eq!(
+        texts(&html, "table.depots .warning-text"),
+        Vec::<String>::new(),
+        "readers agree: no problem shown"
+    );
+    let app = ui(vec![deployment("etl", with_deployment(distributed()))]);
+    let (_, html) = get(&app, "/deployments", &[]).await;
+    assert_eq!(texts(&html, "table.depots"), Vec::<String>::new());
+}
+
+/// Decision note 124: a depot whose readers declare different read rules (in parses not
+/// checked against each other) shows it on each reader's row, the depot read `all`.
+#[tokio::test]
+async fn a_depot_whose_readers_disagree_shows_it() {
+    let mut etl = with_deployment(distributed());
+    etl.answers.insert(
+        "/api/v1/depots".to_owned(),
+        (
+            200,
+            json!([{"depot": "orders", "read_by": "all", "readers": [
+                {"dag": "intake", "read_by": "at_least_one", "waiting": 0, "unread": 0, "held": []},
+                {"dag": "audit", "read_by": "all", "waiting": 0, "unread": 0, "held": []}]}]),
+        ),
+    );
+    let app = ui(vec![deployment("etl", etl)]);
+    let (_, html) = get(&app, "/deployments", &[]).await;
+    assert_eq!(
+        texts(&html, "table.depots .warning-text"),
+        [
+            "(readers disagree: this DAG declares at least one)",
+            "(readers disagree: this DAG declares all)"
+        ]
+    );
+}

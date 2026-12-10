@@ -24,6 +24,8 @@ from schedr._model import (
     CommandLine,
     DagCtxField,
     DagCtxRef,
+    DagDepot,
+    DagReplies,
     DictType,
     Edge,
     EdgeKind,
@@ -39,7 +41,9 @@ from schedr._model import (
     OutcomeRef,
     OutputRef,
     ParamRef,
+    ParcelKind,
     PythonKind,
+    ReaderRef,
     Reference,
     RefValue,
     Resource,
@@ -51,6 +55,7 @@ from schedr._model import (
     Task,
     TaskCleanup,
     TaskKind,
+    TaskParcels,
     TaskSettings,
     Template,
     TemplateRef,
@@ -61,6 +66,7 @@ from schedr._model import (
     Value,
     WaitForEventKind,
     WaitForKind,
+    WaitForParcelsKind,
     validate_task_id,
 )
 from schedr._serialization import (
@@ -95,6 +101,41 @@ from schedr_extension._typed import ServiceProxy, extension_of, proxy_of, versio
 _log = logging.getLogger(__name__)
 
 type Upstream = tuple[str, tuple[str, ...]]
+
+
+class ReaderSource(Protocol):
+    """A Parcels reader as a task's ``parcels=`` holds it (``schedr.parcels.ParcelReader``)."""
+
+    @property
+    def ref(self) -> ReaderRef:
+        """Which reader, as DAG JSON names it."""
+        ...
+
+    @property
+    def all(self) -> bool:
+        """Whether it takes a list."""
+        ...
+
+    def use(self, builder: DagBuilder, used_by: str, step: str | None) -> None:
+        """Records it as the DAG's reader of its depot or reply box."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class ReaderUse:
+    """A DAG's reader of a depot or a reply box, and what uses it (decision 549).
+
+    Attributes:
+        entry: The depot or reply box, with the reader.
+        used_by: What uses it, for messages (``the trigger``, ``step `wait```).
+        step: The step using it; ``None`` for the trigger.
+    """
+
+    entry: DagDepot | DagReplies
+    used_by: str
+    step: str | None
+
+
 """An upstream task a value references, with the outcomes its edge is taken on (``()``: any)."""
 
 
@@ -154,6 +195,9 @@ class TaskOptions:
         connections: The connections it opens (``connections=``, decision 179), by name.
         memory: Its own memory budget in bytes (``memory=``, decision 436).
         hard_memory_limit: Also capped hard at ``memory`` (decision 438).
+        parcels: The reader whose Parcels its first attempt takes (``parcels=``, decision
+            549); a task's own, never inherited.
+        parcels_param: The parameter ``parcels`` are handed to: its function's first.
     """
 
     retries: int | None = None
@@ -176,6 +220,8 @@ class TaskOptions:
     max_wait: timedelta | None = None
     memory: int | None = None
     hard_memory_limit: bool | None = None
+    parcels: ReaderSource | None = None
+    parcels_param: str | None = None
 
     def over(self, base: TaskOptions) -> TaskOptions:
         """These options, falling back to ``base`` where not set.
@@ -225,6 +271,9 @@ class TaskOptions:
             hard_memory_limit=(
                 base.hard_memory_limit if self.hard_memory_limit is None else self.hard_memory_limit
             ),
+            # A task's own, never inherited (decision 549).
+            parcels=self.parcels,
+            parcels_param=self.parcels_param,
         )
 
     def cleanup_set(self) -> str | None:
@@ -631,6 +680,76 @@ class DagBuilder:
         # `dag_ctx.params` references.
         self.params_class: type | None = None
         self.params_type: TypeDesc | None = None
+        # The Parcels' readers it uses (decision 549), by depot or by `Parcel` node: each with
+        # what uses it and the step that use is (`None` for the trigger), one each (decision
+        # note 104).
+        self.readers: dict[tuple[str, str], ReaderUse] = {}
+
+    def use_reader(self, key: tuple[str, str], use: ReaderUse) -> None:
+        """Records the DAG's reader of a depot or a reply box, and what uses it.
+
+        Args:
+            key: ``("depot", name)`` or ``("replies", parcel task)``.
+            use: The reader and what uses it.
+
+        Raises:
+            ValueError: For a second reader of it in this DAG (decision note 104), naming both.
+        """
+        earlier = self.readers.get(key)
+        if earlier is not None:
+            what = f"depot `{key[1]}`" if key[0] == "depot" else f"the replies of `{key[1]}`"
+            raise ValueError(
+                f"DAG `{self.dag_id}` reads {what} twice: by {earlier.used_by} and by "
+                f"{use.used_by}; a DAG reads it through one reader: use one, or a list "
+                "(`all=True`) where one takes several"
+            )
+        self.readers[key] = use
+
+    def check_settled_by(self) -> None:
+        """Checks each reader's ``settled_by`` comes after what uses it (decision note 103).
+
+        Raises:
+            ValueError: For a step that isn't one of the DAG's, or doesn't come after the
+                reader's use in the graph.
+        """
+        downstream: dict[str, list[str]] = {t: [] for t in self.tasks}
+        for edge in self.edges:
+            downstream.setdefault(edge.from_, []).append(edge.to)
+        for use in self.readers.values():
+            settled_by = use.entry.reader.settled_by
+            if settled_by is None:
+                continue
+            if settled_by not in self.tasks:
+                raise ValueError(
+                    f"DAG `{self.dag_id}`: {use.used_by}'s `settled_by` names `{settled_by}`, "
+                    "which isn't one of its steps"
+                )
+            if use.step is None:
+                # The trigger's Parcels come before every step.
+                continue
+            seen = {use.step}
+            pending = [use.step]
+            while pending:
+                for nxt in downstream.get(pending.pop(), []):
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        pending.append(nxt)
+            if settled_by == use.step or settled_by not in seen:
+                raise ValueError(
+                    f"DAG `{self.dag_id}`: {use.used_by}'s `settled_by={settled_by}` doesn't "
+                    f"come after `{use.step}` in the graph: the step settling its Parcels runs "
+                    "once they are taken"
+                )
+
+    def parcel_entries(self) -> tuple[list[DagDepot], list[DagReplies]]:
+        """The depots and reply boxes the DAG reads, each with its reader.
+
+        Returns:
+            The depots, then the reply boxes, in the order first used.
+        """
+        depots = [u.entry for u in self.readers.values() if isinstance(u.entry, DagDepot)]
+        replies = [u.entry for u in self.readers.values() if isinstance(u.entry, DagReplies)]
+        return depots, replies
 
     def qualified(self, task_id: str) -> str:
         """A task's ID inside the open groups: their prefix, then ``task_id``.
@@ -834,13 +953,19 @@ class DagBuilder:
             if services:
                 self.named_services[task_id] = services
         settings = resolved.settings()
-        if isinstance(kind, SensorKind | WaitForKind | WaitForEventKind | TriggerDagKind):
+        if isinstance(
+            kind,
+            SensorKind
+            | WaitForKind
+            | WaitForEventKind
+            | WaitForParcelsKind
+            | ParcelKind
+            | TriggerDagKind,
+        ):
             # `timeout` is a limit on a task's work; it waits `max_wait`, then ends `TimedOut`.
             settings = replace(settings, timeout_ms=None)
-            if resolved.max_wait is not None:
-                if resolved.max_wait <= timedelta(0):
-                    raise TypeError(f"`{task_id}`: `max_wait` must be more than zero")
-                waits = round(resolved.max_wait / timedelta(milliseconds=1))
+            waits = _wait_ms(resolved.max_wait, task_id)
+            if waits is not None:
                 kind = replace(kind, max_wait_ms=waits)
         self.tasks[task_id] = Task(
             task_id,
@@ -853,6 +978,15 @@ class DagBuilder:
             secrets=options.secrets or (),
             connections=options.connections or (),
             cleanup=None if cleanup is None else resolved.cleanup(cleanup),
+            parcels=(
+                None
+                if options.parcels is None
+                else TaskParcels(
+                    options.parcels.ref,
+                    options.parcels_param or "",
+                    _wait_ms(resolved.max_wait, task_id),
+                )
+            ),
         )
         if expand is not None:
             self.mapped.add(task_id)
@@ -2097,3 +2231,16 @@ def check_template_references(builder: DagBuilder | None, template: Template, wh
                 f"{where}: `:{part.format}` formats dates and times, but "
                 f"`{reference_label(part.reference)}` is `{type_name(desc)}`"
             )
+
+
+def _wait_ms(max_wait: timedelta | None, task_id: str) -> int | None:
+    """A step's ``max_wait`` in milliseconds, as the DAG JSON holds it.
+
+    Raises:
+        TypeError: If it isn't more than zero.
+    """
+    if max_wait is None:
+        return None
+    if max_wait <= timedelta(0):
+        raise TypeError(f"`{task_id}`: `max_wait` must be more than zero")
+    return round(max_wait / timedelta(milliseconds=1))

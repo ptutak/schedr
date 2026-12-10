@@ -37,6 +37,7 @@ from schedr.connections import ConnectionsArg
 from schedr.context import current_task, dag_ctx
 from schedr.event_triggers import ReceivedEvent
 from schedr.named_events import EventNamed
+from schedr.parcels import ParcelReader, ReceivedParcel
 from schedr.run_of import RunOf, RunResult, call_limit_ms, run_parameter
 from schedr.tasks import AsyncTaskFunction, Output, TaskFunction, is_async, task
 
@@ -121,7 +122,7 @@ class SensorFunction[**P, R, A = R](AsyncTaskFunction[P, R, A]):
         task_id: str,
         options: _build.TaskOptions,
         every: timedelta | None,
-        wait_for: RunOf | EventNamed | None = None,
+        wait_for: RunOf | EventNamed | ParcelReader | None = None,
         call_timeout_ms: int | None = None,
     ) -> None:
         """Wraps ``fn`` as a wait step.
@@ -149,7 +150,13 @@ class SensorFunction[**P, R, A = R](AsyncTaskFunction[P, R, A]):
         self._event_key: Value | None = None
         self._key_upstream: list[_build.Upstream] = []
         if wait_for is not None:
-            given = ReceivedEvent if isinstance(wait_for, EventNamed) else RunResult
+            given = (
+                ReceivedEvent
+                if isinstance(wait_for, EventNamed)
+                else ReceivedParcel
+                if isinstance(wait_for, ParcelReader)
+                else RunResult
+            )
             self._run_param = run_parameter(fn, where, given)
             # The DAG never gives it: the master does, with the run (see `_kind`).
             rest = list(self._signature.parameters.values())[1:]
@@ -203,6 +210,22 @@ class SensorFunction[**P, R, A = R](AsyncTaskFunction[P, R, A]):
                 f"@sensor `{self._task_id}`: `{refused.what}` ({refused.where}) {refused.why}"
             )
         wait_for = self._wait_for
+        if isinstance(wait_for, ParcelReader):
+            # Handed one Parcel per call; `NOT_YET` returns it unread (decision 549).
+            if wait_for.replies_of is not None:
+                raise TypeError(
+                    f"@sensor `{self._task_id}`: `wait_for=` reads a depot; a Parcel's replies "
+                    "are read by a step's `parcels=` or `wait_for(sent.replies())`"
+                )
+            if wait_for.all:
+                raise TypeError(
+                    f"@sensor `{self._task_id}`: `wait_for=` hands it one Parcel a call: give "
+                    "a reader without `all=True`"
+                )
+            recorded = super()._record(builder, fixed, expand)
+            step = _build.task_ids_of(recorded, "wait_for")[0]
+            wait_for.use(builder, f"@sensor `{step}`", step)
+            return recorded
         if not isinstance(wait_for, EventNamed) or wait_for.key is None:
             return super()._record(builder, fixed, expand)
         # Its key may come from upstream: an edge from that task, as for an argument.
@@ -264,6 +287,10 @@ class SensorFunction[**P, R, A = R](AsyncTaskFunction[P, R, A]):
             None
             if wait_for is None or self._run_param is None
             else SensorWaitFor(
+                None, None, None, self._run_param, self._call_timeout_ms, parcels=wait_for.ref
+            )
+            if isinstance(wait_for, ParcelReader)
+            else SensorWaitFor(
                 None,
                 None,
                 None,
@@ -318,14 +345,17 @@ def _made[**P, R, A](
     fn: Callable[P, object],
     every: timedelta | None,
     options: SensorOptions,
-    wait_for: RunOf | EventNamed | None = None,
+    wait_for: RunOf | EventNamed | ParcelReader | None = None,
     timeout: timedelta | None = None,
 ) -> SensorFunction[P, R, A]:
     max_wait = options.pop("max_wait", None)
     where = f"@sensor `{getattr(fn, '__name__', '')}`"
     call_timeout_ms = None if timeout is None else call_limit_ms(timeout, where)
-    if wait_for is not None and not isinstance(wait_for, RunOf | EventNamed):
-        raise TypeError(f"@sensor: `wait_for` takes a RunOf or an EventNamed, got {wait_for!r}")
+    if wait_for is not None and not isinstance(wait_for, RunOf | EventNamed | ParcelReader):
+        raise TypeError(
+            "@sensor: `wait_for` takes a RunOf, an EventNamed or a Parcels reader, got "
+            f"{wait_for!r}"
+        )
     for name in options:
         if name not in SensorOptions.__annotations__:
             raise TypeError(
@@ -379,6 +409,16 @@ class _WaitForEventDecorator(typing.Protocol):
     ) -> SensorFunction[P, _outcomes.Waited[R], R | NotYet]: ...
 
 
+class _WaitForParcelsDecorator(typing.Protocol):
+    """What ``@sensor(wait_for=orders.parcels(...))`` gives: the Parcel is its first parameter."""
+
+    def __call__[**P, T, R](
+        self,
+        fn: Callable[Concatenate[ReceivedParcel[T], P], Coroutine[object, object, R | NotYet]],
+        /,
+    ) -> SensorFunction[P, _outcomes.Waited[R], R | NotYet]: ...
+
+
 class _PokeDecorator(typing.Protocol):
     """What ``@sensor.poke(...)`` gives: its function's value is what isn't ``NOT_YET``.
 
@@ -425,13 +465,22 @@ class _Sensor:
         **options: Unpack[SensorOptions],
     ) -> _WaitForEventDecorator: ...
     @overload
+    def __call__(
+        self,
+        /,
+        *,
+        wait_for: ParcelReader,
+        timeout: timedelta | None = None,
+        **options: Unpack[SensorOptions],
+    ) -> _WaitForParcelsDecorator: ...
+    @overload
     def __call__(self, /, **options: Unpack[SensorOptions]) -> _SensorDecorator: ...
     def __call__(
         self,
         fn: Callable[..., object] | None = None,
         /,
         *,
-        wait_for: RunOf | EventNamed | None = None,
+        wait_for: RunOf | EventNamed | ParcelReader | None = None,
         timeout: timedelta | None = None,
         **options: Unpack[SensorOptions],
     ) -> object:
@@ -447,9 +496,12 @@ class _Sensor:
         (and key) is posted since its run was created, ``event: ReceivedEvent[T]``; ``NOT_YET``
         waits for a later one (decision 354).
 
+        With ``wait_for=orders.parcels(...)`` it is handed a Parcel its reader took,
+        ``parcel: ReceivedParcel[T]``; ``NOT_YET`` returns it unread (decision 549).
+
         Args:
             fn: The function (``@sensor`` without arguments).
-            wait_for: The run, or the event, it is called for.
+            wait_for: The run, the event or the Parcels it is called for.
             timeout: With ``wait_for``, how long one call may take, below what is left of
                 ``max_wait``: one over it is cancelled and fails the attempt, whose retries get
                 the same run (``TimedOut`` stays for ``max_wait``). ``None``: no limit of its own.

@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from schedr.event_triggers import ReceivedEvent
     from schedr.named_events import EventNamed
     from schedr.outcomes import Waited
+    from schedr.parcels import ParcelReader, ReceivedParcel
     from schedr.types import Json
 
 MAX_LAG = timedelta(days=3650)
@@ -127,7 +128,7 @@ def run_parameter(fn: Callable[..., object], where: str, given: type = RunResult
         fn: An ``@sensor(wait_for=...)``'s or ``@trigger(wait_for=...)``'s function.
         where: Who it is, for messages.
         given: What it is given: ``RunResult`` for a ``RunOf``, ``ReceivedEvent`` for an
-            ``EventNamed`` (decision 354).
+            ``EventNamed`` (decision 354), ``ReceivedParcel`` for a Parcels reader.
 
     Returns:
         The parameter's name.
@@ -135,7 +136,7 @@ def run_parameter(fn: Callable[..., object], where: str, given: type = RunResult
     Raises:
         TypeError: If it has none, or it isn't annotated as what it is given.
     """
-    what = "run" if given is RunResult else "event"
+    what = {"RunResult": "run", "ReceivedParcel": "Parcel"}.get(given.__name__, "event")
     parameters = list(inspect.signature(fn).parameters.values())
     if not parameters or parameters[0].kind not in {
         inspect.Parameter.POSITIONAL_OR_KEYWORD,
@@ -180,9 +181,18 @@ def wait_for(
 ) -> Waited[ReceivedEvent[Json]]: ...
 
 
+@overload
 def wait_for(
-    run_of: RunOf | EventNamed, *, max_wait: timedelta | None = None, task_id: str | None = None
-) -> Waited[str] | Waited[ReceivedEvent[Json]]:
+    run_of: ParcelReader, *, max_wait: timedelta | None = None, task_id: str | None = None
+) -> Waited[ReceivedParcel[Json]]: ...
+
+
+def wait_for(
+    run_of: RunOf | EventNamed | ParcelReader,
+    *,
+    max_wait: timedelta | None = None,
+    task_id: str | None = None,
+) -> Waited[str] | Waited[ReceivedEvent[Json]] | Waited[ReceivedParcel[Json]]:
     """A step the master ends when that run, or its task, has ended: no process, no slot.
 
     Its value is that run's ID: ``build(wait_for(RunOf("orders")).on(str))``. It ends ``Failed``
@@ -193,8 +203,11 @@ def wait_for(
     posted since its run was created, and its value is that event: ``ReceivedEvent[Json]``, read
     as ``ship(wait_for(EventNamed("paid", key=dag_ctx.params.order)).on(ReceivedEvent))``.
 
+    Given a Parcels reader (decision 549), ``wait_for(orders.parcels("acme-us/*"))``, it takes a
+    Parcel when its turn comes and its value is that Parcel (a list with ``all=True``).
+
     Args:
-        run_of: Which run, and which task of it; or which event.
+        run_of: Which run, and which task of it; which event; or which Parcels.
         max_wait: How long it waits; the master's ``[sensors] default_max_wait`` if not given.
         task_id: Its ID; ``wait_for_<task or DAG>``, numbered from the second on, if not given.
 
@@ -202,14 +215,19 @@ def wait_for(
         The step's output, read as its value, ``Failed`` or ``TimedOut``.
 
     Raises:
-        TypeError: For what isn't a ``RunOf`` or an ``EventNamed``.
+        TypeError: For what isn't a ``RunOf``, an ``EventNamed`` or a Parcels reader.
     """
     from schedr.named_events import EventNamed, wait_for_event  # noqa: PLC0415 (a cycle)
+    from schedr.parcels import ParcelReader, wait_for_parcels  # noqa: PLC0415 (a cycle)
 
     if isinstance(run_of, EventNamed):
         return wait_for_event(run_of, max_wait=max_wait, task_id=task_id)
+    if isinstance(run_of, ParcelReader):
+        return wait_for_parcels(run_of, max_wait=max_wait, task_id=task_id)
     if not isinstance(run_of, RunOf):
-        raise TypeError(f"wait_for: give it a RunOf or an EventNamed, got {run_of!r}")
+        raise TypeError(
+            f"wait_for: give it a RunOf, an EventNamed or a Parcels reader, got {run_of!r}"
+        )
     builder = _build.require_active("wait_for")
     node = builder.qualified(task_id) if task_id is not None else _free_id(builder, run_of)
     spec = _outcomes.OutcomeSpec(

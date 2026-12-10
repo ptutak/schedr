@@ -19,6 +19,7 @@ from schedr._model import (
     EventNamedTrigger,
     Group,
     NoTrigger,
+    ParcelsTrigger,
     RunOfTrigger,
     parse_moment,
     registry,
@@ -29,8 +30,10 @@ from schedr.chained import Chained
 from schedr.event_triggers import EventTrigger, TriggerFunction
 from schedr.notify import Notify, WebhookChannel, notify_entries
 from schedr.outcomes import RunIf
+from schedr.parcels import ParcelReader, ReceivedParcel
 from schedr.runner.sources import IMPORTING
 from schedr.triggers import Cron, Every, Once, Trigger
+from schedr.types import Json
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +170,8 @@ class Dag:
         if trigger is not None and not isinstance(trigger, Trigger):
             raise TypeError(
                 "trigger must be Cron(...), Every(...), Once(...), RunOf(...), Chained(...), "
-                "a @trigger function called with its arguments, or None, got "
+                "EventNamed(...), a depot's reader (orders.parcels(...)), a @trigger function "
+                "called with its arguments, or None, got "
                 f"{type(trigger).__name__}"
             )
         if isinstance(tags, str):
@@ -219,6 +223,9 @@ class Dag:
         elif self.trigger is not None and isinstance(self.trigger.to_model(), EventNamedTrigger):
             # The data posted with the event: any JSON (decision 354).
             self._builder.event_data = describe(Any)
+        elif isinstance(self.trigger, ParcelReader):
+            # One run per Parcel its reader takes, the Parcel its event's data (decision 549).
+            self._builder.event_data = describe(ReceivedParcel[Json])
         if self._params is not None:
             self._builder.params_class = self.params
             self._builder.params_type = self._params.type_desc
@@ -276,6 +283,17 @@ class Dag:
         builder.check_nones()
         self._check_since(builder)
         self._check_event(builder)
+        if isinstance(self.trigger, ParcelReader):
+            self.trigger.use(builder, "the trigger", None)
+        elif isinstance(self.trigger, EventTrigger) and isinstance(
+            self.trigger.function.wait_for, ParcelReader
+        ):
+            # The trigger function is called once per Parcel its reader takes (decision 549).
+            self.trigger.function.wait_for.use(
+                builder, f"@trigger `{self.trigger.function.task_id}`", None
+            )
+        builder.check_settled_by()
+        depots, replies = builder.parcel_entries()
         trigger = NoTrigger() if self.trigger is None else self.trigger.to_model()
         if isinstance(trigger, RunOfTrigger) and trigger.dag == self.dag_id:
             raise ValueError(
@@ -297,6 +315,8 @@ class Dag:
             params=self._params,
             resources=resources,
             notify=self._notify,
+            depots=depots,
+            replies=replies,
         )
         registry.register(
             self.model, builder.functions, self._filename, self.params, builder.cleanups
@@ -320,9 +340,9 @@ class Dag:
             builder.functions[name] = self.trigger.function.fn
             return
         if self.trigger is not None and isinstance(
-            self.trigger.to_model(), RunOfTrigger | EventNamedTrigger
+            self.trigger.to_model(), RunOfTrigger | EventNamedTrigger | ParcelsTrigger
         ):
-            return  # its runs bring the run, or the event posted, that started them
+            return  # its runs bring the run, the event posted or the Parcel that started them
         fields = {field for field in DagCtxField if field.is_event}
         for task in builder.tasks.values():
             if {DagCtxRef(field) for field in fields} & set(task.references()):

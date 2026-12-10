@@ -1677,3 +1677,26 @@ fn ctrl_c_while_parsing_stops_the_parser_and_removes_the_private_copies() {
         }
     }
 }
+
+/// agy's review of M5.5d1 and d3: `dags check` checks a `Contact(...)` against the
+/// configuration's `[parcels.contacts]`, as the master does.
+#[test]
+fn check_looks_a_contact_up_in_the_configuration() {
+    let dag = r#"
+from schedr import Contact, Dag, Parcel
+
+with Dag("to_billing"):
+    Parcel(to=Contact("billing"), depot="orders", data=1)
+"#;
+    let local = Local::new(&[("send.py", dag)]);
+    let config = local.dir.path().join("config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[parcels.contacts]\nshipping = \"acme-eu/shipping\"\n");
+    std::fs::write(&config, text).unwrap();
+    let (code, out, _) = local.dags(&["check", path_str(&local.root())]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("`to=Contact(\"billing\")`, which `[parcels.contacts]` doesn't name"),
+        "{out}"
+    );
+}

@@ -4351,6 +4351,7 @@ async fn a_read_back_checks_through_its_window_and_stops_when_it_sees_the_work()
 }
 
 mod chained;
+mod parcels;
 
 /// The fault-injection harness's scenarios (decision 98): each master operation that writes,
 /// run with each of its writes failing, must leave nothing half-done.
@@ -6955,7 +6956,7 @@ async fn a_sensor_waits_from_when_it_was_queued_and_an_idle_round_writes_nothing
         .find(|i| i.task_id == id("wait"))
         .unwrap();
     let since = db
-        .sensor_wait(&wait.id, later(5))
+        .sensor_wait(&wait.id, later(5), schedr_db::run_of::WaitBy::Turn)
         .await
         .unwrap()
         .unwrap()
@@ -8386,4 +8387,26 @@ async fn a_waiting_reason_not_written_leaves_no_line() {
         stored.contains(&Some("waiting: a test".to_owned())),
         "{stored:?}"
     );
+}
+
+/// agy's sixteenth review of M5.5d2: an assignment reads the wait of the sensor it just
+/// claimed: a sensor waiting 10 s of its 5 min gets what is left, not its whole wait.
+#[tokio::test]
+async fn a_sensors_assignment_gets_what_is_left_of_its_wait() {
+    let mut dag = run_sensor_dag(&json!({"dag": "orders", "lag_ms": 0}));
+    if let schedr_model::TaskKind::Sensor { max_wait_ms, .. } = &mut dag.tasks[0].kind {
+        *max_wait_ms = Some(300_000);
+    }
+    let (mut dispatcher, db, _) = with_run(dag).await;
+    dispatcher
+        .step(&InRound::for_tests(), ts(NOW))
+        .await
+        .unwrap();
+    orders_run(&db, ts(NOW), RunState::Success, later(5)).await;
+    let out = dispatcher
+        .step(&InRound::for_tests(), later(10))
+        .await
+        .unwrap();
+    let task: Json = serde_json::from_slice(&assignment(&out[0]).task_json).unwrap();
+    assert_eq!(task["max_wait_ms"], json!(290_000));
 }

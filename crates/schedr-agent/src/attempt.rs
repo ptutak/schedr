@@ -134,6 +134,8 @@ pub struct AttemptSpec {
     pub inputs: BTreeMap<String, Value>,
     /// The upstream tasks' outcomes, by task ID: a name, or `null` for a skipped one.
     pub outcomes: BTreeMap<String, Value>,
+    /// The Parcels its `parcels=` reader took, for a script (`schedr-ctx parcels list`).
+    pub parcels: Option<Value>,
     /// The time between SIGTERM and SIGKILL when it is stopped.
     pub cancel_grace: Duration,
     /// The secrets fetched for it, by name ([`AttemptSpec::needed_secrets`]): filled into its
@@ -258,6 +260,14 @@ impl AttemptSpec {
                     .or_else(|| waits.then(Timestamp::now)),
             },
             inputs,
+            parcels: if assign.parcels_json.is_empty() {
+                None
+            } else {
+                Some(
+                    serde_json::from_slice(&assign.parcels_json)
+                        .map_err(|e| invalid("parcels", &e))?,
+                )
+            },
             outcomes: assign
                 .upstream_outcomes
                 .iter()
@@ -790,9 +800,12 @@ fn plan_kind(
         TaskKind::FirstOf { .. }
         | TaskKind::WaitFor { .. }
         | TaskKind::WaitForEvent { .. }
+        | TaskKind::WaitForParcels { .. }
+        | TaskKind::Parcel { .. }
         | TaskKind::TriggerDag { .. } => Err(NotRun::Rejected {
             reason: pb::RejectReason::InvalidSpecification,
-            detail: "first_of, wait_for and TriggerDagOperator are completed by the master"
+            detail: "first_of, wait_for, Parcel and TriggerDagOperator are completed by the \
+                     master"
                 .to_owned(),
         }),
         TaskKind::Script { .. } => plan_script(spec, setup, root_dir, &vars),

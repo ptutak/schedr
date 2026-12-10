@@ -188,3 +188,12 @@ The names used across the documentation, the API and the logs.
 : One schedr the web UI shows: a master, workers, a webserver and a database. `schedr ui`
   is given a list of them (`[[ui.deployments]]`: a name and the webserver's URL). Standalone
   is one, named `default`. See [The web UI](12-ui.md).
+
+**Parcel**
+: Data a DAG sends to one depot of one other deployment, repeated until its sender is told
+  what became of it (`delivered`, `read`, `expired`), and stored there once: the TCP beside
+  events' UDP. See [Parcels between deployments](25-parcels.md).
+
+**Depot**
+: Where a deployment receives Parcels: declared once (`Depot("orders")`), read by each DAG
+  through one reader, `orders.parcels(...)`, each DAG getting its own copy of each Parcel.

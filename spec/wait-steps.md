@@ -11,7 +11,7 @@
 ## steps
 
 - `wait-steps/steps/deadline` [built] (D321, D478): `max_wait` counts from the instance's first start across retries and moves, on the master's wall clock from the time stored with the wait; running out ends it `TimedOut`.
-- `wait-steps/steps/options` [built] (D323, D325): Wait steps take `max_wait` (tasks `timeout`; giving the other kind's key is an error), no cleanup options, preload or `fresh_process`; `StepDefaults` supplies both kinds' settings; limits follow step, group, DAG, then `[sensors] default_max_wait`.
+- `wait-steps/steps/options` [built] (D323, D325, DN114): Wait steps take `max_wait` (tasks `timeout`; giving the other kind's key is an error, but a task with `parcels=` takes both: `max_wait` for its Parcels, `timeout` for its attempts), no cleanup options, preload or `fresh_process`; `StepDefaults` supplies both kinds' settings; limits follow step, group, DAG, then `[sensors] default_max_wait`.
 - `wait-steps/steps/waited` [built] (D324): A wait call reads as `Waited[T]` (its value or `TimedOut`); `.on(T)` selects the value, `.on(TimedOut)` the timeout; plain `>>` runs on the value.
 - `wait-steps/steps/timed-out-grey` [built] (D344): A timed-out wait step is grey, says `TimedOut` and leaves its run successful.
 - `wait-steps/steps/overruns` [built] (D458): A sensor poke's calls never overlap; a call past `every` is an overrun, the poke failing (`PokeTooSlowError`) after `[watchers] poke_overruns` (3) in a row or one call at three times `every`; a trigger poke's call past `every` is an error on its status.

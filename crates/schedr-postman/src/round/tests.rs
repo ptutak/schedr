@@ -61,6 +61,8 @@ struct Boxes {
     parcel_calls: Vec<(String, usize)>,
     /// Every receipt handed: the deployment and the receipt.
     receipts: Vec<(String, schedr_api::parcels::ReceiptItem)>,
+    /// The Parcels each deployment was told every bus took (B340).
+    carried: Vec<(String, String)>,
 }
 
 impl Fake {
@@ -147,6 +149,9 @@ impl Mailbox for Fake {
         let mut boxes = self.0.lock().unwrap();
         for receipt in &receipts.receipts {
             boxes.receipts.push((target.name.clone(), receipt.clone()));
+        }
+        for id in &receipts.carried {
+            boxes.carried.push((target.name.clone(), id.clone()));
         }
         Ok(())
     }

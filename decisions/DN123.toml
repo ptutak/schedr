@@ -1,0 +1,28 @@
+title = "A Kafka join is never waited for: a start not committed is tried again, a restart or renewal before it starts at the log's end"
+date = 2026-12-10
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The user (2026-12-10), after Codex's fourth Kafka round found a renewal could skip a message
+on a partition assigned whose start wasn't committed yet (a renewal waited only for partitions
+read from), and a side agent noted that waiting for every assigned partition would let a client
+stuck after an assignment block the renewal meant to rescue it (B337): a Kafka join (decision
+note 92) is started once for each new partition on the broker's thread and never waited for
+(B343: a read never waits for the broker, decision note 112), the partition counted joined at
+once; a start not committed (the broker away or unable to say, the consumer not moved there, the
+partition moved meanwhile) is taken out again by that call and tried again on a later read (the
+user: "can we simply retry a save?"). A renewal doesn't wait for it: a restart or renewal before
+it is committed starts at the log's end again, a loss accepted. Not chosen: the answer kept in a
+slot and collected by a later read, a renewal waiting for every start committed (A, as built for
+round 4: a stuck client could keep itself); the call writing what it committed into the joined
+set, kept apart from a renewal by a count (B: state written from two threads; taking out only
+can't mark a start committed that wasn't); the loss accepted without a retry (C as first built:
+one broker hiccup at an assignment left a quiet partition unprotected for hours).
+'''
+history = "JOURNAL.md#DN123"
+changes = ["messages/bus/joining"]
+diff = [
+  "-- `messages/bus/joining` [built] (DN92): A reader gets what is published from when it joins: a new Kafka group starts at the log's end and commits that position at its first assignment, so a restart resumes there; a RabbitMQ publish that no queue takes counts as accepted, counted in `schedr_postman_unrouted{bus}` and warned at most once a minute.",
+  "+- `messages/bus/joining` [decided M5.5d] (DN92, DN123): A reader gets what is published from when it joins: a new Kafka group starts at the log's end and commits that position at its first assignment, so a restart resumes there; the commit is never waited for, one that failed is tried again on later reads, and a restart or renewal before it succeeds starts at the log's end again; a RabbitMQ publish that no queue takes counts as accepted, counted in `schedr_postman_unrouted{bus}` and warned at most once a minute.",
+]

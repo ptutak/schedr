@@ -396,10 +396,14 @@ pub fn check_scripts(path: &Path, config: &Config) -> Result<Option<Vec<ParsedFi
     let interpreters: Vec<String> = config.interpreters.keys().cloned().collect();
     let parsed = schedr_agent::jobs::read_root(&name, &dir, (&files, &wanted), Some(&interpreters));
     let limit = usize::try_from(config.grpc.max_message_size).unwrap_or(usize::MAX);
+    let contacts = contacts_of(config);
     Ok(Some(validate_files(
         &name,
         parsed,
-        &Checks::new(SchedrVersion::current(), limit),
+        &Checks {
+            contacts: Some(&contacts),
+            ..Checks::new(SchedrVersion::current(), limit)
+        },
     )))
 }
 
@@ -521,11 +525,21 @@ pub async fn check_root(
         ))
     })?;
     let limit = usize::try_from(config.grpc.max_message_size).unwrap_or(usize::MAX);
+    let contacts = contacts_of(config);
     Ok(validate_files(
         &root.name,
         parsed,
-        &Checks::new(SchedrVersion::current(), limit),
+        &Checks {
+            contacts: Some(&contacts),
+            ..Checks::new(SchedrVersion::current(), limit)
+        },
     ))
+}
+
+/// The contacts `[parcels.contacts]` names: a DAG's `Contact(...)` checked against them, as the
+/// master checks it (agy's review of M5.5d1 and d3).
+fn contacts_of(config: &Config) -> std::collections::BTreeSet<String> {
+    config.parcels.contacts.keys().cloned().collect()
 }
 
 /// How many of the runner's last output lines a failed parse shows.

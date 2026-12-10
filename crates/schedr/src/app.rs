@@ -244,6 +244,10 @@ pub async fn execute(
             let (api, output) = connect(client, env);
             crate::user::run_messages(command, &api, &output, out, err).await
         }
+        (Command::Parcels { client, command }, None) => {
+            let (api, output) = connect(client, env);
+            crate::user::run_parcels(command, &api, &output, out).await
+        }
         (Command::Runs { client, command }, None) => {
             let (api, output) = connect(client, env);
             run_runs(command, &api, &output, out, err).await

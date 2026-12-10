@@ -351,7 +351,9 @@ them: `group.id`, `enable.auto.commit`, `enable.auto.offset.store`, `acks` and
   read together, as Kafka's consumer group `<prefix><federation>.<id>` or RabbitMQ's durable
   queue of the same name. A reader gets what is published from when it joins, not what came
   before. On Kafka a new group starts at the log's end and commits that place at its first
-  assignment, so a postman restarted before its first message still reads what came meanwhile;
+  assignment, so a postman restarted before its first message still reads what came meanwhile.
+  Reading never waits for that commit: one that failed (a broker away) is tried again on later
+  reads, and a restart before it succeeds starts at the log's end again.
   `"auto.offset.reset" = "earliest"` starts it at the log's start instead, which replays the
   topic. On RabbitMQ the queue exists, bound, once the postman first connects. A publish no
   queue takes is accepted and gone: counted in `schedr_postman_unrouted{bus}`, a warning at
@@ -389,7 +391,17 @@ them: `group.id`, `enable.auto.commit`, `enable.auto.offset.store`, `acks` and
   others still get it. A message read on a topic that isn't its name's is dropped.
 - **A bus that fails.** A call on a bus that fails (connecting, publishing, reading, committing)
   ends that bus's work for the round; it isn't called again for 10 s, doubling up to 10
-  minutes, while what it should carry waits: in its outbox, or uncommitted on the bus.
+  minutes, while what it should carry waits: in its outbox, or uncommitted on the bus. What its
+  driver received meanwhile is still looked at between rounds (in memory, no broker called), and
+  anything there ends the wait at once.
+- **A Kafka broker that comes back empty.** A broker that lost its data recreates its topics;
+  librdkafka ignores a topic recreated that way for as long as its client lives. So a Kafka bus
+  makes its clients anew after every broker was away (at most once in 10 minutes), and when it
+  read nothing at all for 10 minutes: it joins its group again, and what it had read but not
+  committed is read again (deployments drop the repeats). A quiet bus can't tell nothing sent
+  from nothing read, so it renews again after 20, 40 minutes, then once an hour, back to 10
+  once a message comes; each renewal pauses its group's reading for a few seconds. One topic
+  recreated while others still flow isn't noticed: restart the postmen after recreating a topic.
 
 Each bus counts what it published (`schedr_postman_published{bus}`), read
 (`schedr_postman_read{bus}`), dropped (`schedr_postman_bus_dropped{bus}`), and failed calls

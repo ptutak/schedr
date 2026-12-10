@@ -718,7 +718,7 @@ impl Execution {
         } else {
             next
         };
-        let (state, ready_at) = match next {
+        let (mut state, ready_at) = match next {
             AfterAttempt::Succeeded => (TaskInstanceState::Success, None),
             AfterAttempt::RetryAt(at) => (TaskInstanceState::UpForRetry, Some(at)),
             AfterAttempt::Failed => (TaskInstanceState::Failed, None),
@@ -741,13 +741,22 @@ impl Execution {
         );
         if waits && state == TaskInstanceState::Success && outcome == NOT_YET_OUTCOME {
             self.db.not_yet(&instance.id).await?;
-            return Ok(Some(Planned {
-                update: InstanceUpdate {
-                    ready_at: Some(now),
-                    ..update(task_id, map_index, TaskInstanceState::Queued)
-                },
-                output: None,
-            }));
+            // A Parcel it was handed goes back unread, no return counted, in the same
+            // transaction: at its next turn, the run may have ended (agy's thirteenth review of
+            // M5.5d2: its run's end counted a return).
+            self.db.release_held(&instance.id).await?;
+            // Asked to stop (its run or itself cancelling), it ends cancelled: queued again, it
+            // waited on and its run never ended (B335).
+            if !run.cancels(&instance) {
+                return Ok(Some(Planned {
+                    update: InstanceUpdate {
+                        ready_at: Some(now),
+                        ..update(task_id, map_index, TaskInstanceState::Queued)
+                    },
+                    output: None,
+                }));
+            }
+            state = TaskInstanceState::Cancelled;
         }
         self.notify_task((run_id, &run.dag), &instance, state, now)
             .await?;

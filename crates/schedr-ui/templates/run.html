@@ -133,6 +133,23 @@ document.addEventListener("DOMContentLoaded", function () { schedrRails(null); }
   </tbody>
 </table>
 {% endif %}
+{% if !parcels.is_empty() %}
+<h2>Parcels</h2>
+<table class="list parcels">
+  <thead><tr><th>Parcel</th><th>To</th><th>State</th><th>Sent</th><th>Receipts and hints</th></tr></thead>
+  <tbody>
+  {% for parcel in parcels %}
+    <tr>
+      <td class="mono">{{ parcel.id }}</td>
+      <td class="mono">{{ parcel.to }}{% if !parcel.depot.is_empty() %} · {{ parcel.depot }}{% else %} <span class="dim">reply</span>{% endif %}</td>
+      <td><span class="parcel-state {{ parcel.state }}">{{ parcel.state.replace("_", " ") }}</span></td>
+      <td class="dim">{{ parcel.sent_at }}</td>
+      <td>{% for line in parcel.receipts %}<div class="receipt">{{ line }}</div>{% else %}<span class="dim">none yet</span>{% endfor %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
 <h2>Commands</h2>
 {% if commands.is_empty() %}
 <p class="empty">No commands about this run.</p>

@@ -138,6 +138,10 @@ async fn reads(db: &Database, now: Timestamp) -> Vec<(Check, bool)> {
             !db.chained_attempts().await.unwrap().is_empty(),
         ),
         (
+            Check::ParcelAttempts,
+            !db.parcel_attempts().await.unwrap().is_empty(),
+        ),
+        (
             Check::Ready,
             !db.ready_instances(now).await.unwrap().is_empty(),
         ),
@@ -191,6 +195,8 @@ async fn probed(db: &Database, now: Timestamp) -> Vec<(Check, bool)> {
                     | Check::UnstartedCleanups
                     | Check::Triggers
                     | Check::TriggersDue
+                    // A superset: a copy held whose run still runs has nothing due.
+                    | Check::ParcelsToSettle
             )
         })
         .map(|&c| (c, probe.found(c)))

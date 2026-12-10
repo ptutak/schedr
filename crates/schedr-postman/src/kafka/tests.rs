@@ -343,7 +343,7 @@ async fn a_partition_read_from_before_its_join_commits_where_it_was_read_from() 
         let start = Instant::now();
         while first.assigned().is_none() {
             assert!(start.elapsed() < Duration::from_secs(30), "never assigned");
-            assert_eq!(first.read_now(10).unwrap().len(), 0);
+            assert_eq!(first.read_now(10, false).unwrap().len(), 0);
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         // librdkafka finds the log's end (offset 1) for itself first.
@@ -355,7 +355,7 @@ async fn a_partition_read_from_before_its_join_commits_where_it_was_read_from() 
         let mut read = Vec::new();
         while read.is_empty() {
             assert!(start.elapsed() < Duration::from_secs(30), "never read");
-            read = first.read_now(10).unwrap();
+            read = first.read_now(10, false).unwrap();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(read[0].envelope, envelope(5));
@@ -363,7 +363,7 @@ async fn a_partition_read_from_before_its_join_commits_where_it_was_read_from() 
             .publish("schedr-orders", "k", &envelope(7))
             .await
             .unwrap();
-        first.join().await.unwrap();
+        joined(&first).await.unwrap();
         // Not moved: the next one read is the one after.
         let next = read_all(&first, 1).await;
         assert_eq!(next[0].envelope, envelope(7));
@@ -426,7 +426,7 @@ async fn assigned(bus: &KafkaBus) {
     let start = Instant::now();
     while bus.assigned().is_none() {
         assert!(start.elapsed() < Duration::from_secs(30), "never assigned");
-        let _ = bus.read_now(10);
+        let _ = bus.read_now(10, false);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -446,11 +446,11 @@ fn broker_committed(
         .offset()
 }
 
-/// agy's third review of M5.4e: reading waits out a call to the broker still running (a join
-/// may yet move the consumer), and the end of the bus neither commits beside it nor waits longer
-/// than the bus's timeout.
+/// B328 (DN112): a commit still waiting for the broker delays the next commit, never reading
+/// (only a join placing the consumer would); the end of the bus neither commits beside it nor
+/// waits longer than the bus's timeout.
 #[tokio::test]
-async fn reading_and_the_end_wait_out_a_call_still_running() {
+async fn reading_goes_on_beside_a_commit_still_running_and_the_end_doesnt_wait() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
     let bus = bus_waiting(&cluster, "g", Duration::from_millis(300));
@@ -467,7 +467,9 @@ async fn reading_and_the_end_wait_out_a_call_still_running() {
         .unwrap();
     let slow = bus.done(&[read[0].handle]).await.unwrap_err();
     assert!(slow.contains("took over"), "{slow}");
-    let waits = bus.read(10).await.unwrap_err();
+    // Reading goes on (nothing new), a commit waits.
+    assert_eq!(bus.read(10).await.unwrap().len(), 0);
+    let waits = bus.done(&[]).await.unwrap_err();
     assert!(waits.contains("still waits"), "{waits}");
     let start = Instant::now();
     drop(bus);
@@ -480,7 +482,7 @@ async fn reading_and_the_end_wait_out_a_call_still_running() {
 }
 
 /// agy's third review of M5.4e: a join's commit refused for a rebalance is no failure of the
-/// bus; nothing joined, it is asked again.
+/// bus; nothing joined, it is asked again (B343: the call takes the partition out again).
 #[tokio::test]
 async fn a_join_refused_for_a_rebalance_is_asked_again() {
     use rdkafka::types::{RDKafkaApiKey, RDKafkaRespErr};
@@ -495,9 +497,9 @@ async fn a_join_refused_for_a_rebalance_is_asked_again() {
         RDKafkaApiKey::OffsetCommit,
         &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_REBALANCE_IN_PROGRESS; 1],
     );
-    bus.join().await.unwrap();
+    joined(&bus).await.unwrap();
     assert!(bus.joined.lock().unwrap().is_empty());
-    bus.join().await.unwrap();
+    joined(&bus).await.unwrap();
     assert!(
         bus.joined
             .lock()
@@ -509,7 +511,7 @@ async fn a_join_refused_for_a_rebalance_is_asked_again() {
 /// agy's third review of M5.4e: a partition the broker couldn't say the committed offset of
 /// (an error of its own in the answer) is not taken as having none: its offset is kept.
 #[tokio::test]
-async fn a_partition_whose_offset_the_broker_couldnt_say_is_not_joined() {
+async fn a_partition_whose_offset_the_broker_couldnt_say_keeps_its_offset() {
     use rdkafka::types::{RDKafkaApiKey, RDKafkaRespErr};
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
@@ -541,15 +543,15 @@ async fn a_partition_whose_offset_the_broker_couldnt_say_is_not_joined() {
     let start = Instant::now();
     while bus.assigned().is_none() {
         assert!(start.elapsed() < Duration::from_secs(30), "never assigned");
-        let _ = bus.read_now(0);
+        let _ = bus.read_now(0, false);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     cluster.request_errors(
         RDKafkaApiKey::OffsetFetch,
         &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN_TOPIC_OR_PART; 1],
     );
-    bus.join().await.unwrap();
-    assert!(bus.joined.lock().unwrap().is_empty());
+    joined(&bus).await.unwrap();
+    assert!(bus.joined.lock().unwrap().is_empty(), "asked again");
     drop(bus);
     assert_eq!(broker_committed(&cluster), Offset::Offset(1));
 }
@@ -574,7 +576,7 @@ async fn a_partition_read_from_and_not_joined_commits_at_the_end() {
     let start = Instant::now();
     while bus.assigned().is_none() {
         assert!(start.elapsed() < Duration::from_secs(30), "never assigned");
-        assert_eq!(bus.read_now(10).unwrap().len(), 0);
+        assert_eq!(bus.read_now(10, false).unwrap().len(), 0);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // librdkafka finds the log's end (offset 1) for itself first.
@@ -586,15 +588,14 @@ async fn a_partition_read_from_and_not_joined_commits_at_the_end() {
     let mut read = Vec::new();
     while read.is_empty() {
         assert!(start.elapsed() < Duration::from_secs(30), "never read");
-        read = bus.read_now(10).unwrap();
+        read = bus.read_now(10, false).unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     cluster.request_errors(
         RDKafkaApiKey::OffsetCommit,
         &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_REBALANCE_IN_PROGRESS; 1],
     );
-    bus.join().await.unwrap();
-    assert!(bus.joined.lock().unwrap().is_empty());
+    joined(&bus).await.unwrap();
     drop(bus);
     assert_eq!(broker_committed(&cluster), Offset::Offset(1));
 }
@@ -739,5 +740,402 @@ async fn a_batch_answers_within_one_timeout_when_the_broker_goes() {
     assert!(
         took < Duration::from_millis(3500),
         "{took:?} for a 3 s timeout: {answers:?}"
+    );
+}
+
+/// B328: a commit the broker never answers wedged the postman's stop: its runtime, dropped,
+/// joined the blocking thread the commit ran on. Broker calls run on the bus's own thread,
+/// which nothing joins: the runtime and the bus end within the bus's timeout.
+#[test]
+fn a_commit_never_answered_doesnt_hold_the_runtime_or_the_bus_at_the_end() {
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let bus = runtime.block_on(async {
+        let bus = bus_waiting(&cluster, "g", Duration::from_millis(300));
+        bus.listen(&BTreeSet::from(["orders.".to_owned()]), None)
+            .await
+            .unwrap();
+        joining_bus(&cluster, "publisher")
+            .publish("schedr-orders", "k", &envelope(0))
+            .await
+            .unwrap();
+        let read = read_all(&bus, 1).await;
+        // An answer that never comes within the test: the commit waits on.
+        cluster
+            .broker_round_trip_time(1, Duration::from_secs(3600))
+            .unwrap();
+        let slow = bus.done(&[read[0].handle]).await.unwrap_err();
+        assert!(slow.contains("took over"), "{slow}");
+        bus
+    });
+    let start = Instant::now();
+    drop(bus);
+    drop(runtime);
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    cluster.broker_round_trip_time(1, Duration::ZERO).unwrap();
+}
+
+/// B337: a read drains what the driver queued, its errors with it, not stopping at the first:
+/// after an outage that queued errors, one read gives what came once the broker was back. Ended
+/// at each error, reads waited out by the postman fell ever further behind, and the rebalance
+/// queued after them never ran.
+#[tokio::test]
+async fn a_read_drains_the_errors_an_outage_queued() {
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_on(&cluster, "schedr-acme.p");
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
+        .await
+        .unwrap();
+    bus.publish("schedr-orders", "k", &envelope(0))
+        .await
+        .unwrap();
+    let first = read_all(&bus, 1).await;
+    bus.done(&[first[0].handle]).await.unwrap();
+    cluster.broker_down(1).unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    cluster.broker_up(1).unwrap();
+    bus.publish("schedr-orders", "k", &envelope(1))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let read = bus.read(100).await;
+    assert!(
+        matches!(&read, Ok(read) if read.iter().any(|r| r.envelope == envelope(1))),
+        "one read after the outage: {:?}",
+        read.map(|r| r.len())
+    );
+}
+
+/// B337 (A): after every broker was away, the bus makes its clients anew, once its interval
+/// since the last renewal passed (librdkafka ignores a topic recreated with a lower leader
+/// epoch for as long as a client lives), and the new ones read what came.
+#[tokio::test]
+async fn after_an_outage_its_clients_are_made_anew_and_read_on() {
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_on(&cluster, "schedr-acme.p").stalled_after(Duration::from_secs(1));
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
+        .await
+        .unwrap();
+    bus.publish("schedr-orders", "k", &envelope(0))
+        .await
+        .unwrap();
+    let first = read_all(&bus, 1).await;
+    bus.done(&[first[0].handle]).await.unwrap();
+    let before = held(&bus);
+    cluster.broker_down(1).unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let _ = bus.read(100).await;
+    assert!(
+        bus.stale.load(std::sync::atomic::Ordering::Acquire),
+        "marked stale"
+    );
+    cluster.broker_up(1).unwrap();
+    bus.publish("schedr-orders", "k", &envelope(1))
+        .await
+        .unwrap();
+    let read = read_all(&bus, 1).await;
+    assert!(read.iter().any(|r| r.envelope == envelope(1)));
+    assert!(renewed_since(&before, &bus), "a new consumer");
+    assert!(!bus.stale.load(std::sync::atomic::Ordering::Acquire));
+}
+
+/// Decision note 122: a bus that read nothing for its stall interval makes its clients anew,
+/// and they read on; reading again doesn't renew them.
+#[tokio::test]
+async fn a_bus_reading_nothing_for_a_while_makes_its_clients_anew_and_reads_on() {
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_on(&cluster, "schedr-acme.p").stalled_after(Duration::from_millis(300));
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
+        .await
+        .unwrap();
+    bus.publish("schedr-orders", "k", &envelope(0))
+        .await
+        .unwrap();
+    let first = read_all(&bus, 1).await;
+    bus.done(&[first[0].handle]).await.unwrap();
+    let before = held(&bus);
+    // Reading: not renewed, however long it reads.
+    let _ = bus.read(100).await;
+    assert!(!renewed_since(&before, &bus), "it just read");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let _ = bus.read(100).await;
+    assert!(
+        renewed_since(&before, &bus),
+        "nothing read for its interval: new clients"
+    );
+    closed(&bus, &before).await;
+    bus.publish("schedr-orders", "k", &envelope(1))
+        .await
+        .unwrap();
+    let read = read_all(&bus, 1).await;
+    assert!(
+        read.iter().any(|r| r.envelope == envelope(1)),
+        "the new ones read on"
+    );
+}
+
+/// Decision note 122: each renewal that read nothing since doubles the wait, to an hour; a
+/// message read brings it back; time paused (the bus full) isn't counted.
+#[test]
+fn the_wait_doubles_while_quiet_and_comes_back_when_reading() {
+    let stall = Duration::from_mins(10);
+    let start = std::time::Instant::now();
+    let mut watch = Watch::new(start, stall);
+    assert!(!watch.due(start + Duration::from_mins(2), false, stall));
+    assert!(watch.due(start + stall, false, stall));
+    watch.renewed(start + stall, stall);
+    assert!(
+        !watch.due(start + stall * 2, false, stall),
+        "twice as long now"
+    );
+    assert!(watch.due(start + stall * 3, false, stall));
+    for _ in 0..10 {
+        watch.renewed(start, stall);
+    }
+    assert_eq!(watch.wait, Duration::from_hours(1));
+    watch.read = true;
+    assert!(!watch.due(start, false, stall));
+    assert_eq!(watch.wait, stall, "back once a message came");
+    watch.pause(true, start);
+    assert!(
+        !watch.due(start + Duration::from_hours(2), false, stall),
+        "paused"
+    );
+    watch.pause(false, start + Duration::from_hours(2));
+    assert!(!watch.due(
+        start + Duration::from_hours(2) + Duration::from_mins(1),
+        false,
+        stall
+    ));
+}
+
+/// B337 (A): every broker away makes the clients stale: renewed once the interval since the
+/// last renewal passed, without waiting for anything to read nothing.
+#[test]
+fn a_stale_bus_is_renewed_once_its_interval_since_the_last_passed() {
+    let stall = Duration::from_mins(10);
+    let start = std::time::Instant::now();
+    let mut watch = Watch::new(start, stall);
+    watch.wait = Duration::from_hours(1);
+    assert!(!watch.due(start + Duration::from_mins(1), true, stall));
+    assert!(watch.due(start + stall, true, stall));
+}
+
+/// Decision notes 112 and 122: renewing never waits for the broker: with every broker away,
+/// a read making new clients of a consumer in its group returns at once, the old consumer
+/// closed after it, on its own thread (Codex's fourth Kafka round: no reference kept by the
+/// test, which kept it open through the read).
+#[tokio::test]
+async fn a_renewal_with_the_broker_away_doesnt_wait() {
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_on(&cluster, "schedr-acme.p").stalled_after(Duration::from_millis(500));
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
+        .await
+        .unwrap();
+    bus.publish("schedr-orders", "k", &envelope(0))
+        .await
+        .unwrap();
+    let first = read_all(&bus, 1).await;
+    bus.done(&[first[0].handle]).await.unwrap();
+    assert!(bus.assigned().is_some(), "in its group");
+    // The message read starts its quiet time again.
+    let _ = bus.read(100).await;
+    let before = held(&bus);
+    cluster.broker_down(1).unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let start = Instant::now();
+    let _ = bus.read(100).await;
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(renewed_since(&before, &bus), "renewed");
+    closed(&bus, &before).await;
+}
+
+/// A weak hold on `bus`'s consumer: telling it apart from the next one without keeping it open.
+fn held(bus: &KafkaBus) -> std::sync::Weak<BaseConsumer<Tracking>> {
+    std::sync::Arc::downgrade(&bus.consumer())
+}
+
+/// Whether `bus`'s consumer is no longer the one `before` holds.
+fn renewed_since(before: &std::sync::Weak<BaseConsumer<Tracking>>, bus: &KafkaBus) -> bool {
+    !std::sync::Weak::ptr_eq(before, &std::sync::Arc::downgrade(&bus.consumer()))
+}
+
+/// Waits until the consumer `before` holds is closed: gone, and its closing ended, as a job
+/// queued behind it on `bus`'s closing thread runs only then (Codex's fifth Kafka round: its
+/// last reference goes before its destructor ends).
+async fn closed(bus: &KafkaBus, before: &std::sync::Weak<BaseConsumer<Tracking>>) {
+    let (done, ended) = std::sync::mpsc::channel();
+    bus.closer
+        .send(Box::new(move || {
+            let _ = done.send(());
+        }))
+        .unwrap();
+    let start = Instant::now();
+    while ended.try_recv().is_err() {
+        assert!(start.elapsed() < Duration::from_secs(60), "never closed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(before.strong_count(), 0, "gone");
+}
+
+/// Codex's review of DN122: every broker away renews whatever else is read (a topic flowing
+/// doesn't mean every one does), not while paused.
+#[test]
+fn an_outage_renews_though_messages_are_read() {
+    let stall = Duration::from_mins(10);
+    let start = std::time::Instant::now();
+    let mut watch = Watch::new(start, stall);
+    watch.read = true;
+    assert!(watch.due(start + stall, true, stall));
+    watch.paused = true;
+    assert!(!watch.due(start + stall, true, stall), "paused");
+}
+
+/// Codex's review of DN122: a pause doesn't outlive the partitions: room again with none
+/// assigned clears it, so a bus that lost its group is still renewed.
+#[tokio::test]
+async fn a_pause_ends_with_room_though_no_partition_is_assigned() {
+    let cluster = MockCluster::new(1).unwrap();
+    let bus = bus_on(&cluster, "schedr-acme.p");
+    let _ = bus.read_now(0, false);
+    assert!(bus.watch.lock().unwrap().paused);
+    let _ = bus.read_now(100, false);
+    assert!(!bus.watch.lock().unwrap().paused);
+}
+
+/// B343 (option C, the user, 2026-12-10): a renewal doesn't wait for a partition's start to
+/// be committed: that commit goes through the client it replaces, perhaps stuck (B337).
+#[tokio::test]
+async fn a_renewal_doesnt_wait_for_a_partitions_start_to_be_committed() {
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_on(&cluster, "schedr-acme.p").stalled_after(Duration::from_millis(100));
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
+        .await
+        .unwrap();
+    bus.publish("schedr-orders", "k", &envelope(0))
+        .await
+        .unwrap();
+    let first = read_all(&bus, 1).await;
+    bus.done(&[first[0].handle]).await.unwrap();
+    // The message read starts its quiet time again.
+    let _ = bus.read(100).await;
+    bus.joined.lock().unwrap().clear();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let before = held(&bus);
+    bus.renew(std::time::Instant::now()).unwrap();
+    assert!(renewed_since(&before, &bus), "renewed");
+}
+
+/// Codex's fourth Kafka round: a full read never renews, though a renewal is due after an
+/// outage: its pause is told before the renewal is weighed, not after (the last read's
+/// room was used).
+#[tokio::test]
+async fn a_full_read_never_renews() {
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_on(&cluster, "schedr-acme.p").stalled_after(Duration::from_millis(100));
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
+        .await
+        .unwrap();
+    bus.publish("schedr-orders", "k", &envelope(0))
+        .await
+        .unwrap();
+    let first = read_all(&bus, 1).await;
+    bus.done(&[first[0].handle]).await.unwrap();
+    assert!(!bus.watch.lock().unwrap().paused, "room at the last read");
+    bus.stale.store(true, std::sync::atomic::Ordering::Release);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let before = held(&bus);
+    let _ = bus.read(0).await;
+    assert!(!renewed_since(&before, &bus), "full: not renewed");
+    let _ = bus.read(100).await;
+    assert!(renewed_since(&before, &bus), "room again: renewed");
+}
+
+/// Starts `bus`'s join and waits until the broker's thread ran it (B343: a read starts it and
+/// waits for nothing).
+async fn joined(bus: &KafkaBus) -> Result<(), String> {
+    let start = Instant::now();
+    bus.join()?;
+    while bus.behind_a_call()? {
+        assert!(start.elapsed() < Duration::from_secs(30), "no answer");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
+/// Codex's fifth Kafka round: a join whose call fails at once is joined again later: marked
+/// joined before its call is sent, never after the call took it out.
+#[tokio::test]
+async fn a_join_failing_at_once_is_tried_again() {
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let mut bus = bus_waiting(&cluster, "g", Duration::from_secs(10));
+    bus.listen(&BTreeSet::from(["orders.".to_owned()]), None)
+        .await
+        .unwrap();
+    assigned(&bus).await;
+    joined(&bus).await.unwrap();
+    // No time for any call: each join fails at once.
+    bus.timeout = Duration::ZERO;
+    let key = ("schedr-orders".to_owned(), 0);
+    for attempt in 0..300 {
+        bus.joined.lock().unwrap().clear();
+        joined(&bus).await.unwrap();
+        assert!(
+            !bus.joined.lock().unwrap().contains(&key),
+            "attempt {attempt}: a failed join left joined"
+        );
+    }
+}
+
+/// B343: a read never waits for its join's broker answer: with the broker answering slowly, a
+/// read starting one returns at once, a later one collecting it.
+#[tokio::test]
+async fn a_read_never_waits_for_a_join() {
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_on(&cluster, "schedr-acme.p");
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
+        .await
+        .unwrap();
+    bus.publish("schedr-orders", "k", &envelope(0))
+        .await
+        .unwrap();
+    let _ = read_all(&bus, 1).await;
+    bus.joined.lock().unwrap().clear();
+    cluster
+        .broker_round_trip_time(1, Duration::from_secs(3))
+        .unwrap();
+    let start = Instant::now();
+    let _ = bus.read(100).await;
+    assert!(
+        start.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        bus.joined
+            .lock()
+            .unwrap()
+            .contains(&("schedr-orders".to_owned(), 0)),
+        "started beside the read, joined once started"
     );
 }

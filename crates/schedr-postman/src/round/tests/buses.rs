@@ -33,7 +33,7 @@ pub(super) struct Wire {
     received_asked: usize,
     pub(super) done: Vec<u64>,
     /// It doesn't answer: every call fails.
-    refusing: bool,
+    pub(super) refusing: bool,
     /// The size of each `publish_many` call.
     batches: Vec<usize>,
     /// It refuses what is published under these event keys, accepting the rest.
@@ -1155,4 +1155,35 @@ async fn a_round_done_with_bus_messages_is_followed_at_once() {
     assert_eq!(fake.inbox("eu").len(), 0, "delivered nowhere");
     stop.send(()).unwrap();
     running.await.unwrap();
+}
+
+/// B337: a bus waiting after a failure is still looked at while the postman is idle (a look
+/// takes from memory alone, never calling the broker): the driver's events served, so its
+/// consumer rejoins once the broker is back, and what comes ends the wait at once.
+#[tokio::test]
+async fn a_bus_in_its_wait_is_still_looked_at_and_what_comes_ends_the_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let down = FakeBus::default();
+    down.with(|w| w.refusing = true);
+    let mut postman = bus_postman(&fake, &[("down", &down)], keys(&dir, "own"), vec![], 100);
+    let start = Instant::now();
+    postman.round(start).await;
+    assert_eq!(down.with(|w| w.asked), 1);
+    down.with(|w| w.refusing = false);
+    let looked = down.with(|w| w.received_asked);
+    assert!(!postman.peek());
+    assert_eq!(
+        down.with(|w| w.received_asked),
+        looked + 1,
+        "looked at in its wait"
+    );
+    down.incoming(1, "schedr-orders", Envelope::default());
+    assert!(postman.peek(), "what came is seen");
+    postman.round(start + Duration::from_secs(3)).await;
+    assert_eq!(
+        down.with(|w| w.read_asked.len()),
+        1,
+        "its wait ended: read again"
+    );
 }

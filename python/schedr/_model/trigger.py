@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from schedr._model.events import EventSpec
+from schedr._model.parcels import ParcelsTrigger
 from schedr._model.tasks import Task
 from schedr._model.timestamps import format_optional_timestamp, format_timestamp
 
@@ -237,5 +238,6 @@ type Trigger = (
     | EventTrigger
     | RunOfTrigger
     | EventNamedTrigger
+    | ParcelsTrigger
 )
 """Any trigger."""

@@ -239,6 +239,8 @@ impl Declaration {
             params: schedule.params.clone(),
             resources: Vec::new(),
             notify: Vec::new(),
+            depots: Vec::new(),
+            replies: Vec::new(),
         })
     }
 }
@@ -921,6 +923,7 @@ impl Keys<'_> {
             secrets,
             connections: Vec::new(),
             cleanup: declared_cleanup.map(task_cleanup),
+            parcels: None,
         };
         Some((task, given))
     }

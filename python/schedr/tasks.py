@@ -8,6 +8,7 @@ API and Testing DAGs).
 """
 
 import annotationlib
+import dataclasses
 import functools
 import inspect
 import itertools
@@ -15,7 +16,7 @@ import typing
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from datetime import timedelta
 from string.templatelib import Template
-from typing import TYPE_CHECKING, Any, NoReturn, Protocol, Self, cast, overload
+from typing import TYPE_CHECKING, Any, Concatenate, NoReturn, Protocol, Self, cast, overload
 
 from schedr import _build, _secrets
 from schedr import outcomes as _outcomes
@@ -536,6 +537,11 @@ class TaskFunction[**P, R]:
             TypeError: If ``fn`` can't be a task (see ``@task``), or ``cleanup`` a cleanup.
         """
         self._signature = _check_function(fn)
+        if options.parcels is not None:
+            self._signature = _parcels_parameter(fn, self._signature, options.parcels, task_id)
+            # Its first parameter, which the master hands the Parcels to.
+            first = next(iter(inspect.signature(fn).parameters))
+            options = dataclasses.replace(options, parcels_param=first)
         self._cleanup = cleanup
         if cleanup is not None:
             _check_cleanup_function(cleanup, task_id)
@@ -670,6 +676,11 @@ class TaskFunction[**P, R]:
         where = f"task `{task_id}`"
         if expand is not None and self._branch:
             raise TypeError(f"{where}: a @branch task can't be mapped (`.expand()`)")
+        if expand is not None and self._options.parcels is not None:
+            raise TypeError(
+                f"{where}: a task taking Parcels (`parcels=`) can't be mapped for now: give it "
+                "`all=True` and loop over the list"
+            )
         hints = type_hints(self._fn, where)
         annotation = self._output_hint(hints, where)
         spec = self._outcome_spec(annotation, where)
@@ -726,6 +737,8 @@ class TaskFunction[**P, R]:
             del builder.none_checks[checks:]
             raise
         builder.functions[task_id] = self._fn
+        if self._options.parcels is not None:
+            self._options.parcels.use(builder, f"step `{task_id}`", task_id)
         if self._cleanup is not None:
             builder.cleanups[task_id] = self._cleanup
         for up, on in dict.fromkeys(upstream):
@@ -927,7 +940,8 @@ class TaskFunction[**P, R]:
             cleanup_retry_delay: Overrides the delay before each cleanup retry.
             cleanup_anywhere: Overrides whether the cleanup may run on another worker.
             uses: Overrides the resources it needs.
-            max_wait: Overrides how long a wait step waits; a wait step's only.
+            max_wait: Overrides how long a wait step waits, or a task with ``parcels=`` waits for
+                them; no other task's.
 
         Returns:
             A new task function; this one is unchanged.
@@ -955,6 +969,10 @@ class TaskFunction[**P, R]:
             cleanup_anywhere=cleanup_anywhere,
             uses=None if uses is None else tuple(uses),
             max_wait=max_wait,
+            # The task's own reader stays: `over` takes none from a default (agy's review of
+            # M5.5d2: `.override(retries=2)` dropped it).
+            parcels=self._options.parcels,
+            parcels_param=self._options.parcels_param,
         )
         return self._again(
             task_id or self._task_id,
@@ -969,8 +987,10 @@ class TaskFunction[**P, R]:
         cleanup: Callable[..., object] | None,
     ) -> Self:
         """The same function with other settings (``.override()``)."""
-        if options.max_wait is not None:
-            raise TypeError(f"task `{task_id}`: only a wait step has `max_wait`")
+        if options.max_wait is not None and options.parcels is None:
+            raise TypeError(
+                f"task `{task_id}`: only a wait step, or a task with `parcels=`, has `max_wait`"
+            )
         # A subclass gives its own: this is the case of a plain task.
         return typing.cast("Self", _made(self._fn, task_id, options, self._branch, cleanup))
 
@@ -1001,6 +1021,52 @@ class AsyncTaskFunction[**P, R, A = R](TaskFunction[P, R]):
 def is_async(fn: Callable[..., object]) -> bool:
     """Whether calling ``fn`` gives a coroutine, seeing through a ``functools.wraps`` decorator."""
     return inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(inspect.unwrap(fn))
+
+
+def _checked_reader(parcels: object) -> _build.ReaderSource | None:
+    """A task's ``parcels=``: a Parcels reader, or nothing.
+
+    Raises:
+        TypeError: For anything else.
+    """
+    from schedr.parcels import ParcelReader  # noqa: PLC0415 (it imports this module)
+
+    if parcels is None or isinstance(parcels, ParcelReader):
+        return parcels
+    raise TypeError(
+        f"@task: `parcels=` takes a Parcels reader, orders.parcels(...), got {parcels!r}"
+    )
+
+
+def _parcels_parameter(
+    fn: Callable[..., object],
+    signature: inspect.Signature,
+    reader: _build.ReaderSource,
+    task_id: str,
+) -> inspect.Signature:
+    """``fn``'s signature without its first parameter, which ``parcels=`` hands the Parcels.
+
+    Raises:
+        TypeError: If it has none, or it isn't annotated as what it is given.
+    """
+    from schedr.parcels import ReceivedParcel  # noqa: PLC0415 (it imports this module)
+
+    where = f"task `{task_id}`"
+    wanted = "list[ReceivedParcel[...]]" if reader.all else "ReceivedParcel[...]"
+    parameters = list(signature.parameters.values())
+    if not parameters:
+        raise TypeError(f"{where}: with `parcels=`, its first parameter is given them: `{wanted}`")
+    first = parameters[0]
+    annotation = type_hints(fn, where).get(first.name)
+    inner = typing.get_args(annotation)[0] if reader.all and typing.get_args(annotation) else None
+    given = inner if reader.all else annotation
+    is_list = typing.get_origin(annotation) is list
+    if (typing.get_origin(given) or given) is not ReceivedParcel or (reader.all and not is_list):
+        raise TypeError(
+            f"{where}: with `parcels=`, its first parameter `{first.name}` is given them: "
+            f"annotate it `{wanted}`, got `{annotation}`"
+        )
+    return signature.replace(parameters=parameters[1:])
 
 
 def _made[**P, R](
@@ -1148,6 +1214,28 @@ def _refuse_whole_mapped(
                 )
 
 
+class ParcelsTaskDecorator(Protocol):
+    """What ``@task(parcels=...)`` gives: its first parameter takes the Parcels, never the DAG's."""
+
+    @overload
+    def __call__[F, **Q](
+        self, fn: Callable[Concatenate[F, Q], Coroutine[object, object, None]], /
+    ) -> AsyncTaskFunction[Q, Done, None]: ...
+    @overload
+    def __call__[F, **Q, S](
+        self, fn: Callable[Concatenate[F, Q], Coroutine[object, object, S]], /
+    ) -> AsyncTaskFunction[Q, S]: ...
+    @overload
+    def __call__[F, **Q](
+        self, fn: Callable[Concatenate[F, Q], None], /
+    ) -> TaskFunction[Q, Done]: ...
+    @overload
+    def __call__[F, **Q, S](self, fn: Callable[Concatenate[F, Q], S], /) -> TaskFunction[Q, S]: ...
+    def __call__(self, fn: Callable[..., object], /) -> object:
+        """Makes ``fn`` a task (see ``TaskDecorator``)."""
+        ...
+
+
 class TaskDecorator:
     """What ``@task(...)`` with arguments gives: makes a function a task, as ``@task`` does."""
 
@@ -1235,6 +1323,36 @@ def task(
     cleanup_retry_delay: timedelta | None = None,
     cleanup_anywhere: bool | None = None,
     uses: Sequence[object] | None = None,
+    parcels: _build.ReaderSource,
+    max_wait: timedelta | None = None,
+) -> ParcelsTaskDecorator: ...
+
+
+@overload
+def task(
+    *,
+    task_id: str | None = None,
+    retries: int | None = None,
+    retry_delay: timedelta | None = None,
+    timeout: timedelta | None = None,
+    queue: str | None = None,
+    max_output_size: int | None = None,
+    preload: bool | None = None,
+    fresh_process: bool | None = None,
+    run_if: _outcomes.RunIf | None = None,
+    max_active: int | None = None,
+    max_active_per_run: int | None = None,
+    memory: int | str | None = None,
+    hard_memory_limit: bool | None = None,
+    secrets: SecretsArg = None,
+    connections: ConnectionsArg = None,
+    cleanup: Callable[..., object] | None = None,
+    cleanup_timeout: timedelta | None = None,
+    cleanup_retries: int | None = None,
+    cleanup_retry_delay: timedelta | None = None,
+    cleanup_anywhere: bool | None = None,
+    uses: Sequence[object] | None = None,
+    parcels: None = None,
 ) -> TaskDecorator: ...
 
 
@@ -1263,6 +1381,8 @@ def task(  # noqa: PLR0913 (the task's options, by keyword)
     cleanup_retry_delay: timedelta | None = None,
     cleanup_anywhere: bool | None = None,
     uses: Sequence[object] | None = None,
+    parcels: _build.ReaderSource | None = None,
+    max_wait: timedelta | None = None,
 ) -> object:
     """Makes a function a Python task: ``@task`` or ``@task(retries=2, ...)``.
 
@@ -1314,13 +1434,25 @@ def task(  # noqa: PLR0913 (the task's options, by keyword)
         cleanup_anywhere: Whether the cleanup may run on another worker when this one is lost
             (default no: only you know whether it depends on where the task ran).
         uses: The resources it needs without taking their data (decision 259).
+        parcels: A Parcels reader, ``orders.parcels("acme-us/*")`` (decision 549): what it
+            takes when its first attempt starts is handed to its first parameter,
+            ``parcel: ReceivedParcel[T]`` (``list[ReceivedParcel[T]]`` with ``all=True``),
+            which the DAG never gives; its retries get the same.
+        max_wait: With ``parcels=``, how long its first attempt waits for them, from when the
+            task is ready (``[sensors] default_max_wait`` unless a step, group or DAG default
+            says); none come, and it fails, saying so (DN114). Its own ``timeout`` limits each
+            attempt once started.
 
     Returns:
         The task function, or a decorator making one.
 
     Raises:
-        TypeError: If the function can't be a task.
+        TypeError: If the function can't be a task, or ``max_wait`` is given without
+            ``parcels=``.
     """
+    if max_wait is not None and parcels is None:
+        where = f"task `{task_id}`" if task_id else "`@task(...)`"
+        raise TypeError(f"{where}: only a wait step, or a task with `parcels=`, has `max_wait`")
     options = _build.TaskOptions(
         retries,
         retry_delay,
@@ -1345,6 +1477,8 @@ def task(  # noqa: PLR0913 (the task's options, by keyword)
         cleanup_retry_delay=cleanup_retry_delay,
         cleanup_anywhere=cleanup_anywhere,
         uses=None if uses is None else tuple(uses),
+        max_wait=max_wait,
+        parcels=_checked_reader(parcels),
     )
 
     decorator = TaskDecorator(task_id, options, cleanup)

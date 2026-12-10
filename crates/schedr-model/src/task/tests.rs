@@ -57,6 +57,7 @@ fn python_task_serializes_flat_with_a_kind_tag() {
         secrets: Vec::new(),
         connections: Vec::new(),
         cleanup: None,
+        parcels: None,
     };
     let expected = json!({
         "id": "load",
@@ -91,6 +92,7 @@ fn command_and_empty_tasks_round_trip() {
         secrets: Vec::new(),
         connections: Vec::new(),
         cleanup: None,
+        parcels: None,
     };
     let json = serde_json::to_value(&command).unwrap();
     assert_eq!(json["kind"], "command");
@@ -112,6 +114,7 @@ fn command_and_empty_tasks_round_trip() {
         secrets: Vec::new(),
         connections: Vec::new(),
         cleanup: None,
+        parcels: None,
     };
     let json = serde_json::to_value(&empty).unwrap();
     assert_eq!(json["kind"], "empty");
@@ -174,6 +177,7 @@ fn references_of_a_python_task_come_from_its_arguments() {
         secrets: Vec::new(),
         connections: Vec::new(),
         cleanup: None,
+        parcels: None,
     };
     assert_eq!(task.references(), vec![&output_ref("x"), &output_ref("y")]);
 }
@@ -205,6 +209,7 @@ fn references_of_a_command_task_come_from_its_command_line_and_env() {
         secrets: Vec::new(),
         connections: Vec::new(),
         cleanup: None,
+        parcels: None,
     };
     assert_eq!(task.references(), vec![&planned_for, &output_ref("load")]);
 }
@@ -222,6 +227,7 @@ fn empty_tasks_have_no_references() {
         secrets: Vec::new(),
         connections: Vec::new(),
         cleanup: None,
+        parcels: None,
     };
     assert_eq!(task.references(), Vec::<&Reference>::new());
 }

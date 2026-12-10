@@ -116,6 +116,10 @@ I talk only to you. You design, write all code, docs and records, and decide wha
   first rule applied, the design is likely the problem: step back to the solution's shape. A
   better design that costs no performance and likely breeds fewer bugs: pause, propose it (the
   Decisions table) and wait, instead of fixing the round.
+- **The series' table in the chat** (the user, 2026-12-09): after every review round, first
+  thing, print the series' table: each round so far and the new one, what it reviewed, its
+  findings and their count by severity (critical, high, medium, low). It keeps the trend the
+  rule above judges in sight.
 - **A series of reviews may end on small findings** (the user, 2026-11-30, then by score the
   same day): when every finding of a round scores 4 or less (severity × probability, as
   `bugs/README.md` rates bugs) and they are fixed, the fixes need no further round. A finding

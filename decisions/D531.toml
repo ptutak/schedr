@@ -4,7 +4,7 @@ by = "user"
 status = "active"
 topic = "workers"
 section = "Registration"
-checked = 2026-12-01
+checked = 2026-12-10
 summary = '''
 The hot paths read a worker's session (M5.3i, DN43) from one map of sessions published with
 `arc-swap` (a new dependency): a stream's reader loads the map without a lock and compares its

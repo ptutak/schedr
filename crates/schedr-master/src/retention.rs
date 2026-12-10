@@ -32,6 +32,9 @@ pub struct RetentionSettings {
     /// A depot's cap per DAG and sender (`[parcels] depot_per_sender`): waiting copies are
     /// promoted under it each pass, besides as copies settle (decision note 106).
     pub parcel_cap: Option<std::num::NonZeroU64>,
+    /// `[parcels] max_returns`: the full settling pass each pass makes counts returns against
+    /// it (B332, decision note 117).
+    pub parcel_returns: u32,
     /// How often a pass runs.
     pub interval: Duration,
     /// The most runs (events, commands) one transaction deletes.
@@ -49,6 +52,7 @@ impl Default for RetentionSettings {
             outbox: None,
             inbox: None,
             parcel_cap: None,
+            parcel_returns: 3,
             interval: Duration::from_hours(1),
             batch: 100,
         }
@@ -77,6 +81,7 @@ impl RetentionSettings {
             outbox: None,
             inbox: None,
             parcel_cap: None,
+            parcel_returns: 3,
             interval,
             batch: u32::try_from(batch).unwrap_or(u32::MAX).max(1),
         }
@@ -88,6 +93,16 @@ impl RetentionSettings {
     pub const fn with_outbox(self, age: Duration) -> Self {
         Self {
             outbox: Some(age),
+            ..self
+        }
+    }
+
+    /// These settings, a held copy's returns counted against `max_returns` by each pass's full
+    /// settling (B332, decision note 117).
+    #[must_use]
+    pub const fn with_parcel_returns(self, max_returns: u32) -> Self {
+        Self {
+            parcel_returns: max_returns,
             ..self
         }
     }
@@ -138,6 +153,9 @@ pub struct Pass {
     pub parcels_forgotten: u64,
     /// Waiting copies promoted as their DAGs' room freed (decision note 106).
     pub parcels_promoted: u64,
+    /// Held copies and reply boxes the full settling pass settled: what no round reads (a copy
+    /// whose run is gone), or what a round hadn't reached yet (B332, decision note 117).
+    pub parcels_settled: u64,
 }
 
 impl Pass {
@@ -155,6 +173,7 @@ impl Pass {
             + self.parcels_expired
             + self.parcels_forgotten
             + self.parcels_promoted
+            + self.parcels_settled
             > 0
     }
 }
@@ -245,6 +264,22 @@ pub async fn pass(
         metrics.retention_deleted("parcels", pass.parcels_forgotten);
     }
     if let Some(cap) = settings.parcel_cap {
+        // Settled first, so the room it frees is promoted in the same pass; on while a pass
+        // says more, a pass the master's round raced to nothing included (agy's ninth review
+        // of M5.5d2).
+        while leading() {
+            let settled = db
+                .settle_parcels(
+                    settings.parcel_returns,
+                    batch,
+                    schedr_db::parcels::holds::Settling::Full,
+                )
+                .await?;
+            pass.parcels_settled += settled.read + settled.returned + settled.expired;
+            if !settled.more {
+                break;
+            }
+        }
         pass.parcels_promoted = batches(&leading, || db.promote_waiting(cap, batch)).await?;
     }
     Ok(pass)

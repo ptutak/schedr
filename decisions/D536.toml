@@ -26,4 +26,4 @@ task channel no longer strictly ask and answer).
 history = "JOURNAL.md#D536"  # <a id="D536"></a> starts its JOURNAL.md entry
 step = "M5.3j"  # the plan step that builds it; "later"; "n/a" for a rule
 code = ["crates/schedr-agent/src/service.rs::Callers", "crates/schedr-agent/src/service.rs::ServiceClient", "crates/schedr-agent/src/agent.rs::callers", "crates/schedr-agent/src/launch.rs::service_answer", "python/schedr/runner/task.py::service_caller", "crates/schedr-master/src/workers.rs::offers_services"]
-checked = 2026-12-03
+checked = 2026-12-09

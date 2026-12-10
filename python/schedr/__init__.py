@@ -8,7 +8,7 @@ from importlib.metadata import version
 
 from schedr._secrets import SecretPrefix, secrets
 from schedr._templates import text
-from schedr.api import asend, send
+from schedr.api import aparcel, asend, parcel, send
 from schedr.chained import Chained, TriggerDagOperator
 from schedr.connections import (
     AsyncConnection,
@@ -37,6 +37,19 @@ from schedr.outcomes import (
     TypingHint,
     Waited,
 )
+from schedr.parcels import (
+    Contact,
+    Delivered,
+    Depot,
+    Parcel,
+    ParcelReader,
+    PartlyRead,
+    Read,
+    ReadBy,
+    ReceivedParcel,
+    Sent,
+    SentParcel,
+)
 from schedr.resources import CommandResource, Resource, ScriptResource, resource
 from schedr.run_of import RunOf, RunResult, RunSelector, wait_for
 from schedr.sensors import NOT_YET, NotYet, SensorFunction, sensor
@@ -59,11 +72,14 @@ __all__ = [
     "Connection",
     "ConnectionDeniedError",
     "ConnectionNotFoundError",
+    "Contact",
     "Cron",
     "Dag",
     "DagHint",
     "Data",
     "DefaultOutcome",
+    "Delivered",
+    "Depot",
     "Done",
     "EmptyOperator",
     "Event",
@@ -84,7 +100,13 @@ __all__ = [
     "Once",
     "Outcome",
     "Output",
+    "Parcel",
+    "ParcelReader",
+    "PartlyRead",
+    "Read",
+    "ReadBy",
     "ReceivedEvent",
+    "ReceivedParcel",
     "Resource",
     "RunIf",
     "RunOf",
@@ -95,6 +117,8 @@ __all__ = [
     "SecretError",
     "SecretPrefix",
     "SensorFunction",
+    "Sent",
+    "SentParcel",
     "StepDefaults",
     "Task",
     "TimedOut",
@@ -105,6 +129,7 @@ __all__ = [
     "Waited",
     "WebhookChannel",
     "acleanup_handle",
+    "aparcel",
     "asend",
     "at_least",
     "branch",
@@ -115,6 +140,7 @@ __all__ = [
     "first_of",
     "group",
     "on",
+    "parcel",
     "resource",
     "secrets",
     "send",

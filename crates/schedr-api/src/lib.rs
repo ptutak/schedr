@@ -93,6 +93,8 @@ pub use state::ApiState;
         messages::send_message,
         parcels::send_parcel,
         parcels::get_parcel,
+        parcels::run_parcels,
+        parcels::list_depots,
         routes::drain_worker,
         routes::resume_worker,
         routes::list_connections,
@@ -291,6 +293,8 @@ pub fn router(state: ApiState) -> Router {
             post(parcels::send_parcel).layer(axum::extract::DefaultBodyLimit::max(event_body)),
         )
         .route("/api/v1/parcels/{id}", get(parcels::get_parcel))
+        .route("/api/v1/depots", get(parcels::list_depots))
+        .route("/api/v1/runs/{run_id}/parcels", get(parcels::run_parcels))
         .merge(run_routes())
         .merge(trigger_routes())
         .merge(metrics_routes())

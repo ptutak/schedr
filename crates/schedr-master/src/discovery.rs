@@ -63,6 +63,12 @@ pub struct Discovery {
     max_message_size: usize,
     /// `[notifications]`: DAGs' `notify=` is checked against it.
     notifications: std::sync::Arc<crate::notifications::Notifications>,
+    /// The names of `[parcels.contacts]`, checked against `Parcel(to=Contact(...))`.
+    contacts: BTreeSet<String>,
+    /// The master's problems: depots whose readers disagree are one (decision note 124).
+    problems: crate::problems::Problems,
+    /// The depots' disagreement last warned of, so a refresh warns only of a change.
+    depots_warned: Option<String>,
     jobs: ParseJobs,
     /// What each alive worker last reported for each root.
     reports: BTreeMap<String, BTreeMap<String, ParseKey>>,
@@ -127,12 +133,24 @@ impl Discovery {
         self.wakes = wakes;
     }
 
+    /// Reports its problems (depots whose readers disagree) to `problems`.
+    pub fn set_problems(&mut self, problems: crate::problems::Problems) {
+        self.problems = problems;
+    }
+
     /// Checks DAGs' `notify=` against `notifications`.
     pub fn set_notifications(
         &mut self,
         notifications: std::sync::Arc<crate::notifications::Notifications>,
     ) {
         self.notifications = notifications;
+    }
+
+    /// Discovery refusing a `Parcel(to=Contact(...))` none of `contacts` names (decision 549).
+    #[must_use]
+    pub fn with_contacts(mut self, contacts: BTreeSet<String>) -> Self {
+        self.contacts = contacts;
+        self
     }
 
     /// Discovery refusing tasks whose output can't fit `bytes`, the master's message limit.
@@ -150,6 +168,9 @@ impl Discovery {
             master,
             max_message_size: crate::service::DEFAULT_MAX_MESSAGE_SIZE,
             notifications: std::sync::Arc::default(),
+            contacts: BTreeSet::new(),
+            problems: crate::problems::Problems::default(),
+            depots_warned: None,
             jobs,
             reports: BTreeMap::new(),
             current: BTreeMap::new(),
@@ -525,8 +546,17 @@ impl Discovery {
         upload: ParseUpload,
         now: Timestamp,
     ) -> Result<String, DbError> {
+        let key = upload.key.clone();
+        let stored = self
+            .db
+            .find_parse(&key.root, &key.content_hash, &key.schedr_version)
+            .await?;
+        let before = match &stored {
+            Some(parse_id) => self.db.parse_files(parse_id).await?,
+            None => Vec::new(),
+        };
         let files = validate_files(
-            &upload.key.root,
+            &key.root,
             upload.files,
             &Checks {
                 master: self.master,
@@ -534,15 +564,11 @@ impl Discovery {
                 secret_storages: upload.secret_storages.as_ref(),
                 notifications: Some(&self.notifications),
                 extensions: upload.extensions.as_ref(),
+                contacts: Some(&self.contacts),
             },
         );
-        let key = &upload.key;
-        let stored = self
-            .db
-            .find_parse(&key.root, &key.content_hash, &key.schedr_version)
-            .await?;
+        let key = &key;
         let (parse_id, files, retry) = if let Some(parse_id) = stored {
-            let before = self.db.parse_files(&parse_id).await?;
             let replaced = retried_files(&before, files);
             self.db
                 .replace_parse_files(&parse_id, &replaced, &upload.worker_id, now)
@@ -686,7 +712,52 @@ impl Discovery {
                 }
             }
         }
+        self.warn_disagreeing_depots().await?;
         Ok(changes)
+    }
+
+    /// The depots whose readers stored declare different read rules (decision note 124:
+    /// parses aren't checked against each other; the depot is read `all`): a warning among the
+    /// master's problems, shown in the Deployments page's Status block (the user, 2026-12-10),
+    /// and in its log when it changes. Looked at each refresh, where every parse taking effect
+    /// goes through (Codex's second review of DN121: only a Parcel's arrival warned, in the
+    /// process receiving it).
+    async fn warn_disagreeing_depots(&mut self) -> Result<(), DbError> {
+        let mut disagreeing = Vec::new();
+        for depot in self.db.depots(0).await? {
+            let rules: BTreeSet<&str> = depot.readers.iter().map(|r| r.read_by.as_str()).collect();
+            if rules.len() > 1 {
+                let readers: Vec<String> = depot
+                    .readers
+                    .iter()
+                    .map(|r| format!("{} reads it {}", r.dag_id, r.read_by.as_str()))
+                    .collect();
+                disagreeing.push(format!(
+                    "depot `{}`'s readers declare different read rules ({})",
+                    depot.depot,
+                    readers.join(", ")
+                ));
+            }
+        }
+        let now = (!disagreeing.is_empty()).then(|| {
+            format!(
+                "{}: read `all`; declare each alike everywhere (one declaration imported where \
+                 it is read)",
+                disagreeing.join("; ")
+            )
+        });
+        if now != self.depots_warned {
+            match &now {
+                Some(message) => {
+                    tracing::warn!("{message}");
+                    self.problems
+                        .set(crate::problems::ProblemKind::Depots, false, message.clone());
+                }
+                None => self.problems.clear(crate::problems::ProblemKind::Depots),
+            }
+            self.depots_warned = now;
+        }
+        Ok(())
     }
 
     /// Records a report of `root` at `hash` (a switch, or a first report).

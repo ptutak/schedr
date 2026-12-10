@@ -28,7 +28,7 @@ from schedr._model import (
 from schedr._model.events import SENDER_FORMS
 from schedr._model.values import LiteralValue
 from schedr._serialization.describe import describe
-from schedr.event_triggers import MAX_KEY_BYTES, ReceivedEvent, acts_on_display
+from schedr.event_triggers import ReceivedEvent, key_problem
 from schedr.tasks import Output
 from schedr.triggers import Trigger
 from schedr.types import Json
@@ -157,12 +157,9 @@ class EventNamed(Trigger):
                 f"EventNamed `{self.spec.shown}`: `key` is a string or a reference (a run "
                 f"parameter, dag_ctx.run.id, an upstream output), got {key!r}"
             )
-        control = acts_on_display(key)
-        if not key or len(key.encode()) > MAX_KEY_BYTES or control:
-            raise TypeError(
-                f"EventNamed `{self.spec.shown}`: an event's key has 1 to {MAX_KEY_BYTES} bytes "
-                f"and no control, line-separator or bidirectional characters, got {key[:40]!r}"
-            )
+        problem = key_problem(key)
+        if problem is not None:
+            raise TypeError(f"EventNamed `{self.spec.shown}`: {problem}")
 
     @property
     def spec(self) -> EventSpec:

@@ -14,4 +14,4 @@ one, or any with `catchup`) creates its scheduled run; one no longer due is reru
 history = "JOURNAL.md#D405"
 step = "M4.12b"
 code = ["crates/schedr-master/src/scheduler.rs::due_runs", "crates/schedr-master/src/planning.rs::scheduled_runs_except"]
-checked = 2026-11-15
+checked = 2026-12-09

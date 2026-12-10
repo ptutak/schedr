@@ -90,8 +90,9 @@ pub(crate) async fn half_done(db: &Database, run_id: &str, dispatcher: &Dispatch
         .into_iter()
         .filter(|a| a.run_id == run_id)
         .collect();
-    // A `TriggerDagOperator`'s attempt is open too, with no worker and no slot.
-    let chained: Vec<String> = db
+    // A `TriggerDagOperator`'s attempt is open too, with no worker and no slot, and so is a
+    // `Parcel` node's.
+    let mut chained: Vec<String> = db
         .chained_attempts()
         .await
         .expect("the attempts read")
@@ -99,6 +100,14 @@ pub(crate) async fn half_done(db: &Database, run_id: &str, dispatcher: &Dispatch
         .filter(|a| a.run_id == run_id)
         .map(|a| a.instance_id)
         .collect();
+    chained.extend(
+        db.parcel_attempts()
+            .await
+            .expect("the attempts read")
+            .into_iter()
+            .filter(|a| a.run_id == run_id)
+            .map(|a| a.instance_id),
+    );
     let mapped: BTreeSet<&TaskId> = run
         .dag
         .tasks
@@ -221,10 +230,13 @@ async fn slot_problems(
 ) {
     // A moved cleanup waiting for a worker holds no slot.
     for attempt in open.iter().filter(|a| !a.worker_id.is_empty()) {
+        // A task's slot, or a wait step's watcher slot (a sensor's).
         let held = dispatcher
             .workers()
             .get(&attempt.worker_id)
-            .is_some_and(|w| w.attempts.contains(&attempt.id));
+            .is_some_and(|w| {
+                w.attempts.contains(&attempt.id) || w.wait_steps.contains(&attempt.id)
+            });
         if !held {
             found.push(format!(
                 "attempt of `{}` open in the database, no slot held on `{}` in memory",

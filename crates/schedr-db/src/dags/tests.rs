@@ -645,9 +645,10 @@ fn every_write_of_a_trigger_row_sets_its_next_fire_time() {
         }
     }
     assert_eq!(
-        writes, 9,
+        writes, 10,
         "the writes known: SET, the trigger loop's CLAIM and SET if unchanged, PAUSE, SWITCH, \
-         CONFLICT_SWITCH, REMOVE_SWITCH, a posted event's LISTENERS (decision 486), and the \
+         CONFLICT_SWITCH, REMOVE_SWITCH, a posted event's LISTENERS (decision 486) and its wake \
+         again once committed (B331), and the \
          listening rebuilt after migrating (B310)"
     );
 }

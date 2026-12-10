@@ -1,0 +1,23 @@
+title = "A Kafka bus makes its clients anew after reading nothing for 10 minutes, the wait doubling while quiet"
+date = 2026-12-10
+by = "user"  # user, claude
+on = "D543"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The user (2026-12-10), after two review rounds of B337's stall watchdog (positions checked
+against the log's end on the broker's thread, new clients made there and collected by a later
+read) whose findings came mostly from that machinery: a Kafka bus counts the messages it reads,
+the whole postman together, and makes its clients anew (a new producer and consumer, subscribed
+to what it listens to, the old ones closed on a thread of their own) when it read nothing for
+`POSTMAN__KAFKA_STALL` (hidden, 10 minutes, the user's choice over 3 as the case is rare and an
+outage a read sees renews at once), the wait doubling after each renewal that read nothing
+since, to an hour, back to 10 minutes once a message comes; never while its partitions are
+paused (full), nor beside a broker call still running. After every broker was away it renews too,
+at most once in that interval. Nothing waits for the broker (decision note 112). A quiet bus
+renews for nothing now and then, each renewal rebalancing its group for a few seconds; one topic
+recreated while others flow isn't noticed (a client can only be made anew whole): restart the
+postmen after recreating a topic. Not chosen: the log's end asked by a short-lived client of its
+own before renewing (Claude's; the user: no, just reconnect); counting per partition (quiet
+partitions would make busy postmen renew too); the watchdog on the broker's thread (B as built).
+'''
+history = "JOURNAL.md#DN122"

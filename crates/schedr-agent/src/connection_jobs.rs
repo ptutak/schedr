@@ -158,6 +158,7 @@ pub fn test_spec(
         },
         inputs: std::collections::BTreeMap::new(),
         outcomes: std::collections::BTreeMap::new(),
+        parcels: None,
         cancel_grace: job.cancel_grace,
         secrets: std::collections::BTreeMap::new(),
         mask: crate::mask::Mask::default(),

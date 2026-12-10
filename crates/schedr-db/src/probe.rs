@@ -63,11 +63,15 @@ pub enum Check {
     /// A trigger the trigger loop looks after whose stored next moment has come or isn't known
     /// (decision 486): the tick wakes the loop.
     TriggersDue,
+    /// [`Database::parcel_attempts`].
+    ParcelAttempts,
+    /// [`Database::settle_parcels`]: a copy held, or a reply box open.
+    ParcelsToSettle,
 }
 
 impl Check {
     /// Every check, in the probe's column order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::Commands,
         Self::QueuedRuns,
         Self::Scheduled,
@@ -84,6 +88,8 @@ impl Check {
         Self::UnstartedCleanups,
         Self::Triggers,
         Self::TriggersDue,
+        Self::ParcelAttempts,
+        Self::ParcelsToSettle,
     ];
 
     /// Its `FROM ... WHERE` text; `$1` is the round's time.
@@ -105,6 +111,8 @@ impl Check {
             Self::UnstartedCleanups => crate::attempts::unstarted_cleanups_any_time_from!(),
             Self::Triggers => crate::triggers::trigger_pass_from!(),
             Self::TriggersDue => crate::triggers::triggers_due_from!(),
+            Self::ParcelAttempts => crate::parcels::nodes::parcel_attempts_from!(),
+            Self::ParcelsToSettle => crate::parcels::holds::settle_from!(),
         }
     }
 

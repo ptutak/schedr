@@ -99,6 +99,14 @@ pub enum CtxRequest {
     },
     /// The value of the resource a command cleanup cleans up (`schedr task-ctx resource get`).
     ResourceGet,
+    /// The Parcels the task's `parcels=` reader took (`schedr-ctx parcels list`, decision 549):
+    /// a script's way to them. In pages, each within one message (agy's review of M5.5d1 and
+    /// d3: they may hold more than [`MAX_CTX_MESSAGE_SIZE`]).
+    ParcelsGet {
+        /// The first Parcel of the page (0 for the first).
+        #[serde(default)]
+        from: usize,
+    },
     /// Where the task is now (`schedr task-ctx status`, decision 519): kept with the attempt,
     /// shown on the task, as a plugin's (decision 513).
     StatusSet {
@@ -221,6 +229,14 @@ pub enum CtxAnswer {
     Resource {
         /// The value.
         value: serde_json::Value,
+    },
+    /// The Parcels the task's reader took, as a Python task's parameter is given them.
+    Parcels {
+        /// The Parcels (JSON), a page of them.
+        parcels: serde_json::Value,
+        /// More follow: ask again from past this page.
+        #[serde(default)]
+        more: bool,
     },
     /// Why the resource's value can't be reported or read; the connection stays open.
     ResourceRefused {

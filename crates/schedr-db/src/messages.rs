@@ -11,7 +11,7 @@ use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
 use crate::database::{Database, DbError};
-use crate::named_events::{NewNamedEvent, wake};
+use crate::named_events::NewNamedEvent;
 use crate::query::{db_time, from_json, in_tx, on_pool, parse_time, sql, sql_text, to_json};
 
 #[cfg(test)]
@@ -853,86 +853,99 @@ impl Database {
         if messages.is_empty() {
             return Ok(Received::default());
         }
-        let mut woke = (false, false);
-        let received = in_tx!(self, crate::query::BATCH_LIMITS, |tx, backend| {
-            let rows: Vec<(String, String)> = crate::query::query_as(sql(backend, LISTENERS))
-                .fetch_all(&mut *tx)
-                .await?;
-            let listeners = rows
-                .into_iter()
-                .map(|(listened, messages)| listener(listened, &messages))
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut received = Received::default();
-            // Each name woken once, after its events are in (agy's review of M5.4b).
-            let mut names = std::collections::BTreeSet::new();
-            // Each name and sender's cap, and each listened prefix and sender's (decision note 76).
-            let mut groups = std::collections::BTreeSet::new();
-            let taken = taken_of(messages, &listeners);
-            received.unaccepted = u64::try_from(messages.len() - taken.len()).unwrap_or(u64::MAX);
-            // In the delivery's order, a statement at a time, so the first copy of an envelope
-            // or of a sender's key is the one kept, as row by row; the IDs it returns are the
-            // rows it stored, the rest repeats.
-            let mut inserted = std::collections::HashSet::new();
-            for chunk in taken.chunks(ROWS_PER_STATEMENT) {
-                let text = delivered_insert(chunk.len());
-                let mut insert = crate::query::query_scalar(sql_text(backend, &text));
-                for (id, message, _) in chunk {
-                    let (federation, sender, own) = message.from.columns();
-                    insert = insert
-                        .bind(id.as_str())
-                        .bind(message.event.name)
-                        .bind(message.event.key)
-                        .bind(to_json(message.event.data))
-                        .bind(db_time(message.event.at))
-                        .bind(db_time(now))
-                        .bind(message.from.posted_by())
-                        // Announced by the master's round (EVENT_POSTED, M5.2i8), as a posted one.
-                        .bind(false)
-                        .bind(false)
-                        .bind(federation)
-                        .bind(sender)
-                        .bind(own)
-                        .bind(message.id);
-                }
-                let ids: Vec<String> = insert.fetch_all(&mut *tx).await?;
-                inserted.extend(ids);
-            }
-            for (id, message, taking) in &taken {
-                if !inserted.contains(id) {
-                    received.repeated += 1;
-                    continue;
-                }
-                let (federation, sender, _) = message.from.columns();
-                let name = message.event.name;
-                received.stored += 1;
-                names.insert(name);
-                groups.insert(((name, false), federation, sender));
-                for of in taking {
-                    if let schedr_model::task::EventOf::Prefix(prefix) = of {
-                        groups.insert(((prefix.as_str(), true), federation, sender));
+        let mut woke = crate::named_events::Woken::default();
+        // Inside a scope: what it woke is told once it committed, also when the commit's
+        // answer was lost (agy's fourth review of M5.5d2).
+        let received = self
+            .waking(async {
+                let done = in_tx!(self, crate::query::BATCH_LIMITS, |tx, backend| {
+                    let rows: Vec<(String, String)> =
+                        crate::query::query_as(sql(backend, LISTENERS))
+                            .fetch_all(&mut *tx)
+                            .await?;
+                    let listeners = rows
+                        .into_iter()
+                        .map(|(listened, messages)| listener(listened, &messages))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut received = Received::default();
+                    // Each name woken once, after its events are in (agy's review of M5.4b).
+                    let mut names = std::collections::BTreeSet::new();
+                    // Each name and sender's cap, and each listened prefix and sender's (decision note 76).
+                    let mut groups = std::collections::BTreeSet::new();
+                    let taken = taken_of(messages, &listeners);
+                    received.unaccepted =
+                        u64::try_from(messages.len() - taken.len()).unwrap_or(u64::MAX);
+                    // In the delivery's order, a statement at a time, so the first copy of an envelope
+                    // or of a sender's key is the one kept, as row by row; the IDs it returns are the
+                    // rows it stored, the rest repeats.
+                    let mut inserted = std::collections::HashSet::new();
+                    for chunk in taken.chunks(ROWS_PER_STATEMENT) {
+                        let text = delivered_insert(chunk.len());
+                        let mut insert = crate::query::query_scalar(sql_text(backend, &text));
+                        for (id, message, _) in chunk {
+                            let (federation, sender, own) = message.from.columns();
+                            insert = insert
+                                .bind(id.as_str())
+                                .bind(message.event.name)
+                                .bind(message.event.key)
+                                .bind(to_json(message.event.data))
+                                .bind(db_time(message.event.at))
+                                .bind(db_time(now))
+                                .bind(message.from.posted_by())
+                                // Announced by the master's round (EVENT_POSTED, M5.2i8), as a posted one.
+                                .bind(false)
+                                .bind(false)
+                                .bind(federation)
+                                .bind(sender)
+                                .bind(own)
+                                .bind(message.id);
+                        }
+                        let ids: Vec<String> = insert.fetch_all(&mut *tx).await?;
+                        inserted.extend(ids);
                     }
-                }
-            }
-            for ((of, prefix), federation, sender) in groups {
-                let past = past_cap(backend, prefix, federation.is_some());
-                let query = crate::query::query_scalar(sql_text(backend, &past))
-                    .bind(of)
-                    .bind(cap)
-                    .bind(PUSHED_OUT_A_DELIVERY);
-                let query = match (federation, sender) {
-                    (Some(federation), Some(sender)) => query.bind(federation).bind(sender),
-                    _ => query,
-                };
-                let ids: Vec<String> = query.fetch_all(&mut *tx).await?;
-                received.pushed_out += crate::named_events::forget_named!(tx, backend, &ids);
-            }
-            for name in names {
-                let (listeners, waiters) = wake!(tx, backend, name);
-                woke = (woke.0 || listeners, woke.1 || waiters);
-            }
-            received
-        });
-        self.tell_woken(woke);
+                    for (id, message, taking) in &taken {
+                        if !inserted.contains(id) {
+                            received.repeated += 1;
+                            // Its first delivery's commit answer may have been lost before its wake
+                            // was woken again (agy's third review of M5.5d2).
+                            woke.again(message.event.name);
+                            continue;
+                        }
+                        let (federation, sender, _) = message.from.columns();
+                        let name = message.event.name;
+                        received.stored += 1;
+                        names.insert(name);
+                        groups.insert(((name, false), federation, sender));
+                        for of in taking {
+                            if let schedr_model::task::EventOf::Prefix(prefix) = of {
+                                groups.insert(((prefix.as_str(), true), federation, sender));
+                            }
+                        }
+                    }
+                    for ((of, prefix), federation, sender) in groups {
+                        let past = past_cap(backend, prefix, federation.is_some());
+                        let query = crate::query::query_scalar(sql_text(backend, &past))
+                            .bind(of)
+                            .bind(cap)
+                            .bind(PUSHED_OUT_A_DELIVERY);
+                        let query = match (federation, sender) {
+                            (Some(federation), Some(sender)) => query.bind(federation).bind(sender),
+                            _ => query,
+                        };
+                        let ids: Vec<String> = query.fetch_all(&mut *tx).await?;
+                        received.pushed_out +=
+                            crate::named_events::forget_named!(tx, backend, &ids);
+                    }
+                    // Every name at once (agy's fourth review of M5.5d2).
+                    let names: std::collections::BTreeSet<String> =
+                        names.into_iter().map(str::to_owned).collect();
+                    crate::named_events::wake_many!(tx, backend, &names, &mut woke);
+                    received
+                });
+                self.tell_woken(std::mem::take(&mut woke)).await;
+                Ok(done)
+            })
+            .await?;
         Ok(received)
     }
 }

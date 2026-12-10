@@ -76,6 +76,7 @@ fn assign(task: &serde_json::Value) -> pb::AssignTask {
         cleanup_only: None,
         resource_cleanup: false,
         first_started: None,
+        parcels_json: Vec::new(),
     }
 }
 
@@ -911,6 +912,7 @@ fn a_wait_step_s_first_start_is_the_masters_or_now_on_its_first_try() {
     };
     let again = pb::AssignTask {
         first_started: Some(earlier),
+        parcels_json: Vec::new(),
         ..assign(&wait)
     };
     let spec = AttemptSpec::from_assign(&again, None).unwrap();

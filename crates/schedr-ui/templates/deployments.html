@@ -28,6 +28,26 @@
   {% endfor %}
   </tbody>
 </table>
+{% if !depots.is_empty() %}
+<h2>Depots</h2>
+<p class="dim">Where Parcels from other deployments wait (decision 549): each DAG reading a depot, its copies waiting for room, unread, and held by a run until that run settles them.</p>
+<table class="list depots" aria-label="Each deployment's depots">
+  <thead><tr><th>Deployment</th><th>Depot</th><th>Read by</th><th>DAG</th><th>Waiting</th><th>Unread</th><th>Held</th></tr></thead>
+  <tbody>
+  {% for row in depots %}
+    <tr>
+      <td>{{ row.deployment }}</td>
+      <td class="mono">{{ row.depot }}</td>
+      <td>{{ row.read_by }}{% if let Some(declared) = row.disagrees %} <span class="warning-text" title="Declared in different parses, which aren't checked against each other (decision note 124): `all` applies. Declare it alike everywhere.">(readers disagree: this DAG declares {{ declared }})</span>{% endif %}</td>
+      <td><a class="mono" href="{{ row.dag_href }}">{{ row.dag }}</a></td>
+      <td>{{ row.waiting }}</td>
+      <td>{{ row.unread }}</td>
+      <td>{% if row.held.is_empty() %}<span class="dim">none</span>{% else %}{% for (parcel, sender, run) in row.held %}<div class="held mono">{{ parcel }} <span class="dim">from {{ sender }}</span>{% if !run.is_empty() %} · <a href="{{ run }}">its run</a>{% endif %}</div>{% endfor %}{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
 <p class="legend dim">
   <svg width="28" height="10" aria-hidden="true"><line class="bus-line" x1="0" y1="5" x2="28" y2="5"></line></svg> bus
   <svg width="28" height="10" aria-hidden="true"><line class="wire" x1="0" y1="5" x2="28" y2="5"></line></svg> postman

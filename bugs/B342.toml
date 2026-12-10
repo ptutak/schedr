@@ -1,0 +1,11 @@
+title = "a Postgres test of an atomic write waiting for a connection times out under load"
+severity = "low"
+probability = "possible"
+kind = "tests"
+summary = "schedr-db::postgres an_atomic_write_waits_for_a_connection_longer_than_one_query_limit failed with PoolTimedOut once in the Postgres suite, passing alone"
+found = 2026-12-09
+suspected = true
+details = '''
+- **Found:** M5.5d's Postgres tests, 2026-12-09, beside other work; not reproduced alone.
+- **When:** after the 1.5.0 candidate (the user, 2026-12-09: flaky tests after the rc).
+'''

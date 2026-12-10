@@ -53,7 +53,7 @@ pub const USAGE_EVERY: SignedDuration = SignedDuration::from_secs(60);
 pub const DEFAULT_SCRIPT_ROOT_GRACE: Duration = Duration::from_mins(5);
 
 /// The master's timing, sent to every worker in `Registered` so all behave the same.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// How often workers send `Heartbeat`.
     pub heartbeat_interval: Duration,
@@ -108,6 +108,9 @@ pub struct Settings {
     pub quiet: QuietSettings,
     /// The largest message a worker may send (`[grpc] max_message_size`).
     pub max_message_size: usize,
+    /// What sending Parcels needs: `[messages] sender`, `[parcels.contacts]`, `outbox_max`
+    /// (decision 549).
+    pub parcels: crate::dispatch::parcels::ParcelSettings,
     /// The most messages of one worker handled in one turn of the core's lock
     /// (`SCHEDR_HIDDEN__MASTER__MESSAGES_PER_TURN`, M4B.3).
     pub messages_per_turn: usize,
@@ -309,6 +312,7 @@ impl Default for Settings {
             timings: MasterTimings::default(),
             quiet: QuietSettings::default(),
             max_message_size: crate::service::DEFAULT_MAX_MESSAGE_SIZE,
+            parcels: crate::dispatch::parcels::ParcelSettings::default(),
             messages_per_turn: crate::service::MESSAGES_PER_TURN,
             max_instances: crate::execution::DEFAULT_MAX_INSTANCES,
             backfill_max_runs: crate::scheduler::backfill::DEFAULT_MAX_RUNS,
@@ -1090,12 +1094,14 @@ impl MasterCore {
                 settings.timings.parse_retry_max,
             ),
         )
-        .with_max_message_size(settings.max_message_size);
+        .with_max_message_size(settings.max_message_size)
+        .with_contacts(settings.parcels.contacts.keys().cloned().collect());
         discovery.set_wakes(wakes.clone());
         let mut dispatcher = Dispatcher::new(db.clone(), settings.cancel_grace)
             .with_trigger_cancel_grace(settings.trigger_cancel_grace)
             .with_switch_off_after(settings.switch_off_after)
             .with_sensor_max_wait(settings.sensor_max_wait)
+            .with_parcels(settings.parcels.clone())
             .with_max_message_size(settings.max_message_size)
             .with_code_wait(settings.code_wait)
             .with_unoffered_wait(settings.unoffered_wait)
@@ -1197,6 +1203,14 @@ impl MasterCore {
         self
     }
 
+    /// The master reporting its catalog's problems (depots whose readers disagree) to
+    /// `problems`, the list its heartbeat writes.
+    #[must_use]
+    pub fn with_problems(mut self, problems: crate::problems::Problems) -> Self {
+        self.discovery.set_problems(problems);
+        self
+    }
+
     /// The master recording its metrics in `metrics` (registered by the caller).
     #[must_use]
     pub fn with_metrics(mut self, metrics: MasterMetrics) -> Self {
@@ -1223,7 +1237,12 @@ impl MasterCore {
     /// The master's timing.
     #[must_use]
     pub fn settings(&self) -> Settings {
-        *self.settings
+        (*self.settings).clone()
+    }
+
+    /// Its master took the lead again: the dispatcher looks at every parked wait next round.
+    pub fn lead_taken(&mut self) {
+        self.dispatcher.lead_taken();
     }
 
     /// The dispatcher (its workers, for status and tests).

@@ -109,6 +109,9 @@ class TestRunValues(RunValues):
             ``schedr.api.notify``), in order: ``{"channel": ..., "text": ..., "data": ...}``.
         sent_messages: The messages to other deployments the block sent (``schedr.send``), in
             order, as the API gives them (JSON).
+        sent_parcels: The Parcels the block sent (``schedr.parcel``, ``parcel.reply``), in
+            order: their ID and what the task gave (``to``, ``depot``, ``reply_to``, ``data``,
+            ``key``, ``in_reply_to``, ``wait_for``).
     """
 
     __test__ = False  # not a test class, for pytest
@@ -117,6 +120,7 @@ class TestRunValues(RunValues):
     posted_events: list[dict[str, object]] = field(default_factory=list)
     notifications: list[dict[str, object]] = field(default_factory=list)
     sent_messages: list[dict[str, object]] = field(default_factory=list)
+    sent_parcels: list[dict[str, object]] = field(default_factory=list)
 
 
 def _run_event(event: Event[Any] | ReceivedEvent[Any]) -> dict[str, object]:
@@ -226,7 +230,8 @@ def _fake_api(values: TestRunValues, caller: str) -> ApiCaller:
     """``schedr.api`` in a ``task_context``.
 
     Events are posted to ``values.posted_events`` and listed from them; messages sent are
-    recorded in ``values.sent_messages``, as by a deployment with a sender name; notifications
+    recorded in ``values.sent_messages``, as by a deployment with a sender name, and Parcels in
+    ``values.sent_parcels``, each under the ID of its key sent again; notifications
     are recorded in ``values.notifications`` (the channel isn't checked: the master does that);
     another route is refused, as on a master.
     """
@@ -245,7 +250,24 @@ def _fake_api(values: TestRunValues, caller: str) -> ApiCaller:
             return post(body, key, "event")
         if (method, bare) == ("POST", "/api/v1/messages"):
             return post(body, key, "message")
+        if (method, bare) == ("POST", "/api/v1/parcels"):
+            return parcel(body, key)
         return 403, {"error": f"`{method} {bare}` isn't open to tasks"}
+
+    def parcel(body: object, key: str | None) -> tuple[int, object]:
+        # As the API: to a depot of one deployment, or a reply (decision 549).
+        if not isinstance(body, dict):
+            return 400, {"error": "the Parcel is a JSON object"}
+        addressed = body.get("to") is not None and body.get("depot") is not None
+        if addressed == (body.get("reply_to") is not None):
+            return 400, {"error": "a Parcel goes `to` a `depot`, or is a reply (`reply_to`)"}
+        if key is not None and ("parcel", key) in keys:
+            return 200, keys["parcel", key]
+        stored: dict[str, object] = {"id": str(uuid.uuid7()), **body, "state": "sending"}
+        values.sent_parcels.append(stored)
+        if key is not None:
+            keys["parcel", key] = stored
+        return 201, stored
 
     def post(body: object, key: str | None, kind: str) -> tuple[int, object]:
         # As the API, in its order (agy's review of M5.4a): the body's fields, the name

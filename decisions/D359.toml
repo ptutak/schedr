@@ -11,5 +11,5 @@ The DAG can route it with `.on(Failed)`; otherwise the operator task fails.
 history = "archive/PROJECT.md#D359"
 step = "M4.12a"
 also = ["outcomes"]
-checked = 2026-12-03
+checked = 2026-12-09
 code = ["crates/schedr-master/src/dispatch/chained.rs::run_ended"]

@@ -1013,6 +1013,72 @@
         ],
         "type": "object"
       },
+      "DepotReaderView": {
+        "description": "One DAG's copies of a depot's Parcels.",
+        "properties": {
+          "dag": {
+            "description": "The DAG.",
+            "type": "string"
+          },
+          "held": {
+            "description": "Copies held, each with the run holding it.",
+            "items": {
+              "$ref": "#/components/schemas/HeldCopyView"
+            },
+            "type": "array"
+          },
+          "read_by": {
+            "description": "The read rule it declares; one differing from another reader's is a problem, the depot\nread `all` (decision note 124).",
+            "type": "string"
+          },
+          "unread": {
+            "description": "Copies unread.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "waiting": {
+            "description": "Copies waiting for room (`[parcels] depot_per_sender`).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dag",
+          "read_by",
+          "waiting",
+          "unread",
+          "held"
+        ],
+        "type": "object"
+      },
+      "DepotView": {
+        "description": "A depot as its deployment shows it (`parcels/depots/page`).",
+        "properties": {
+          "depot": {
+            "description": "Its name.",
+            "type": "string"
+          },
+          "read_by": {
+            "description": "Its read rule: `all`, `at_least_one` or `first`.",
+            "type": "string"
+          },
+          "readers": {
+            "description": "Each DAG reading it.",
+            "items": {
+              "$ref": "#/components/schemas/DepotReaderView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "depot",
+          "read_by",
+          "readers"
+        ],
+        "type": "object"
+      },
       "ErrorBody": {
         "description": "An error.",
         "properties": {
@@ -1517,6 +1583,31 @@
           "version",
           "worker_id",
           "seen_at"
+        ],
+        "type": "object"
+      },
+      "HeldCopyView": {
+        "description": "A held copy.",
+        "properties": {
+          "parcel": {
+            "description": "Its Parcel.",
+            "type": "string"
+          },
+          "run": {
+            "description": "The run holding it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sender": {
+            "description": "Its sender, `federation/sender`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "parcel",
+          "sender"
         ],
         "type": "object"
       },
@@ -2453,7 +2544,7 @@
             ]
           },
           "said": {
-            "description": "`delivered`, `read`, `expired`, `not_here` or `full`.",
+            "description": "`delivered`, `partly_read`, `partly_read_final`, `read`, `expired`, `not_here` or\n`full`.",
             "type": "string"
           }
         },
@@ -3081,7 +3172,7 @@
             "type": "string"
           },
           "state": {
-            "description": "`sending`, `delivered`, `read` or `expired`.",
+            "description": "`sending`, `delivered`, `partly_read`, `partly_read_final`, `read` or `expired`.",
             "type": "string"
           },
           "to": {
@@ -5685,6 +5776,29 @@
         ]
       }
     },
+    "/api/v1/depots": {
+      "get": {
+        "operationId": "list_depots",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DepotView"
+                  },
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "summary": "This deployment's depots (decision 549, `parcels/depots/page`): each DAG reading one, its\nwaiting and unread copies counted, its held ones (50 at most each) with their runs.",
+        "tags": [
+          "events"
+        ]
+      }
+    },
     "/api/v1/events": {
       "get": {
         "operationId": "list_events",
@@ -6666,6 +6780,49 @@
           }
         },
         "summary": "The DAG a run ran with: its version's DAG JSON (tasks, dependencies, settings), for its\ngraph.",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/{run_id}/parcels": {
+      "get": {
+        "operationId": "run_parcels",
+        "parameters": [
+          {
+            "description": "The run's ID",
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SentParcelView"
+                  },
+                  "type": "array"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "summary": "The Parcels a run sent, oldest first, each with its receipts and hints (decision 549,\n`parcels/receipts/kinds`, `/hints`: shown on the sending run), 200 at most.",
         "tags": [
           "runs"
         ]

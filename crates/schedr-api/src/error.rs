@@ -25,6 +25,9 @@ pub enum ApiError {
     /// Refused whoever asks (a write from another site's page).
     #[error("{0}")]
     Forbidden(String),
+    /// 409: what it would store holds a place another already took.
+    #[error("{0}")]
+    Conflict(String),
     /// Well-formed, but not to be done: an `Idempotency-Key` sent before with another command.
     #[error("{0}")]
     Unprocessable(String),
@@ -59,6 +62,7 @@ impl ApiError {
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::TooMany(_) => StatusCode::TOO_MANY_REQUESTS,

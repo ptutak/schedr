@@ -7,7 +7,7 @@ section = "Messages between deployments"  # the subheading of the topic's page i
 history = "JOURNAL.md#D543"  # <a id="D543"></a> starts its JOURNAL.md entry
 step = "M5.4"  # the plan step that builds it; "later"; "n/a" for a rule
 code = ["crates/schedr-model/src/messages.rs", "crates/schedr-db/src/messages.rs::receive_messages", "crates/schedr-db/src/named_events.rs::wanted_sql", "crates/schedr-api/src/messages.rs", "crates/schedr/src/roles.rs::serve_mailbox", "python/schedr/named_events.py", "python/schedr/event_triggers.py::ReceivedEvent"]
-checked = 2026-12-07
+checked = 2026-12-10
 summary = '''
 Tasks and other entities send a MessageEvent: a UUID and an event (as a posted one), sent under
 the event's name (decision note 59: no channels). It waits in its deployment's outbox; the deployment's inbox listens to the

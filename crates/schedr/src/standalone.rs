@@ -407,6 +407,8 @@ pub async fn run(
     // Boxed: the roles' futures are large.
     let master_db = db.clone();
     let master_tls = tls.clone();
+    // Read before the master takes its settings.
+    let max_message_size = setup.master.max_message_size;
     let master = Box::pin(async {
         let served = Box::pin(serve_master(
             master_db,
@@ -441,7 +443,7 @@ pub async fn run(
         tls: Some(tls),
         log_listener: logs,
         retention: setup.retention,
-        max_message_size: setup.master.max_message_size,
+        max_message_size,
         connect_timeout: setup.master_connect_timeout,
     };
     let worker = Box::pin(run_worker(

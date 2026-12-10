@@ -791,7 +791,7 @@ impl ProcessExecutor {
             started: &started,
             spawned: &spawned,
         };
-        let mut finished = self.run_planned(&spec, plan, timeout, stop, shared).await;
+        let mut finished = Box::pin(self.run_planned(&spec, plan, timeout, stop, shared)).await;
         ended_with_secrets(&mut finished, &secrets, python);
         if let Some(cleanup) = &spec.task.cleanup
             && started.load(Ordering::SeqCst)
@@ -1024,6 +1024,9 @@ impl ProcessExecutor {
                 tokio::time::sleep(Duration::from_millis(cleanup.retry_delay_ms)).await;
             }
             rest |= take_rest(&mut spec, shared.handles);
+            // Its Parcels numbered apart from the task's, from 0 each try (agy's review of
+            // M5.5d1 and d3).
+            spec.api = spec.api.as_ref().map(ApiCaller::for_cleanup);
             append_log(&log, &format!("cleanup: try {try_number}\n")).await;
             let (planned, word, left) = self
                 .ready_try(&spec, (rest, timeout), barrier.as_ref())
@@ -1032,9 +1035,8 @@ impl ProcessExecutor {
             let mut ended = match planned {
                 Ok(plan) => {
                     let python = matches!(plan, Plan::Python { .. });
-                    let mut ended = self
-                        .run_planned(&spec, plan, Some(left), stops, shared)
-                        .await;
+                    let mut ended =
+                        Box::pin(self.run_planned(&spec, plan, Some(left), stops, shared)).await;
                     ended_with_secrets(&mut ended, shared.secrets, python);
                     ended
                 }
@@ -1239,6 +1241,7 @@ impl ProcessExecutor {
         ctx.resource = resource.cloned();
         ctx.api.clone_from(&spec.api);
         ctx.reports = Some(Arc::clone(reports));
+        ctx.parcels.clone_from(&spec.parcels);
         ctx
     }
 
@@ -2652,6 +2655,9 @@ impl<E: Executor> Agent<E> {
         };
         spec.code_dir = kept.code_dir;
         spec.root_copies = kept.root_copies;
+        // It calls schedr's API as its attempt did (B341: rebuilt without a caller, every call
+        // answered 503).
+        spec.api = Some(ApiCaller::of_attempt(&spec.attempt_id, self.api_send()));
         self.ask_for(&mut spec);
         // Its gate too: a later `CLEAN_REST` reaches its tries (Codex's review of B255).
         self.set_gate(&mut spec);

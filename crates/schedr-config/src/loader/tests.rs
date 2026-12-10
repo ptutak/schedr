@@ -848,8 +848,9 @@ fn the_guide_names_every_fixed_timing_as_the_loader_knows_it() {
     // period and the UI's age of a stale one (decision notes 94 and 95); 154 with the names
     // it counts apart (agy's review of M5.4f); 155 with the postman's peek at its buses (M5.4m);
     // 158 with a Parcel's repeats, first and most, and the skew it is remembered for (decision
-    // 549, decision note 101).
-    assert_eq!(names.len(), 158, "{names:?}");
+    // 549, decision note 101); 159 with a Kafka bus's stall before it makes its clients anew
+    // (B337).
+    assert_eq!(names.len(), 159, "{names:?}");
     for name in names {
         // The lease at least four heartbeats (B226).
         // The lease at least four heartbeats (B226); the Metrics buckets final and the minute

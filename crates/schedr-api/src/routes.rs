@@ -1967,7 +1967,7 @@ pub(crate) async fn known_dag(
         .ok_or_else(|| ApiError::NotFound(format!("no DAG `{dag_id}`")))
 }
 
-async fn known_run(
+pub(crate) async fn known_run(
     state: &ApiState,
     run_id: &str,
 ) -> Result<schedr_db::reads::RunRecord, ApiError> {

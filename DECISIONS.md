@@ -33,6 +33,20 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN125 | 2026-12-10 | user | adds to D549 | A depot's readers disagreeing are a warning among the master's problems, in the Status block |
+| DN124 | 2026-12-10 | user | adds to D549 | A depot's read rules are checked within a parse; across parses its readers disagreeing read it all, shown as a problem |
+| DN123 | 2026-12-10 | user | adds to D543 | A Kafka join is never waited for: a start not committed is tried again, a restart or renewal before it starts at the log's end |
+| DN122 | 2026-12-10 | user | adds to D543 | A Kafka bus makes its clients anew after reading nothing for 10 minutes, the wait doubling while quiet |
+| DN121 | 2026-12-10 | user | adds to D549 | Declarations of a depot may be several; they must agree on its read rule |
+| DN120 | 2026-12-10 | user | adds to D549 | A run's Parcel copies are settled only once it has ended; settled_by decides read or returned there |
+| DN119 | 2026-12-09 | user | adds to D549 | A sent Parcel goes out whole until every bus of its postman took it (B340) |
+| DN118 | 2026-12-09 | user | adds to D549 | A task's Parcel ID from its key, else its content; a task's reply_to finds its own run's copy first |
+| DN117 | 2026-12-09 | user | adds to D549 | Settling reads runs marked open that ended (B332 by C) |
+| DN116 | 2026-12-08 | user | adds to D549 | Settling reads what ended; Parcels and events tested under load and failures |
+| DN115 | 2026-12-08 | user | adds to D549 | Parcels from the CLI: schedr parcels send and show, as schedr-ctx sends them |
+| DN114 | 2026-12-08 | user | corrects D549 | Parcels: a task's parcels= waits up to max_wait; no trigger function reads a depot |
+| DN113 | 2026-12-08 | user | corrects D549 | Parcels: a final partly_read is a receipt state of its own, partly_read_final |
+| DN112 | 2026-12-08 | user | adds to D543 | Kafka commits wait for the broker on a thread of the bus's own (B328) |
 | DN111 | 2026-12-07 | user | corrects D549 | Parcels: a copy's returns are counted where it is held, in M5.5d |
 | DN110 | 2026-12-07 | user | corrects D549 | Parcels: a received Parcel is stored once per sender and ID |
 | DN109 | 2026-12-07 | user | adds to D549 | Parcels: a deadline further than [parcels] longest_wait is refused |
@@ -149,7 +163,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
-| D549 | 2026-12-07 | user | planned (M5.5d) | parcels | Parcels: addressed data between deployments, confirmed and resent (TCP beside events' UDP); depots, receipts, replies |
+| D549 | 2026-12-07 | user | built M5.5d | parcels | Parcels: addressed data between deployments, confirmed and resent (TCP beside events' UDP); depots, receipts, replies |
 | D548 | 2026-12-06 | user | planned (M5.5b) | deployment | oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in |
 | D547 | 2026-12-06 | user | rule | deployment | schedr is for automated workflows; manual runs for diagnostics and administration; the UI for administrators; human in the loop dropped |
 | D546 | 2026-12-06 | user | built M5.4k | deployment | The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on |

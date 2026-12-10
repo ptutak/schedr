@@ -19,6 +19,8 @@ pub enum ProblemKind {
     Round,
     /// It can't listen for new commands: it polls.
     Notifications,
+    /// A depot's readers declare different read rules (decision note 124): it is read `all`.
+    Depots,
 }
 
 /// A master's problems now, shared by its parts (cloned, the same list).

@@ -29,13 +29,15 @@ const PATHS: [&str; 4] = ["bare", "postman", "kafka", "rabbitmq"];
 const WARM_UP: &str = "warm-up";
 
 /// How long a path's messages may take to arrive, at most.
-const ARRIVE_WITHIN: Duration = Duration::from_mins(20);
+pub const ARRIVE_WITHIN: Duration = Duration::from_mins(20);
 
 /// A deployment with its mailbox port open: its cluster, its mailbox's URL and token file.
 pub struct Deployment {
     pub stress: Stress,
     pub mailbox: String,
     pub token: PathBuf,
+    /// Its sender name.
+    sender: String,
 }
 
 impl Deployment {
@@ -64,7 +66,18 @@ impl Deployment {
             stress,
             mailbox,
             token,
+            sender: sender.to_owned(),
         }
+    }
+
+    /// Its master killed with everything it started, as a pod dying (scenario 28), then
+    /// started again on its port, taking the lead again.
+    pub fn restart_master(&mut self) -> std::collections::HashMap<u32, u128> {
+        let killed = crate::chaos::pod_death(&mut self.stress.cluster, "master");
+        let mut env = ROLE_ENV.to_vec();
+        env.push(("SCHEDR_CONFIG__MESSAGES__SENDER", self.sender.as_str()));
+        self.stress.cluster.start_as("master", "master", &env);
+        killed
     }
 
     /// This deployment as a postman's `[[postman.deployments]]` entry, named `name`.
@@ -101,9 +114,11 @@ fn mailbox_of(stress: &Stress) -> String {
 }
 
 /// A `schedr-postman` process, its log kept; killed when dropped.
-struct Postman {
+pub struct Postman {
     child: Child,
     log: PathBuf,
+    /// Its configuration file, to start it again.
+    config: PathBuf,
 }
 
 impl Postman {
@@ -112,17 +127,38 @@ impl Postman {
         let file = dir.join(format!("{name}.toml"));
         std::fs::write(&file, config).unwrap();
         let log = dir.join(format!("{name}.log"));
-        let out = std::fs::File::create(&log).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_schedr-postman"))
+        let child = Self::spawn(&file, &log);
+        Self {
+            child,
+            log,
+            config: file,
+        }
+    }
+
+    fn spawn(config: &Path, log: &Path) -> Child {
+        let out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        Command::new(env!("CARGO_BIN_EXE_schedr-postman"))
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .arg("--config")
-            .arg(&file)
+            .arg(config)
             .stdout(Stdio::from(out.try_clone().unwrap()))
             .stderr(Stdio::from(out))
             .spawn()
-            .unwrap();
-        Self { child, log }
+            .unwrap()
+    }
+
+    /// Killed (`kill -9`), down for `down`, and started again with its configuration
+    /// (scenario 28): what it held in memory is gone.
+    pub fn restart(&mut self, down: Duration) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        std::thread::sleep(down);
+        self.child = Self::spawn(&self.config, &self.log);
     }
 
     fn log(&self) -> String {
@@ -196,9 +232,9 @@ with Dag("{id}", trigger=EventNamed("{name}")):
 }
 
 /// What a path's messages measured: each one's latency (seconds), and the messages a second.
-struct Measured {
-    latencies: Vec<f64>,
-    per_s: f64,
+pub struct Measured {
+    pub latencies: Vec<f64>,
+    pub per_s: f64,
 }
 
 /// Each message of `name` from its send to the run it started on `taker`: the run's
@@ -253,20 +289,17 @@ fn wait_for_taken(taker: &Stress, dag: &str, count: usize, (sender, sending): (&
     }
 }
 
-/// Into `report` a path's numbers: `<path>_messages`, `_latency_p50_s`, `_p95_s`, `_p99_s`,
-/// `_messages_per_s`.
-fn record(report: &mut Report, path: &str, measured: &Measured) {
-    report.set(
-        &format!("{path}_messages"),
-        as_f64(measured.latencies.len()),
-    );
+/// Into `report` a path's numbers for `what` (`messages`, `parcels`): `<path>_<what>`,
+/// `_latency_p50_s`, `_p95_s`, `_p99_s`, `_<what>_per_s`.
+pub fn record(report: &mut Report, path: &str, what: &str, measured: &Measured) {
+    report.set(&format!("{path}_{what}"), as_f64(measured.latencies.len()));
     for (q, name) in [(0.5, "p50"), (0.95, "p95"), (0.99, "p99")] {
         report.set(
             &format!("{path}_latency_{name}_s"),
             quantile(&measured.latencies, q),
         );
     }
-    report.set(&format!("{path}_messages_per_s"), measured.per_s);
+    report.set(&format!("{path}_{what}_per_s"), measured.per_s);
 }
 
 /// How many messages a path sends: `tasks` tasks of `each`.
@@ -303,7 +336,7 @@ fn bus(kind: &str) -> String {
 
 /// The postmen carrying `path` between `a` and `b`, each reading what its deployments listen
 /// to before anything is sent (a bus carries what is published once its reader is there).
-fn postmen_for(path: &str, a: &Deployment, b: &Deployment, dir: &Path) -> Vec<Postman> {
+pub fn postmen_for(path: &str, a: &Deployment, b: &Deployment, dir: &Path) -> Vec<Postman> {
     let head = |id: &str, federation: &str, key: &str| {
         format!(
             "[ops]\nport = 0\n[tls]\nmode = \"mesh\"\n\
@@ -415,7 +448,7 @@ pub fn messages(scenario: &'static str, load_dags: impl FnOnce(&Stress) -> Vec<S
             count + 1,
             (&sender.stress, &format!("send_{path}")),
         );
-        record(&mut report, path, &measured(&b.stress, &dag));
+        record(&mut report, path, "messages", &measured(&b.stress, &dag));
         drop(postmen);
         if path != "bare" {
             // The load ended before the next path's starts.
@@ -439,12 +472,12 @@ pub fn messages(scenario: &'static str, load_dags: impl FnOnce(&Stress) -> Vec<S
     clippy::cast_precision_loss,
     reason = "a count of messages, far below 2^52"
 )]
-fn as_f64(count: usize) -> f64 {
+pub fn as_f64(count: usize) -> f64 {
     count as f64
 }
 
 /// `dags unpause` of each of `dags`.
-fn unpause_calls(dags: &[String]) -> Vec<Vec<String>> {
+pub fn unpause_calls(dags: &[String]) -> Vec<Vec<String>> {
     dags.iter()
         .map(|d| vec!["dags".to_owned(), "unpause".to_owned(), d.clone()])
         .collect()

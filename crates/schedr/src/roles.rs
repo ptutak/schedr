@@ -241,6 +241,28 @@ fn timeline_settings(config: &Config) -> schedr_master::timeline::TimelineSettin
     }
 }
 
+/// What the master needs to send Parcels (decision 549): the sender name, the contacts (each
+/// checked when the configuration loaded), the outbox's limit.
+fn parcel_settings(config: &Config) -> schedr_master::dispatch::parcels::ParcelSettings {
+    schedr_master::dispatch::parcels::ParcelSettings {
+        sender: config.messages.sender.clone(),
+        contacts: config
+            .parcels
+            .contacts
+            .iter()
+            .filter_map(|(name, address)| {
+                schedr_model::parcels::Address::new(address.clone())
+                    .ok()
+                    .map(|address| (name.clone(), address))
+            })
+            .collect(),
+        outbox_max: config.parcels.outbox_max,
+        max_returns: config.parcels.max_returns,
+        settle_batch: u32::try_from(config.limits.retention_batch).unwrap_or(u32::MAX),
+        max_data_size: usize::try_from(config.events.max_size).unwrap_or(usize::MAX),
+    }
+}
+
 /// The retention job's settings: `[retention]`, the outbox's and inbox's ages, and the Parcels'
 /// cap its passes promote waiting copies under (decision note 106).
 fn retention_settings(config: &Config) -> schedr_master::retention::RetentionSettings {
@@ -256,6 +278,7 @@ fn retention_settings(config: &Config) -> schedr_master::retention::RetentionSet
         std::num::NonZeroU64::new(config.parcels.depot_per_sender)
             .unwrap_or(std::num::NonZeroU64::MIN),
     )
+    .with_parcel_returns(config.parcels.max_returns)
 }
 
 /// The master's timing, from the configuration.
@@ -306,6 +329,7 @@ pub fn master_settings(config: &Config) -> Settings {
         },
         // At most 1 GiB (checked when the configuration is read).
         max_message_size: usize::try_from(config.grpc.max_message_size).unwrap_or(usize::MAX),
+        parcels: parcel_settings(config),
         max_instances: usize::try_from(config.mapping.max_instances).unwrap_or(usize::MAX),
         messages_per_turn: config.limits.messages_per_turn,
         backfill_max_runs: config.backfill.max_runs,
@@ -952,6 +976,7 @@ pub async fn serve_master(
     let sending = (leadership.fenced_db(), observed.metrics.clone());
     let mut hub = Hub::new(
         MasterCore::new(leadership.fenced_db(), settings)
+            .with_problems(problems.clone())
             .with_metrics(observed.metrics)
             .with_task_api(std::sync::Arc::new(task_api))
             .with_notifications(outbox.settings.clone()),

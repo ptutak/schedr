@@ -4073,6 +4073,7 @@ dependencies = [
  "schedr-model",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "sqlx",
  "tempfile",
  "thiserror",
@@ -4133,6 +4134,7 @@ dependencies = [
  "tonic",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

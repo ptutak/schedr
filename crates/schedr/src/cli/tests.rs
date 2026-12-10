@@ -27,6 +27,8 @@ fn the_command_tree_is_consistent() {
 #[case(&["task-ctx", "secret", "get", "ci/deploy#token"], "task-ctx")]
 #[case(&["dag-ctx", "run", "get"], "dag-ctx")]
 #[case(&["messages", "send", "orders.paid", "--key", "o-1"], "messages")]
+#[case(&["parcels", "send", "--to", "acme/eu", "--depot", "orders"], "parcels")]
+#[case(&["parcels", "show", "0193a000-0000-7000-8000-000000000001"], "parcels")]
 fn every_top_level_command_parses(#[case] args: &[&str], #[case] name: &str) {
     assert_eq!(parse(args).unwrap().command.name(), name);
 }
@@ -425,4 +427,50 @@ fn an_event_name_key_or_data_may_start_with_a_dash() {
             limit: 5,
         }
     );
+}
+
+/// DN115: a Parcel goes to a depot of a deployment, or as a reply, never both.
+#[test]
+fn parcels_send_takes_a_depot_or_a_reply() {
+    assert!(
+        parse(&["parcels", "send", "--to", "acme/eu"]).is_err(),
+        "no depot"
+    );
+    assert!(
+        parse(&["parcels", "send", "--depot", "orders"]).is_err(),
+        "no deployment"
+    );
+    assert!(parse(&["parcels", "send"]).is_err(), "neither");
+    assert!(parse(&["parcels", "send", "--reply-to", "x", "--to", "acme/eu"]).is_err());
+    assert!(
+        parse(&[
+            "parcels",
+            "send",
+            "--to",
+            "a/b",
+            "--depot",
+            "d",
+            "--wait-for",
+            "x"
+        ])
+        .is_err()
+    );
+    let cli = parse(&[
+        "parcels",
+        "send",
+        "--reply-to",
+        "0193a000-0000-7000-8000-000000000001",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Command::Parcels {
+            command: ParcelsCommand::Send {
+                reply_to: Some(_),
+                to: None,
+                ..
+            },
+            ..
+        }
+    ));
 }

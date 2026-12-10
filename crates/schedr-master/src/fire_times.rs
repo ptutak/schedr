@@ -84,7 +84,8 @@ impl FireTimes {
             | Trigger::Chained { .. }
             | Trigger::Event { .. }
             | Trigger::RunOf { .. }
-            | Trigger::EventNamed { .. } => Ok(Self::None),
+            | Trigger::EventNamed { .. }
+            | Trigger::Parcels { .. } => Ok(Self::None),
             Trigger::Once { at } => Ok(Self::Once(*at)),
             Trigger::Every {
                 interval_ms, start, ..

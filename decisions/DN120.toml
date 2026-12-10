@@ -1,0 +1,25 @@
+title = "A run's Parcel copies are settled only once it has ended; settled_by decides read or returned there"
+date = 2026-12-10
+by = "user"  # user, claude
+on = "D549"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The user (2026-12-10), after sixteen review rounds of M5.5d2 whose findings since round 9 came
+mostly from settling copies while their run still moved (a `settled_by` step's success settling
+at once while readers could still take, the round's pass for such steps and its notes): a run's
+copies are settled only once the run has ended, in the round's pass over ended runs. A copy is
+read if its reader's `settled_by` step succeeded (the run's later failure doesn't return it), or
+without one if the run succeeded; else it returns unread. `settled_by` stays, evaluated there;
+the `read` receipt comes at the run's end, a small delay accepted; a DAG wanting it sooner reads
+in a short run and chains the rest. Not chosen: settling at the step's success (the shape the
+findings came from); dropping `settled_by` (the user asked; kept, as the end-of-run rule gives
+"settled even if the run failed" for almost nothing, where a chained run costs each user a run
+and the Parcel's data passed on); a queue of settle requests written by each ending (Claude's B:
+a new table for the same end).
+'''
+history = "JOURNAL.md#DN120"
+changes = ["parcels/depots/settled-by"]
+diff = [
+  "-- `parcels/depots/settled-by` [decided M5.5d] (D549, DN103, DN104): A reader may name the step that settles its copies by its handle (`settled_by=store`), which must come after it in the graph (checked at parse); without it the run's end settles them.",
+  "+- `parcels/depots/settled-by` [decided M5.5d] (D549, DN103, DN104, DN120): A reader may name the step that settles its copies by its handle (`settled_by=store`), which must come after it in the graph (checked at parse). A run's copies are settled only once it has ended, nothing moving any more: each is read if its `settled_by` step succeeded (even when the run then failed), or, without one, if the run succeeded; else it returns unread. A sender waiting for `read` hears it as the run ends, not as the step succeeds; a DAG wanting it sooner reads in a short run and chains the rest.",
+]

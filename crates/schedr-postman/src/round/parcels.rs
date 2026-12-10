@@ -7,7 +7,7 @@
 //! the receipt it waits for comes back, and a deployment answers every repeat with the Parcel's
 //! state, so a Parcel this round couldn't carry (a deployment down, a bus failing) comes again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::join_all;
 
@@ -38,7 +38,7 @@ pub(super) fn merged(answers: &[InAnswer]) -> Vec<(String, Option<String>, Optio
     for answer in answers {
         if matches!(
             answer.said.as_str(),
-            "delivered" | "partly_read" | "read" | "expired"
+            "delivered" | "partly_read" | "partly_read_final" | "read" | "expired"
         ) && !said
             .iter()
             .any(|(word, _, dag)| *word == answer.said && dag.is_none())
@@ -71,6 +71,25 @@ pub(super) fn merged(answers: &[InAnswer]) -> Vec<(String, Option<String>, Optio
         .find(|a| a.said == "not_here")
         .map(|a| vec![(a.said.clone(), a.reason.clone(), None)])
         .unwrap_or_default()
+}
+
+/// What a Parcel's publishes are known by: its ID, a receipt's the ID it is about.
+fn wire_id(wire: &ParcelWire) -> String {
+    match wire {
+        ParcelWire::Receipt { parcel_id, .. } => parcel_id.clone(),
+        ParcelWire::Parcel { id, .. }
+        | ParcelWire::Reply { id, .. }
+        | ParcelWire::Probe { id, .. } => id.clone(),
+    }
+}
+
+/// What the outboxes gave: those its own deployments take (with their source's and addressee's
+/// sender names), every one as it travels on a bus (with its source's sender name), and each
+/// whole one's source deployment and ID, to be told when every bus took it.
+struct Given {
+    local: Vec<(String, String, InItem)>,
+    publish: Vec<(String, ParcelWire)>,
+    from: Vec<(usize, String)>,
 }
 
 /// `item`, given by an outbox, as it travels on a bus; none for one that can't (a Parcel with
@@ -314,6 +333,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
             .iter()
             .map(|(_, piece)| Receipts {
                 receipts: piece.clone(),
+                carried: Vec::new(),
             })
             .collect();
         let handed = join_all(calls.iter().zip(&handing).map(|((at, _), receipts)| {
@@ -335,10 +355,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
     /// What each outbox this copy holds gives to send (decision 549): those addressed to its own
     /// federation as its deployments take them, each with its source's and its addressee's sender
     /// names; and every one as it travels on a bus, with its source's sender name.
-    async fn parcels_given(
-        &self,
-        batches: &[(usize, schedr_api::messages::OutboxBatch)],
-    ) -> (Vec<(String, String, InItem)>, Vec<(String, ParcelWire)>) {
+    async fn parcels_given(&self, batches: &[(usize, schedr_api::messages::OutboxBatch)]) -> Given {
         let own = &self.settings.federation;
         let sources: Vec<(usize, String)> = batches
             .iter()
@@ -352,6 +369,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         .await;
         let mut local = Vec::new();
         let mut publish: Vec<(String, ParcelWire)> = Vec::new();
+        let mut from: Vec<(usize, String)> = Vec::new();
         for ((at, sender), out) in sources.iter().zip(outs) {
             let items = match out {
                 Ok(batch) => batch.items,
@@ -372,10 +390,53 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                 {
                     local.push((sender.clone(), item.to_sender.clone(), delivered));
                 }
+                // A whole one is reported carried once every bus took it (B340).
+                if matches!(wire, ParcelWire::Parcel { .. } | ParcelWire::Reply { .. }) {
+                    from.push((*at, item.id.clone()));
+                }
                 publish.push((sender.clone(), wire));
             }
         }
-        (local, publish)
+        Given {
+            local,
+            publish,
+            from,
+        }
+    }
+
+    /// Tells each deployment that gave Parcels `from` which of them every bus took (all but
+    /// `missed`), in pieces its mailbox takes: they go out whole until then (B340, decision
+    /// note 119). A deployment that can't be told gives them again, published again.
+    async fn report_carried(&self, from: Vec<(usize, String)>, missed: &BTreeSet<String>) {
+        let mut by_source: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for (at, id) in from {
+            if !missed.contains(&id) {
+                by_source.entry(at).or_default().push(id);
+            }
+        }
+        let mut calls = Vec::new();
+        for (at, ids) in by_source {
+            for piece in ids.chunks(self.known[at].most_messages.max(1)) {
+                calls.push((
+                    at,
+                    Receipts {
+                        receipts: Vec::new(),
+                        carried: piece.to_vec(),
+                    },
+                ));
+            }
+        }
+        let told = join_all(calls.iter().map(|(at, receipts)| {
+            self.mailbox
+                .parcels_receipts(&self.known[*at].target, receipts)
+        }))
+        .await;
+        for ((at, _), told) in calls.iter().zip(told) {
+            if let Err(error) = told {
+                tracing::debug!(deployment = %self.known[*at].target.name, %error,
+                    "Parcels carried couldn't be told: they come again whole");
+            }
+        }
     }
 
     /// The receipts `answers` (each at its item's place in `local`) come to: each for the
@@ -417,7 +478,11 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         now: std::time::Instant,
     ) -> usize {
         let own = self.settings.federation.clone();
-        let (local, publish) = self.parcels_given(batches).await;
+        let Given {
+            local,
+            publish,
+            from,
+        } = self.parcels_given(batches).await;
         // Its own federation's: delivered here, the answers handed straight back.
         let to_local: Vec<(String, InItem)> = local
             .iter()
@@ -493,31 +558,37 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                 ));
             }
         }
-        carried + self.publish_parcels(publish, answers, now).await
+        let (published, missed) = self.publish_parcels(publish, answers, now).await;
+        self.report_carried(from, &missed).await;
+        carried + published
     }
 
     /// Publishes `parcels` (each with its source's sender name) on every bus, and `answers` on
     /// the bus each is for, signed (`parcels/addressing/verified-only`: unsigned, nothing goes);
-    /// a bus failing waits as for messages. How many it published.
+    /// a bus failing waits as for messages. How many it published, and the IDs of `parcels` some
+    /// bus didn't take (in its wait, or refusing): they are published again (B340).
     async fn publish_parcels(
         &mut self,
         parcels: Vec<(String, ParcelWire)>,
         answers: Vec<(usize, String, ParcelWire)>,
         now: std::time::Instant,
-    ) -> usize {
+    ) -> (usize, BTreeSet<String>) {
+        let mut missed = BTreeSet::new();
         if self.buses.is_empty() || (parcels.is_empty() && answers.is_empty()) {
-            return 0;
+            return (0, missed);
         }
+        let all = || parcels.iter().map(|(_, wire)| wire_id(wire)).collect();
         let Some(keys) = &self.carry.keys else {
             tracing::warn!(
                 "Parcels travel signed only: this postman has no key \
                 ([postman] key_file), so it publishes none"
             );
-            return 0;
+            return (0, all());
         };
         let mut planned: Vec<(usize, String, String, Envelope)> = Vec::new();
         for at in 0..self.buses.len() {
             if !self.buses[at].callable(now) {
+                missed.extend(all());
                 continue;
             }
             let prefix = self.buses[at].bus.prefix().to_owned();
@@ -537,12 +608,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                          not published");
                     continue;
                 }
-                let key = match wire {
-                    ParcelWire::Receipt { parcel_id, .. } => parcel_id.clone(),
-                    ParcelWire::Parcel { id, .. }
-                    | ParcelWire::Reply { id, .. }
-                    | ParcelWire::Probe { id, .. } => id.clone(),
-                };
+                let key = wire_id(wire);
                 match bus::seal_parcel(
                     keys,
                     (&self.settings.federation, sender, &self.carry.id),
@@ -580,7 +646,10 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                 planned.iter().filter(|p| p.0 == at).collect();
             let mut failed: Option<String> = None;
             let mut accepted = false;
-            for ((_, topic, _, _), result) in mine.iter().zip(results) {
+            for ((_, topic, key, _), result) in mine.iter().zip(results) {
+                if result.is_err() {
+                    missed.insert(key.clone());
+                }
                 match result {
                     Ok(kept) => {
                         published += 1;
@@ -602,6 +671,6 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                 None => {}
             }
         }
-        published
+        (published, missed)
     }
 }

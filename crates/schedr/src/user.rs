@@ -16,8 +16,8 @@ use schedr_api::views::{
 
 use crate::app::AppError;
 use crate::cli::{
-    ConnectionsCommand, DagsCommand, EventsCommand, LogsArgs, MessagesCommand, ResourcesCommand,
-    RunsCommand, SensorsCommand, TasksCommand, TriggersCommand, WorkersCommand,
+    ConnectionsCommand, DagsCommand, EventsCommand, LogsArgs, MessagesCommand, ParcelsCommand,
+    ResourcesCommand, RunsCommand, SensorsCommand, TasksCommand, TriggersCommand, WorkersCommand,
 };
 use crate::client::{Client, TaskAction, Transport, WorkerAction};
 use crate::times::{parse_for, parse_time_flag, show, show_short, trigger_text};
@@ -398,6 +398,93 @@ pub async fn run_messages<T: Transport>(
         sent.id,
         one_line(&sent.key)
     )?;
+    Ok(())
+}
+
+/// `schedr parcels ...` (decision 549, DN115).
+///
+/// # Errors
+///
+/// [`AppError::BadArgument`] for data that isn't JSON; [`AppError::Client`] as for
+/// [`run_dags`] (a send refused, none sent with an ID).
+pub async fn run_parcels<T: Transport>(
+    command: &ParcelsCommand,
+    client: &Client<T>,
+    output: &Output,
+    out: &mut impl Write,
+) -> Result<(), AppError> {
+    let parcel = match command {
+        ParcelsCommand::Send {
+            to,
+            depot,
+            reply_to,
+            data,
+            key,
+            in_reply_to,
+            wait_for,
+        } => {
+            let data = given_event_data(data.as_deref())
+                .map_err(|why| AppError::BadArgument(why.replace("--event-data", "--data")))?;
+            let request = schedr_api::parcels::SendParcelRequest {
+                to: to.clone(),
+                depot: depot.clone(),
+                reply_to: reply_to.clone(),
+                in_reply_to: in_reply_to.clone(),
+                key: key.clone(),
+                data: data.unwrap_or_default(),
+                wait_for: wait_for.clone(),
+            };
+            // One key for every try: a send whose answer was lost is queued once.
+            let sent = client
+                .submit(schedr_client::new_command_key(), || {
+                    client.send_parcel(&request)
+                })
+                .await?;
+            if output.json {
+                return print_json(out, &sent);
+            }
+            let depot = sent
+                .depot
+                .as_deref()
+                .map_or_else(|| "a reply".to_owned(), |d| format!("depot {d}"));
+            writeln!(out, "sent Parcel {} to {} ({depot})", sent.id, sent.to)?;
+            return Ok(());
+        }
+        ParcelsCommand::Show { id } => client.parcel(id).await?,
+    };
+    if output.json {
+        return print_json(out, &parcel);
+    }
+    writeln!(out, "Parcel {} to {}", parcel.id, parcel.to)?;
+    if let Some(depot) = &parcel.depot {
+        writeln!(out, "  depot        {depot}")?;
+    }
+    if let Some(key) = &parcel.key {
+        writeln!(out, "  key          {}", one_line(key))?;
+    }
+    if let Some(answered) = &parcel.in_reply_to {
+        writeln!(out, "  in reply to  {answered}")?;
+    }
+    writeln!(out, "  state        {}", parcel.state)?;
+    writeln!(out, "  sent         {}", parcel.sent_at)?;
+    writeln!(out, "  repeated to  {}", parcel.deadline)?;
+    for receipt in &parcel.receipts {
+        let reason = receipt
+            .reason
+            .as_deref()
+            .map(|r| format!(" ({})", one_line(r)))
+            .unwrap_or_default();
+        let dag = receipt
+            .dag
+            .as_deref()
+            .map(|d| format!(" for {d}"))
+            .unwrap_or_default();
+        writeln!(
+            out,
+            "  {} {}{reason}{dag}, from {}",
+            receipt.at, receipt.said, receipt.from
+        )?;
+    }
     Ok(())
 }
 

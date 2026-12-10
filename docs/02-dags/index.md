@@ -44,4 +44,5 @@ A DAG file is ordinary Python. Importing it records the DAGs; tasks called insid
 23-chained-runs
 24-notifications
 25-showcase
+26-parcels
 ```

@@ -96,6 +96,17 @@ async fn world_of(
     trigger: serde_json::Value,
     events: &[&str],
 ) -> Client<InProcess> {
+    world_configured(master_down, logs, trigger, events, |state| state).await
+}
+
+/// As [`world_of`], the API's state then set up by `configure`.
+async fn world_configured(
+    master_down: bool,
+    logs: Option<std::sync::Arc<dyn schedr_api::logs::LogSource>>,
+    trigger: serde_json::Value,
+    events: &[&str],
+    configure: impl FnOnce(ApiState) -> ApiState,
+) -> Client<InProcess> {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     db.migrate().await.unwrap();
     let parse_id = db
@@ -137,6 +148,7 @@ async fn world_of(
     if let Some(logs) = logs {
         state = state.with_logs(logs);
     }
+    let state = configure(state);
     let mut dispatcher = Dispatcher::new(db.clone(), DEFAULT_CANCEL_GRACE);
     dispatcher
         .register("w1", "i1", &[], 2, ts(NOW))
@@ -1434,4 +1446,60 @@ fn a_trigger_a_worker_wouldnt_run_is_marked_not_placed() {
         "not placed on w1: extension `spark`: its service is starting",
     ));
     assert_eq!(trigger_row(&refused)[2], "waiting (not placed)");
+}
+
+/// DN115: `schedr parcels send` queues a Parcel and prints its ID; `show` prints its state; a
+/// deployment without a sender name is refused, saying so.
+#[tokio::test]
+async fn parcels_are_sent_and_shown_from_the_cli() {
+    let cron = json!({"kind": "none"});
+    let client = world_configured(false, None, cron.clone(), &[], |mut state| {
+        state.messages.sender = Some("prod-us".to_owned());
+        state
+    })
+    .await;
+    let send = ParcelsCommand::Send {
+        to: Some("acme-eu/prod-eu".to_owned()),
+        depot: Some("orders".to_owned()),
+        reply_to: None,
+        data: Some(r#"{"n": 1}"#.to_owned()),
+        key: Some("o-1".to_owned()),
+        in_reply_to: None,
+        wait_for: None,
+    };
+    let mut out = Vec::new();
+    run_parcels(&send, &client, &text(), &mut out)
+        .await
+        .unwrap();
+    let said = String::from_utf8(out).unwrap();
+    assert!(said.starts_with("sent Parcel "), "{said}");
+    assert!(
+        said.ends_with(" to acme-eu/prod-eu (depot orders)\n"),
+        "{said}"
+    );
+    let id = said.split_whitespace().nth(2).unwrap().to_owned();
+    let mut out = Vec::new();
+    run_parcels(
+        &ParcelsCommand::Show { id: id.clone() },
+        &client,
+        &text(),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let shown = String::from_utf8(out).unwrap();
+    assert!(
+        shown.contains(&format!("Parcel {id} to acme-eu/prod-eu")),
+        "{shown}"
+    );
+    assert!(shown.contains("state        sending"), "{shown}");
+    assert!(shown.contains("key          o-1"), "{shown}");
+    let unnamed = world_configured(false, None, cron, &[], |state| state).await;
+    let refused = run_parcels(&send, &unnamed, &text(), &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("set `[messages] sender`"),
+        "{refused}"
+    );
 }

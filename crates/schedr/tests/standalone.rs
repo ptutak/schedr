@@ -6065,15 +6065,17 @@ fn two_copies_of_one_postman_start_each_run_once() {
 }
 
 /// A deployment sending as `sender` whose Parcels repeat within a second or two, its DAG `ship`
-/// reading the depot `orders` from `acme/*` (decision 549; the reader written as a parse will
-/// write it, M5.5d), its depots holding one Parcel per sender.
+/// started by the Parcels of its depot `orders` from `acme/*` (decision 549, M5.5d: its parse
+/// writes the reader), paused as a new DAG is, its depots holding one Parcel per sender.
 fn parcelling(sender: &str, token_dir: &Path) -> Standalone {
     let token_file = token_dir.join(format!("{sender}-token"));
     std::fs::write(&token_file, format!("{sender}-postman-token-long-enough")).unwrap();
     let standalone = Standalone::start_configured(
         &[(
             "orders.py",
-            "from schedr import Dag, task\n\n@task\ndef ship() -> None:\n    pass\n\nwith Dag(\"ship\"):\n    ship()\n",
+            "from schedr import Dag, Depot, task\n\nORDERS = Depot(\"orders\")\n\n\
+             @task\ndef ship() -> None:\n    pass\n\n\
+             with Dag(\"ship\", trigger=ORDERS.parcels(\"acme/*\")):\n    ship()\n",
         )],
         None,
         &[],
@@ -6089,23 +6091,6 @@ fn parcelling(sender: &str, token_dir: &Path) -> Standalone {
         ],
     );
     standalone.wait("DAGs", || standalone.dag_ids() == ["ship"]);
-    let url = format!(
-        "sqlite://{}",
-        standalone.dir.path().join("data/schedr.db").display()
-    );
-    tokio::runtime::Runtime::new().unwrap().block_on(async {
-        let db = schedr_db::Database::connect(&url).await.unwrap();
-        db.set_depot_readers(
-            "ship",
-            &[schedr_db::parcels::DepotReader {
-                depot: "orders".to_owned(),
-                senders: vec![schedr_model::parcels::SenderPattern::new("acme/*").unwrap()],
-                read_by: schedr_db::parcels::ReadBy::All,
-            }],
-        )
-        .await
-        .unwrap();
-    });
     standalone
 }
 
@@ -6278,6 +6263,38 @@ fn hints_and_replies_come_back(
             r.iter()
                 .any(|r| r["said"] == "not_here" && r["reason"] == "nothing_to_answer")
         })
+    });
+    parcels_start_runs_and_come_back_read((eu, us), globex);
+}
+
+/// M5.5d (`parcels/depots/uses`, `held`): us's `ship` switched on, the Parcel waiting in its
+/// depot starts a run, which reads it once it succeeds; one sent waiting for `read` comes back
+/// `read` at eu; the one refused `full` comes again once there is room, and runs too.
+fn parcels_start_runs_and_come_back_read(
+    (eu, us): (&Standalone, &Standalone),
+    globex: &PostmanProcess,
+) {
+    let (code, out, err) = us.cli(&["dags", "unpause", "ship"]);
+    assert_eq!(code, 0, "{out}{err}");
+    globex.wait(us, "a run for the Parcel waiting", || {
+        us.runs("ship").iter().any(|run| run["state"] == "success")
+    });
+    let (status, sent) = post_json(
+        eu,
+        "/api/v1/parcels",
+        &json!({"to": "globex/prod-us", "depot": "orders", "key": "o-2", "wait_for": "read"}),
+    );
+    assert_eq!(status, 201, "{sent}");
+    let id = sent["id"].as_str().unwrap().to_owned();
+    globex.wait(us, "its run read it, read back at eu", || {
+        eu.get(&format!("/api/v1/parcels/{id}"))
+            .is_some_and(|shown| shown["state"] == "read")
+    });
+    // A run per Parcel: the one waiting, this one, and the one refused `full` before, which
+    // came again until the depot had room (`parcels/guarantee/no-silent-loss`).
+    globex.wait(us, "a run per Parcel, each read", || {
+        let runs = us.runs("ship");
+        runs.len() == 3 && runs.iter().all(|run| run["state"] == "success")
     });
 }
 

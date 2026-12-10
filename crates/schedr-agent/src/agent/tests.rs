@@ -35,6 +35,8 @@ struct Fake {
     dirs: Arc<Mutex<Vec<PathBuf>>>,
     /// The handles of each cleanup left by an earlier agent.
     cleanups: Arc<Mutex<Vec<Vec<CleanupHandle>>>>,
+    /// Whether each such cleanup could call schedr's API (B341).
+    cleanup_apis: Arc<Mutex<Vec<bool>>>,
     /// Whether each such cleanup had a gate, and its rest's boundary (B169, B255).
     cleanup_specs: Arc<Mutex<Vec<GateAndRest>>>,
     /// Why each task named `wait` was stopped.
@@ -163,6 +165,7 @@ impl Executor for Fake {
             .collect();
         self.cleanup_copies.lock().unwrap().push(copies);
         self.cleanups.lock().unwrap().push(handles);
+        self.cleanup_apis.lock().unwrap().push(spec.api.is_some());
         self.cleanup_specs
             .lock()
             .unwrap()
@@ -1467,8 +1470,12 @@ async fn the_workers_warnings_go_after_register_and_on_every_change() {
         message: message.to_owned(),
     };
     let (report, warnings) = watch::channel(vec![warning("at the start")]);
+    // The change once the first report was seen, not after a fixed time: on a loaded machine
+    // the first report came after it, saw it already, and no second came (B334).
+    let first_seen = std::sync::Arc::new(tokio::sync::Notify::new());
+    let seen_first = first_seen.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        seen_first.notified().await;
         report.send_replace(vec![]);
         // Kept: a dropped sender would only stop the reports.
         tokio::time::sleep(Duration::from_secs(60)).await;
@@ -1487,7 +1494,12 @@ async fn the_workers_warnings_go_after_register_and_on_every_change() {
         1,
         Start::With(vec![]),
         vec![],
-        |m| reported(m).len() >= 2,
+        move |m| {
+            if !reported(m).is_empty() {
+                first_seen.notify_one();
+            }
+            reported(m).len() >= 2
+        },
         |agent| agent.warnings = warnings,
     )
     .await;
@@ -2958,6 +2970,7 @@ fn command_needing_secret(
         cleanup_only: None,
         resource_cleanup: false,
         first_started: None,
+        parcels_json: Vec::new(),
     };
     let mut spec = AttemptSpec::from_assign(&assign, None).unwrap();
     spec.stand_in_secrets();
@@ -3203,6 +3216,7 @@ async fn command_with_connection(
         cleanup_only: None,
         resource_cleanup: false,
         first_started: None,
+        parcels_json: Vec::new(),
     };
     let mut spec = crate::attempt::AttemptSpec::from_assign(&assign, None).unwrap();
     spec.stand_in_secrets();
@@ -3511,6 +3525,7 @@ fn attempt_with_timed_cleanup(
         cleanup_only: None,
         resource_cleanup: false,
         first_started: None,
+        parcels_json: Vec::new(),
     };
     let mut spec = AttemptSpec::from_assign(&assign, None).unwrap();
     spec.stand_in_secrets();
@@ -3969,14 +3984,19 @@ async fn a_task_cut_off_by_a_restart_is_lost_and_its_cleanup_runs_on_continue() 
     let done = |m: &[pb::WorkerMessage]| kinds(m).contains(&"finished: failed");
     let cleanups = Arc::new(Mutex::new(Vec::new()));
     let seen_cleanups = Arc::clone(&cleanups);
+    let apis = Arc::new(Mutex::new(Vec::new()));
+    let seen_apis = Arc::clone(&apis);
     let (seen, left) = against_script_with(2, start, script, done, |agent| {
         agent.executor.cleanups = seen_cleanups;
+        agent.executor.cleanup_apis = seen_apis;
     })
     .await;
     assert_eq!(
         kinds(&seen),
         ["register", "handles", "task ended", "finished: failed"]
     );
+    // B341: it may call schedr's API as a cleanup run without a restart may.
+    assert_eq!(*apis.lock().unwrap(), [true]);
     let finished = result_in(&seen);
     assert_eq!(finished.status, i32::from(pb::AttemptStatus::Lost));
     let cleanup = finished.cleanup.as_ref().unwrap();

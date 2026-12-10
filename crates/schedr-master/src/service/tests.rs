@@ -57,7 +57,7 @@ async fn connected_on_with(
     settings: &Settings,
 ) -> (Hub, Database, MasterClient<Channel>) {
     db.migrate().await.unwrap();
-    let hub = Hub::with_clock(MasterCore::new(db.clone(), *settings), clock).with_epoch(7);
+    let hub = Hub::with_clock(MasterCore::new(db.clone(), settings.clone()), clock).with_epoch(7);
     let client = served(&hub).await;
     (hub, db, client)
 }
@@ -2589,7 +2589,9 @@ async fn the_slow_parts_run_once_an_interval_and_commands_also_when_announced() 
     // M5.2cB4 (the user's due flags): a round the loop runs skips Commands, Expire and Rest
     // until the tick interval has passed since they ran; Commands also run once announced.
     let (hub, _db, _client) = connected().await;
-    let every = Duration::from_millis(300);
+    // Far longer than any round, so none falls due between them however loaded the machine
+    // (B336: 300 ms, and a slow second round ran them again); zero for the last, due at once.
+    let every = Duration::from_mins(10);
     let first = (part_runs(&hub, "expire"), part_runs(&hub, "rest"));
     hub.round(every, false).await.unwrap();
     assert_eq!(
@@ -2616,8 +2618,7 @@ async fn the_slow_parts_run_once_an_interval_and_commands_also_when_announced() 
         first.0 + 1,
         "the others still not"
     );
-    tokio::time::sleep(every).await;
-    hub.round(every, false).await.unwrap();
+    hub.round(Duration::ZERO, false).await.unwrap();
     assert_eq!(
         part_runs(&hub, "expire"),
         first.0 + 2,

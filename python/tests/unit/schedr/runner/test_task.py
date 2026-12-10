@@ -706,3 +706,25 @@ def test_a_waiting_triggers_message_names_the_event_it_was_called_for() -> None:
         "o-42", None, None, name="paid", federation=None, sender=None, local=True, own=True
     )
     assert _called_for(given) == "event `o-42`"
+
+
+def test_a_parcel_handed_to_a_sensor_arrives_as_a_received_parcel() -> None:
+    """Decision 549, the worker's side: the value the master hands a sensor reading a depot
+    (as `parcel_value` writes it) arrives as a `ReceivedParcel`, its data typed."""
+    from datetime import UTC, datetime  # noqa: PLC0415 (this test's names only)
+
+    from schedr.parcels import ReceivedParcel  # noqa: PLC0415 (this test's names only)
+
+    handed = {
+        "id": "0193a000-0000-7000-8000-000000000001",
+        "sender": "acme-us/prod-us",
+        "depot": "orders",
+        "key": None,
+        "in_reply_to": None,
+        "data": {"n": 1},
+        "received_at": {"$datetime": "2026-12-07T10:00:00Z"},
+    }
+    parcel = build({"literal": handed}, ReceivedParcel[dict[str, int]], {}, RUN)
+    assert isinstance(parcel, ReceivedParcel)
+    assert (parcel.sender, parcel.depot, parcel.data) == ("acme-us/prod-us", "orders", {"n": 1})
+    assert parcel.received_at == datetime(2026, 12, 7, 10, tzinfo=UTC)

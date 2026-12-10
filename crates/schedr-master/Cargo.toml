@@ -44,6 +44,8 @@ proptest.workspace = true
 rstest.workspace = true
 sqlx.workspace = true
 tower.workspace = true
+# Warnings captured in tests.
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

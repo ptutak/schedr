@@ -1650,6 +1650,7 @@ async fn ask_all<T: Transport + Send + Sync + 'static>(
     Result<DeploymentView, ClientError>,
     Duration,
     Option<MemoryTotals>,
+    Vec<schedr_api::parcels::DepotView>,
 )> {
     let mut asked = tokio::task::JoinSet::new();
     for index in 0..ui.deployments.len() {
@@ -1657,15 +1658,82 @@ async fn ask_all<T: Transport + Send + Sync + 'static>(
         asked.spawn(schedr_client::for_same_user(async move {
             let started = Instant::now();
             let client = &ui.deployments[index].client;
-            let (answer, memory) = tokio::join!(client.deployment(), client.memory_totals("24h"));
-            (index, answer, started.elapsed(), memory.ok())
+            let (answer, memory, depots) = tokio::join!(
+                client.deployment(),
+                client.memory_totals("24h"),
+                client.depots()
+            );
+            // A webserver before Parcels has no depots' route: none shown.
+            let depots = depots.unwrap_or_default();
+            (index, answer, started.elapsed(), memory.ok(), depots)
         }));
     }
     let mut answers = asked.join_all().await;
-    answers.sort_by_key(|(index, _, _, _)| *index);
+    answers.sort_by_key(|(index, _, _, _, _)| *index);
     answers
         .into_iter()
-        .map(|(_, answer, took, memory)| (answer, took, memory))
+        .map(|(_, answer, took, memory, depots)| (answer, took, memory, depots))
+        .collect()
+}
+
+/// A DAG reading a depot, as the Deployments page lists it (`parcels/depots/page`).
+struct DepotRow {
+    deployment: String,
+    depot: String,
+    /// Its read rule as people read it.
+    read_by: String,
+    /// The rule this DAG declares, where the depot's readers disagree: a problem, the depot
+    /// read `all` (decision note 124).
+    disagrees: Option<String>,
+    dag: String,
+    dag_href: String,
+    waiting: u64,
+    unread: u64,
+    /// Its held copies: each Parcel's ID, sender and the page of the run holding it.
+    held: Vec<(String, String, String)>,
+}
+
+fn depot_rows(
+    page: &Page,
+    deployment: &str,
+    depots: Vec<schedr_api::parcels::DepotView>,
+) -> Vec<DepotRow> {
+    let at = format!(
+        "{}/d/{}",
+        page.base,
+        schedr_client::path_segment(deployment)
+    );
+    depots
+        .into_iter()
+        .flat_map(|depot| {
+            let at = at.clone();
+            let (name, read_by) = (depot.depot, depot.read_by.replace('_', " "));
+            let disagree = depot
+                .readers
+                .iter()
+                .any(|r| r.read_by != depot.readers[0].read_by);
+            depot.readers.into_iter().map(move |reader| DepotRow {
+                deployment: deployment.to_owned(),
+                depot: name.clone(),
+                read_by: read_by.clone(),
+                disagrees: disagree.then(|| reader.read_by.replace('_', " ")),
+                dag_href: format!("{at}/dags/{}", schedr_client::path_segment(&reader.dag)),
+                held: reader
+                    .held
+                    .into_iter()
+                    .map(|held| {
+                        let run = held
+                            .run
+                            .map(|run| format!("{at}/runs/{}", schedr_client::path_segment(&run)))
+                            .unwrap_or_default();
+                        (held.parcel, held.sender, run)
+                    })
+                    .collect(),
+                dag: reader.dag,
+                waiting: reader.waiting,
+                unread: reader.unread,
+            })
+        })
         .collect()
 }
 
@@ -1674,6 +1742,8 @@ async fn ask_all<T: Transport + Send + Sync + 'static>(
 struct DeploymentsPage {
     page: Page,
     status: Vec<StatusRow>,
+    /// Each deployment's depots, a row per DAG reading one (`parcels/depots/page`).
+    depots: Vec<DepotRow>,
     graph: Graph,
     panels: Vec<NodePanel>,
 }
@@ -1685,16 +1755,20 @@ pub async fn list<T: Transport + Send + Sync + 'static>(
     headers: HeaderMap,
 ) -> Response {
     let page = ui.page(&headers).live("kinds=workers", "/deployments");
+    let mut depots = Vec::new();
     let asked: Vec<Asked> = ui
         .deployments
         .iter()
         .zip(ask_all(&ui).await)
-        .map(|(deployment, (answer, took, memory))| Asked {
-            name: deployment.name.clone(),
-            proof: deployment.proof,
-            answer: answer.map_err(|e| e.to_string()),
-            took,
-            memory,
+        .map(|(deployment, (answer, took, memory, its_depots))| {
+            depots.extend(depot_rows(&page, &deployment.name, its_depots));
+            Asked {
+                name: deployment.name.clone(),
+                proof: deployment.proof,
+                answer: answer.map_err(|e| e.to_string()),
+                took,
+                memory,
+            }
         })
         .collect();
     let side = UiSide {
@@ -1711,6 +1785,7 @@ pub async fn list<T: Transport + Send + Sync + 'static>(
         &DeploymentsPage {
             page,
             status: status(&asked, side.now),
+            depots,
             graph,
             panels,
         },

@@ -15,11 +15,25 @@ use uuid::Uuid;
 use crate::database::{Database, DbError, VersionCode};
 use crate::query::{db_time, from_json, from_name, in_tx, on_pool, parse_time, sql, sql_text};
 
+/// An attempt a worker runs, not one the master holds (a `TriggerDagOperator`'s, waiting for
+/// its run, or a `Parcel` node's, for its receipts): only these take a slot, count among a
+/// DAG's running tasks or are told to a worker (agy's review of M5.5d2).
+macro_rules! worker_attempt {
+    () => {
+        "a.chained_run_id IS NULL AND a.parcel_id IS NULL"
+    };
+}
+pub(crate) use worker_attempt;
+
 /// The rows of open assignments not started yet, whenever and wherever (the read's cutoff and
 /// workers left out: its check says yes more often, never less; decision 485).
 macro_rules! unstarted_any_time_from {
     () => {
-        "FROM attempts a WHERE a.status IS NULL AND a.chained_run_id IS NULL AND a.started_at IS NULL"
+        concat!(
+            "FROM attempts a WHERE a.status IS NULL AND ",
+            $crate::attempts::worker_attempt!(),
+            " AND a.started_at IS NULL"
+        )
     };
 }
 pub(crate) use unstarted_any_time_from;
@@ -27,7 +41,11 @@ pub(crate) use unstarted_any_time_from;
 /// The rows of moved cleanups not started yet, whenever and wherever (as above).
 macro_rules! unstarted_cleanups_any_time_from {
     () => {
-        "FROM attempts a WHERE a.status IS NULL AND a.chained_run_id IS NULL AND a.moved_at IS NOT NULL"
+        concat!(
+            "FROM attempts a WHERE a.status IS NULL AND ",
+            $crate::attempts::worker_attempt!(),
+            " AND a.moved_at IS NOT NULL"
+        )
     };
 }
 pub(crate) use unstarted_cleanups_any_time_from;
@@ -70,7 +88,10 @@ pub(crate) use ready_from;
 /// The rows of moved cleanups waiting for a worker, whenever they may go: the read's `FROM ... WHERE` and its probe check's (decision 485).
 macro_rules! waiting_cleanups_any_time_from {
     () => {
-        "FROM attempts a WHERE a.status IS NULL AND a.worker_id IS NULL AND a.chained_run_id IS NULL"
+        concat!(
+            "FROM attempts a WHERE a.status IS NULL AND a.worker_id IS NULL AND ",
+            $crate::attempts::worker_attempt!()
+        )
     };
 }
 pub(crate) use waiting_cleanups_any_time_from;
@@ -344,31 +365,47 @@ const ATTEMPT_BY_ID: &str = "SELECT a.id{text}, a.task_instance_id{text}, t.run_
     t.map_index, a.task_result IS NOT NULL, a.cleanup_moves, a.cleanup_holder, \
     a.moved_at IS NOT NULL FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
     WHERE a.id = $1{uuid}";
-const OPEN_ATTEMPTS: &str = "SELECT a.id{text}, a.task_instance_id{text}, t.run_id{text}, \
+const OPEN_ATTEMPTS: &str = concat!(
+    "SELECT a.id{text}, a.task_instance_id{text}, t.run_id{text}, \
     t.task_id, a.try_number, a.worker_id, a.status, a.started_at IS NOT NULL, \
     t.map_index, a.task_result IS NOT NULL, a.cleanup_moves, a.cleanup_holder, \
     a.moved_at IS NOT NULL FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
-    WHERE a.status IS NULL AND a.chained_run_id IS NULL AND ($1 IS NULL OR a.worker_id = $1) \
-    ORDER BY a.assigned_at, a.id";
-const UNSTARTED_CLEANUPS: &str = "SELECT a.id{text}, a.task_instance_id{text}, t.run_id{text}, \
+    WHERE a.status IS NULL AND ",
+    worker_attempt!(),
+    " AND ($1 IS NULL OR a.worker_id = $1) \
+    ORDER BY a.assigned_at, a.id"
+);
+const UNSTARTED_CLEANUPS: &str = concat!(
+    "SELECT a.id{text}, a.task_instance_id{text}, t.run_id{text}, \
     t.task_id, a.try_number, a.worker_id, a.status, a.started_at IS NOT NULL, \
     t.map_index, a.task_result IS NOT NULL, a.cleanup_moves, a.cleanup_holder, \
     a.moved_at IS NOT NULL FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
-    WHERE a.status IS NULL AND a.chained_run_id IS NULL AND a.moved_at < $1{ts} \
+    WHERE a.status IS NULL AND ",
+    worker_attempt!(),
+    " AND a.moved_at < $1{ts} \
     AND a.worker_id NOT IN (SELECT value FROM {json_each}($3{json})) \
-    ORDER BY a.moved_at LIMIT $2";
-const ACTIVE_ATTEMPTS: &str = "SELECT a.id{text}, r.dag_id, t.run_id{text}, t.task_id \
+    ORDER BY a.moved_at LIMIT $2"
+);
+const ACTIVE_ATTEMPTS: &str = concat!(
+    "SELECT a.id{text}, r.dag_id, t.run_id{text}, t.task_id \
     FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
-    JOIN runs r ON r.id = t.run_id WHERE a.status IS NULL AND a.chained_run_id IS NULL \
-    ORDER BY a.id";
-const UNSTARTED_ATTEMPTS: &str = "SELECT a.id{text}, a.task_instance_id{text}, t.run_id{text}, \
+    JOIN runs r ON r.id = t.run_id WHERE a.status IS NULL AND ",
+    worker_attempt!(),
+    " \
+    ORDER BY a.id"
+);
+const UNSTARTED_ATTEMPTS: &str = concat!(
+    "SELECT a.id{text}, a.task_instance_id{text}, t.run_id{text}, \
     t.task_id, a.try_number, a.worker_id, a.status, a.started_at IS NOT NULL, \
     t.map_index, a.task_result IS NOT NULL, a.cleanup_moves, a.cleanup_holder, \
     a.moved_at IS NOT NULL FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
-    WHERE a.status IS NULL AND a.chained_run_id IS NULL AND a.started_at IS NULL \
+    WHERE a.status IS NULL AND ",
+    worker_attempt!(),
+    " AND a.started_at IS NULL \
     AND a.assigned_at < $1{ts} \
     AND a.worker_id NOT IN (SELECT value FROM {json_each}($3{json})) \
-    ORDER BY a.assigned_at, a.id LIMIT $2";
+    ORDER BY a.assigned_at, a.id LIMIT $2"
+);
 
 impl Database {
     /// Queued task instances of running runs not being cancelled, ready at `now`: resources'
@@ -1202,14 +1239,18 @@ impl Database {
         &self,
         now: Timestamp,
     ) -> Result<Vec<(String, ReadyInstance)>, DbError> {
-        const WAITING: &str = "SELECT t.id{text}, r.id{text}, t.task_id, t.try_number, r.kind, \
+        const WAITING: &str = concat!(
+            "SELECT t.id{text}, r.id{text}, t.task_id, t.try_number, r.kind, \
             {ts<}r.planned_for{>ts}, {ts<}r.since{>ts}, r.dag_version_id{text}, \
             t.queued_reason, t.map_index, r.cancel_requested_at IS NOT NULL \
             FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
             JOIN runs r ON r.id = t.run_id \
-            WHERE a.status IS NULL AND a.worker_id IS NULL AND a.chained_run_id IS NULL \
+            WHERE a.status IS NULL AND a.worker_id IS NULL AND ",
+            worker_attempt!(),
+            " \
             AND a.cleanup_not_before <= $1{ts} \
-            ORDER BY a.assigned_at, a.id";
+            ORDER BY a.assigned_at, a.id"
+        );
         const IDS: &str = concat!(
             "SELECT a.id{text}, a.task_instance_id{text} ",
             waiting_cleanups_any_time_from!()
@@ -1281,11 +1322,15 @@ impl Database {
         &self,
         dag_id: &DagId,
     ) -> Result<Vec<(String, TaskId, u32)>, DbError> {
-        const COUNTS: &str = "SELECT t.run_id{text}, t.task_id, COUNT(*) \
+        const COUNTS: &str = concat!(
+            "SELECT t.run_id{text}, t.task_id, COUNT(*) \
             FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
-            JOIN runs r ON r.id = t.run_id WHERE a.status IS NULL AND a.chained_run_id IS NULL \
+            JOIN runs r ON r.id = t.run_id WHERE a.status IS NULL AND ",
+            worker_attempt!(),
+            " \
             AND r.dag_id = $1 \
-            GROUP BY t.run_id, t.task_id ORDER BY t.run_id, t.task_id";
+            GROUP BY t.run_id, t.task_id ORDER BY t.run_id, t.task_id"
+        );
         let rows: Vec<(String, String, i64)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, COUNTS))
                 .bind(dag_id.as_str())

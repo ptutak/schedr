@@ -473,6 +473,9 @@ impl Bridge {
             CtxRequest::ResourceSet { .. } | CtxRequest::ResourceGet => CtxAnswer::Error {
                 reason: "a shell plugin is no resource's command part".to_owned(),
             },
+            CtxRequest::ParcelsGet { .. } => CtxAnswer::Error {
+                reason: "a shell plugin takes no Parcels".to_owned(),
+            },
             request @ (CtxRequest::StatusSet { .. }
             | CtxRequest::LinkSet { .. }
             | CtxRequest::MetricAdd { .. }

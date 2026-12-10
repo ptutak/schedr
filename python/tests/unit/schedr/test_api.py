@@ -184,3 +184,43 @@ def test_a_message_is_sent_from_a_coroutine() -> None:
     with task_context() as values:
         sent = asyncio.run(send())
     assert sent.id == values.sent_messages[0]["id"]
+
+
+def test_a_parcel_and_a_reply_are_sent_from_a_task() -> None:
+    # Decision 549 (`parcels/sending/from-code`, `parcels/replies/reply`): a task sends a
+    # Parcel and answers a received one; the test context keeps what it sent.
+    from schedr import ReceivedParcel  # noqa: PLC0415 (only this test reads one)
+
+    received = ReceivedParcel(
+        id="0193a000-0000-7000-8000-000000000001",
+        sender="acme-us/prod-us",
+        depot="orders",
+        key=None,
+        in_reply_to=None,
+        data={"n": 1},
+        received_at=datetime(2026, 12, 8, tzinfo=UTC),
+    )
+    with task_context() as values:
+        sent = schedr.parcel("acme-eu/prod-eu", "orders", {"n": 2}, key="o-2")
+        reply = received.reply({"ok": True})
+        with pytest.raises(api.ApiError, match="400"):
+            api.Client().parcel(None, "orders", 1)
+    assert [p["id"] for p in values.sent_parcels] == [sent, reply]
+    assert values.sent_parcels[0]["to"] == "acme-eu/prod-eu"
+    assert values.sent_parcels[0]["key"] == "o-2"
+    assert values.sent_parcels[1]["reply_to"] == received.id
+    assert values.sent_parcels[1]["data"] == {"ok": True}
+
+
+def test_a_parcel_goes_to_the_agent_as_the_api_takes_it() -> None:
+    agent = _Agent({"type": "api_answer", "status": 201, "body": {"id": "p1"}})
+    client = api.Client(caller=api_caller(agent))
+    assert client.parcel("acme/eu", "inbox", [1], in_reply_to="x", wait_for="read") == "p1"
+    assert agent.asked[0]["path"] == "/api/v1/parcels"
+    assert agent.asked[0]["body"] == {
+        "data": [1],
+        "to": "acme/eu",
+        "depot": "inbox",
+        "in_reply_to": "x",
+        "wait_for": "read",
+    }

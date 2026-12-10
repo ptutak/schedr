@@ -1,0 +1,20 @@
+title = "Settling reads what ended; Parcels and events tested under load and failures"
+date = 2026-12-08
+by = "user"  # user, claude
+on = "D549"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The user (2026-12-08), on Claude's options: B332 by A, a master round settles held copies of
+what ended since its last pass (runs ended since, reaching back a write transaction's limits, and
+copies a `settled_by` step settles), the full pass when a dispatcher starts and in the slow round
+parts; settling stays the master's, the postman never settles. Testing Parcels and events: Stress
+scenarios 27 (Parcels over the postman, Kafka, RabbitMQ: latency, throughput, each read once) and
+28 (the same under chaos: postmen killed, a master failing over while copies are held, the bus
+stalled); `make chaos-kind` over demo-kind-postman's cluster, no new tools (pods killed, a
+federation cut off by a NetworkPolicy and healed; events and Parcels counted on both sides),
+locally and by a CI workflow on kind (option C). Built in M5.5d's d5. Also the user's rule of the
+same day: every bug from B327 on is fixed in the work at hand. Not chosen: settling in each run's
+ending transaction (B), the scan read before the round's lock (C); chaos only (B); Chaos Mesh (a
+new dependency).
+'''
+history = "JOURNAL.md#DN116"

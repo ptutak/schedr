@@ -11,6 +11,7 @@ from typing import Any
 
 from schedr._model.ids import IdError, validate_dag_id, validate_task_id
 from schedr._model.notify import NotifyEntry
+from schedr._model.parcels import DagDepot, DagReplies
 from schedr._model.tasks import Task
 from schedr._model.timestamps import format_optional_timestamp
 from schedr._model.trigger import NoTrigger, Trigger
@@ -201,6 +202,8 @@ class Dag:
         params: The run parameters it takes; ``None``: none.
         resources: Its resources.
         notify: The channels it notifies, and of which events.
+        depots: The depots it reads, each with its one reader (decision 549).
+        replies: The reply boxes of its ``Parcel`` nodes it reads, each with its one reader.
     """
 
     id: str
@@ -218,6 +221,8 @@ class Dag:
     params: DagParams | None = None
     resources: Sequence[Resource] = ()
     notify: Sequence[NotifyEntry] = ()
+    depots: Sequence[DagDepot] = ()
+    replies: Sequence[DagReplies] = ()
 
     def __post_init__(self) -> None:
         """Validates the DAG ID, unique task IDs, edges between known tasks and the limits.
@@ -281,4 +286,8 @@ class Dag:
             result["resources"] = [r.to_json() for r in self.resources]
         if self.notify:
             result["notify"] = [n.to_json() for n in self.notify]
+        if self.depots:
+            result["depots"] = [d.to_json() for d in self.depots]
+        if self.replies:
+            result["replies"] = [r.to_json() for r in self.replies]
         return result

@@ -60,6 +60,12 @@ pub enum TaskCtxCommand {
         #[command(subcommand)]
         command: TaskMessagesCommand,
     },
+    /// Parcels to a depot of another deployment, sent as this task (decision 549).
+    Parcels {
+        /// The parcels command.
+        #[command(subcommand)]
+        command: TaskParcelsCommand,
+    },
     /// Sends a message to a notification channel of the task's DAG (or a server one); the
     /// master fills the channel's body and delivers it later.
     Notify {
@@ -234,6 +240,45 @@ pub enum TaskMessagesCommand {
         #[arg(long, value_name = "KEY")]
         idempotency_key: Option<String>,
     },
+}
+
+/// `schedr task-ctx parcels ...`: as `schedr parcels send`, made as the task.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum TaskParcelsCommand {
+    /// Send a Parcel: to a depot of one deployment (`--to`, `--depot`), or a reply to one
+    /// received (`--reply-to`); repeated until its receipt comes. Its ID is the same when the
+    /// task is retried and sends its Parcels in the same order. Prints its ID.
+    Send {
+        /// The deployment: `federation/sender`.
+        #[arg(long, required_unless_present = "reply_to", requires = "depot")]
+        to: Option<String>,
+        /// The depot there.
+        #[arg(long, requires = "to")]
+        depot: Option<String>,
+        /// A Parcel received this one answers: sent to its sender, `in_reply_to` filled.
+        #[arg(long, conflicts_with_all = ["to", "depot", "in_reply_to"])]
+        reply_to: Option<String>,
+        /// Its data: JSON, or `@file.json`.
+        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+        data: Option<String>,
+        /// Its key, your own.
+        #[arg(long, allow_hyphen_values = true)]
+        key: Option<String>,
+        /// A Parcel this one refers to, by its ID.
+        #[arg(long)]
+        in_reply_to: Option<String>,
+        /// The receipt that stops its repeats: `delivered` (the default) or `read`.
+        #[arg(long, value_parser = ["delivered", "read"])]
+        wait_for: Option<String>,
+        /// Sent again with the same key (after the agent said it couldn't tell), it is the
+        /// Parcel queued the first time.
+        #[arg(long, value_name = "KEY")]
+        idempotency_key: Option<String>,
+    },
+    /// The Parcels the task's `parcels=` reader took, as one line of JSON: a list of
+    /// `{"id", "sender", "depot", "key", "in_reply_to", "data", "received_at"}` (one, not a
+    /// list, for a reader taking one).
+    List,
 }
 
 /// `schedr task-ctx cleanup ...`.

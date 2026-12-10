@@ -127,6 +127,11 @@ pub struct Timings {
     /// The longest a bus may take to say it accepted what was published, or to connect.
     /// (`POSTMAN__BUS_TIMEOUT`)
     pub postman_bus_timeout: Duration,
+    /// How long a Kafka bus may read nothing before it makes new clients, doubled after each
+    /// renewal that read nothing since, to an hour (B337: librdkafka ignores a topic recreated
+    /// with a lower leader epoch for as long as the client lives; decision note 122); also the
+    /// least between two renewals after every broker was away. (`POSTMAN__KAFKA_STALL`)
+    pub postman_kafka_stall: Duration,
     /// The longest between two reports a `schedr-postman` copy sends a deployment (decision
     /// note 95). (`POSTMAN__REPORT_EVERY`)
     pub postman_report_every: Duration,
@@ -381,6 +386,7 @@ impl Default for Timings {
             postman_out_first: Duration::from_secs(10),
             postman_out_most: Duration::from_mins(10),
             postman_bus_timeout: Duration::from_secs(30),
+            postman_kafka_stall: Duration::from_mins(10),
             postman_report_every: Duration::from_secs(30),
             timeline_write_timeout: Duration::from_secs(2),
             timeline_prune_interval: Duration::from_mins(1),

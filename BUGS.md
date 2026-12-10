@@ -53,30 +53,34 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B328: A Kafka commit or join the bus gave up on wedges the bus and hangs the postman's stop | 3 | high | rare | reliability |
-| 2 | B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load | 2 | low | possible | tests |
-| 3 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
-| 4 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
-| 5 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
-| 6 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 7 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-| 8 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+| 1 | B342: a Postgres test of an atomic write waiting for a connection times out under load (Suspected) | 2 | low | possible | tests |
+| 2 | B339: a journal writer test of a request not waiting for another group fails under load (Suspected) | 2 | low | possible | tests |
+| 3 | B338: an agent test of a waiting assignment starting when a slot frees fails under load (Suspected) | 2 | low | possible | tests |
+| 4 | B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load | 2 | low | possible | tests |
+| 5 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
+| 6 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
+| 7 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
+| 8 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 9 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 10 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
 
-## B328: A Kafka commit or join the bus gave up on wedges the bus and hangs the postman's stop
+## B342: a Postgres test of an atomic write waiting for a connection times out under load (Suspected)
 
-- **Rating:** severity **high**, probability **rare**, reliability (score 3): KafkaBus::on_broker runs librdkafka's sync commit (and join) on tokio's blocking pool and waits the bus's timeout (30 s) only; the call waits for the broker's reply with no limit, so when the reply never comes (a coordinator that stops answering) every later read and commit of that bus answers "still waits" until a restart, and the postman's stop never ends: dropping its runtime joins the blocking thread with no deadline. Predates M5.5c (M5.4e, b0e9e415, in 1.4.0); the test reading_and_the_end_wait_out_a_call_still_running hangs about once in 30 runs the same way.
-- **Found:** a hang of 50 min in the postman's unit tests (building DN110, M5.5c), every thread on a
-  lock; 1 of 30 solo runs hung. Grok's bug hunt (2026-12-07, session f65db355) found the cause.
-- **Cause:** `on_broker` (`crates/schedr-postman/src/kafka.rs`) spawns `consumer.commit(..,
-  CommitMode::Sync)` with `spawn_blocking`, times out, and keeps the task's `AbortHandle` in
-  `busy`; `free` refuses every later call while it runs, and those paths skip `poll`. librdkafka
-  2.16.0's sync commit waits `RD_POLL_INFINITE` (`rdkafka_offset.c:405`). The postman's runtime
-  (`postman_main.rs`, `block_on`, then dropped) joins its blocking pool with no deadline.
-- **Reproduce:** a MockCluster dropped (RTT not reset) while a sync commit is in flight: the test
-  process never exits (Grok's throwaway `probe_cluster_drop_during_inflight_commit`). The test
-  hangs when, under load, its MockCluster is dropped before the delayed reply is read.
-- **Next:** the fix's shape is the user's choice (it changes how the bus commits); the test then
-  waits for the call to end before returning, and a test of the dropped broker is added.
+- **Rating:** severity **low**, probability **possible**, tests (score 2): schedr-db::postgres an_atomic_write_waits_for_a_connection_longer_than_one_query_limit failed with PoolTimedOut once in the Postgres suite, passing alone.
+- **Found:** M5.5d's Postgres tests, 2026-12-09, beside other work; not reproduced alone.
+- **When:** after the 1.5.0 candidate (the user, 2026-12-09: flaky tests after the rc).
+
+## B339: a journal writer test of a request not waiting for another group fails under load (Suspected)
+
+- **Rating:** severity **low**, probability **possible**, tests (score 2): schedr-agent journal_writer::tests::another_attempts_request_doesnt_wait_for_a_group_in_flight failed once in the workspace's library tests beside an agy review and a kind cluster, passing alone.
+- **Found:** M5.5d's checks, 2026-12-09, under load; not reproduced alone.
+- **When:** after the 1.5.0 candidate (the user, 2026-12-09: flaky tests after the rc).
+
+## B338: an agent test of a waiting assignment starting when a slot frees fails under load (Suspected)
+
+- **Rating:** severity **low**, probability **possible**, tests (score 2): schedr-agent agent::tests::an_assignment_past_the_slots_waits_and_starts_when_a_slot_frees failed once in the workspace's library tests beside an agy review and a kind cluster, passing alone.
+- **Found:** M5.5d's checks, 2026-12-09, under load; not reproduced alone.
+- **When:** after the 1.5.0 candidate (the user, 2026-12-09: flaky tests after the rc).
 
 ## B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load
 

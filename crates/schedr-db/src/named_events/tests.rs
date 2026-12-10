@@ -181,3 +181,35 @@ async fn what_a_trigger_passed_behind_its_window_is_forgotten() {
         .unwrap();
     assert_eq!(left, [ids[1].clone()]);
 }
+
+/// B331, agy's third review of M5.5d2: inside `Database::atomically` what a wake woke is told
+/// only once the scope committed, never when it rolled back.
+#[tokio::test]
+async fn what_a_scope_woke_is_told_only_once_it_committed() {
+    let db = db().await;
+    let woken = || {
+        let mut woken = Woken::default();
+        woken.note("paid", false, true);
+        woken
+    };
+    let told = async |db: &Database| {
+        tokio::time::timeout(std::time::Duration::from_millis(50), db.waits_due())
+            .await
+            .is_ok()
+    };
+    Box::pin(db.atomically(async {
+        db.tell_woken(woken()).await;
+        assert!(!told(&db).await, "not before its commit");
+        Ok::<_, DbError>(())
+    }))
+    .await
+    .unwrap();
+    assert!(told(&db).await, "once committed");
+    let rolled_back = Box::pin(db.atomically(async {
+        db.tell_woken(woken()).await;
+        Err::<(), _>(DbError::TransactionFailed)
+    }))
+    .await;
+    assert!(rolled_back.is_err());
+    assert!(!told(&db).await, "never, rolled back");
+}

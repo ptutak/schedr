@@ -660,9 +660,28 @@ impl Scheduler {
         mut since: Option<Timestamp>,
         now: Timestamp,
     ) -> Result<Vec<Option<String>>, SchedulerError> {
+        self.event_runs_as(active, events, None, since.take(), now)
+            .await
+    }
+
+    /// [`Self::event_runs`], the new runs given `given` IDs, in order (a Parcels trigger holds a
+    /// copy for its run before the run is stored, decision 549); `None`: new ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::event_runs`].
+    pub async fn event_runs_as(
+        &self,
+        active: &ActiveDag,
+        events: &[(schedr_model::RunEvent, bool)],
+        given: Option<&[String]>,
+        mut since: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<Vec<Option<String>>, SchedulerError> {
         let params = run_params(active, None)?;
         let mut ids = Vec::with_capacity(events.len());
         let mut runs = Vec::new();
+        let mut given = given.unwrap_or_default().iter();
         for (event, new) in events {
             if !new {
                 ids.push(None);
@@ -682,7 +701,10 @@ impl Scheduler {
             if active.dag.trigger.is_run_of() {
                 run.parent_run_id = Some(&event.key);
             }
-            let run_id = uuid::Uuid::now_v7().to_string();
+            let run_id = given
+                .next()
+                .cloned()
+                .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
             ids.push(Some(run_id.clone()));
             runs.push((run_id, run));
         }

@@ -739,6 +739,9 @@ message AssignTask {
   // 19 was `start_by_ms`, a start deadline in master time: the master takes an assignment back
   // only once the worker's messages show it never started it (protocol 2.0, B240).
   reserved 19;
+  // The Parcels a script's `parcels=` reader took, JSON, for `schedr-ctx parcels list` (decision
+  // 549; protocol 2.4); empty for none. A Python task has them as its parameter's argument.
+  bytes parcels_json = 20;
 }
 
 message CleanupOnly {

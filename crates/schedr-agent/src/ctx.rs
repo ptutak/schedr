@@ -64,6 +64,8 @@ pub struct CtxInfo {
     pub max_connections: usize,
     /// Its status and links (`schedr task-ctx status`, `link`, decision 519); none: it can't.
     pub reports: Option<Arc<crate::reports::AttemptReports>>,
+    /// The Parcels its `parcels=` reader took (`schedr-ctx parcels list`); none: it has none.
+    pub parcels: Option<serde_json::Value>,
 }
 
 /// What answers a channel's requests after the handshake: the agent's, for a command task
@@ -119,6 +121,7 @@ impl CtxInfo {
             api: None,
             max_connections: MAX_CONNECTIONS,
             reports: None,
+            parcels: None,
         }
     }
 }
@@ -460,6 +463,13 @@ async fn answer_to(info: &CtxInfo, request: CtxRequest) -> CtxAnswer {
         }
         CtxRequest::ResourceSet { value } => resource_answer(info, Some(&value)),
         CtxRequest::ResourceGet => resource_answer(info, None),
+        CtxRequest::ParcelsGet { from } => match &info.parcels {
+            Some(parcels) => parcels_page(parcels, from),
+            None => CtxAnswer::Error {
+                reason: "the task takes no Parcels: give it `parcels=depot.parcels(...)`"
+                    .to_owned(),
+            },
+        },
         request @ (CtxRequest::StatusSet { .. }
         | CtxRequest::LinkSet { .. }
         | CtxRequest::MetricAdd { .. }
@@ -574,6 +584,59 @@ fn reported(
         None => CtxAnswer::ReportRefused {
             reason: "this task's status and links aren't kept".to_owned(),
         },
+    }
+}
+
+/// The page of a task's Parcels starting at `from`: as many as one message takes, the
+/// connection breaking otherwise (agy's review of M5.5d1 and d3); one Parcel alone over it is
+/// refused, naming its size.
+#[must_use]
+pub fn parcels_page(parcels: &serde_json::Value, from: usize) -> CtxAnswer {
+    // Room for the answer's own fields.
+    let limit = usize::try_from(MAX_CTX_MESSAGE_SIZE)
+        .unwrap_or(usize::MAX)
+        .saturating_sub(1024);
+    // One Parcel (a reader without `all=True`), handed as it is: whole, in one page (agy's
+    // second review of M5.5d1 and d3: read as a list, it came as none).
+    let Some(all) = parcels.as_array() else {
+        let size = serde_json::to_vec(parcels).map_or(usize::MAX, |bytes| bytes.len());
+        if size > limit {
+            return CtxAnswer::Error {
+                reason: format!(
+                    "Parcel {} is {size} bytes, over the {MAX_CTX_MESSAGE_SIZE} a task's \
+                     context takes: read it in a Python task, or send smaller ones",
+                    parcels.get("id").and_then(|id| id.as_str()).unwrap_or("?")
+                ),
+            };
+        }
+        return CtxAnswer::Parcels {
+            parcels: parcels.clone(),
+            more: false,
+        };
+    };
+    let mut page = Vec::new();
+    let mut size: usize = 2;
+    for parcel in all.iter().skip(from) {
+        let one = serde_json::to_vec(parcel).map_or(usize::MAX, |bytes| bytes.len());
+        if size.saturating_add(one).saturating_add(1) > limit {
+            if page.is_empty() {
+                return CtxAnswer::Error {
+                    reason: format!(
+                        "Parcel {} is {one} bytes, over the {MAX_CTX_MESSAGE_SIZE} a task's \
+                         context takes: read it in a Python task, or send smaller ones",
+                        parcel.get("id").and_then(|id| id.as_str()).unwrap_or("?")
+                    ),
+                };
+            }
+            break;
+        }
+        size = size.saturating_add(one).saturating_add(1);
+        page.push(parcel.clone());
+    }
+    let more = from.saturating_add(page.len()) < all.len();
+    CtxAnswer::Parcels {
+        parcels: serde_json::Value::Array(page),
+        more,
     }
 }
 

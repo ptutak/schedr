@@ -153,6 +153,15 @@ pub enum Command {
         #[command(subcommand)]
         command: MessagesCommand,
     },
+    /// Parcels to another deployment's depot, through `schedr-postman` (decision 549).
+    Parcels {
+        /// How to reach the server.
+        #[command(flatten)]
+        client: ClientArgs,
+        /// The parcels command.
+        #[command(subcommand)]
+        command: ParcelsCommand,
+    },
     /// A run's resources.
     Resources {
         /// How to reach the server.
@@ -650,6 +659,42 @@ pub enum MessagesCommand {
     },
 }
 
+/// `schedr parcels ...` (decision 549, DN115): what `schedr-ctx parcels` does in a script.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum ParcelsCommand {
+    /// Send a Parcel: to a depot of one deployment (`--to`, `--depot`), or a reply to one
+    /// received here (`--reply-to`); repeated until its receipt comes. Needs `[messages]
+    /// sender`. Prints its ID.
+    Send {
+        /// The deployment: `federation/sender`.
+        #[arg(long, required_unless_present = "reply_to", requires = "depot")]
+        to: Option<String>,
+        /// The depot there.
+        #[arg(long, requires = "to")]
+        depot: Option<String>,
+        /// A Parcel received here this one answers: sent to its sender, `in_reply_to` filled.
+        #[arg(long, conflicts_with_all = ["to", "depot", "in_reply_to"])]
+        reply_to: Option<String>,
+        /// Its data: JSON, or `@file.json`.
+        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+        data: Option<String>,
+        /// Its key, your own.
+        #[arg(long, allow_hyphen_values = true)]
+        key: Option<String>,
+        /// A Parcel this one refers to, by its ID.
+        #[arg(long)]
+        in_reply_to: Option<String>,
+        /// The receipt that stops its repeats: `delivered` (the default) or `read`.
+        #[arg(long, value_parser = ["delivered", "read"])]
+        wait_for: Option<String>,
+    },
+    /// Show a Parcel this deployment sent: its state and receipts.
+    Show {
+        /// Its ID.
+        id: String,
+    },
+}
+
 /// `schedr sensors ...` (decision 338).
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum SensorsCommand {
@@ -753,6 +798,7 @@ impl Command {
             | Self::Triggers { client, .. }
             | Self::Events { client, .. }
             | Self::Messages { client, .. }
+            | Self::Parcels { client, .. }
             | Self::Resources { client, .. }
             | Self::Workers { client, .. } => Some(client),
             _ => None,
@@ -779,6 +825,7 @@ impl Command {
             | Self::Triggers { .. }
             | Self::Events { .. }
             | Self::Messages { .. }
+            | Self::Parcels { .. }
             | Self::Resources { .. }
             | Self::Connections { .. }
             | Self::DagCtx { .. }
@@ -807,6 +854,7 @@ impl Command {
             Self::Triggers { .. } => "triggers",
             Self::Events { .. } => "events",
             Self::Messages { .. } => "messages",
+            Self::Parcels { .. } => "parcels",
             Self::Resources { .. } => "resources",
             Self::Connections { .. } => "connections",
             Self::TaskCtx { .. } => "task-ctx",

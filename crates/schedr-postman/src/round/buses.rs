@@ -112,13 +112,14 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
     /// What the buses received meanwhile, taken from memory alone (no outbox fetched, no broker
     /// called: it never waits, Codex's review of M5.4m): whether anything came, to be delivered
     /// or done with, for an idle postman to start a round at once (plan step M5.4m).
-    pub fn peek(&mut self, now: Instant) -> bool {
+    pub fn peek(&mut self) -> bool {
         let mut came = false;
         for at in 0..self.buses.len() {
+            // Looked at in a failed bus's wait too, and full: the look calls no broker, and the
+            // driver's own events must be served regularly (a Kafka consumer that isn't polled
+            // never takes its partitions back once its broker returns, B337; full, its read
+            // pauses the partitions and still serves them).
             let most = self.room(at);
-            if most == 0 || !self.buses[at].callable(now) {
-                continue;
-            }
             let received = self.buses[at].bus.received(most);
             came |= !received.is_empty();
             self.took(at, received);

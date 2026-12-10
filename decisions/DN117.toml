@@ -1,0 +1,49 @@
+title = "Settling reads runs marked open that ended (B332 by C)"
+date = 2026-12-09
+by = "user"  # user, claude
+on = "D549"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The user (2026-12-08), after agy's sixth and seventh reviews of M5.5d2 kept finding edges of the
+time mark DN116 chose (A): B332 is settled by C instead, as an optimization step. A run holding
+a Parcel copy, or with a reply in a box of a Parcel it sent, is marked open (`runs.parcels_open`)
+in the transaction that holds or stores it; a master round settles only the open runs that
+ended, read through a partial index of exactly those (`runs_parcels_open`), and copies a
+`settled_by` step settles; a run with nothing of its own left has its mark cleared. A pass its
+batch stops leaves the rest marked for the next round; a restart or a new leader needs nothing.
+The retention job's pass settles in full what no round reads (a copy whose run is gone, a box
+whose sent Parcel is gone). Settling stays the master's; messages need none (they carry no
+read-once guarantee). Not chosen: the time mark (A, DN116), settling in the transaction that
+ends a run (B), settling only in the slow round parts (E).
+
+The user, 2026-12-09, after agy's ninth review, so the master's round costs nothing measurable
+without Parcels: O1, only a round's pass clears marks, of a batch of open ended runs it picks and
+locks (Postgres), so a step's take and a trigger's hold (the same dispatcher) mark without a
+lock, a reply (the webserver) locking the run's row first; O2, a step's success notes its run in
+the master's memory and the round settles what that run's `settled_by` steps settled, no scan
+each tick; the user's own addition, a full pass in the slow round parts at a master's start and
+whenever it takes the lead again, a batch a tick until none is left, for the notes lost with
+the master before; O3, a paired Stress run on CI without Parcels shows no slowdown before the
+push. Not chosen: marking a run as it starts when its DAG reads Parcels (O4: a write for runs
+that never take).
+
+The user, 2026-12-09, after agy's tenth to twelfth reviews found deadlocks where deliveries
+(the webserver) and the master both wrote a run's mark: master-only marks. A run is marked only
+as it comes to hold a copy (takes and holds, in the dispatcher beside the settling); a reply's
+copy records its box's run (`parcel_copies.box_run`), a delivery writes no mark and takes no
+lock on runs, and the slow round parts close, a batch a tick, the boxes of runs no longer going
+through the open replies' index. A `settled_by` step settles a copy only once the step holding
+it succeeded too; the success of either notes its run. Not chosen: a delivery marking its runs
+in a second transaction after the replies commit (a crash between left a reply for the full
+pass); boxes closed by retention only (an hour's delay). The user also kept
+`wait_for(sent.replies())` following its Parcel once delivered (skipped after `TimedOut`), not
+on any outcome.
+
+The user, 2026-12-09, after agy's fourteenth review counted the per-tick scan of open replies:
+mark at send. The master marks a run open as it sends a Parcel with a run (it opens a reply
+box), in the send's transaction, once; a round's pass closes the boxes of the marked runs that
+ended and clears a mark only when nothing is held and no reply is open. The per-tick boxes pass
+is gone; a reply stored as its run's box closed (the run ending in that instant) waits for a
+full pass. Not chosen: the per-tick scan (O(open replies of running runs) a tick).
+'''
+history = "JOURNAL.md#DN117"

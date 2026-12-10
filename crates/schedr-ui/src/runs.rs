@@ -891,6 +891,8 @@ struct RunPage {
     graph: Graph,
     tasks: Vec<TaskRow>,
     resources: Vec<ResourceRow>,
+    /// The Parcels it sent, with their receipts and hints (decision 549).
+    parcels: Vec<ParcelRow>,
     commands: Vec<CommandRow>,
     /// What the master did about the run and why (M5.3k), newest first.
     timeline: TimelineSection,
@@ -933,12 +935,15 @@ pub async fn run<T: Transport>(
         return no_deployment(&page, &deployment);
     };
     let client = &deployment.client;
-    let (detail, dag, commands, timeline) = tokio::join!(
+    let (detail, dag, commands, timeline, parcels) = tokio::join!(
         client.run(&run_id),
         client.run_dag(&run_id),
         client.run_commands(&run_id),
-        client.run_timeline(&run_id, TIMELINE_SHOWN)
+        client.run_timeline(&run_id, TIMELINE_SHOWN),
+        client.run_parcels(&run_id)
     );
+    // A webserver before Parcels has no such route: none shown, the page still whole.
+    let parcels = parcels.unwrap_or_default();
     let (detail, dag, commands) = match (detail, dag, commands) {
         (Ok(detail), Ok(dag), Ok(commands)) => (detail, dag, commands),
         (
@@ -1010,6 +1015,7 @@ pub async fn run<T: Transport>(
             resources: (detail.resources.iter())
                 .map(|r| resource_row(&run_href, r, &detail.tasks))
                 .collect(),
+            parcels: parcels.iter().map(|p| parcel_row(&page, p)).collect(),
             run: detail.run,
             graph,
             tasks,
@@ -1018,6 +1024,50 @@ pub async fn run<T: Transport>(
         },
         StatusCode::OK,
     )
+}
+
+/// A Parcel the run sent, as its page shows it (`parcels/receipts/kinds`, `/hints`).
+struct ParcelRow {
+    id: String,
+    /// Where it went: `federation/sender`, and its depot (none: a reply).
+    to: String,
+    depot: String,
+    /// Its state as stored (`sending`, `delivered`, ...): its colour.
+    state: String,
+    sent_at: String,
+    /// Its receipts and hints, oldest first, each as a line.
+    receipts: Vec<String>,
+}
+
+fn parcel_row(page: &Page, parcel: &schedr_api::parcels::SentParcelView) -> ParcelRow {
+    ParcelRow {
+        id: parcel.id.clone(),
+        to: parcel.to.clone(),
+        depot: parcel.depot.clone().unwrap_or_default(),
+        state: parcel.state.clone(),
+        sent_at: page.time(&parcel.sent_at),
+        receipts: parcel
+            .receipts
+            .iter()
+            .map(|r| {
+                let mut line = r.said.replace('_', " ");
+                if let Some(reason) = &r.reason {
+                    let _ = write!(line, " ({reason})");
+                }
+                if let Some(dag) = &r.dag {
+                    let _ = write!(line, ", DAG {dag}");
+                }
+                let _ = write!(
+                    line,
+                    " from {} by {}, {}",
+                    r.from,
+                    r.postman,
+                    page.time(&r.at)
+                );
+                line
+            })
+            .collect(),
+    }
 }
 
 /// The timeline lines a page shows, the newest.

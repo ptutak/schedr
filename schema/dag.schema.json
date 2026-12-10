@@ -40,6 +40,10 @@
       },
       "type": "array"
     },
+    "Address": {
+      "description": "A deployment's address, `federation/sender`, both named, no wildcard (decision 549). Read only\nthrough [`Address::new`].",
+      "type": "string"
+    },
     "Body": {
       "description": "A message body (decision 417): JSON, with values filled in when a notification is queued.",
       "oneOf": [
@@ -348,6 +352,34 @@
         }
       ]
     },
+    "DagDepot": {
+      "description": "A depot a DAG reads, with its one reader (decision note 104: a second reader of the depot in\na DAG can't be written).",
+      "properties": {
+        "declared": {
+          "$ref": "#/$defs/Declared",
+          "description": "Where it is declared."
+        },
+        "name": {
+          "$ref": "#/$defs/EventName",
+          "description": "Its name."
+        },
+        "read_by": {
+          "$ref": "#/$defs/ReadBy",
+          "default": "all",
+          "description": "Its declaration's read rule."
+        },
+        "reader": {
+          "$ref": "#/$defs/Reader",
+          "description": "The DAG's reader of it."
+        }
+      },
+      "required": [
+        "name",
+        "declared",
+        "reader"
+      ],
+      "type": "object"
+    },
     "DagId": {
       "maxLength": 250,
       "minLength": 1,
@@ -370,6 +402,44 @@
       "required": [
         "root",
         "path"
+      ],
+      "type": "object"
+    },
+    "DagReplies": {
+      "description": "A sent Parcel's reply box a DAG reads (decision note 104), with its one reader.",
+      "properties": {
+        "parcel": {
+          "$ref": "#/$defs/TaskId",
+          "description": "The `Parcel` node whose replies it reads."
+        },
+        "reader": {
+          "$ref": "#/$defs/Reader",
+          "description": "The reader."
+        }
+      },
+      "required": [
+        "parcel",
+        "reader"
+      ],
+      "type": "object"
+    },
+    "Declared": {
+      "description": "Where a `Depot(...)` is declared: two of one name in a deployment are an error naming both\n(decision note 105), one imported by several DAGs is one.",
+      "properties": {
+        "file": {
+          "description": "The file, as the DAG's location has it.",
+          "type": "string"
+        },
+        "line": {
+          "description": "Its line, from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file",
+        "line"
       ],
       "type": "object"
     },
@@ -724,6 +794,110 @@
       ],
       "type": "object"
     },
+    "ParcelAddress": {
+      "description": "Where a `Parcel` node sends (decision 549, decision note 103).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "To a depot of one deployment.",
+          "properties": {
+            "to": {
+              "properties": {
+                "depot": {
+                  "$ref": "#/$defs/EventName",
+                  "description": "Its depot."
+                },
+                "to": {
+                  "$ref": "#/$defs/ParcelTo",
+                  "description": "The deployment."
+                }
+              },
+              "required": [
+                "to",
+                "depot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A reply: to the sender of a received Parcel upstream (a wait's or a reader's value), on\nthat Parcel's ID.",
+          "properties": {
+            "reply_to": {
+              "$ref": "#/$defs/Value"
+            }
+          },
+          "required": [
+            "reply_to"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ParcelAwaits": {
+      "description": "Which receipt a `Parcel` node waits for (decision note 107).",
+      "oneOf": [
+        {
+          "const": "delivered",
+          "description": "`delivered`: a depot stored it.",
+          "type": "string"
+        },
+        {
+          "const": "read",
+          "description": "`read`: its depot's rule met (`PartlyRead` once nothing counted is left open).",
+          "type": "string"
+        }
+      ]
+    },
+    "ParcelTo": {
+      "description": "A `Parcel`'s `to=` (`parcels/addressing/to`).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Written out.",
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/Address"
+            }
+          },
+          "required": [
+            "address"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A name of `[parcels.contacts]`, checked when the master validates the parse.",
+          "properties": {
+            "contact": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "contact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "From upstream: an address read for the run (a received Parcel's `sender`).",
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/Value"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Part": {
       "description": "A piece of a [`Body::Template`].",
       "oneOf": [
@@ -857,6 +1031,109 @@
           "const": "details",
           "description": "The event's own facts (DN28): `RUN_STARTED`'s reason, `EVENT_POSTED`'s posted event,\n`EXTENSION_EVENT`'s extension; null for the other events and a task's `send`.",
           "type": "string"
+        }
+      ]
+    },
+    "ReadBy": {
+      "description": "When a depot's Parcel counts as read (decision notes 104, 107): its one declaration says.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Once every counted copy is read (`partly_read` before).",
+          "type": "string"
+        },
+        {
+          "const": "at_least_one",
+          "description": "At the first counted copy read.",
+          "type": "string"
+        }
+      ]
+    },
+    "Reader": {
+      "description": "A reader of a depot or of a reply box (decision note 104): which Parcels it takes.",
+      "properties": {
+        "all": {
+          "description": "Every unread match, at most `most`, as a list; else the oldest one.",
+          "type": "boolean"
+        },
+        "in_reply_to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only replies to this Parcel ID: a literal or resolved for the run."
+        },
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only Parcels of this key: a literal or resolved for the run."
+        },
+        "most": {
+          "default": 1000,
+          "description": "With `all`, the most taken at once.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "senders": {
+          "description": "The senders it accepts (a reply box's: whoever was sent the Parcel; none written).",
+          "items": {
+            "$ref": "#/$defs/SenderPattern"
+          },
+          "type": "array"
+        },
+        "settled_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The step settling what it takes; `None`: the run's end (decision note 103)."
+        }
+      },
+      "type": "object"
+    },
+    "ReaderRef": {
+      "description": "Which of the DAG's readers a trigger, a wait, a sensor or a task uses.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The reader of this depot.",
+          "properties": {
+            "depot": {
+              "$ref": "#/$defs/EventName"
+            }
+          },
+          "required": [
+            "depot"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The reader of this `Parcel` node's replies.",
+          "properties": {
+            "replies": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "replies"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1219,6 +1496,10 @@
       "description": "A sender form of `messages=`, as written: `prod-eu`, `acme-eu/prod-eu`, `acme-eu/*` or\n`*/prod-eu`. Read only through [`SenderForm::new`], so a value is always one of them.",
       "type": "string"
     },
+    "SenderPattern": {
+      "description": "A sender a depot's reader accepts (decision 549): `acme-us/prod-us`, `acme-us/*`, `*/prod-us`\nor `*/*` (any trusted sender). Read only through [`SenderPattern::new`].",
+      "type": "string"
+    },
     "SensorMode": {
       "description": "How a wait step waits.",
       "oneOf": [
@@ -1252,6 +1533,17 @@
         "param": {
           "description": "The function's parameter given the run.",
           "type": "string"
+        },
+        "parcels": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReaderRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Parcels of one of the DAG's readers (decision 549): handed one; `NOT_YET` returns it\nunread."
         },
         "run_of": {
           "anyOf": [
@@ -1475,6 +1767,92 @@
           "required": [
             "kind",
             "event"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`wait_for(orders.parcels(...))` (decision 549): waits for a Parcel the DAG's reader takes,\nended by the master with no process and no slot when its step's turn comes. Its value is\nthe Parcel (or a list, `all=True`); `TimedOut` after `max_wait`.",
+          "properties": {
+            "kind": {
+              "const": "wait_for_parcels",
+              "type": "string"
+            },
+            "max_wait_ms": {
+              "description": "How long it waits, in milliseconds; `None`: the master's `[sensors] default_max_wait`.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "reader": {
+              "$ref": "#/$defs/ReaderRef",
+              "description": "Which reader."
+            }
+          },
+          "required": [
+            "kind",
+            "reader"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`Parcel(...)` (decision 549): sends a Parcel, carried out by the master with no process\nand no slot, held until its sender is told what it waits for: `Delivered`, `Read`,\n`PartlyRead` (waiting for `Read`, nothing counted left open), else `TimedOut` at\n`max_wait`. Its value is the Parcel's ID.",
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/ParcelAddress",
+              "description": "Where it goes."
+            },
+            "data": {
+              "$ref": "#/$defs/Value",
+              "description": "Its data: a literal or from upstream."
+            },
+            "in_reply_to": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Value"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The Parcel it refers to (not a reply's: that is `reply_to`)."
+            },
+            "key": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Value"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Its key, the author's own."
+            },
+            "kind": {
+              "const": "parcel",
+              "type": "string"
+            },
+            "max_wait_ms": {
+              "description": "How long it waits, in milliseconds; `None`: the master's `[sensors] default_max_wait`.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "wait_for": {
+              "$ref": "#/$defs/ParcelAwaits",
+              "default": "delivered",
+              "description": "The receipt it waits for."
+            }
+          },
+          "required": [
+            "kind",
+            "address",
+            "data"
           ],
           "type": "object"
         },
@@ -1736,6 +2114,17 @@
           "$ref": "#/$defs/TypeDesc",
           "description": "The type of its output (`process_result` for commands, `none` for empty tasks)."
         },
+        "parcels": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskParcels"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`@task(parcels=orders.parcels(...))` (decision 549): the reader whose Parcels its first\nattempt takes, handed to it as an argument."
+        },
         "secrets": {
           "description": "The secrets it declares (`secrets=`): read on demand, never put in its environment.",
           "items": {
@@ -1811,6 +2200,34 @@
       "minLength": 1,
       "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$",
       "type": "string"
+    },
+    "TaskParcels": {
+      "additionalProperties": false,
+      "description": "`@task(parcels=orders.parcels(...))` (decision 549): the reader whose Parcels the task's\nfirst attempt takes, and the parameter they are handed to (its function's first).",
+      "properties": {
+        "max_wait_ms": {
+          "description": "How long its first attempt waits for them (DN114); none: `[sensors] default_max_wait`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "param": {
+          "description": "The parameter given them.",
+          "type": "string"
+        },
+        "reader": {
+          "$ref": "#/$defs/ReaderRef",
+          "description": "Which of the DAG's readers."
+        }
+      },
+      "required": [
+        "reader",
+        "param"
+      ],
+      "type": "object"
     },
     "TaskSettings": {
       "additionalProperties": false,
@@ -2343,6 +2760,25 @@
             "event"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`trigger=orders.parcels(...)` (decision 549): a run per Parcel the DAG's reader of this\ndepot takes, taken as the run is created.",
+          "properties": {
+            "depot": {
+              "$ref": "#/$defs/EventName",
+              "description": "The depot, read through the DAG's reader of it."
+            },
+            "kind": {
+              "const": "parcels",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "depot"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2749,6 +3185,13 @@
   "additionalProperties": false,
   "description": "A DAG: its identity, trigger, tasks and dependencies.",
   "properties": {
+    "depots": {
+      "description": "The depots it reads, each with its one reader (decision 549, decision note 104).",
+      "items": {
+        "$ref": "#/$defs/DagDepot"
+      },
+      "type": "array"
+    },
     "description": {
       "description": "A description shown in the UI.",
       "type": [
@@ -2825,6 +3268,13 @@
     "produced_by": {
       "$ref": "#/$defs/SchedrVersion",
       "description": "The schedr version whose runner produced this JSON."
+    },
+    "replies": {
+      "description": "The reply boxes of its `Parcel` nodes it reads, each with its one reader.",
+      "items": {
+        "$ref": "#/$defs/DagReplies"
+      },
+      "type": "array"
     },
     "resources": {
       "description": "Its resources.",

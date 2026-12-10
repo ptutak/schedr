@@ -21,7 +21,7 @@ The code is in `crates/schedr-master/src/service.rs` (the loop, the lock, delive
 | One transaction | `db.atomically`: everything inside joins it, a nested `atomically` too. |
 | Start of a transaction | On Postgres one message: `BEGIN`, `statement_timeout` and `idle_in_transaction_session_timeout`, and for a master the fence (`set_config` of holder and epoch, then a `DO $fence$` block reading `master_lease FOR KEY SHARE`). `pg_stat_statements` counts these as separate statements, but they are one round trip. On SQLite `BEGIN IMMEDIATE` and the fence read. |
 | Round trip | One message to the database and its answer: a transaction costs two (start and `COMMIT`) plus one per statement. |
-| The probe | One statement at a round's first check: `SELECT EXISTS (...), ...`, 16 columns, one per read a round may skip (`schedr-db/src/probe.rs`, `Check`). A read whose column said nothing returns nothing without a statement. A probe is taken again when a read asks for a later time than it covered; a read skipped after a write marks the round stale, so another follows. Only reads inside a round are skipped. |
+| The probe | One statement at a round's first check: `SELECT EXISTS (...), ...`, 20 columns, one per read a round may skip (`schedr-db/src/probe.rs`, `Check`). A read whose column said nothing returns nothing without a statement. A probe is taken again when a read asks for a later time than it covered; a read skipped after a write marks the round stale, so another follows. Only reads inside a round are skipped. |
 | Delivery | Messages a part built (`Outgoing`) put on the workers' streams after the lock is let go (`deliver`): memory only, no database. |
 
 ## When a round runs
@@ -167,6 +167,8 @@ skips nothing in it.
 ### 5. Prepare (`Dispatcher::prepare`, dispatch.rs), every round
 
 1. The stops queued by earlier parts (`CancelAttempt`) to the outgoing messages.
+   Wait steps whose turn failed after they were parked (B330) are unparked, one UPDATE, so
+   this round's read finds them; after the lead was taken, every parked one.
 2. `take_back_found`: per attempt a registration found unstarted, `attempt` (a SELECT), then
    if still unstarted **one transaction** ending it (`end_attempt`, and its run moved, as a
    result is) or giving a moved cleanup back. Usually none.
@@ -213,9 +215,21 @@ Under the lock (`assign_round`):
 6. `wind_down_removed` (probe: `RemovedDagsRuns`): runs of removed DAGs cancelled.
 7. Nothing ready: done here, no transaction.
 8. `held_and_versions` (one SELECT of `dags`, no probe: the DAGs held, and the others'
-   current versions for step 9); chained tasks (`TriggerDagOperator`) started
-   (own transaction each, then `chained_attempts`, probe: `ChainedAttempts`); wait steps
-   waiting for a run or an event (`wait_for_runs`: reads and writes per wait step).
+   current versions for step 9). Then Parcels' settling (decision note 117), before any wait
+   takes, so a wait this round takes what came back:
+   the open runs that ended (probe: `ParcelsToSettle`, an index of exactly those): **one
+   transaction** picking a batch of them (`FOR UPDATE` on Postgres, in their IDs' order),
+   reading or returning their held copies (one statement per kind), closing their reply
+   boxes (a SELECT, then one UPDATE), clearing the marks of those with nothing left (a run
+   is marked as it takes a copy or sends a Parcel). Only ended runs: a copy is read if its
+   `settled_by` step, or without one its run, succeeded (decision note 120).
+
+   Then chained tasks (`TriggerDagOperator`) started (own transaction each, then
+   `chained_attempts`, probe: `ChainedAttempts`); `Parcel` nodes (`parcels_into`, probe:
+   `ParcelAttempts`): the queued ones started, each open one's Parcel queued in the outbox if it
+   isn't yet, and ended once its receipt came or its `max_wait` passed; wait steps waiting for
+   a run, an event or a Parcel (`wait_for_runs`: reads and writes per wait step; a Parcel's
+   take marks its run once).
 9. The concurrency limits from those versions; the counts
    (`active_attempts`) only the first time, then kept in memory.
 10. **One transaction** for the round's assignments (`assign_each`):

@@ -1,5 +1,6 @@
 use pretty_assertions::assert_eq;
 use schedr_db::dags::StoredDag;
+use schedr_db::parcels::ReadBy;
 use schedr_model::Dag;
 use serde_json::json;
 
@@ -1275,4 +1276,108 @@ async fn a_rolled_back_change_puts_the_roots_connections_back() {
         discovery.registries(),
         &BTreeMap::from([("etl".to_owned(), before)])
     );
+}
+
+/// Decision note 124: another root's parse declaring a depot with another read rule isn't
+/// refused (nothing about another root is predicted): its readers stored disagreeing, the depot
+/// is read `all`.
+#[tokio::test]
+async fn a_depot_another_root_reads_another_way_is_taken() {
+    let reading = |id: &str, root: &str, read_by: &str| -> Dag {
+        serde_json::from_value(json!({
+            "produced_by": "1.0", "id": id, "location": {"root": root, "path": format!("{id}.py")},
+            "trigger": {"kind": "none"}, "initial_since": null, "max_active_runs": 1,
+            "tasks": [], "edges": [],
+            "depots": [{"name": "orders", "read_by": read_by,
+                        "declared": {"file": "depots.py", "line": 1},
+                        "reader": {"senders": ["*/*"]}}]
+        }))
+        .unwrap()
+    };
+    for (read_by, disagree) in [("all", false), ("at_least_one", true)] {
+        let (warned, _logging) = warnings();
+        let mut discovery = discovery().await;
+        let problems = crate::problems::Problems::default();
+        discovery.set_problems(problems.clone());
+        discovery
+            .root_reported("w1", key("h1"), now())
+            .await
+            .unwrap();
+        discovery
+            .parse_uploaded(
+                upload("h1", vec![("a.py", vec![reading("a", "etl", "all")])]),
+                now(),
+            )
+            .await
+            .unwrap();
+        let mut billing = upload("h2", vec![("b.py", vec![reading("b", "billing", read_by)])]);
+        billing.key.root = "billing".to_owned();
+        discovery
+            .root_reported("w1", billing.key.clone(), now())
+            .await
+            .unwrap();
+        let parse_id = discovery.parse_uploaded(billing, now()).await.unwrap();
+        let files = discovery.db.parse_files(&parse_id).await.unwrap();
+        assert!(files[0].error.is_none(), "{read_by}: {:?}", files[0].error);
+        // Another refresh changes nothing: warned of no more.
+        discovery.refresh(now()).await.unwrap();
+        let depots = discovery.db.depots(10).await.unwrap();
+        assert_eq!(depots[0].read_by, ReadBy::All, "{read_by}");
+        let declared: Vec<ReadBy> = depots[0].readers.iter().map(|r| r.read_by).collect();
+        assert_eq!(declared.len(), 2, "{read_by}: both read it");
+        assert_eq!(declared.iter().any(|r| *r != ReadBy::All), disagree);
+        // The master warns of it (Codex's second review of DN121).
+        let logged = String::from_utf8(warned.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            logged.contains("depot `orders`'s readers declare different read rules"),
+            disagree,
+            "{read_by}: {logged}"
+        );
+        // A warning among the master's problems, which the Status block shows (the user).
+        let shown = problems.now();
+        assert_eq!(shown.len(), usize::from(disagree), "{read_by}: {shown:?}");
+        assert!(shown.iter().all(|p| {
+            !p.error
+                && p.message
+                    .contains("a reads it all, b reads it at_least_one")
+        }));
+        assert_eq!(
+            logged.matches("different read rules").count(),
+            usize::from(disagree),
+            "warned once, not at each refresh"
+        );
+    }
+}
+
+/// The warnings logged on this thread while the guard lives (a second dispatcher so the
+/// process-wide callsite cache never hides them: B316).
+fn warnings() -> (
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    (tracing::subscriber::DefaultGuard, tracing::Dispatch),
+) {
+    #[derive(Clone, Default)]
+    struct Buffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buffer = Buffer::default();
+    let (writer, extra_writer) = (buffer.clone(), buffer.clone());
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.clone())
+        .finish();
+    let extra = tracing::Dispatch::new(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || extra_writer.clone())
+            .finish(),
+    );
+    let guard = tracing::subscriber::set_default(subscriber);
+    (buffer.0, (guard, extra))
 }

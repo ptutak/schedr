@@ -206,7 +206,7 @@ async fn serve(config: &Config) -> Result<(), AppError> {
     let mut buses = Vec::new();
     for bus in &plan.buses {
         let driver = bus
-            .open(plan.bus_most.0, plan.bus_timeout)
+            .open(plan.bus_most.0, plan.bus_timing)
             .map_err(|e| AppError::BadArgument(e.to_string()))?;
         tracing::info!(bus = %bus.name, prefix = %bus.prefix, reader = %bus.reader, "a bus: {bus:?}");
         buses.push((bus.name.clone(), driver));

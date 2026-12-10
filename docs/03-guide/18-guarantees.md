@@ -215,6 +215,17 @@ are in [Cleanup on another worker](../02-dags/15-cleanup.md#cleanup-on-another-w
 Why these decisions stay on the wall clock is in
 [One clock, and what still uses the wall clock](17-master-clock.md#one-clock-and-what-still-uses-the-wall-clock).
 
+### Parcels between deployments
+
+| Guarantee | What it rests on | Where it stops |
+|---|---|---|
+| A Parcel is never lost without its sender knowing | The outbox keeps it and sends it again, with the same ID, until the receipt its sender waits for or its deadline; the receiving side answers every repeat and probe with the Parcel's current state, so a lost receipt costs one more repeat. A node not answered by its deadline ends `TimedOut` (decision 549). | A trusted path between the two federations must exist within the deadline, and both databases keep their data. A hint (`not here`, `full`) never ends a wait. |
+| Each depot stores a Parcel once | Stored once per sender and ID; a repeat or a late copy is answered with its state. Its ID and state (no data) are kept until the sender's deadline and a 1 h skew margin, so a repeat after it was read is never stored as new. | Several deployments sharing a sender name each store it: one name, one role. |
+| A run processes a copy at least once | A copy a reader takes is held for its run, not read until its run ends and settles it (read if the run, or its `settled_by` step, succeeded); a run that fails or is cancelled first returns it unread for the next. | A copy returned `[parcels] max_returns` times expires. A run that processed a copy and then failed processes it again in the next run. |
+| A held copy is settled after its run ends | A run that comes to hold a copy is marked in the same transaction, by the master alone; a master round settles the marked runs that ended, a batch a round, and clears a mark only once nothing is held for the run. Nothing is settled while its run goes; a `settled_by` step's success decides, at the run's end, that the copy is read (decision note 120). A run sending a Parcel is marked too, and the round closes its reply box as it ends; a reply records its box's run (decision note 117). | A reply stored just as its box closed waits for the retention job's full pass. |
+
+Parcels' way and their failures are in [Parcels between deployments](25-parcels.md).
+
 ## What is not guaranteed
 
 Each line is a limit that is kept on purpose, or open for now.
@@ -228,3 +239,4 @@ Each line is a limit that is kept on purpose, or open for now.
 - A jump of the master's monotonic clock is not caught ([Known limits](17-master-clock.md#known-limits)).
 - Schedules, set-aside, a sensor's `max_wait`, a resource's `unschedulable_timeout` and the script-root grace move with the wall clock ([One clock](17-master-clock.md#one-clock-and-what-still-uses-the-wall-clock)).
 - The lease row expires on the database's clock ([One master per database](04-master.md#one-master-per-database-the-lease)).
+- A Parcel's copy is processed at least once, not exactly once: a run that processed it and failed returns it for the next ([Held until the run settles it](../02-dags/26-parcels.md#held-until-the-run-settles-it)).

@@ -173,7 +173,10 @@ fn a_bus_is_planned_with_its_secrets_read_and_needs_a_key() {
         "secrets never shown"
     );
     assert_eq!(plan.bus_most, (10_000, 1_000));
-    assert_eq!(plan.bus_timeout, Duration::from_secs(30));
+    assert_eq!(
+        plan.bus_timing,
+        (Duration::from_secs(30), Duration::from_mins(10))
+    );
     let refused = with(None).unwrap_err().to_string();
     assert!(
         refused.contains("[postman] key_file is not set"),
@@ -312,7 +315,7 @@ fn a_planned_bus_opens_as_its_driver() {
         broker: Broker::Kafka([("bootstrap.servers".to_owned(), "127.0.0.1:1".to_owned())].into()),
     };
     assert!(matches!(
-        kafka.open(10, Duration::from_secs(1)),
+        kafka.open(10, (Duration::from_secs(1), Duration::from_mins(2))),
         Ok(Driver::Kafka(_))
     ));
     let bad = BusPlan {
@@ -320,7 +323,7 @@ fn a_planned_bus_opens_as_its_driver() {
         ..kafka
     };
     let refused = bad
-        .open(10, Duration::from_secs(1))
+        .open(10, (Duration::from_secs(1), Duration::from_mins(2)))
         .unwrap_err()
         .to_string();
     assert!(
@@ -334,7 +337,7 @@ fn a_planned_bus_opens_as_its_driver() {
         broker: Broker::Rabbitmq("amqp://u@h/%2f".to_owned(), None),
     };
     assert!(matches!(
-        rabbit.open(10, Duration::from_secs(1)),
+        rabbit.open(10, (Duration::from_secs(1), Duration::from_mins(2))),
         Ok(Driver::Rabbitmq(_))
     ));
 }
@@ -350,7 +353,7 @@ fn a_build_without_the_driver_says_so() {
         broker: Broker::Kafka([("bootstrap.servers".to_owned(), "h:1".to_owned())].into()),
     };
     let refused = kafka
-        .open(10, Duration::from_secs(1))
+        .open(10, (Duration::from_secs(1), Duration::from_mins(2)))
         .unwrap_err()
         .to_string();
     assert!(

@@ -49,6 +49,20 @@ _SHOWN_ODDLY = frozenset(
 """Line separators and bidirectional marks: a terminal or a page acts on them (as the master)."""
 
 
+def key_problem(key: str) -> str | None:
+    """Why ``key`` can't be an event's or a Parcel's key, if it can't (the master's rules).
+
+    Returns:
+        What a key must be, naming what was given; ``None`` for a good one.
+    """
+    if not key or len(key.encode()) > MAX_KEY_BYTES or acts_on_display(key):
+        return (
+            f"a key has 1 to {MAX_KEY_BYTES} bytes and no control, line-separator or "
+            f"bidirectional characters, got {key[:40]!r}"
+        )
+    return None
+
+
 def acts_on_display(key: str) -> bool:
     """Whether a key holds what a terminal or a page would act on instead of showing it.
 
@@ -327,7 +341,9 @@ class EventTrigger(Trigger):
 
 
 def event_for_run[T](
-    event: Event[T], run: RunResult[Any] | ReceivedEvent[Any], lag: timedelta | None
+    event: Event[T],
+    run: RunResult[Any] | ReceivedEvent[Any],
+    lag: timedelta | None,
 ) -> Event[T]:
     """What an ``@trigger(wait_for=...)``'s event is, as its function returned it for ``run``.
 
@@ -728,11 +744,17 @@ class _Trigger:
             The trigger, or a decorator making one.
         """
         from schedr.named_events import EventNamed  # noqa: PLC0415 (it imports this module)
+        from schedr.parcels import ParcelReader  # noqa: PLC0415 (a cycle)
 
-        if wait_for is not None and not isinstance(wait_for, RunOf | EventNamed):
+        given: object = wait_for
+        if isinstance(given, ParcelReader):
+            # DN114: a call is neither a step nor a run, so nothing would settle its Parcel.
             raise TypeError(
-                f"@trigger: `wait_for` takes a RunOf or an EventNamed, got {wait_for!r}"
+                "@trigger: `wait_for=` doesn't read a depot: give the DAG "
+                "`trigger=depot.parcels(...)`, a run per Parcel, and filter in its first step"
             )
+        if given is not None and not isinstance(given, RunOf | EventNamed):
+            raise TypeError(f"@trigger: `wait_for` takes a RunOf or an EventNamed, got {given!r}")
 
         def made(function: Callable[..., object]) -> object:
             return TriggerFunction(function, None, options, wait_for, run_retries, timeout)

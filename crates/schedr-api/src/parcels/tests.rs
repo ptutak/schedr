@@ -509,3 +509,186 @@ async fn a_reply_to_an_id_two_senders_used_is_refused() {
         .unwrap();
     assert_eq!(queued, 0);
 }
+
+/// `parcels/addressing/id`, `parcels/replies/box`: a task's Parcel, as the master's router
+/// gives it, is stored under the ID the master computed, with its run (whose end closes its
+/// reply box); sent again, it is the same Parcel.
+#[tokio::test]
+async fn a_tasks_parcel_is_stored_under_the_masters_id_with_its_run() {
+    let sending = state(Some("prod-us"), 10).await;
+    let db = sending.db.clone();
+    let id = "0193a000-0000-8000-8000-0000000000d1";
+    let run = "0193a000-0000-7000-8000-0000000000aa";
+    let api = router(sending).layer(axum::middleware::map_request(
+        move |mut request: axum::extract::Request| async move {
+            request.extensions_mut().insert(crate::parcels::TaskParcel {
+                id: id.to_owned(),
+                run_id: run.to_owned(),
+            });
+            request
+        },
+    ));
+    let parcel = json!({"to": "acme-eu/prod-eu", "depot": "orders", "data": 1});
+    let (status, sent) = send(&api, &parcel, Some("k1")).await;
+    assert_eq!(status, StatusCode::CREATED, "{sent}");
+    assert_eq!(sent["id"], id);
+    let (status, again) = send(&api, &parcel, Some("k2")).await;
+    assert_eq!(status, StatusCode::OK, "the same Parcel: {again}");
+    let other = json!({"to": "acme-eu/prod-eu", "depot": "orders", "data": 2});
+    let (status, _) = send(&api, &other, Some("k3")).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a retry sending other contents under the same number"
+    );
+    let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
+        unreachable!()
+    };
+    let stored: Option<String> = sqlx::query_scalar("SELECT run_id FROM parcels_out WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some(run));
+}
+
+/// `parcels/depots/page`: the depots with each DAG reading them, its copies counted.
+#[tokio::test]
+async fn the_depots_show_their_readers_and_copies() {
+    let receiving = state(Some("prod-eu"), 10).await;
+    let api = router(receiving.clone());
+    let post = mailbox(receiving);
+    let delivery = json!({"items": [{"kind": "parcel", "id": "00000000-0000-4000-8000-000000000001",
+        "federation": "acme-us", "sender": "prod-us", "depot": "orders", "data": 1,
+        "deadline": "2026-12-08T00:00:00Z"}]});
+    call(&post, (Method::POST, "/parcels/in"), Some(&delivery), None).await;
+    let (status, depots) = call(&api, (Method::GET, "/api/v1/depots"), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{depots}");
+    assert_eq!(
+        depots,
+        json!([{"depot": "orders", "read_by": "all", "readers": [
+            {"dag": "intake", "read_by": "all", "waiting": 0, "unread": 1, "held": []}]}])
+    );
+}
+
+/// `parcels/receipts/kinds`, `/hints`: a run's page lists the Parcels it sent, each with its
+/// receipts and hints.
+#[tokio::test]
+async fn a_runs_parcels_are_listed_with_their_receipts() {
+    let sending = state(Some("prod-us"), 10).await;
+    let id = "0193a000-0000-8000-8000-0000000000d1";
+    let run = "0193a000-0000-7000-8000-0000000000aa";
+    // A run the page knows: an unknown one is a 404 (agy's review of M5.5d1 and d3).
+    let schedr_db::database::Pool::Sqlite(pool) = sending.db.pool() else {
+        unreachable!()
+    };
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO parse_results (id, root, content_hash, schedr_version, worker_id, parsed_at) \
+         VALUES ('p1', 'etl', 'h1', '1.4', 'w1', '2026-12-07T00:00:00Z'); \
+         INSERT INTO dag_versions (id, dag_id, parse_result_id, dag_json, created_at) \
+         VALUES ('v1', 'intake', 'p1', '{{}}', '2026-12-07T00:00:00Z'); \
+         INSERT INTO runs (id, dag_id, dag_version_id, kind, state, planned_for, since, \
+         triggered_at, triggered_by) VALUES ('{run}', 'intake', 'v1', 'manual', 'running', \
+         '2026-12-07T00:00:00.000000Z', '2026-12-07T00:00:00.000000Z', \
+         '2026-12-07T00:00:00.000000Z', 'anna')"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    let api = router(sending.clone()).layer(axum::middleware::map_request(
+        move |mut request: axum::extract::Request| async move {
+            request.extensions_mut().insert(crate::parcels::TaskParcel {
+                id: id.to_owned(),
+                run_id: run.to_owned(),
+            });
+            request
+        },
+    ));
+    let post = mailbox(sending);
+    let parcel = json!({"to": "acme-eu/prod-eu", "depot": "orders", "data": 1});
+    send(&api, &parcel, Some("k1")).await;
+    let receipt = json!({"receipts": [{"parcel_id": id, "said": "delivered",
+        "federation": "acme-eu", "sender": "prod-eu", "postman": "eu-post",
+        "at": "2026-12-07T10:00:00Z"}]});
+    call(
+        &post,
+        (Method::POST, "/parcels/receipts"),
+        Some(&receipt),
+        None,
+    )
+    .await;
+    let (status, listed) = call(
+        &api,
+        (Method::GET, &format!("/api/v1/runs/{run}/parcels")),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed[0]["id"], id);
+    assert_eq!(listed[0]["state"], "delivered");
+    assert_eq!(listed[0]["receipts"][0]["said"], "delivered");
+    assert_eq!(listed[0]["receipts"][0]["from"], "acme-eu/prod-eu");
+}
+
+/// agy's review of M5.5d1 and d3: an unknown run's Parcels are a 404, as every run page's.
+#[tokio::test]
+async fn an_unknown_runs_parcels_are_a_404() {
+    let api = router(state(Some("prod-us"), 10).await);
+    let (status, _) = call(
+        &api,
+        (
+            Method::GET,
+            "/api/v1/runs/0193a000-0000-7000-8000-0000000000ab/parcels",
+        ),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// B340 (decision note 119): the postman tells a deployment which of its Parcels every bus
+/// took; until then a delivered one still goes out whole.
+#[tokio::test]
+async fn a_parcel_told_carried_stops_going_out_whole() {
+    let sending = state(Some("prod-us"), 10).await;
+    let api = router(sending.clone());
+    let post = mailbox(sending.clone());
+    let parcel = json!({"to": "acme-eu/prod-eu", "depot": "orders", "data": 1});
+    let (_, sent) = send(&api, &parcel, Some("k1")).await;
+    let id = sent["id"].as_str().unwrap().to_owned();
+    let delivered = json!({"receipts": [{"parcel_id": id, "said": "delivered",
+        "federation": "acme-eu", "sender": "prod-eu", "postman": "eu-post",
+        "at": "2026-12-07T10:00:00Z"}]});
+    call(
+        &post,
+        (Method::POST, "/parcels/receipts"),
+        Some(&delivered),
+        None,
+    )
+    .await;
+    let carried = |db: &schedr_db::database::Database| {
+        let db = db.clone();
+        async move {
+            let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
+                unreachable!()
+            };
+            sqlx::query_scalar::<_, bool>("SELECT carried FROM parcels_out")
+                .fetch_one(pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(!carried(&sending.db).await, "delivered, not yet carried");
+    let told = json!({"receipts": [], "carried": [id]});
+    let (status, _) = call(
+        &post,
+        (Method::POST, "/parcels/receipts"),
+        Some(&told),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(carried(&sending.db).await);
+}

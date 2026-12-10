@@ -27,9 +27,29 @@ pub(crate) struct Scope {
     /// The timeline lines its work noted ([`Database::note`]): sent on with its commit,
     /// dropped with its rollback.
     lines: Arc<std::sync::Mutex<Vec<crate::timeline::TimelineLine>>>,
+    /// What its wakes cleared, and the names they woke: woken again and told once it
+    /// committed (B331), dropped with its rollback.
+    woken: Arc<std::sync::Mutex<crate::named_events::Woken>>,
 }
 
 impl Scope {
+    /// Holds what a wake inside the transaction woke until it ends.
+    pub(crate) fn hold_woken(&self, woken: crate::named_events::Woken) {
+        self.woken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .merge(woken);
+    }
+
+    fn take_woken(&self) -> crate::named_events::Woken {
+        std::mem::take(
+            &mut *self
+                .woken
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
     /// Holds `line` until the transaction ends.
     pub(crate) fn hold_line(&self, line: crate::timeline::TimelineLine) {
         self.lines
@@ -145,12 +165,18 @@ impl Database {
             database: self.identity().clone(),
             connection: Arc::new(tokio::sync::Mutex::new(scoped)),
             lines: Arc::default(),
+            woken: Arc::default(),
         };
         let result = CURRENT.scope(scope.clone(), work).await;
         // What its work noted goes on only if it may have stored (M5.3k).
         let (result, stored) = self.end_scope(&scope, result).await;
+        let (lines, woken) = (scope.take_lines(), scope.take_woken());
+        // Its connection back to the pool first: waking again takes one (agy's fifth review of
+        // M5.5d2: held, ten scopes waking at once on a pool of ten waited out the acquire limit).
+        drop(scope);
         if stored {
-            self.send_lines(scope.take_lines());
+            self.send_lines(lines);
+            self.woken_committed(woken).await;
         }
         result
     }

@@ -199,6 +199,18 @@ macro_rules! on_pool {
 }
 pub(crate) use on_pool;
 
+/// The condition a waiting step acts on, over its instance `t` joined with its run `r`: it may
+/// still run, queued, nothing cancelling it or its run, its run going (agy's fourteenth and
+/// fifteenth reviews of M5.5d2: a queued instance of a cancelling run took a Parcel, and timed
+/// out as a success). One place for takes, a sensor's wait and a wait's turn.
+macro_rules! may_run {
+    () => {
+        "t.state = 'queued' AND t.cancel_requested_at IS NULL AND r.state = 'running' \
+         AND r.cancel_requested_at IS NULL"
+    };
+}
+pub(crate) use may_run;
+
 /// Runs `$body` with `$connection` bound to a Postgres connection of `$pool` in a transaction
 /// of its own, committed after it (rolled back if it returns early). For a statement outside
 /// [`on_pool`] and [`in_tx`] (the lease's, the schema's, notifications): those are unnamed,

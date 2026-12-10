@@ -180,7 +180,21 @@ impl Dispatcher {
         waiting: &ReadyInstance,
         event: &EventNamed,
     ) -> Result<Result<Option<String>, String>, DispatchError> {
-        let Some(key) = &event.key else {
+        Ok(match self.text_in_run(waiting, event.key.as_ref()).await? {
+            Ok(Some(key)) => schedr_model::trigger::check_event_key(&key).map(|()| Some(key)),
+            other => other,
+        })
+    }
+
+    /// A string a waiting step's value stands for in its run (a literal, its `dag_ctx` run ID,
+    /// DAG ID or event key, a parameter, an upstream output): `None` for no value; `Err` with
+    /// why for one that resolves to no string, or an empty one.
+    pub(super) async fn text_in_run(
+        &self,
+        waiting: &ReadyInstance,
+        value: Option<&Value>,
+    ) -> Result<Result<Option<String>, String>, DispatchError> {
+        let Some(key) = value else {
             return Ok(Ok(None));
         };
         let resolved = match key {
@@ -219,9 +233,7 @@ impl Dispatcher {
             _ => Err("it can't be resolved here".to_owned()),
         };
         Ok(match resolved {
-            Ok(Json::String(key)) if !key.is_empty() => {
-                schedr_model::trigger::check_event_key(&key).map(|()| Some(key))
-            }
+            Ok(Json::String(key)) if !key.is_empty() => Ok(Some(key)),
             Ok(Json::String(_)) => Err("it is empty".to_owned()),
             Ok(other) => Err(format!("it is {}, not a string", mapping::kind_of(&other))),
             Err(why) => Err(why),

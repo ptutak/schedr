@@ -34,9 +34,6 @@ pub const IN_PATH: &str = "/parcels/in";
 /// Receipts and hints about Parcels this deployment sent.
 pub const RECEIPTS_PATH: &str = "/parcels/receipts";
 
-/// The deepest a Parcel's data may nest, as a message's (decision note 102).
-const MOST_DATA_DEPTH: usize = 100;
-
 /// A Parcel to send: to a depot (`to`, `depot`), or a reply to one received here (`reply_to`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -64,10 +61,22 @@ pub struct SendParcelRequest {
     pub wait_for: Option<String>,
 }
 
+/// A task's send as the master gives it (`parcels/addressing/id`, `parcels/replies/box`): the
+/// Parcel's ID it computed and the sending run. A request extension only the master's
+/// in-process router sets, never a person's request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskParcel {
+    /// The Parcel's ID.
+    pub id: String,
+    /// The sending attempt's run: its end closes the Parcel's reply box.
+    pub run_id: String,
+}
+
 /// A receipt or hint kept for a sent Parcel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ReceiptView {
-    /// `delivered`, `read`, `expired`, `not_here` or `full`.
+    /// `delivered`, `partly_read`, `partly_read_final`, `read`, `expired`, `not_here` or
+    /// `full`.
     pub said: String,
     /// Why, for an `expired` or a hint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,7 +114,7 @@ pub struct SentParcelView {
     pub sent_at: jiff::Timestamp,
     /// When its sender stops repeating it.
     pub deadline: jiff::Timestamp,
-    /// `sending`, `delivered`, `read` or `expired`.
+    /// `sending`, `delivered`, `partly_read`, `partly_read_final`, `read` or `expired`.
     pub state: String,
     /// Its receipts and hints, oldest first.
     #[serde(default)]
@@ -117,6 +126,7 @@ const fn state_text(state: OutState) -> &'static str {
         OutState::Sending => "sending",
         OutState::Delivered => "delivered",
         OutState::PartlyRead => "partly_read",
+        OutState::PartlyReadFinal => "partly_read_final",
         OutState::Read => "read",
         OutState::Expired => "expired",
     }
@@ -141,36 +151,13 @@ fn view(parcel: OutParcel, receipts: Vec<ReceiptView>) -> SentParcelView {
     }
 }
 
-/// How deep `value` nests.
-fn depth(value: &serde_json::Value) -> usize {
-    match value {
-        serde_json::Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
-        serde_json::Value::Object(fields) => 1 + fields.values().map(depth).max().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-/// Why `data` isn't a Parcel's (decision note 102): NUL, over `[events] max_size`, or nested
-/// deeper than a message may.
+/// Why `data` isn't a Parcel's (decision note 102), as an API error.
 fn data_refusal(state: &ApiState, data: &serde_json::Value) -> Option<ApiError> {
-    if schedr_model::params::nul_at(data).is_some() {
-        return Some(ApiError::BadRequest(
-            "data: text containing NUL (\\u0000) can't be stored".to_owned(),
-        ));
-    }
-    let size = serde_json::to_vec(data).map_or(usize::MAX, |bytes| bytes.len());
-    if size > state.max_event_size {
-        return Some(ApiError::TooLarge(format!(
-            "the Parcel's data is {size} bytes, over the {} taken ([events] max_size)",
-            state.max_event_size
-        )));
-    }
-    if depth(data) > MOST_DATA_DEPTH {
-        return Some(ApiError::BadRequest(format!(
-            "data: nested deeper than {MOST_DATA_DEPTH} levels"
-        )));
-    }
-    None
+    use schedr_model::parcels::{DataProblem, data_problem};
+    data_problem(data, state.max_event_size).map(|problem| match problem {
+        DataProblem::TooLarge(..) => ApiError::TooLarge(problem.to_string()),
+        DataProblem::Nul | DataProblem::TooDeep => ApiError::BadRequest(problem.to_string()),
+    })
 }
 
 fn bad(why: impl Into<String>) -> ApiError {
@@ -192,11 +179,12 @@ fn uuid_of(what: &str, text: &str) -> Result<String, ApiError> {
 async fn destination(
     state: &ApiState,
     request: &SendParcelRequest,
+    run: Option<&str>,
 ) -> Result<((String, String), Option<String>, Option<String>), ApiError> {
     Ok(match (&request.reply_to, &request.to, &request.depot) {
         (Some(reply_to), None, None) => {
             let answered = uuid_of("reply_to", reply_to)?;
-            let senders = state.db.received_parcel_senders(&answered).await?;
+            let senders = state.db.received_parcel_senders(&answered, run).await?;
             let (federation, sender) = match <[(String, String); 1]>::try_from(senders) {
                 Ok([one]) => one,
                 Err(senders) if senders.is_empty() => {
@@ -269,6 +257,7 @@ async fn destination(
 pub async fn send_parcel(
     State(state): State<ApiState>,
     Extension(user): Extension<User>,
+    given: Option<Extension<TaskParcel>>,
     key: RequestKey,
     body: Bytes,
 ) -> Result<(StatusCode, Json<SentParcelView>), ApiError> {
@@ -297,9 +286,13 @@ pub async fn send_parcel(
             )));
         }
     };
-    let (to, depot, in_reply_to) = destination(&state, &request).await?;
+    let run = given.as_ref().map(|task| task.run_id.as_str());
+    let (to, depot, in_reply_to) = destination(&state, &request, run).await?;
     let now = (state.clock)();
-    let id = uuid::Uuid::now_v7().to_string();
+    let given = given.map(|Extension(task)| task);
+    let id = given
+        .as_ref()
+        .map_or_else(|| uuid::Uuid::now_v7().to_string(), |task| task.id.clone());
     let parcel = NewParcel {
         id: &id,
         to_federation: &to.0,
@@ -311,7 +304,7 @@ pub async fn send_parcel(
         deadline: now
             .checked_add(state.messages.outbox_max_age)
             .unwrap_or(jiff::Timestamp::MAX),
-        run_id: None,
+        run_id: given.as_ref().map(|task| task.run_id.as_str()),
         awaits,
     };
     let sent = state
@@ -327,6 +320,15 @@ pub async fn send_parcel(
     let (status, parcel) = match sent {
         SentParcel::New(parcel) => (StatusCode::CREATED, parcel),
         SentParcel::Again(parcel) => (StatusCode::OK, parcel),
+        // A conflict, its number kept by the agent (agy's review of M5.5d1 and d3).
+        SentParcel::KeyTaken if given.is_some() => {
+            return Err(ApiError::Conflict(
+                "this task sent a Parcel of this key before with other contents: a key names one \
+                 Parcel, the same on every retry (parcels/addressing/id); give a Parcel with \
+                 other contents a key of its own"
+                    .to_owned(),
+            ));
+        }
         SentParcel::KeyTaken => {
             return Err(ApiError::Unprocessable(
                 "this `Idempotency-Key` was sent before with another Parcel: use a new key for \
@@ -360,21 +362,137 @@ pub async fn get_parcel(
             "no Parcel `{id}` sent from here, or it is no longer kept"
         )));
     };
-    let receipts = state
+    let receipts = receipts_of(&state, &id).await?;
+    Ok(Json(view(parcel, receipts)))
+}
+
+/// Parcel `id`'s receipts and hints as the API shows them, reasons masked.
+async fn receipts_of(state: &ApiState, id: &str) -> Result<Vec<ReceiptView>, ApiError> {
+    Ok(state
         .db
-        .parcel_receipts(&id)
+        .parcel_receipts(id)
         .await?
         .into_iter()
-        .map(|r| ReceiptView {
-            said: r.said,
-            reason: r.reason.as_deref().map(schedr_config::masked::mask_text),
-            from: format!("{}/{}", r.federation, r.sender),
-            dag: r.dag,
-            postman: r.postman,
-            at: r.at,
-        })
-        .collect();
-    Ok(Json(view(parcel, receipts)))
+        .map(receipt_view)
+        .collect())
+}
+
+/// A kept receipt as shown, its reason masked.
+fn receipt_view(r: schedr_db::parcels::KeptReceipt) -> ReceiptView {
+    ReceiptView {
+        said: r.said,
+        reason: r.reason.as_deref().map(schedr_config::masked::mask_text),
+        from: format!("{}/{}", r.federation, r.sender),
+        dag: r.dag,
+        postman: r.postman,
+        at: r.at,
+    }
+}
+
+/// The most Parcels of a run its page shows.
+const RUN_PARCELS: u32 = 200;
+
+/// The Parcels a run sent, oldest first, each with its receipts and hints (decision 549,
+/// `parcels/receipts/kinds`, `/hints`: shown on the sending run), 200 at most.
+#[utoipa::path(get, path = "/api/v1/runs/{run_id}/parcels", tag = "runs",
+    params(("run_id" = String, Path, description = "The run's ID")),
+    responses((status = 200, body = Vec<SentParcelView>), (status = 400, body = crate::views::ErrorBody)))]
+pub async fn run_parcels(
+    State(state): State<ApiState>,
+    Path(run_id): Path<String>,
+) -> Result<Json<Vec<SentParcelView>>, ApiError> {
+    // As every run's page: an unknown run is a 404 (agy's review of M5.5d1 and d3).
+    let run_id = crate::routes::known_run(&state, &run_id).await?.id;
+    let parcels = state.db.run_parcels(&run_id, RUN_PARCELS).await?;
+    let ids: Vec<String> = parcels.iter().map(|p| p.id.clone()).collect();
+    let mut receipts = state.db.parcels_receipts(&ids).await?;
+    Ok(Json(
+        parcels
+            .into_iter()
+            .map(|parcel| {
+                let kept = receipts.remove(&parcel.id).unwrap_or_default();
+                view(parcel, kept.into_iter().map(receipt_view).collect())
+            })
+            .collect(),
+    ))
+}
+
+/// A depot as its deployment shows it (`parcels/depots/page`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DepotView {
+    /// Its name.
+    pub depot: String,
+    /// Its read rule: `all`, `at_least_one` or `first`.
+    pub read_by: String,
+    /// Each DAG reading it.
+    pub readers: Vec<DepotReaderView>,
+}
+
+/// One DAG's copies of a depot's Parcels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DepotReaderView {
+    /// The DAG.
+    pub dag: String,
+    /// The read rule it declares; one differing from another reader's is a problem, the depot
+    /// read `all` (decision note 124).
+    pub read_by: String,
+    /// Copies waiting for room (`[parcels] depot_per_sender`).
+    pub waiting: u64,
+    /// Copies unread.
+    pub unread: u64,
+    /// Copies held, each with the run holding it.
+    pub held: Vec<HeldCopyView>,
+}
+
+/// A held copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct HeldCopyView {
+    /// Its Parcel.
+    pub parcel: String,
+    /// Its sender, `federation/sender`.
+    pub sender: String,
+    /// The run holding it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+/// The most held copies the depots' view lists for each DAG of each depot.
+const DEPOTS_HELD: u32 = 50;
+
+/// This deployment's depots (decision 549, `parcels/depots/page`): each DAG reading one, its
+/// waiting and unread copies counted, its held ones (50 at most each) with their runs.
+#[utoipa::path(get, path = "/api/v1/depots", tag = "events",
+    responses((status = 200, body = Vec<DepotView>)))]
+pub async fn list_depots(State(state): State<ApiState>) -> Result<Json<Vec<DepotView>>, ApiError> {
+    let depots = state.db.depots(DEPOTS_HELD).await?;
+    Ok(Json(
+        depots
+            .into_iter()
+            .map(|d| DepotView {
+                depot: d.depot,
+                read_by: d.read_by.as_str().to_owned(),
+                readers: d
+                    .readers
+                    .into_iter()
+                    .map(|r| DepotReaderView {
+                        dag: r.dag_id,
+                        read_by: r.read_by.as_str().to_owned(),
+                        waiting: r.waiting,
+                        unread: r.unread,
+                        held: r
+                            .held
+                            .into_iter()
+                            .map(|h| HeldCopyView {
+                                parcel: h.parcel_id,
+                                sender: h.sender,
+                                run: h.run_id,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    ))
 }
 
 /// One repeat the outbox gives a postman (`parcels/routing/resend`).
@@ -763,7 +881,8 @@ pub(crate) async fn deliver(
 pub struct ReceiptItem {
     /// The Parcel's ID.
     pub parcel_id: String,
-    /// `delivered`, `read`, `expired`, `not_here` or `full`.
+    /// `delivered`, `partly_read`, `partly_read_final`, `read`, `expired`, `not_here` or
+    /// `full`.
     pub said: String,
     /// Why, for an `expired` or a hint.
     #[serde(default)]
@@ -788,6 +907,10 @@ pub struct ReceiptItem {
 pub struct Receipts {
     /// The receipts.
     pub receipts: Vec<ReceiptItem>,
+    /// Parcels this deployment sent that every bus of its postman took (B340, decision note
+    /// 119): handed out whole until then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried: Vec<String>,
 }
 
 /// Whether each receipt was about a Parcel this deployment sent to its sayer, in order.
@@ -839,7 +962,20 @@ pub(crate) async fn receipts(
             ),
         }
     }
+    if request.carried.len() > state.messages.batch {
+        return Err(bad(format!(
+            "carried: {} given, {} at most at once",
+            request.carried.len(),
+            state.messages.batch
+        )));
+    }
+    let carried: Vec<String> = request
+        .carried
+        .iter()
+        .filter_map(|id| uuid_of("carried", id).ok())
+        .collect();
     let mut kept = state.db.take_receipts(&taken).await?.into_iter();
+    state.db.parcels_carried(&carried).await?;
     Ok(Json(ReceiptsKept {
         kept: ids
             .iter()
@@ -853,6 +989,7 @@ fn said_of(text: &str) -> Option<Said> {
     Some(match text {
         "delivered" => Said::Delivered,
         "partly_read" => Said::PartlyRead,
+        "partly_read_final" => Said::PartlyReadFinal,
         "read" => Said::Read,
         "expired" => Said::Expired,
         "not_here" => Said::NotHere,

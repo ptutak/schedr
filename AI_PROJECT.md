@@ -79,13 +79,21 @@ job: `-f base=<ref>` with a filter, both builds in turn on one runner (docs/03-g
 
 ## Release `X.Y.Z`
 
-1. `CHANGELOG.md`'s `## X.Y.Z` section; `make upgrade-check`.
-2. **Rehearsal,** required when the release adds a migration (D498): `version = "X.Y.Z-rc1"` in
+1. **Library updates, the last step before the release** (the user, 2026-12-08): every library
+   across the repository (the Rust crates of `Cargo.toml` and `Cargo.lock`, the Python packages
+   of `pyproject.toml` and `uv.lock`) updated to its newest version published **at least two
+   weeks** before; a newer one waits for the next release. uv: `uv lock --upgrade
+   --exclude-newer <date two weeks ago>`; Cargo has no such filter: each version `cargo update`
+   picks is checked against its publish date on crates.io and held back with `--precise` where
+   too new. Then the full checks (`make check`, `make test-integration`, `make test-ui`), the
+   changes listed in `CHANGELOG.md`.
+2. `CHANGELOG.md`'s `## X.Y.Z` section; `make upgrade-check`.
+3. **Rehearsal,** required when the release adds a migration (D498): `version = "X.Y.Z-rc1"` in
    `Cargo.toml` (no dot after `rc`), `appVersion: "X.Y.Zrc1"` in `charts/schedr/Chart.yaml`,
    `cargo update -w`, `make schema`, `make third-party`; commit, tag `vX.Y.Zrc1`, push (TestPyPI, a
    pre-release, images).
-3. **The release:** the same with `X.Y.Z`, tag `vX.Y.Z`; the user approves the `pypi` environment.
-4. A version commit is pushed at once and `make check` run beside CI; tag when both pass.
+4. **The release:** the same with `X.Y.Z`, tag `vX.Y.Z`; the user approves the `pypi` environment.
+5. A version commit is pushed at once and `make check` run beside CI; tag when both pass.
 
 After an upload the version is spent (PyPI refuses a file twice): fix and release the next, or
 another rc. A job failing after it: `gh run rerun <id> --failed`. An image's first push to ghcr.io

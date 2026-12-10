@@ -981,7 +981,7 @@ async fn a_restarted_master_takes_back_a_lost_workers_unstarted_attempt_only_aft
     };
     let db = Database::connect("sqlite::memory:").await.unwrap();
     db.migrate().await.unwrap();
-    let mut core = MasterCore::new(db.clone(), settings);
+    let mut core = MasterCore::new(db.clone(), settings.clone());
     let (_, outgoing) = core
         .register(&register("w1", "i1", vec![]), ts(NOW))
         .await
@@ -2729,6 +2729,73 @@ mod faults {
     #[tokio::test]
     async fn a_lease_running_out_leaves_nothing_half_done_whichever_write_fails() {
         let (writes, found) = Box::pin(fail_each_write::<LeaseRunsOut>()).await;
+        assert!(found.is_empty(), "{writes} writes:\n{}", found.join("\n"));
+    }
+
+    /// A Parcels trigger's pass (agy's second review of M5.5d2): a first Parcel's run
+    /// started, two more Parcels arrive; the pass starts a run for each, each copy held for
+    /// its run, in one transaction.
+    struct ParcelsTriggered {
+        core: MasterCore,
+        run_id: String,
+    }
+
+    impl Scenario for ParcelsTriggered {
+        async fn setup() -> Self {
+            let mut core = with_dag_of(&parcels_file()).await;
+            let sync = DagId::new("sync").unwrap();
+            core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
+            parcel_arrives(&core, "0193a000-0000-7000-8000-000000000001", later(2)).await;
+            core.tick(later(3)).await.unwrap();
+            let run_id = core.db.dag_runs(&sync, None, 5).await.unwrap()[0]
+                .id
+                .clone();
+            parcel_arrives(&core, "0193a000-0000-7000-8000-000000000002", later(4)).await;
+            parcel_arrives(&core, "0193a000-0000-7000-8000-000000000003", later(4)).await;
+            Self { core, run_id }
+        }
+        async fn run(&mut self) {
+            let _ = self.core.tick(later(5)).await;
+        }
+        async fn recover(&mut self) {
+            let _ = self.core.tick(later(6)).await;
+        }
+        fn db(&self) -> &Database {
+            &self.core.db
+        }
+        fn run_id(&self) -> &str {
+            &self.run_id
+        }
+        fn dispatcher(&self) -> &Dispatcher {
+            &self.core.dispatcher
+        }
+        /// A run a Parcel, each copy held for a run that exists, no run without its copy.
+        async fn extra(&self) -> Vec<String> {
+            let schedr_db::database::Pool::Sqlite(pool) = self.core.db.pool() else {
+                unreachable!()
+            };
+            let mut found = Vec::new();
+            let runs = sync_runs(&self.core).await.len();
+            if runs != 3 {
+                found.push(format!("{runs} runs for 3 Parcels"));
+            }
+            let held: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM parcel_copies c JOIN runs r ON r.id = c.held_run \
+                 WHERE c.state = 'held'",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if held != 3 {
+                found.push(format!("{held} copies held for runs, not 3"));
+            }
+            found
+        }
+    }
+
+    #[tokio::test]
+    async fn a_parcels_trigger_pass_leaves_nothing_half_done_whichever_write_fails() {
+        let (writes, found) = Box::pin(fail_each_write::<ParcelsTriggered>()).await;
         assert!(found.is_empty(), "{writes} writes:\n{}", found.join("\n"));
     }
 }
@@ -5980,6 +6047,80 @@ async fn a_tasks_api_call_runs_as_the_task_only_from_its_worker_on_a_listed_rout
     );
 }
 
+/// `parcels/addressing/id`, `parcels/replies/box`: a task's Parcel reaches the API with the ID
+/// the master computed from the attempt's run, task and map index and the worker's number, and
+/// its run; the number taken out of the body; one without a number is refused.
+#[tokio::test]
+async fn a_tasks_parcel_reaches_the_api_with_its_computed_id_and_run() {
+    let api = std::sync::Arc::new(RecordedApi::default());
+    let mut core = with_dag().await.with_task_api(api.clone());
+    trigger(&mut core).await;
+    let out = core.tick(ts(NOW)).await.unwrap();
+    let master_message::Message::AssignTask(assign) = message(&out[0]) else {
+        panic!("expected AssignTask, got {out:?}")
+    };
+    let call = |body: &str| {
+        worker_message::Message::ApiCall(pb::ApiCall {
+            request_id: 7,
+            attempt_id: assign.attempt_id.clone(),
+            method: "POST".to_owned(),
+            path: "/api/v1/parcels".to_owned(),
+            body_json: body.as_bytes().to_vec(),
+            idempotency_key: "k".to_owned(),
+            ..pb::ApiCall::default()
+        })
+    };
+    let status = |out: &[Outgoing]| {
+        let master_message::Message::ApiAnswer(answer) = message(&out[0]) else {
+            panic!("expected ApiAnswer, got {out:?}")
+        };
+        answer.status
+    };
+    let sent = core
+        .handle_in_round(
+            "w1",
+            call(r#"{"to": "acme/eu", "depot": "inbox", "data": 1, "sent": 2}"#),
+            ts(NOW),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status(&sent), 201);
+    let unnumbered = core
+        .handle_in_round(
+            "w1",
+            call(r#"{"to": "acme/eu", "depot": "inbox", "data": 1}"#),
+            ts(NOW),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status(&unnumbered), 400);
+    let run = &core
+        .db
+        .dag_runs(&DagId::new("sync").unwrap(), None, 1)
+        .await
+        .unwrap()[0];
+    let reached = api.0.lock().unwrap();
+    assert_eq!(reached.len(), 1, "{reached:?}");
+    assert_eq!(
+        reached[0].parcel,
+        Some(task_api::TaskParcel {
+            id: schedr_db::parcels::parcel_id(
+                &run.id,
+                "extract",
+                -1,
+                schedr_db::parcels::SentFrom::Code(schedr_db::parcels::Sent::Content(
+                    &serde_json::to_string(&json!({"to": "acme/eu", "depot": "inbox", "data": 1}))
+                        .unwrap(),
+                    2
+                ))
+            ),
+            run_id: run.id.clone(),
+        })
+    );
+    let body: serde_json::Value = serde_json::from_slice(&reached[0].body).unwrap();
+    assert_eq!(body, json!({"to": "acme/eu", "depot": "inbox", "data": 1}));
+}
+
 #[tokio::test]
 async fn a_poke_trigger_crossing_failing_after_tells_its_channels_once() {
     let mut section = schedr_config::config::NotificationsSection::default();
@@ -8208,4 +8349,175 @@ async fn a_registration_isnt_undone_by_writes_handed_over_before_it() {
         "not back to the older heartbeat"
     );
     assert_eq!(stored.watcher_hosts, [], "not the replaced process's hosts");
+}
+
+/// [`dag_file`] with `sync` started by depot `orders`'s Parcels (decision 549).
+fn parcels_file() -> ParsedFile {
+    let mut file = serde_json::to_value(dag_file()).unwrap();
+    file["dags"][0]["trigger"] = json!({"kind": "parcels", "depot": "orders"});
+    file["dags"][0]["max_active_runs"] = json!(5);
+    file["dags"][0]["depots"] = json!([{
+        "name": "orders", "declared": {"file": "depots.py", "line": 1},
+        "reader": {"senders": ["acme-us/*"]}
+    }]);
+    serde_json::from_value(file).unwrap()
+}
+
+async fn parcel_arrives(core: &MasterCore, id: &str, at: Timestamp) {
+    use schedr_db::parcels::{Deadlines, Delivered, Incoming};
+    let data = json!({"n": 1});
+    let item = Delivered {
+        id,
+        what: Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+        federation: "acme-us",
+        sender: "prod-us",
+        own: false,
+        key: None,
+        in_reply_to: None,
+        deadline: at
+            .checked_add(jiff::SignedDuration::from_hours(24))
+            .unwrap(),
+    };
+    let limits = Deadlines {
+        skew: jiff::SignedDuration::from_hours(1),
+        longest_wait: jiff::SignedDuration::from_hours(24 * 7),
+    };
+    core.db
+        .receive_parcels(&[item], at, std::num::NonZeroU64::new(10).unwrap(), limits)
+        .await
+        .unwrap();
+}
+
+/// `parcels/depots/uses`: a DAG triggered by a depot's reader starts a run per Parcel, the
+/// Parcel held for its run as the run is created; none twice.
+#[tokio::test]
+async fn a_dag_started_by_parcels_starts_a_run_per_parcel_held_for_it() {
+    let mut core = with_dag_of(&parcels_file()).await;
+    let sync = DagId::new("sync").unwrap();
+    core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
+    let first = "0193a000-0000-7000-8000-000000000001";
+    let second = "0193a000-0000-7000-8000-000000000002";
+    parcel_arrives(&core, first, later(2)).await;
+    parcel_arrives(&core, second, later(2)).await;
+    core.tick(later(3)).await.unwrap();
+    core.tick(later(4)).await.unwrap();
+    let runs = sync_runs(&core).await;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    let schedr_db::database::Pool::Sqlite(pool) = core.db.pool() else {
+        unreachable!()
+    };
+    let held: Vec<(String, String)> =
+        sqlx::query_as("SELECT c.parcel_id, c.held_by FROM parcel_copies c ORDER BY c.parcel_id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    let run_ids: std::collections::BTreeSet<String> = core
+        .db
+        .dag_runs(&sync, None, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|run| run.id)
+        .collect();
+    assert_eq!(held.len(), 2);
+    assert!(
+        held.iter().all(|(_, by)| run_ids.contains(by)),
+        "{held:?} {run_ids:?}"
+    );
+    core.tick(later(5)).await.unwrap();
+    assert_eq!(sync_runs(&core).await.len(), 2, "none twice");
+}
+
+/// agy's review of M5.5d2: a Parcels trigger's run that fails gives its Parcel back unread, and
+/// the next pass starts another run for it (a take of its own: `<Parcel>#1`), the trigger going
+/// on for the other Parcels.
+#[tokio::test]
+async fn a_parcel_whose_run_failed_starts_another_run() {
+    let mut core = with_dag_of(&parcels_file()).await;
+    let sync = DagId::new("sync").unwrap();
+    core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
+    let first = "0193a000-0000-7000-8000-000000000001";
+    parcel_arrives(&core, first, later(2)).await;
+    core.tick(later(3)).await.unwrap();
+    let runs = core.db.dag_runs(&sync, None, 50).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    let db = core.db.clone();
+    let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
+        unreachable!()
+    };
+    sqlx::query("UPDATE runs SET state = 'failed' WHERE id = $1")
+        .bind(&runs[0].id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let second = "0193a000-0000-7000-8000-000000000002";
+    parcel_arrives(&core, second, later(4)).await;
+    core.tick(later(5)).await.unwrap();
+    core.tick(later(6)).await.unwrap();
+    let runs = core.db.dag_runs(&sync, None, 50).await.unwrap();
+    assert_eq!(
+        runs.len(),
+        3,
+        "the returned Parcel's second run, and the new one's"
+    );
+    let keys: std::collections::BTreeSet<String> =
+        sqlx::query_scalar("SELECT key FROM events WHERE dag_id = 'sync'")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+    assert!(
+        keys.contains(&format!("acme-us/prod-us/{first}#1")),
+        "{keys:?}"
+    );
+}
+
+/// agy's second review of M5.5d2: a Parcels trigger's `in_reply_to` written upper case (a DAG
+/// JSON not from Python) still matches the Parcel, stored canonical, on SQLite.
+#[tokio::test]
+async fn a_parcels_triggers_in_reply_to_matches_whatever_its_case() {
+    use schedr_db::parcels::{Deadlines, Delivered, Incoming};
+    let refers = "0193a000-0000-7000-8000-0000000000ff";
+    let mut file = serde_json::to_value(parcels_file()).unwrap();
+    file["dags"][0]["depots"][0]["reader"]["in_reply_to"] =
+        json!({"literal": refers.to_uppercase()});
+    let mut core = with_dag_of(&serde_json::from_value(file).unwrap()).await;
+    let sync = DagId::new("sync").unwrap();
+    core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
+    let data = json!({"n": 1});
+    let item = Delivered {
+        id: "0193a000-0000-7000-8000-000000000001",
+        what: Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+        federation: "acme-us",
+        sender: "prod-us",
+        own: false,
+        key: None,
+        in_reply_to: Some(refers),
+        deadline: later(2)
+            .checked_add(jiff::SignedDuration::from_hours(24))
+            .unwrap(),
+    };
+    let limits = Deadlines {
+        skew: jiff::SignedDuration::from_hours(1),
+        longest_wait: jiff::SignedDuration::from_hours(24 * 7),
+    };
+    core.db
+        .receive_parcels(
+            &[item],
+            later(2),
+            std::num::NonZeroU64::new(10).unwrap(),
+            limits,
+        )
+        .await
+        .unwrap();
+    core.tick(later(3)).await.unwrap();
+    core.tick(later(4)).await.unwrap();
+    assert_eq!(sync_runs(&core).await.len(), 1);
 }

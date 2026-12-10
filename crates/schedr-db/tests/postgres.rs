@@ -1645,9 +1645,13 @@ async fn a_command_is_stored_at_once_while_its_notification_waits() {
         .migrate()
         .await
         .unwrap();
-    let limit = std::time::Duration::from_secs(2);
+    // A request waiting for its notification takes the whole limit; one that doesn't, well
+    // under half, even under a full parallel run's load (B333: 2 s left too little room).
+    let limit = std::time::Duration::from_secs(4);
     let db = Database::connect_with_timeout(&url, limit).await.unwrap();
     let mut notifications = db.command_notifications().await.unwrap().unwrap();
+    // The pool's connection opened before the clock starts (B333).
+    db.command(&uuid::Uuid::now_v7().to_string()).await.unwrap();
     let held = db.hold_notifications().await;
     let began = std::time::Instant::now();
     let id = db
@@ -1892,6 +1896,203 @@ async fn reads_cut_off_behind_a_lock_leave_the_pool_its_connections() {
         );
         locker.rollback().await.unwrap();
     }
+}
+
+/// B331: a delivery's wake runs inside its transaction; a step parked after that wake but
+/// before the delivery commits (its look missing the delivery) is still woken. A trigger
+/// pauses the post right after its wake, on an advisory lock this test holds, while the step
+/// parks and commits.
+#[tokio::test]
+async fn a_step_parked_between_a_posts_wake_and_its_commit_is_still_woken() {
+    let (db, _) = with_instances().await;
+    let schedr_db::database::Pool::Postgres(pool) = db.pool() else {
+        panic!("expected Postgres")
+    };
+    let pool = pool.clone();
+    let extract = db.ready_instances(ts(NOW)).await.unwrap()[0]
+        .instance_id
+        .clone();
+    let mut holder = pool.acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock(331002)")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    // The first statement on `task_instances` to take lock 1 (the post's wake: the park's
+    // finds it taken) waits for lock 2 until it is let go.
+    for statement in [
+        "CREATE FUNCTION b331_pause() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF pg_try_advisory_xact_lock(331001) THEN PERFORM pg_advisory_xact_lock(331002); \
+         END IF; RETURN NULL; END $$",
+        "CREATE TRIGGER b331_pause AFTER UPDATE ON task_instances \
+         FOR EACH STATEMENT EXECUTE FUNCTION b331_pause()",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let post = tokio::spawn({
+        let db = db.clone();
+        async move {
+            let event = schedr_db::named_events::NewNamedEvent {
+                name: "packed",
+                key: "k-1",
+                data: &json!({}),
+                at: ts(NOW),
+            };
+            db.post_named_event(&event, "anna", None, ts(NOW))
+                .await
+                .unwrap();
+        }
+    });
+    let paused = async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), paused)
+        .await
+        .expect("the post paused after its wake");
+    db.park_wait(&extract, ts("2026-10-21T09:00:00Z"), (None, Some("packed")))
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_advisory_unlock(331002)")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    post.await.unwrap();
+    sqlx::query("DROP TRIGGER b331_pause ON task_instances")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let parked: bool =
+        sqlx::query_scalar("SELECT look_at IS NOT NULL FROM task_instances WHERE id = $1::uuid")
+            .bind(&extract)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!parked, "the step stays asleep though its event is posted");
+}
+
+/// agy's third review of M5.5d2: a post repeated with its key (its first answer lost) wakes
+/// again what waits for it: a step parked since the first post looks.
+#[tokio::test]
+async fn a_repeated_post_wakes_a_step_parked_since_the_first() {
+    let (db, _) = with_instances().await;
+    let extract = db.ready_instances(ts(NOW)).await.unwrap()[0]
+        .instance_id
+        .clone();
+    let event = schedr_db::named_events::NewNamedEvent {
+        name: "packed",
+        key: "k-1",
+        data: &json!({}),
+        at: ts(NOW),
+    };
+    db.post_named_event(&event, "anna", Some("r-1"), ts(NOW))
+        .await
+        .unwrap();
+    db.park_wait(&extract, ts("2026-10-21T09:00:00Z"), (None, Some("packed")))
+        .await
+        .unwrap();
+    db.post_named_event(&event, "anna", Some("r-1"), ts(NOW))
+        .await
+        .unwrap();
+    let schedr_db::database::Pool::Postgres(pool) = db.pool() else {
+        panic!("expected Postgres")
+    };
+    let parked: bool =
+        sqlx::query_scalar("SELECT look_at IS NOT NULL FROM task_instances WHERE id = $1::uuid")
+            .bind(&extract)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(!parked, "the repeat woke nothing");
+}
+
+/// agy's fourth review of M5.5d2: the wake again of a repeated post reaches a step waiting for
+/// a prefix of its name.
+#[tokio::test]
+async fn a_repeated_post_wakes_a_step_waiting_for_its_prefix() {
+    let (db, _) = with_instances().await;
+    let extract = db.ready_instances(ts(NOW)).await.unwrap()[0]
+        .instance_id
+        .clone();
+    let event = schedr_db::named_events::NewNamedEvent {
+        name: "orders.paid",
+        key: "k-1",
+        data: &json!({}),
+        at: ts(NOW),
+    };
+    db.post_named_event(&event, "anna", Some("r-1"), ts(NOW))
+        .await
+        .unwrap();
+    db.park_wait(
+        &extract,
+        ts("2026-10-21T09:00:00Z"),
+        (None, Some("orders.")),
+    )
+    .await
+    .unwrap();
+    db.post_named_event(&event, "anna", Some("r-1"), ts(NOW))
+        .await
+        .unwrap();
+    let schedr_db::database::Pool::Postgres(pool) = db.pool() else {
+        panic!("expected Postgres")
+    };
+    let parked: bool =
+        sqlx::query_scalar("SELECT look_at IS NOT NULL FROM task_instances WHERE id = $1::uuid")
+            .bind(&extract)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(!parked, "the prefix waiter wasn't woken");
+}
+
+/// agy's fifth review of M5.5d2: a scope gives its connection back before waking again (which
+/// takes one): more posts at once than the pool has connections all finish, none waiting out the
+/// acquire limit (twice the query limit) for a connection another post holds.
+#[tokio::test]
+async fn more_posts_at_once_than_connections_dont_wait_for_each_other() {
+    let url = fresh_url().await;
+    Database::connect(&url)
+        .await
+        .unwrap()
+        .migrate()
+        .await
+        .unwrap();
+    // Waiting for each other's connections takes the acquire limit, twice this: at least 20 s;
+    // not waiting, a few seconds even under a full parallel run (agy's sixth review: 5 s left
+    // too little room).
+    let limit = std::time::Duration::from_secs(10);
+    let db = Database::connect_with_timeout(&url, limit).await.unwrap();
+    let began = std::time::Instant::now();
+    let posts = (0..14).map(|n| {
+        let db = db.clone();
+        tokio::spawn(async move {
+            let key = format!("k-{n}");
+            let event = schedr_db::named_events::NewNamedEvent {
+                name: "packed",
+                key: &key,
+                data: &json!({}),
+                at: ts(NOW),
+            };
+            db.post_named_event(&event, "anna", None, ts(NOW)).await
+        })
+    });
+    for post in posts.collect::<Vec<_>>() {
+        post.await.unwrap().unwrap();
+    }
+    let took = began.elapsed();
+    assert!(
+        took < limit,
+        "14 posts took {took:?}: they waited for each other's connections"
+    );
 }
 
 /// B322 (agy's review): what was stored while a notification waited goes out together, one
@@ -5148,6 +5349,10 @@ mod parcels {
         (expired, gone)
     }
 
+    /// Every sender, as a depot reader's: one accepts some, never none.
+    static ANY: std::sync::LazyLock<Vec<SenderPattern>> =
+        std::sync::LazyLock::new(|| vec![SenderPattern::new("*/*").unwrap()]);
+
     fn pg(db: &Database) -> &sqlx::PgPool {
         match db.pool() {
             Pool::Postgres(pool) => pool,
@@ -5241,8 +5446,15 @@ mod parcels {
             db.take_receipts(&[receipt(Said::Delivered)]).await.unwrap(),
             vec![true]
         );
+        // Delivered, not yet carried by every bus (B340): still whole; carried, a probe.
         let due = db
             .parcels_due(10, ts("2026-12-07T10:05:00Z"), REPEAT)
+            .await
+            .unwrap();
+        assert!(matches!(due.as_slice(), [Due::Whole(_)]), "{due:?}");
+        assert_eq!(db.parcels_carried(&[ID.to_owned()]).await.unwrap(), 1);
+        let due = db
+            .parcels_due(10, ts("2026-12-07T10:10:00Z"), REPEAT)
             .await
             .unwrap();
         assert!(matches!(due.as_slice(), [Due::Probe { .. }]), "{due:?}");
@@ -5439,6 +5651,10 @@ mod parcels {
             .await
             .unwrap();
         assert_eq!(late, vec![Answer::NotHere(NotHere::NothingToAnswer)]);
+        // The boxes pass closes the ended run's box.
+        db.settle_parcels(3, 100, schedr_db::parcels::holds::Settling::Due)
+            .await
+            .unwrap();
         let week = SignedDuration::from_hours(7 * 24);
         assert_eq!(age(&db, ts("2026-12-07T12:00:00Z"), week).await.1, 1);
     }
@@ -5579,7 +5795,7 @@ mod parcels {
             .await
             .unwrap();
         }
-        let senders = db.received_parcel_senders(ID).await.unwrap();
+        let senders = db.received_parcel_senders(ID, None).await.unwrap();
         assert_eq!(senders.len(), 2, "{senders:?}");
         // At a cap of 2, prod-a (one open) has room for one, prod-b (two open) none.
         let two = NonZeroU64::new(2).unwrap();
@@ -5611,7 +5827,7 @@ mod parcels {
             1
         );
         assert_eq!(
-            db.received_parcel_senders(ID).await.unwrap(),
+            db.received_parcel_senders(ID, None).await.unwrap(),
             [("acme-us".to_owned(), "prod-b".to_owned())]
         );
     }
@@ -5641,10 +5857,13 @@ mod parcels {
         .unwrap();
         // A run takes it, its transaction still open while expiry starts.
         let mut taking = pg(&db).begin().await.unwrap();
-        sqlx::query("UPDATE parcel_copies SET state = 'held'")
-            .execute(&mut *taking)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE parcel_copies SET state = 'held', held_by = $1::uuid, held_run = $1::uuid",
+        )
+        .bind(RUN)
+        .execute(&mut *taking)
+        .await
+        .unwrap();
         let expiring = {
             let db = db.clone();
             tokio::spawn(async move { db.expire_parcels(ts("2026-12-07T00:00:00Z"), 10).await })
@@ -5662,5 +5881,403 @@ mod parcels {
         .await
         .unwrap();
         assert_eq!((state.as_str(), data.is_some()), ("held", true));
+    }
+    /// M5.5d (`parcels/depots/held`): taking on Postgres, its parameters typed: the oldest
+    /// copy held, the same again, none for another holder, a key's alone.
+    #[tokio::test]
+    async fn a_reader_takes_and_holds_on_postgres() {
+        use schedr_db::parcels::holds::{Source, Take};
+        let db = ready().await;
+        let data: &'static serde_json::Value = Box::leak(Box::new(json!({"n": 1})));
+        let now = ts("2026-12-07T10:00:00Z");
+        for (id, key) in [(ID, "o-1"), ("0193a000-0000-7000-8000-000000000002", "o-2")] {
+            let item = Delivered {
+                id,
+                what: Incoming::Parcel {
+                    depot: "orders",
+                    data,
+                },
+                federation: "acme-us",
+                sender: "prod-us",
+                own: false,
+                key: Some(key),
+                in_reply_to: None,
+                deadline: ts("2026-12-08T00:00:00Z"),
+            };
+            db.receive_parcels(&[item], now, NonZeroU64::new(10).unwrap(), SKEW)
+                .await
+                .unwrap();
+        }
+        let senders = [SenderPattern::new("acme-us/*").unwrap()];
+        let take = Take {
+            dag_id: "intake",
+            source: Source::Depot("orders"),
+            senders: &senders,
+            key: None,
+            in_reply_to: None,
+            most: 1,
+            settled_by: None,
+            after: None,
+        };
+        let step = "0193a000-0000-7000-8000-0000000000b1";
+        let taken = db.take_parcels(step, &take).await.unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].id, ID);
+        assert_eq!(db.take_parcels(step, &take).await.unwrap(), taken);
+        let other = "0193a000-0000-7000-8000-0000000000b2";
+        let by_key = Take {
+            key: Some("o-2"),
+            ..take
+        };
+        let second = db.take_parcels(other, &by_key).await.unwrap();
+        assert_eq!(second[0].key.as_deref(), Some("o-2"));
+        let replies = Take {
+            source: Source::Replies(ID),
+            ..take
+        };
+        assert_eq!(
+            db.take_parcels("0193a000-0000-7000-8000-0000000000b3", &replies)
+                .await
+                .unwrap(),
+            []
+        );
+    }
+    /// M5.5d: settling on Postgres: a copy held by a run is read once the run succeeded.
+    #[tokio::test]
+    async fn a_held_copy_is_read_once_its_run_succeeded_on_postgres() {
+        use schedr_db::parcels::holds::{Settled, Source, Take};
+        let db = ready().await;
+        let data: &'static serde_json::Value = Box::leak(Box::new(json!(1)));
+        let item = Delivered {
+            id: ID,
+            what: Incoming::Parcel {
+                depot: "orders",
+                data,
+            },
+            federation: "acme-us",
+            sender: "prod-us",
+            own: false,
+            key: None,
+            in_reply_to: None,
+            deadline: ts("2026-12-08T00:00:00Z"),
+        };
+        db.receive_parcels(
+            &[item],
+            ts("2026-12-07T10:00:00Z"),
+            NonZeroU64::new(10).unwrap(),
+            SKEW,
+        )
+        .await
+        .unwrap();
+        let run = "0193a000-0000-7000-8000-0000000000aa";
+        let take = Take {
+            dag_id: "intake",
+            source: Source::Depot("orders"),
+            senders: &ANY,
+            key: None,
+            in_reply_to: None,
+            most: 1,
+            settled_by: None,
+            after: None,
+        };
+        assert_eq!(db.take_parcels(run, &take).await.unwrap().len(), 1);
+        assert_eq!(
+            db.settle_parcels(3, 100, schedr_db::parcels::holds::Settling::Due)
+                .await
+                .unwrap(),
+            Settled::default()
+        );
+        sqlx::query("UPDATE runs SET state = 'success' WHERE id = $1::uuid")
+            .bind(run)
+            .execute(pg(&db))
+            .await
+            .unwrap();
+        assert_eq!(
+            db.settle_parcels(3, 100, schedr_db::parcels::holds::Settling::Due)
+                .await
+                .unwrap()
+                .read,
+            1
+        );
+    }
+    /// agy's second review of M5.5d2: a reader's senders and its cursor in its statement on
+    /// Postgres: two senders' Parcels of one ID, the second reached past a cursor on the first,
+    /// a sender the reader doesn't take left out.
+    #[tokio::test]
+    async fn a_readers_senders_and_cursor_select_on_postgres() {
+        use schedr_db::parcels::holds::{After, Source, Take};
+        let db = ready().await;
+        let data: &'static serde_json::Value = Box::leak(Box::new(json!(1)));
+        let at = ts("2026-12-07T10:00:00Z");
+        for sender in ["prod-a", "prod-b", "dev-x"] {
+            let item = Delivered {
+                id: ID,
+                what: Incoming::Parcel {
+                    depot: "orders",
+                    data,
+                },
+                federation: "acme-us",
+                sender,
+                own: false,
+                key: None,
+                in_reply_to: None,
+                deadline: ts("2026-12-08T00:00:00Z"),
+            };
+            db.receive_parcels(&[item], at, NonZeroU64::new(10).unwrap(), SKEW)
+                .await
+                .unwrap();
+        }
+        let senders = [
+            SenderPattern::new("acme-us/prod-a").unwrap(),
+            SenderPattern::new("*/prod-b").unwrap(),
+        ];
+        let take = Take {
+            dag_id: "intake",
+            source: Source::Depot("orders"),
+            senders: &senders,
+            key: None,
+            in_reply_to: None,
+            most: 5,
+            settled_by: None,
+            after: None,
+        };
+        let names = |found: Vec<schedr_db::parcels::holds::TakenParcel>| {
+            found.into_iter().map(|p| p.sender).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(db.unread_parcels(&take).await.unwrap()),
+            ["prod-a", "prod-b"]
+        );
+        let after = After {
+            at,
+            id: ID,
+            federation: "acme-us",
+            sender: "prod-a",
+        };
+        let rest = db
+            .unread_parcels(&Take {
+                after: Some(after),
+                ..take
+            })
+            .await
+            .unwrap();
+        assert_eq!(names(rest), ["prod-b"]);
+    }
+    /// agy's fourth review of M5.5d2: a Parcel delivered again (its first answer lost) wakes its
+    /// stored depot's readers once committed, whatever the repeat says, while a copy is unread;
+    /// once read, a repeat wakes nothing.
+    #[tokio::test]
+    async fn a_repeated_parcel_wakes_its_stored_depot_while_unread() {
+        let db = ready().await;
+        let data: &'static serde_json::Value = Box::leak(Box::new(json!(1)));
+        let item = |depot: &'static str| Delivered {
+            id: ID,
+            what: Incoming::Parcel { depot, data },
+            federation: "acme-us",
+            sender: "prod-us",
+            own: false,
+            key: None,
+            in_reply_to: None,
+            deadline: ts("2026-12-08T00:00:00Z"),
+        };
+        let at = ts("2026-12-07T10:00:00Z");
+        let receive = async |depot| {
+            db.receive_parcels(&[item(depot)], at, NonZeroU64::new(10).unwrap(), SKEW)
+                .await
+                .unwrap()
+        };
+        receive("orders").await;
+        let step = "0193a000-0000-7000-8000-00000000e001";
+        sqlx::query(
+            "INSERT INTO task_instances (id, run_id, task_id, map_index, state, try_number, \
+             updated_at) VALUES ($1::uuid, $2::uuid, 'wait', -1, 'queued', 0, now())",
+        )
+        .bind(step)
+        .bind(RUN)
+        .execute(pg(&db))
+        .await
+        .unwrap();
+        let parked = async || {
+            db.park_wait(
+                step,
+                ts("2026-12-09T00:00:00Z"),
+                (None, Some("@depot:orders")),
+            )
+            .await
+            .unwrap();
+        };
+        let still_parked = async || -> bool {
+            sqlx::query_scalar("SELECT look_at IS NOT NULL FROM task_instances WHERE id = $1::uuid")
+                .bind(step)
+                .fetch_one(pg(&db))
+                .await
+                .unwrap()
+        };
+        parked().await;
+        receive("billing").await;
+        assert!(
+            !still_parked().await,
+            "the repeat woke not its stored depot"
+        );
+        sqlx::query("UPDATE parcel_copies SET state = 'read'")
+            .execute(pg(&db))
+            .await
+            .unwrap();
+        parked().await;
+        receive("orders").await;
+        assert!(
+            still_parked().await,
+            "a read Parcel's repeat woke its depot"
+        );
+    }
+    /// B332, decision notes 117 and 120: settling on Postgres: an open run that ended is read
+    /// by a round; a copy its `settled_by` step settled waits while its run still goes.
+    #[tokio::test]
+    async fn settling_reads_only_ended_runs_on_postgres() {
+        use schedr_db::parcels::holds::{Source, Take};
+        let db = ready().await;
+        let data: &'static serde_json::Value = Box::leak(Box::new(json!(1)));
+        for id in [ID, ID2] {
+            let item = Delivered {
+                id,
+                what: Incoming::Parcel {
+                    depot: "orders",
+                    data,
+                },
+                federation: "acme-us",
+                sender: "prod-us",
+                own: false,
+                key: None,
+                in_reply_to: None,
+                deadline: ts("2026-12-08T00:00:00Z"),
+            };
+            db.receive_parcels(
+                &[item],
+                ts("2026-12-07T10:00:00Z"),
+                NonZeroU64::new(10).unwrap(),
+                SKEW,
+            )
+            .await
+            .unwrap();
+        }
+        let take = |settled_by| Take {
+            dag_id: "intake",
+            source: Source::Depot("orders"),
+            senders: &ANY,
+            key: None,
+            in_reply_to: None,
+            most: 1,
+            settled_by,
+            after: None,
+        };
+        // The fixture's run holds one, settled by its step `store`.
+        assert_eq!(
+            db.take_parcels(RUN, &take(Some("store")))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        sqlx::query(
+            "INSERT INTO task_instances (id, run_id, task_id, map_index, state, try_number, \
+             updated_at) VALUES ('0193a000-0000-7000-8000-00000000d0f1', $1::uuid, 'store', -1, \
+             'success', 1, now())",
+        )
+        .bind(RUN)
+        .execute(pg(&db))
+        .await
+        .unwrap();
+        // Decision note 120: its step succeeded, the run still goes: nothing settles yet.
+        assert_eq!(
+            db.settle_parcels(3, 100, schedr_db::parcels::holds::Settling::Due)
+                .await
+                .unwrap()
+                .read,
+            0,
+            "its run still goes"
+        );
+        // Another run holds the other and ends since.
+        let other = "0193a000-0000-7000-8000-0000000000ab";
+        sqlx::query(
+            "INSERT INTO runs (id, dag_id, dag_version_id, kind, state, planned_for, since, \
+             triggered_at, triggered_by) VALUES ($1::uuid, 'intake', \
+             '0193a000-0000-7000-8000-0000000000f2', 'manual', 'running', now(), now(), now(), \
+             'anna')",
+        )
+        .bind(other)
+        .execute(pg(&db))
+        .await
+        .unwrap();
+        assert_eq!(db.take_parcels(other, &take(None)).await.unwrap().len(), 1);
+        sqlx::query(
+            "UPDATE runs SET state = 'success', ended_at = '2026-12-07T12:00:10Z' \
+             WHERE id = $1::uuid",
+        )
+        .bind(other)
+        .execute(pg(&db))
+        .await
+        .unwrap();
+        assert_eq!(
+            db.settle_parcels(3, 100, schedr_db::parcels::holds::Settling::Due)
+                .await
+                .unwrap()
+                .read,
+            1,
+            "ended since"
+        );
+    }
+
+    /// agy's ninth to twelfth reviews of M5.5d2, decision note 117 (the user's master-only
+    /// marks): a delivery of a reply takes no lock on the run it answers, so it neither waits
+    /// for a round's settling holding the run nor deadlocks with the master locking a run and
+    /// its task instances in either order; the reply's box closes through the run written on
+    /// the reply once the run ended, by the boxes pass.
+    #[tokio::test]
+    async fn a_reply_takes_no_lock_on_its_run() {
+        let db = ready().await;
+        let data = json!(1);
+        let now = ts("2026-12-07T10:00:00Z");
+        let mut sent = parcel(ID, &data, Awaits::Delivered);
+        sent.run_id = Some(RUN);
+        db.send_parcel(&sent, "task:run/a", None, now, 10)
+            .await
+            .unwrap();
+        // The master holding the run (a round's pick), not committed yet.
+        let mut round = pg(&db).begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM runs WHERE id = $1::uuid FOR UPDATE")
+            .bind(RUN)
+            .execute(&mut *round)
+            .await
+            .unwrap();
+        let reply_data = json!("seen");
+        let reply = Delivered {
+            id: ID2,
+            what: Incoming::Reply { data: &reply_data },
+            federation: "acme-us",
+            sender: "prod-us",
+            own: false,
+            key: None,
+            in_reply_to: Some(ID),
+            deadline: ts("2026-12-08T00:00:00Z"),
+        };
+        let answers = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            db.receive_parcels(&[reply], now, NonZeroU64::new(10).unwrap(), SKEW),
+        )
+        .await
+        .expect("the delivery waited on the run")
+        .unwrap();
+        assert_eq!(answers, vec![Answer::delivered()]);
+        sqlx::query("UPDATE runs SET state = 'success', ended_at = now() WHERE id = $1::uuid")
+            .bind(RUN)
+            .execute(&mut *round)
+            .await
+            .unwrap();
+        round.commit().await.unwrap();
+        let closed = db
+            .settle_parcels(3, 100, schedr_db::parcels::holds::Settling::Due)
+            .await
+            .unwrap();
+        assert_eq!(closed.expired, 1, "its box closed once its run ended");
     }
 }

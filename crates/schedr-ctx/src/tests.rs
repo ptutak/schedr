@@ -38,6 +38,7 @@ fn info(version: &str) -> CtxInfo {
         resource: None,
         api: None,
         max_connections: schedr_agent::ctx::MAX_CONNECTIONS,
+        parcels: None,
         reports: None,
     }
 }
@@ -928,4 +929,128 @@ fn a_message_is_sent_with_an_events_arguments() {
     )
     .unwrap_err();
     assert!(error.contains("--data"), "{error}");
+}
+
+#[test]
+fn a_parcel_is_sent_to_a_depot_or_as_a_reply() {
+    use clap::Parser as _;
+    // Decision 549 (`parcels/sending/from-code`): as `schedr parcels send`, made as the task.
+    for args in [
+        &[
+            "--to",
+            "acme/eu",
+            "--depot",
+            "inbox",
+            "--data",
+            "{\"n\": 1}",
+        ][..],
+        &["--reply-to", "0193a000-0000-7000-8000-000000000001"][..],
+    ] {
+        let mut line = vec!["schedr-ctx", "parcels", "send"];
+        line.extend_from_slice(args);
+        let parsed = Small::try_parse_from(&line);
+        assert!(parsed.is_ok(), "{line:?}: {parsed:?}");
+    }
+    for args in [
+        &["--to", "acme/eu"][..],
+        &["--depot", "inbox"][..],
+        &["--to", "acme/eu", "--depot", "inbox", "--reply-to", "x"][..],
+    ] {
+        let mut line = vec!["schedr-ctx", "parcels", "send"];
+        line.extend_from_slice(args);
+        assert!(Small::try_parse_from(&line).is_err(), "{line:?}");
+    }
+    let send = |data: &str| TaskParcelsCommand::Send {
+        to: Some("acme/eu".to_owned()),
+        depot: Some("inbox".to_owned()),
+        reply_to: None,
+        data: Some(data.to_owned()),
+        key: None,
+        in_reply_to: None,
+        wait_for: None,
+        idempotency_key: None,
+    };
+    let run = |command| {
+        run_task_ctx_parcels(
+            &command,
+            &BTreeMap::new(),
+            "1",
+            (&mut Vec::new(), &mut Vec::new()),
+        )
+        .unwrap_err()
+    };
+    let outside = run(send("{}"));
+    assert!(
+        outside.contains("must be run inside a schedr task"),
+        "{outside}"
+    );
+    let bad = run(send("{not json"));
+    assert!(bad.contains("--data"), "{bad}");
+}
+
+/// `parcels/depots/uses`: a script reads the Parcels its reader took, as one line of JSON; a
+/// task without `parcels=` is told it takes none.
+#[tokio::test]
+async fn a_script_lists_the_parcels_its_reader_took() {
+    async fn listed(parcels: Option<serde_json::Value>) -> Result<String, String> {
+        let (ours, theirs) = channel().unwrap();
+        let served = CtxInfo {
+            parcels,
+            ..info("1.2.3")
+        };
+        let _serving = serve(ours, served);
+        let env = BTreeMap::from([(CTX_FD_ENV.to_owned(), theirs.as_raw_fd().to_string())]);
+        tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            let result = run_task_ctx_parcels(
+                &TaskParcelsCommand::List,
+                &env,
+                "1.2.3",
+                (&mut out, &mut Vec::new()),
+            );
+            drop(theirs);
+            result.map(|()| String::from_utf8(out).unwrap())
+        })
+        .await
+        .unwrap()
+    }
+    let taken = json!([{"id": "p1", "sender": "acme/eu", "data": {"n": 1}}]);
+    assert_eq!(
+        listed(Some(taken.clone())).await.unwrap(),
+        format!("{taken}\n")
+    );
+    // A reader without `all=True`: one Parcel, printed as it came, its tags unwrapped (agy's
+    // third review of M5.5d1 and d3).
+    let one = json!({"id": "p1", "received_at": {"$datetime": "2026-10-15T01:00:01Z"}});
+    assert_eq!(
+        listed(Some(one)).await.unwrap(),
+        format!(
+            "{}\n",
+            json!({"id": "p1", "received_at": "2026-10-15T01:00:01Z"})
+        )
+    );
+    let none = listed(None).await.unwrap_err();
+    assert!(none.contains("takes no Parcels"), "{none}");
+}
+
+/// agy's review of M5.5d1 and d3: a script's Parcels come in the JSON a script reads, not the
+/// Python codec's tags: `received_at` a plain time, a peer's `$`-keyed object as it was sent.
+#[test]
+fn a_scripts_parcels_come_without_the_codecs_tags() {
+    let answer = CtxAnswer::Parcels {
+        parcels: serde_json::json!([{
+            "id": "0193a000-0000-7000-8000-000000000001",
+            "received_at": {"$datetime": "2026-10-15T01:00:01Z"},
+            "data": {"$dict": {"$date": "2026-12-09"}},
+        }]),
+        more: false,
+    };
+    assert_eq!(
+        values(answer).unwrap(),
+        serde_json::json!([{
+            "id": "0193a000-0000-7000-8000-000000000001",
+            "received_at": "2026-10-15T01:00:01Z",
+            "data": {"$date": "2026-12-09"},
+        }])
+    );
 }

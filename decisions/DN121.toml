@@ -1,0 +1,26 @@
+title = "Declarations of a depot may be several; they must agree on its read rule"
+date = 2026-12-10
+by = "user"  # user, claude
+on = "D549"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The user (2026-12-10), after agy's third review of M5.5d1 and d3 found that a declaration's
+place (file and line) can't tell one declaration imported by two roots from two declarations
+(a file outside the parsed root is known by its name only), asked how a sender would know which
+of two `Depot("orders")` is meant: it doesn't need to, a deployment having one depot of a name,
+addressed by name. A declaration only gives the depot its read rule, which must be one, a
+sender getting one answer for the whole depot. So declarations of a name may be several (files,
+roots, DAGs) and must agree on the read rule; a disagreement is refused, at definition within
+one process and when the master validates a parse against the deployment's other DAGs, naming
+each rule and where it is declared. Declaring once and importing is advised, not required.
+Places stay in the DAG's JSON for the messages only. Not chosen: naming the declaring root in a
+place (Claude's A: the parse told the other roots' names, a field in the DAG JSON; exact, but
+checking what doesn't matter to a sender); the module's name and line (B: two roots' own
+`depots.py` still alike); leaving it (C).
+'''
+history = "JOURNAL.md#DN121"
+changes = ["parcels/depots/declared"]
+diff = [
+  "-- `parcels/depots/declared` [decided M5.5d] (D549, DN104, DN105): `Depot(\"orders\")` declares a depot once in a deployment, its read rule with it; DAGs share it by importing that declaration, its readers declaring reading it; a second `Depot` of the same name, in the same file or another, is an error on the DAG using it, at definition within one file and when the master validates a parse across files, naming both places; a deployment's depots and the senders their readers accept are gathered when its DAGs are parsed (paused DAGs included), as listening is (`messages/receiving/listening`).",
+  "+- `parcels/depots/declared` [decided M5.5d] (D549, DN104, DN105, DN121): `Depot(\"orders\", read=...)` names a deployment's depot and its read rule; a deployment has one depot of a name, which a sender addresses by name, however many `Depot`s declare it (in several files, roots or DAGs), and they must agree on its read rule: one disagreeing is an error on the DAG using it, at definition within one process and when the master validates a parse against the deployment's other DAGs, naming each rule and where it is declared; declaring it once and importing it where it is read is advised, not required; a deployment's depots and the senders their readers accept are gathered when its DAGs are parsed (paused DAGs included), as listening is (`messages/receiving/listening`).",
+]
