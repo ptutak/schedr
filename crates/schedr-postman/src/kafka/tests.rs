@@ -786,7 +786,9 @@ fn a_commit_never_answered_doesnt_hold_the_runtime_or_the_bus_at_the_end() {
 /// B337: a read drains what the driver queued, its errors with it, not stopping at the first:
 /// after an outage that queued errors, one read gives what came once the broker was back. Ended
 /// at each error, reads waited out by the postman fell ever further behind, and the rebalance
-/// queued after them never ran.
+/// queued after them never ran. The read waits until the broker serves the message again (a
+/// reader of another group reads it) and the bus holds its partition, not a fixed 3 s: how
+/// soon fetching resumes after the outage is the runner's (CI had read nothing yet).
 #[tokio::test]
 async fn a_read_drains_the_errors_an_outage_queued() {
     let cluster = MockCluster::new(1).unwrap();
@@ -806,6 +808,23 @@ async fn a_read_drains_the_errors_an_outage_queued() {
     bus.publish("schedr-orders", "k", &envelope(1))
         .await
         .unwrap();
+    // Served again: another group's reader gets it (from the log's start).
+    let witness = bus_waiting(&cluster, "witness", Duration::from_secs(10));
+    witness
+        .listen(&BTreeSet::from(["orders.".to_owned()]), None)
+        .await
+        .unwrap();
+    let seen = read_all(&witness, 2).await;
+    assert!(seen.iter().any(|r| r.envelope == envelope(1)));
+    let start = Instant::now();
+    while bus.assigned().is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "never assigned again"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // The bus's own fetch: librdkafka fetches ahead on its thread, without a read.
     tokio::time::sleep(Duration::from_secs(3)).await;
     let read = bus.read(100).await;
     assert!(
