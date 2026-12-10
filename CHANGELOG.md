@@ -5,6 +5,57 @@ on, the database schema changes only through new migrations and the protocol bet
 processes only additively within a major version (decision 456); 0.1.0 was a preview, its
 schema and protocol changed in place (decision 156).
 
+## 1.5.0
+
+Parcels between deployments (M5.5c, M5.5d, decision 549): addressed data delivered once and
+confirmed, beside events, which are sent and forgotten. Signing in through oauth2-proxy without
+a mesh (M5.5b, decision 548). The Helm chart is published with each release. Chaos tests over
+RabbitMQ as over Kafka. A migration (0006); the protocol is 2.4, additive.
+
+- **Parcels** (decision 549, decision notes 101 to 125): `schedr.Parcel(to=..., depot=...,
+  data=...)` sends data to one depot of one deployment (`"federation/sender"`), never
+  broadcast. The sending side keeps it in its outbox and sends it again until the receiver
+  answers with a receipt (`delivered`, `read`, or `expired` at its deadline). A DAG declares a
+  depot (`schedr.Depot("orders")`) and reads it as a trigger, a wait step, a sensor's
+  `wait_for=` or `collect()` in a task. A Parcel taken is held for its run, read when the run
+  settles it (`settled_by=`) and returned otherwise, at most `max_returns` times.
+  `parcel.reply(data)` answers it. The CLI, the API and the UI show outboxes, depots and
+  receipts; depots' read rules that disagree across DAGs show as a warning in the Status block.
+  Migration 0006 adds their tables. See [Parcels](docs/02-dags/26-parcels.md) and the guide's
+  [Parcels](docs/03-guide/25-parcels.md).
+
+- **Signing in without a mesh** (M5.5b, decisions 548 and 550): without Istio,
+  `oauth2Proxy.enabled` puts oauth2-proxy in the pod of each role people reach (the UI, the
+  webserver, a standalone), schedr on 127.0.0.1 behind it in `proxy_header` mode, naming the
+  person by e-mail. The issuer's tokens (`schedr --token`) are let through for the API and the
+  CLI. The webserver's API, UI and mailbox ports each take an address of their own:
+  `[webserver] api_bind`, `ui_bind` and `mailbox_bind`, each `bind` when unset.
+  `examples/oauth2-proxy/compose.yaml` runs a standalone this way outside Kubernetes, with Dex as
+  the issuer. Without a mesh, a separate `schedr ui` reaches a proxied deployment over mTLS only.
+  schedr has no LDAP sign-in: a directory is reached through an issuer (Dex, Keycloak).
+
+- **The Helm chart is published** to `oci://ghcr.io/ptutak/charts` with each release, its
+  version the release's (`1.5.0`; a candidate's `1.5.0-rc1`): `helm install schedr
+  oci://ghcr.io/ptutak/charts/schedr --version 1.5.0`.
+
+- **The Kafka bus** reads on past librdkafka's own events (statistics, log lines, rebalances).
+  A read used to stop at the first such event, leaving a message or an outage's error queued, so
+  a consumer could stay stuck after an outage (B344). Its clients are made anew after every
+  broker was away, or after a quiet stall (decision notes 122, 123). A commit or a join it gave
+  up on no longer wedges the bus, nor hangs the postman's stop (B328).
+
+- **The RabbitMQ bus** binds its queue again on every new connection: a broker restarted without
+  its data came back with an unbound queue, and the postman read nothing more. Each call to the
+  broker while connecting and binding waits the bus's timeout on its own, so many bindings no
+  longer outlast it (B345).
+
+- **Chaos over both buses**: `make chaos-kind` runs its bursts of events and Parcels over Kafka
+  and RabbitMQ in turn (`BUSES`), killing the broker, the postmen and a deployment; Stress
+  scenario 28b runs Parcels under chaos over RabbitMQ.
+
+Upgrading: `schedr db migrate` (or the chart's migration) applies migration 0006 before the new
+roles start.
+
 ## 1.4.0
 
 Messages between deployments (M5.4): a task sends an event to other deployments, and their
