@@ -10,7 +10,7 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
 each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
 federations' postmen and the trust between them.
-- **Then:** R1.5, M6.1, M6.2, M6.3, M6.4.
+- **Then:** M6.1, M6.2, M6.3, M6.4, M6.5.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 2; first: B39 (low/possible), B38 (low/possible) (`BUGS.md`).
@@ -22,21 +22,18 @@ federations' postmen and the trust between them.
 - D551 (2026-12-11): The UI shows what a DAG takes from other deployments: messages and Parcels
 - D550 (2026-12-10): The webserver's three ports each with an address of its own
 - DN125 (2026-12-10): A depot's readers disagreeing are a warning among the master's problems, in the Status block (adds to D549)
+- R1.5 (2026-12-11): Release 1.5.0
 - M5.5f (2026-12-11): The UI shows what a DAG takes from other deployments: messages and Parcels
 - M5.5e (2026-12-10): Chaos over RabbitMQ: events and Parcels between federations while the broker and postmen fail
-- M5.5d (2026-12-10): Parcels between deployments: the DAG side (Parcel node, depots' readers, settling, replies)
 
 ## In progress
 
-- R1.5 (2026-12-11): 1.5.0rc1 released; every open bug fixed but B38 and B39 (B315 closed without a cause, JOURNAL.md); the library updates by 2026-11-27 (held: jiff 0.2, croner 4, types-paramiko, uvloop; images/schedr/requirements.txt not touched); version 1.5.0 committed. Since then, before the tag: B325, B349 and B351 fixed, M5.5f (D551, DN126: the UI shows the messages and Parcels a DAG takes), DN127 (a queue gives a task back only while another worker has a free slot). Left: full checks, push, CI, Kind and a paired Stress run, then the user's word for the tag v1.5.0 and the `pypi` environment's approval.
-- 1.4.0 released (2026-12-07) on 3837dbd1; R1.4 done.
+- 1.5.0 released (2026-12-11) on 816f33a2; R1.5 done. Library updates held back: jiff 0.2, croner 4, types-paramiko, uvloop; images/schedr/requirements.txt not touched. B354, found after the tag, is fixed on main and ships with the next release. Left: chaos-kind over RabbitMQ passing on CI for this code (it last passed on c7abd1f8; the script tested nothing on 816f33a2).
 - Left for the user: Grok's third idea on B322, `schedr_changes` announced once per master round instead of by each commit's triggers: a decision on the live updates' design, not taken.
 - Left for the user (2026-12-04): Grok's third review of M5.4d2 (a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key); overrule if wanted.
 - Small decisions the user may overrule (2026-12-09, found writing the Parcels guide's example): a reply box's reader orders itself after its Parcel, once delivered (a plain >> from it, decision 324), the master having refused it unordered; a Parcels trigger's run reads its Parcel as dag_ctx.event.data (a ReceivedParcel), and a run of such a DAG started by hand needs an event, as an EventNamed DAG's; examples/parcels.toml gives the docs example a sender name.
 - Small decisions the user may overrule: M5.4h's `[postman] bind`, view port 8085, make standalone-separate-ui's ports, scenario 26's warm-up left out; M5.5c's: a read copy always counted even if its DAG is paused later (DN107), a Parcel deadline past longest_wait accepted on the node side with the too_far hint on the run (DN109, option A).
-- Disk (2026-12-07): C: at about 15 GB free. Claude stops below 10 GB free; the user deletes.
 - Scenario 14 (quiet DAGs) fails now and then in the quick profile only; not logged as a bug (the user, 2026-12-01).
-- Backup branches left (not deleted without the user): backup/b304-before-squash, backup/b306-record, backup/before-b304-reorder, backup/m5.3, backup/m5.3-2, backup/m5.3i, backup/m5.3i-2, backup/m53j-r5, backup/b322-b324, backup/M5.5c, backup/m5.5e-push, backup/m5.5b-push.
 - Left for the user (2026-12-10): without a mesh a separate schedr ui reaches a proxied deployment over mTLS only (refused with its token: Codex's idea of a token-checked UI port not taken); with a mesh unchanged.
 
 ## Waiting for the user
@@ -45,16 +42,14 @@ Nothing.
 
 ## Rules in force
 
-- Unattended run (the user, 2026-12-10, before sleeping): M5.5b's push, then R1.5's candidate 1.5.0rc1 (the Helm chart to oci://ghcr.io/ptutak/charts with it; published once it passes: tag, PyPI, ghcr.io), then every open bug fixed but B38 and B39 (a bug whose cause isn't found after a real attempt, Grok's and Claude's: what was found logged in JOURNAL.md, its record removed, the run goes on), then the library updates (majors too; one too large left at its old version and named), then 1.5.0 published straight after them, no rc2.
 - Bugs (the user, 2026-12-09): a behaviour bug found (B327 on) is fixed before moving on; a test flaking only under load is logged and fixed after the 1.5.0 candidate (B338, B339 and the like).
-- Unattended run (the user, 2026-12-09, before sleeping): run to the end of M5.5 (d, then b) and R1.5's candidate, then stop unless a decision is needed. The answers: publish 1.5.0rc1 once it passes (tag, PyPI, ghcr.io); the Parcel guide pages pushed with M5.5d, read after; M5.5b stops and waits if oauth2-proxy doesn't check bearer tokens itself and pass X-Forwarded-User; library updates take majors too, fixing the code, one too large left at its old version and named. Defaults kept: protocol 2.4, no safety net on decision 487. O1 to O3 accepted (decision note 117): only a round clears marks, a step's success settles through the runs noted in memory with a full pass at start and takeover (the user's), a paired Stress run without Parcels shows no slowdown before the push.
 - Each plan step is pushed by Claude once done and checked (review ended, make check, records, squash, undone gate); anything else waits for the user's word (the user, 2026-12-02).
 - Before a release, every bug found is fixed, none logged, but B306, B38, B39, B314, B315, B325 and B326 (the user, 2026-12-02, 2026-12-05 and 2026-12-07: the flaky tests B325 and B326 in B306, B314 and B315's category).
 - Profiling runs locally (stress scenarios with timers or statement counts on one build); a comparison of versions is a paired run on CI, never local (the user, 2026-12-01).
 - The spec says what is true now (decision 544, the user, 2026-12-03, in AI_INSTRUCTIONS.md): read the area's statements before claiming anything; a decision names the statements it changes, agreed first, then `spec.py decide`; the map's edges are added as steps touch an area (option A: shared decisions stand in meanwhile).
 - Reading a review (the user, 2026-12-03, in AI_INSTRUCTIONS.md): each finding's problem first, my own solution, then the reviewer's; every option says whose it is.
 - Review rules (the user, 2026-11-26 and 2026-11-30, in AI_INSTRUCTIONS.md): before fixing a finding, find the similar places and fix the rule they keep in one place; after three rounds, findings less severe or fewer, else propose a better design and wait; a series ends on a round whose findings all score 4 or less, fixed.
-- Compatibility with older versions mostly ignorable (the user, 2026-11-24: no one uses schedr yet): no fallbacks, redirects or old fields kept; released migrations and the protocol rules still hold. From 1.3.0 on, migration 0004 and protocol 2.3 are released: never edited.
+- Compatibility with older versions mostly ignorable (the user, 2026-11-24: no one uses schedr yet): no fallbacks, redirects or old fields kept; released migrations and the protocol rules still hold. From 1.5.0 on, migrations up to 0006 and protocol 2.4 are released: never edited.
 
 ## Colleagues
 

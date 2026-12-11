@@ -1683,4 +1683,5 @@ done_when = '''
 1.5.0 on PyPI, its images and its Helm chart on ghcr.io, its libraries updated by the two-week
 rule.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-11
