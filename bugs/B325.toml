@@ -7,5 +7,7 @@ found = 2026-12-07
 suspected = false
 details = '''
 - **Found:** `make check` on 2026-12-07 (the squashed B322 and B323 commits, which don't touch the agent): `crates/schedr-agent/src/agent/tests.rs:1004`, `the agent didn't send what was expected` with only Register and Warnings seen. Cause not known: timing under load or a race the load exposes.
+- **Cause (Grok's hunt, 2026-12-11, proven with a throwaway test stalling the journal):** before the fetch, `assign_group` awaits `start_group`, then `settle_starts` and `flush_journal` (agent.rs:4037), which polls neither the heartbeat nor the lease's cutoff, as `fetch_with_timers` does; a journal flush slow under make check's disk leaves only Register and Warnings sent for the harness's 10 s. A deployment meets the same gap for the length of a journal flush (no late launch: `start_journaled` refuses a start past the lease).
+- **Why not fixed in the unattended run:** polling the heartbeat and the cutoff during the journal's wait reworks the agent's session loop (its heartbeat and cutoff timing): a design question for the user.
 - **A fix:**
 '''
