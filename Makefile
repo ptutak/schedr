@@ -41,6 +41,9 @@ MONGO_IMAGE := docker.io/library/mongo:7.0.45@sha256:8bb4442761a63a8dda452744082
 # by their index digests (2026-12-04).
 KAFKA_IMAGE := docker.io/apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
 RABBITMQ_IMAGE := docker.io/library/rabbitmq:4.4.1-alpine@sha256:c71e1fed771e837b535e8dc6f54f09b6048190b71e85003d02afc07e6542f0df
+# RabbitMQ as its own user (the image's, 100:101) on a tmpfs: in rootless podman its anonymous
+# volume sometimes left its cookie unreadable (eacces), and it exited at start (B347).
+RABBITMQ_RUN := --user 100:101 --tmpfs /var/lib/rabbitmq:rw,mode=0777
 SSH_IMAGE := docker.io/linuxserver/openssh-server:10.3_p1-r2-ls242@sha256:aa4e1b3916e8555f24e574e6108b0b89a1b20362b0a11800a71280b45999649e
 CONTAINER ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo docker)
 
@@ -198,7 +201,7 @@ test-integration: ## Run integration tests (real processes, the binary; Postgres
 		-e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
 		-e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
 		$(KAFKA_IMAGE) >/dev/null; \
-	$(CONTAINER) run -d --rm --name $$rabbit -p 127.0.0.1::5672 \
+	$(CONTAINER) run -d --rm --name $$rabbit -p 127.0.0.1::5672 $(RABBITMQ_RUN) \
 		-e RABBITMQ_DEFAULT_USER=schedr -e RABBITMQ_DEFAULT_PASS=schedr $(RABBITMQ_IMAGE) >/dev/null; \
 	port=$$($(CONTAINER) port $$name 5432/tcp | head -1 | sed 's/.*://'); \
 	until $(CONTAINER) exec $$name psql -h 127.0.0.1 -U postgres -c 'select 1' >/dev/null 2>&1; do \
@@ -236,7 +239,9 @@ test-integration: ## Run integration tests (real processes, the binary; Postgres
 		tries=$$((tries + 1)); [ $$tries -lt 60 ] || { echo "Kafka not ready after 60 tries" >&2; exit 1; }; \
 		sleep 1; done; \
 	export SCHEDR_TEST_KAFKA=127.0.0.1:$$kafka_port; \
-	until $(CONTAINER) exec $$rabbit rabbitmq-diagnostics -q ping >/dev/null 2>&1; do sleep 1; done; \
+	tries=0; until $(CONTAINER) exec $$rabbit rabbitmq-diagnostics -q ping >/dev/null 2>&1; do \
+		tries=$$((tries + 1)); [ $$tries -lt 120 ] || { echo "RabbitMQ not ready after 120 tries" >&2; exit 1; }; \
+		sleep 1; done; \
 	rabbit_port=$$($(CONTAINER) port $$rabbit 5672/tcp | head -1 | sed 's/.*://'); \
 	printf schedr > $$keys/rabbitmq-password; \
 	export SCHEDR_TEST_RABBITMQ="amqp://schedr@127.0.0.1:$$rabbit_port/%2f"; \
@@ -719,7 +724,7 @@ stress:          ## Run the stress suite (STRESS_PROFILE=quick|full, STRESS=<fil
 			-e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
 			-e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
 			$(KAFKA_IMAGE) >/dev/null; \
-		$(CONTAINER) run -d --rm --name $$rabbit -p 127.0.0.1::5672 \
+		$(CONTAINER) run -d --rm --name $$rabbit -p 127.0.0.1::5672 $(RABBITMQ_RUN) \
 			-e RABBITMQ_DEFAULT_USER=schedr -e RABBITMQ_DEFAULT_PASS=schedr $(RABBITMQ_IMAGE) >/dev/null; \
 		tries=0; until $(CONTAINER) exec $$kafka /opt/kafka/bin/kafka-topics.sh \
 			--bootstrap-server 127.0.0.1:$$kafka_port --list >/dev/null 2>&1; do \
