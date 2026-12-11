@@ -22,6 +22,19 @@ fn broker() -> (String, String) {
     (url, password)
 }
 
+/// The limit on each call to the broker in the tests binding 1000 keys: far above one bind (some
+/// 10 ms each, here and on CI), far below all of them (some 10 s). 300 ms was too close to one:
+/// a loaded CI runner took longer for a single bind, and the first `listen` failed (B355).
+const CALL_LIMIT: Duration = Duration::from_secs(2);
+
+/// Fails a test whose 1000 binds didn't outlast one call's limit: it would prove nothing.
+fn assert_outlasts_one_call(took: Duration) {
+    assert!(
+        took > CALL_LIMIT,
+        "binding 1000 keys took {took:?}, within one call's limit ({CALL_LIMIT:?}): the test proves nothing"
+    );
+}
+
 /// A name of this run's own, so runs sharing a broker don't meet.
 fn unique(what: &str) -> String {
     format!("{what}-{}", uuid::Uuid::now_v7().simple())
@@ -106,7 +119,7 @@ async fn a_queue_the_broker_lost_is_bound_again_on_the_next_connection() {
 /// B345: connecting bound every key one after another under one timeout, so a postman listening
 /// to more names than it could bind in that time never connected, each attempt starting over.
 /// Each call to the broker waits the timeout now, not the whole: 1000 keys, each bind answered
-/// well within 300 ms, all of them not (some 10 s here).
+/// well within the limit, all of them not.
 #[tokio::test]
 async fn binding_more_keys_than_fit_in_one_timeout_still_connects() {
     let (url, password) = broker();
@@ -118,13 +131,14 @@ async fn binding_more_keys_than_fit_in_one_timeout_still_connects() {
         &prefix,
         &queue,
         10,
-        Duration::from_millis(300),
+        CALL_LIMIT,
     )
     .unwrap();
     let names: BTreeSet<String> = (0..1000).map(|i| format!("orders.k{i}")).collect();
     let start = Instant::now();
     bus.listen(&names, None).await.unwrap();
     let took = start.elapsed();
+    assert_outlasts_one_call(took);
     // The queue lost, as a broker restarted without its data leaves it: the next connection
     // binds all 1000 again.
     let mut uri: AMQPUri = url.parse().unwrap();
@@ -190,11 +204,13 @@ async fn a_publish_connecting_again_has_its_confirms_time_after_connecting() {
         &prefix,
         &queue,
         10,
-        Duration::from_millis(300),
+        CALL_LIMIT,
     )
     .unwrap();
     let names: BTreeSet<String> = (0..1000).map(|i| format!("orders.k{i}")).collect();
+    let start = Instant::now();
     bus.listen(&names, None).await.unwrap();
+    assert_outlasts_one_call(start.elapsed());
     let mut uri: AMQPUri = url.parse().unwrap();
     uri.authority.userinfo.password = password;
     let other = Connection::connect_uri(uri, ConnectionProperties::default())
