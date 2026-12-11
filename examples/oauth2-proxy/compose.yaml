@@ -35,11 +35,17 @@ services:
     network_mode: service:schedr
     volumes:
       - ./dex.yaml:/etc/dex/config.yaml:ro,z
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:5556/dex/.well-known/openid-configuration"]
+      interval: 2s
+      retries: 30
 
   oauth2-proxy:
     image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:01da265f8e371e6d3043b97829e171f3e4d53f9dc3817be15fb4fc29c92fe2a6
     network_mode: service:schedr
-    depends_on: [dex]
+    # Dex answering first: the proxy reads its discovery at start, and exits without it.
+    depends_on:
+      dex: {condition: service_healthy}
     command:
       - --http-address=0.0.0.0:4180
       - --provider=oidc
@@ -64,5 +70,4 @@ services:
       # An example's: generate your own (python3 -c 'import os,base64;
       # print(base64.urlsafe_b64encode(os.urandom(32)).decode())').
       OAUTH2_PROXY_COOKIE_SECRET: dGhpcyBpcyBhbiBleGFtcGxlLCBub3QgYSBzZWNyZXQ=
-    # Dex answering first: the proxy reads its discovery at start.
     restart: on-failure

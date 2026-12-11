@@ -18,8 +18,6 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$(dirname "${BASH_SOURCE[0]}")/..
 IMAGE=${IMAGE:-schedr:$version}
 TEST_IMAGE=localhost/schedr-kind-test:1
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-# oauth2-proxy's image, as the chart's values pin it: pulled by its digest, loaded by its tag.
-OAUTH2_PROXY_IMAGE=${OAUTH2_PROXY_IMAGE:-quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:01da265f8e371e6d3043b97829e171f3e4d53f9dc3817be15fb4fc29c92fe2a6}
 # Dex, the tests' OIDC issuer (the user, 2026-12-10).
 DEX_IMAGE=${DEX_IMAGE:-ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab}
 # shellcheck source-path=SCRIPTDIR
@@ -49,19 +47,16 @@ start_kind_node
 kubectl --context "$CONTEXT" get namespace "$NAMESPACE" >/dev/null 2>&1 \
     || kubectl --context "$CONTEXT" create namespace "$NAMESPACE"
 
-say "a test image: $IMAGE with the example DAG baked in; oauth2-proxy's and Dex's images"
+say "a test image: $IMAGE with the example DAG baked in"
 cp "$ROOT/examples/daily_report.py" "$WORK/"
 cat > "$WORK/Dockerfile" <<DOCKERFILE
 FROM $IMAGE
 COPY daily_report.py /dags/current/daily_report.py
 DOCKERFILE
 "$TOOL" build -q -t "$TEST_IMAGE" "$WORK" >/dev/null
-# Pulled by digest, tagged as loaded: podman gives an image pulled by digest no tag.
-for image in "$OAUTH2_PROXY_IMAGE" "$DEX_IMAGE"; do
-    "$TOOL" pull -q "$image" >/dev/null
-    "$TOOL" tag "$image" "${image%@*}"
-done
-load_images "$TEST_IMAGE" "${OAUTH2_PROXY_IMAGE%@*}" "${DEX_IMAGE%@*}"
+# oauth2-proxy's and Dex's images the node pulls itself, by digest, as the chart and the demo's
+# brokers do: one loaded from a local multi-platform pull fails to import on CI's Docker.
+load_images "$TEST_IMAGE"
 
 UI_PORT=$(free_port)
 DEX_PORT=$(free_port)
@@ -98,8 +93,7 @@ spec:
     spec:
       containers:
         - name: dex
-          image: ${DEX_IMAGE%@*}
-          imagePullPolicy: Never
+          image: $DEX_IMAGE
           args: [dex, serve, /etc/dex/config.yaml]
           ports: [{containerPort: 5556}]
           readinessProbe: {httpGet: {path: /dex/.well-known/openid-configuration, port: 5556}}
@@ -128,7 +122,6 @@ h upgrade --install schedr "$ROOT/charts/schedr" --wait --timeout 6m \
     --set oauth2Proxy.enabled=true --set oauth2Proxy.provider=oidc \
     --set oauth2Proxy.issuer="$ISSUER" --set oauth2Proxy.existingSecret=schedr-oauth2-proxy \
     --set oauth2Proxy.redirectUrl="$UI/oauth2/callback" \
-    --set oauth2Proxy.image.pullPolicy=Never --set oauth2Proxy.image.digest= \
     --set oauth2Proxy.cookieSecure=false
 k rollout restart statefulset/schedr >/dev/null
 k rollout status statefulset/schedr --timeout=240s
