@@ -55,10 +55,8 @@ step touches their code or the user schedules them.
 |---|---|---|---|---|---|
 | 1 | B349: a chatty plugin's notifications are answered on the master's core, delaying its rounds on a slow database | 2 | low | possible | performance |
 | 2 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
-| 3 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
-| 4 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 5 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-| 6 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+| 3 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 4 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
 
 ## B349: a chatty plugin's notifications are answered on the master's core, delaying its rounds on a slow database
 
@@ -74,35 +72,6 @@ step touches their code or the user schedules them.
 - **Cause (Grok's hunt, 2026-12-11, proven with a throwaway test stalling the journal):** before the fetch, `assign_group` awaits `start_group`, then `settle_starts` and `flush_journal` (agent.rs:4037), which polls neither the heartbeat nor the lease's cutoff, as `fetch_with_timers` does; a journal flush slow under make check's disk leaves only Register and Warnings sent for the harness's 10 s. A deployment meets the same gap for the length of a journal flush (no late launch: `start_journaled` refuses a start past the lease).
 - **Why not fixed in the unattended run:** polling the heartbeat and the cutoff during the journal's wait reworks the agent's session loop (its heartbeat and cutoff timing): a design question for the user.
 - **A fix:**
-
-## B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected)
-
-- **Rating:** severity **low**, probability **possible**, tests (score 2): `schedr::roles a_restarted_agent_runs_the_cleanup_of_the_task_it_lost` panicked in `make check` (2026-12-03, on a20ccc04): "waited too long for the run to end" after 79.7 s; alone it passes in 7.5 to 9.7 s, five times of five. Its logs show the worker's stream failing (an h2 broken pipe), the worker restarted as a new incarnation, the old agent's task process stopped, then nothing ending the run.
-- **Found:** the integration run of `make check` after the upgrade check's fix, a change only to
-  which trigger rows `db migrate` rewrites; the failure stopped that run at 101 of 369 tests.
-  Not reproduced alone (5 of 5 pass against a test Postgres). Unknown yet whether the lost
-  attempt's end or its cleanup's start waits on a timing the loaded suite stretches past the
-  test's limit, or something real stays stuck: the test's whole log is in that run only.
-- **A fix:** first reproduce under load (the suite's parallelism, or the stress build), with the
-  master's log of the lost attempt: when its lease ends, whether the cleanup is assigned, and to
-  which incarnation.
-
-## B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected)
-
-- **Rating:** severity **low**, probability **rare**, tests (score 1): The standalone test calling the Rust counter service failed once, after 68 s, run with the 20 other extension tests; its output wasn't kept. Alone and in four reruns of the group it passed (4 s; the group 27 s).
-- **Found:** Claude, 2026-11-30, checking agy's second round of M5.3j: the group run by
-  `it.sh -p schedr --test standalone -E 'test(service) | test(extension) | test(plugin) |
-  test(trigger)'`, right after a Rust change to `schedr-agent`. The runner kept only the FAIL
-  and Summary lines.
-- **What may be behind it:** the test builds the example service itself (`cargo build -p
-  schedr-extension --example counter-service`, `rust_counter_service`), inside the run, beside
-  20 tests running at once: a slow build only delays it, but what it then waits for (the
-  service ready, a run of each event, the callers closed) has time limits. Unconfirmed.
-- **How it would be confirmed:** the group's whole output when it fails again (the scratchpad
-  runner `it-full.sh` keeps it), or a run under load right after a change to the crates the
-  example depends on.
-- **A fix:** depends on the cause; if it is the build, the example built once before the tests
-  (a setup script), not inside one.
 
 ## B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7)
 

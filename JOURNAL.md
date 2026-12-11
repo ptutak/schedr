@@ -5242,3 +5242,24 @@ API. Claude proposed `api_bind` alone (A), or `bind` meaning the API's port only
 address per port (C). The user chose C: "add all 3, we'll need them eventually in distributed mode
 with app enabled without Istio". `api_bind`, `ui_bind` and `mailbox_bind` in `[webserver]`, each
 `bind` when unset; the chart sets `api_bind` to 127.0.0.1 where oauth2-proxy runs in the pod.
+
+### 2026-12-11: B306 and B315 closed without a cause found (the user's rule for the unattended run)
+
+The user, before sleeping (2026-12-10): fix every open bug but B38 and B39; one whose cause isn't
+found after a real attempt (Grok's and Claude's) is logged here and its record removed.
+
+- **B306** (`crates/schedr/tests/standalone.rs`,
+  `a_task_and_a_trigger_call_a_rust_service_through_a_python_shell`; failed once after 68 s among
+  the 20 extension tests, passing alone in 4 s): Grok's hunt found every wait in that test is 60 s,
+  and that the test builds `counter-service` itself (`cargo build -p schedr-extension --example
+  counter-service`, no deadline of its own) before them: 68 s fits one 60 s wait plus the build and
+  the process's start. Which wait fired is unknown (the panic text wasn't kept); a product bug in
+  the counter service is not shown. Next time: keep the panic; Grok's suggestion is to build the
+  service once in the group's setup.
+- **B315** (`crates/schedr/tests/roles.rs`, `a_restarted_agent_runs_the_cleanup_of_the_task_it_lost`;
+  "waited too long for the run to end" after 79.7 s under `make check`, 7.5 to 9.7 s alone): no
+  stuck point shown. The test's wait (60 s) is no longer than the lease it sets (60 s), and starts
+  when the worker's ops port is logged, before it recovers and registers; an attempt the new
+  incarnation doesn't report ends only once that lease is out. Ruled out: the cleanup barrier, a
+  hold-ID mismatch, the cluster's default lease. Next time: keep the whole log, and whether
+  `Registered` carried `Continue`.
