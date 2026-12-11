@@ -5129,10 +5129,13 @@ from counter_api import counter
 from schedr import Dag, Event, dag_ctx, task, trigger
 
 
-@trigger.poke(every=timedelta(milliseconds=100))
+# The next event from `after`, not from the count: a call cut off at `every` after the service
+# counted is simply made again (B306: under make check's load, a count-keyed t2 was lost).
+@trigger.poke(every=timedelta(milliseconds=500))
 async def ticks(after: str | None) -> list[Event[int]]:
-    counted = (await counter.add("ticks")).value
-    return [Event(f"t{counted}", counted)] if counted <= 2 else []
+    await counter.add("ticks")
+    tick = 1 if after is None else int(after.removeprefix("t")) + 1
+    return [Event(f"t{tick}", tick)] if tick <= 2 else []
 
 
 @task

@@ -5256,6 +5256,11 @@ found after a real attempt (Grok's and Claude's) is logged here and its record r
   the process's start. Which wait fired is unknown (the panic text wasn't kept); a product bug in
   the counter service is not shown. Next time: keep the panic; Grok's suggestion is to build the
   service once in the group's setup.
+  **Found afterwards** (the same night, `make check` on the 1.5.0 commit, the panic kept: "timed
+  out waiting for a run for each of the trigger's events", one run of two): the test's trigger
+  keyed its events by the counter's value and poked every 100 ms; a trigger's call is cut off at
+  `every`, so one cut off after the service had counted lost t2 for good. Fixed in the test (the
+  next event from `after`, every 500 ms); the product does as designed.
 - **B315** (`crates/schedr/tests/roles.rs`, `a_restarted_agent_runs_the_cleanup_of_the_task_it_lost`;
   "waited too long for the run to end" after 79.7 s under `make check`, 7.5 to 9.7 s alone): no
   stuck point shown. The test's wait (60 s) is no longer than the lease it sets (60 s), and starts
