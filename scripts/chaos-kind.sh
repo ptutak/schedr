@@ -42,16 +42,22 @@ done
 
 mkdir -p "$WORK/senders" "$WORK/taker"
 cat > "$WORK/senders/chaos_send.py" <<PY
+import time
+
 import schedr
 from schedr import Dag, task
 
 COUNT = $COUNT
+# Between two sends: a burst lasts through its first faults however fast the bus is (RabbitMQ on
+# CI delivered 100 sent at once within 2 s, before any fault).
+PAUSE = 0.2
 
 
 @task
 def send_events() -> int:
     for i in range(COUNT):
         schedr.send("chaos.event", {"i": i}, key=f"e{i:04}")
+        time.sleep(PAUSE)
     return COUNT
 
 
@@ -59,6 +65,7 @@ def send_events() -> int:
 def send_parcels() -> int:
     for i in range(COUNT):
         schedr.parcel("initech/s4", "chaos", {"i": i}, key=f"p{i:04}")
+        time.sleep(PAUSE)
     return COUNT
 
 
@@ -141,11 +148,17 @@ wait_for() {
     fail "$what: $got, not $want, after $minutes minutes"
 }
 runs_of() { cli s4 runs list "$1" --limit 500 --json | count; }
-# Fails unless part of a burst is still in flight as its first fault strikes: `$1` (a command
-# printing how many arrived) below $2. A burst delivered before it tests no recovery (B346).
+# Waits until a burst flows, its first arrived (`$1`: a command printing how many have), up to
+# 2 minutes; fails unless part of it ($2 in all) is still to come as its first fault strikes. A
+# burst delivered before it tests no recovery (B346).
 in_flight() {
-    local arrived
-    arrived=$(eval "$1" 2>/dev/null || echo 0)
+    local arrived=0
+    for _ in $(seq 1 120); do
+        arrived=$(eval "$1" 2>/dev/null || echo 0)
+        [ "$arrived" -gt 0 ] && break
+        sleep 1
+    done
+    [ "$arrived" -gt 0 ] || fail "none of the burst of $2 arrived within 2 minutes"
     [ "$arrived" -lt "$2" ] \
         || fail "the burst was all delivered ($arrived of $2) before its first fault: nothing tested; raise COUNT"
     echo "in flight as the first fault strikes: $arrived of $2 arrived"
@@ -169,8 +182,6 @@ chaos_on() {
 
     say "messages over $BUS: a burst of $COUNT from s1 to s4, while the taking postman, s4 and the sending postman fail"
     cli s1 runs trigger chaos_events_send >/dev/null
-    # 2 s, not 5: RabbitMQ on CI delivered a whole burst of 100 within 5 s (2026-12-11).
-    sleep 2
     in_flight "runs_of chaos_events" "$COUNT"
     kill_pod postman-c
     sleep 10
@@ -184,8 +195,6 @@ chaos_on() {
 
     say "Parcels over $BUS: a burst of $COUNT from s1 to s4's depot, while $BUS, the sending postman and s4 fail and the taking postman is cut off"
     cli s1 runs trigger chaos_parcels_send >/dev/null
-    # 2 s, not 5: RabbitMQ on CI delivered a whole burst of 100 within 5 s (2026-12-11).
-    sleep 2
     in_flight "runs_of chaos_parcels" "$COUNT"
     kill_broker
     sleep 10
