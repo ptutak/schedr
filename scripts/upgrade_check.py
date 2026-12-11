@@ -12,7 +12,8 @@ before every release, in CI on every push). The check:
    runs of the cleanup, notification, secret and run-of examples, the poke, named-event and
    run-of triggers switched on, `paid` events posted, a backfill, a wait step whose host is
    killed for blocking (a strike), from 1.2.0 on an extension task of its dummy plugin
-   (`examples/extensions` at its tag) reporting all it can; then **every table
+   (`examples/extensions` at its tag) reporting all it can, from 1.4.0 on a message a postman
+   fetches, from 1.5.0 on a Parcel it carries back to a depot with its receipt; then **every table
    holds at least one row** (the coverage gate: a table a later release adds fails the check
    until something here fills it), but those `NOT_FILLED` names with the reason;
 3. checks this tree's `schedr db status` finds the schema behind or up to date;
@@ -117,6 +118,15 @@ MESSAGE_SENDER = "upgrade"
 POSTMAN_TOKEN_HEADER = "x-schedr-postman-token"
 POSTMAN_ID = "upgrade-post"
 POSTMAN_COPY = "00000000-0000-4000-8000-0000000000a1"
+# From 1.5.0 on: Parcels (decision 549). The check sends one, plays the postman carrying it
+# back to the same deployment's `orders` depot, which its docs example `take_orders` reads from
+# `acme-us/*` (so it is stamped as from there), and hands its sender a `delivered` receipt from
+# the deployment it was sent to: `parcels_out`, `depot_parcels`, `parcel_copies` and
+# `parcel_receipts` each get a row.
+PARCELS_SINCE = (1, 5, 0)
+PARCEL_TO = ("upgrade", "upgrade")
+PARCEL_FROM = ("acme-us", "upgrade")
+PARCEL_DEPOT = "orders"
 # From 1.2.0 on: an extension task, its dummy plugin reporting a status, a link, a metric (its
 # samples are sent once a minute) and a notification event.
 EXTENSION_SINCE = (1, 2, 0)
@@ -222,6 +232,12 @@ def has_messages(release: str) -> bool:
     return key is not None and key >= MESSAGES_SINCE
 
 
+def has_parcels(release: str) -> bool:
+    """Whether `release` sends Parcels (1.5.0 on)."""
+    key = version_key(release)
+    return key is not None and key >= PARCELS_SINCE
+
+
 def messages_env(release: str, port: int, token_file: Path) -> dict[str, str]:
     """The settings sending as a deployment, its mailbox port under a token (B327).
 
@@ -236,24 +252,72 @@ def messages_env(release: str, port: int, token_file: Path) -> dict[str, str]:
     }
 
 
+def mailbox_call(mailbox: str, token: str, method: str, path: str, body: object = None) -> object:
+    """A postman's call to the mailbox at `mailbox`: `body` sent as JSON, the answer's JSON."""
+    headers = {POSTMAN_TOKEN_HEADER: token, "content-type": "application/json"}
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(f"{mailbox}{path}", data=data, headers=headers, method=method)
+    with urllib.request.urlopen(request, timeout=30) as answer:
+        if answer.status >= 300:  # noqa: PLR2004 - HTTP success
+            raise RuntimeError(f"the mailbox's {method} {path}: {answer.status}")
+        text = answer.read()
+    return json.loads(text) if text else None
+
+
 def as_postman(mailbox: str, token: str, version: str) -> None:
     """Plays a postman on the mailbox at `mailbox`: a fetch of the outbox, then a report.
 
     The fetch takes its lease and leaves what it gives unacked (B327: `outbox` stays filled,
-    `postman_leases` and `postman_reports` get a row).
+    `postman_leases` and `postman_reports` get a row). From 1.5.0 on it carries the Parcels due
+    too (`carried_parcels`).
     """
     query = f"postman={POSTMAN_ID}&copy={POSTMAN_COPY}&version={version}&federation=upgrade"
-    headers = {POSTMAN_TOKEN_HEADER: token, "content-type": "application/json"}
-    for method, path, body in (
-        ("GET", f"/outbox?{query}", None),
-        ("POST", f"/outbox/report?{query}", b"{}"),
-    ):
-        request = urllib.request.Request(
-            f"{mailbox}{path}", data=body, headers=headers, method=method
-        )
-        with urllib.request.urlopen(request, timeout=30) as answer:
-            if answer.status >= 300:  # noqa: PLR2004 - HTTP success
-                raise RuntimeError(f"the mailbox's {method} {path}: {answer.status}")
+    mailbox_call(mailbox, token, "GET", f"/outbox?{query}")
+    mailbox_call(mailbox, token, "POST", f"/outbox/report?{query}", {})
+    if has_parcels(version):
+        batch = mailbox_call(mailbox, token, "GET", f"/parcels/out?{query}")
+        carried_parcels(mailbox, token, batch)
+
+
+def carried_parcels(mailbox: str, token: str, batch: object) -> None:
+    """Carries `batch`, a `GET /parcels/out`'s answer, back here, then each one's receipt.
+
+    Each Parcel is delivered as from `PARCEL_FROM`, and its sender told it was delivered by
+    `PARCEL_TO`, the deployment it was sent to. An answer other than `delivered` is an error.
+    """
+    items = batch.get("items") if isinstance(batch, dict) else None
+    if not isinstance(items, list) or not items:
+        raise RuntimeError(f"the outbox gave no Parcel to carry: {batch!r}")
+    federation, sender = PARCEL_FROM
+    delivery = [
+        {
+            **{k: v for k, v in item.items() if k not in ("to_federation", "to_sender")},
+            "federation": federation,
+            "sender": sender,
+        }
+        for item in items
+        if isinstance(item, dict)
+    ]
+    answers = mailbox_call(mailbox, token, "POST", "/parcels/in", {"items": delivery})
+    said = [a.get("said") for a in answers.get("answers", [])] if isinstance(answers, dict) else []
+    if said != ["delivered"] * len(delivery):
+        raise RuntimeError(f"the depot didn't store the Parcels carried: {answers!r}")
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    to_federation, to_sender = PARCEL_TO
+    receipts = [
+        {
+            "parcel_id": item["id"],
+            "said": "delivered",
+            "federation": to_federation,
+            "sender": to_sender,
+            "postman": POSTMAN_ID,
+            "at": at,
+        }
+        for item in delivery
+    ]
+    kept = mailbox_call(mailbox, token, "POST", "/parcels/receipts", {"receipts": receipts})
+    if not isinstance(kept, dict) or kept.get("kept") != [True] * len(receipts):
+        raise RuntimeError(f"the sender didn't keep the receipts: {kept!r}")
 
 
 def own_dags(release: str) -> dict[str, str]:
@@ -540,11 +604,14 @@ def fill(
     url: str,
     by_hand: Sequence[str],
     postman: Callable[[], None] | None = None,
+    *,
+    parcels: bool = False,
 ) -> list[str]:
     """The old release's part: every table filled; the IDs of the runs it ended with success.
 
     `by_hand` are the DAGs to trigger (`triggered`); `postman`, from 1.4.0 on, plays a postman
-    on its mailbox once a message is sent (B327).
+    on its mailbox once a message is sent (B327); with `parcels` (1.5.0 on) a Parcel is sent
+    before it, for the postman to carry.
     """
     cli.wait_for_dags([*by_hand, *AFTER_ORDERS, *TRIGGERED_NO_WAIT, *UNPAUSED])
     for dag in UNPAUSED:
@@ -553,6 +620,9 @@ def fill(
     cli("events", "post", "paid", "--key", "order-1", "--data", '{"amount": 5}')
     if postman is not None:
         cli("messages", "send", "orders.shipped", "--key", "order-1")
+        if parcels:
+            to = "/".join(PARCEL_TO)
+            cli("parcels", "send", "--to", to, "--depot", PARCEL_DEPOT, "--key", "order-1")
         postman()
     cli("runs", "backfill", "nightly", "--from", "2026-11-01T00:00", "--to", "2026-11-02T12:00")
     # Posted while `inspect_packing`'s sensor waits for it (3 s, from its start); without
@@ -631,7 +701,13 @@ def check(binary: Path, python: Path, database: str | None, old: str, work: Path
         else None
     )
     with standalone(old_bin, old_env, work / "old.log", migrate=True) as api:
-        succeeded = fill(Cli(old_bin, api, old_env, work / "old.log"), url, by_hand, postman)
+        succeeded = fill(
+            Cli(old_bin, api, old_env, work / "old.log"),
+            url,
+            by_hand,
+            postman,
+            parcels=has_parcels(old),
+        )
     before = table_rows(url)
     rows = sum(len(r) for _, r in before.values())
     say(f"{old} filled all {len(before)} tables ({rows} rows)")

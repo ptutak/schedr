@@ -157,3 +157,76 @@ def test_the_messages_part_is_there_from_the_release_that_sends_messages() -> No
             "SCHEDR_CONFIG__WEBSERVER__MAILBOX_PORT": "9000",
             "SCHEDR_CONFIG__WEBSERVER__MAILBOX_TOKEN_FILE": "/work/postman-token",
         }
+
+
+def test_the_parcels_part_is_there_from_the_release_that_sends_parcels() -> None:
+    # 1.5.0's migration made the Parcels' tables, which only a Parcel sent, carried to a depot
+    # a DAG reads and receipted fill.
+    check = upgrade()
+    assert not check.has_parcels("1.4.0")
+    assert check.has_parcels("1.5.0")
+    assert check.has_parcels("1.10.0")
+
+
+def test_a_carried_parcel_is_delivered_from_a_reader_s_sender_and_receipted_by_its_addressee(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    check = upgrade()
+    calls: list[tuple[str, str, object]] = []
+    answers = {
+        "/parcels/in": {"answers": [{"id": "p1", "said": "delivered"}]},
+        "/parcels/receipts": {"kept": [True]},
+    }
+
+    def call(_mailbox: str, _token: str, method: str, path: str, body: object = None) -> object:
+        calls.append((method, path, body))
+        return answers[path]
+
+    monkeypatch.setattr(check, "mailbox_call", call)
+    item = {
+        "kind": "parcel",
+        "id": "p1",
+        "to_federation": "upgrade",
+        "to_sender": "upgrade",
+        "depot": "orders",
+        "deadline": "2026-12-12T00:00:00Z",
+    }
+    check.carried_parcels("http://mailbox", "token", {"sender": "upgrade", "items": [item]})
+    (_, _, delivery), (_, _, receipts) = calls
+    assert delivery == {
+        "items": [
+            {
+                "kind": "parcel",
+                "id": "p1",
+                "depot": "orders",
+                "deadline": "2026-12-12T00:00:00Z",
+                "federation": "acme-us",
+                "sender": "upgrade",
+            }
+        ]
+    }
+    assert isinstance(receipts, dict)
+    (receipt,) = receipts["receipts"]
+    assert (receipt["parcel_id"], receipt["said"]) == ("p1", "delivered")
+    assert (receipt["federation"], receipt["sender"]) == ("upgrade", "upgrade")
+
+
+@pytest.mark.parametrize(
+    ("batch", "delivered", "kept"),
+    [
+        ({"items": []}, "delivered", True),
+        ({"items": [{"id": "p1"}]}, "not_here", True),
+        ({"items": [{"id": "p1"}]}, "delivered", False),
+    ],
+)
+def test_a_parcel_not_carried_stored_or_receipted_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, batch: dict[str, object], delivered: str, kept: bool
+) -> None:
+    check = upgrade()
+    answers = {
+        "/parcels/in": {"answers": [{"id": "p1", "said": delivered}]},
+        "/parcels/receipts": {"kept": [kept]},
+    }
+    monkeypatch.setattr(check, "mailbox_call", lambda *a, **_: answers[a[3]])
+    with pytest.raises(RuntimeError):
+        check.carried_parcels("http://mailbox", "token", batch)
