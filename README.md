@@ -38,25 +38,25 @@ with Dag(
 
 ## Status
 
-**1.3.0 is the current release** (`pip install schedr`; `CHANGELOG.md`). 1.0.0, the first
-stable one, brought M1 to M4B of `PLAN.md`: standalone and distributed, the fork server, the
-web UI and the native API. 1.1.0 added M5.1: a faster master (34-67 % more tasks a second in
-the stress suite than 1.0.0) and metrics in the web UI. 1.2.0 adds M5.2: a faster master again
-(107-112 tasks a second in the stress suite's throughput scenario on CI's runner) and
-extensions, task kinds run by a plugin in any language, with a Kubernetes plugin; 1.2.1 gives every connection between
-its processes a time limit, and the chart hot standby masters. 1.3.0 brings M5.3: a worker's new connection replaces one that died without a word,
-extension tasks placed by the plugins workers offer at their version, a `cleanup_anywhere`
-cleanup that runs once a worker is lost, `schedr-ctx`, a small program for scripts in a task,
-and typed extensions: Python tasks calling an extension's service, typed plugins;
-it adds a migration and protocol 2.3 (upgrade the workers with the master). 1.4.0 brings M5.4:
-messages between deployments, carried by `schedr-postman` within a federation and over Kafka or
-RabbitMQ between federations, signed and verified, with a federated postman UI, and the chart in
-Istio's ambient mode by default, with oauth2-proxy in front of the web UI; it adds a migration. Within 1.x the database schema changes
-only through new migrations (`schedr db migrate`), and the protocol between schedr's processes
-(2.x) only additively, so the master is upgraded first (from 2.3 the workers right after it); DAG JSON, the REST API and the
-configuration keep accepting what they accept now. Upgrading from the 0.1.0 preview needs a
-fresh database. Next come replaying messages from Kafka and signing in without a mesh (M5.5),
-then an Airflow DAG translator (M6); see `PLAN.md`.
+**1.5.0 is the current release** (`pip install schedr`). What each one brought, in full in
+`CHANGELOG.md`:
+
+| Release | What it brought |
+|---|---|
+| 1.5.0 | Parcels: data sent to one depot of one other deployment, confirmed and resent; signing in through oauth2-proxy without a mesh; the Helm chart published with each release |
+| 1.4.0 | Messages between deployments, carried by `schedr-postman`, over Kafka or RabbitMQ between federations, signed and verified; the chart in Istio's ambient mode by default |
+| 1.3.0 | Typed extensions, `cleanup_anywhere`, `schedr-ctx`; a worker's new connection replaces one that died without a word |
+| 1.2.0 | Extensions: task kinds run by a plugin in any language, with a Kubernetes plugin; a faster master |
+| 1.1.0 | A faster master; metrics in the web UI |
+| 1.0.0 | The first stable release: standalone and distributed, the fork server, the web UI, the native API |
+
+Within 1.x the database schema changes only through new migrations (`schedr db migrate`), and
+the protocol between schedr's processes (2.x) only additively, so the master is upgraded first
+and the workers right after it; DAG JSON, the REST API and the configuration keep accepting what
+they accept now. Each release's upgrade notes are in the changelog. Upgrading from the 0.1.0
+preview needs a fresh database.
+
+Next comes an Airflow DAG translator (M6); see `PLAN.md`.
 
 What works:
 
@@ -70,6 +70,11 @@ What works:
 - **Waiting and starting:** wait steps (`@sensor`, `@sensor.poke` with an `async def` or a plain
   `def`, the `delay` and `until` sensors), triggers (`@trigger`, `@trigger.poke` with `batch=`) and named events through the
   API, `RunOf` to wait for or start on another DAG's run, `TriggerDagOperator`, backfills.
+- **Between deployments:** `schedr.send` sends an event to whichever deployments' DAGs take it,
+  by its name and sender (`EventNamed(..., messages=...)`); a `Parcel` goes to one `Depot` of
+  one deployment, with a receipt once delivered or read, and can be answered
+  (`parcel.reply`). `schedr-postman` carries both: within a federation itself, between
+  federations over Kafka or RabbitMQ, signed and verified.
 - **Secrets and connections:** `secrets[...]` in tasks and commands, from Vault (KV v2) or the
   database (`schedr secrets`, encrypted), masked in logs; `@connection` with typed clients
   (HTTP, SSH, SQL, Mongo, ...), given to commands as variables and files; `schedr connections
@@ -81,12 +86,12 @@ What works:
 - **Plain scripts:** script roots (`SCHEDR_SCRIPT_PATH`) with `schedr.toml` declarations,
   standalone jobs, the `script` task kind and `ScriptOperator`.
 - **Extensions:** `ExtensionTask` runs a task kind's plugin, in any language (`schedr_extension`
-  for Python, `schedr extension shell` for a script), found by configuration or on the worker's
-  `PATH`; it reports its status, links, metrics and events, and may keep a service on each
-  worker, which Python tasks, sensors and triggers call too, typed. An extension's interface
-  declares its service and its plugin by `Protocol`s (`connect_service`, `connect_plugin`), its
-  program implements them (`serve_service`, `serve_plugin`), checked by fingerprint; a plugin's
-  tasks are typed by its function, their
+  for Python, this repository's `schedr-extension` crate for Rust, `schedr extension shell` for a
+  script), found by configuration or on the worker's `PATH`; it reports its status, links, metrics
+  and events, and may keep a service on each worker, which Python tasks, sensors and triggers call
+  too, typed. An extension's interface declares its service and its plugin by `Protocol`s
+  (`connect_service`, `connect_plugin`), its program implements them (`serve_service`,
+  `serve_plugin`), checked by fingerprint; a plugin's tasks are typed by its function, their
   arguments constants or upstream outputs. A Kubernetes plugin runs each task as a pod.
 - **Notifications and retention:** webhooks and email on eight events (`Dag(notify=...)`,
   `channel.send` from tasks); `[retention]` for runs, outputs, events and commands.
@@ -96,6 +101,9 @@ What works:
   SQLite or Postgres; for production in one pod too; its folders as `--dag-path` and
   `--script-path`), or `schedr master`, `schedr worker` and
   `schedr webserver` as separate processes on Postgres, with mTLS between them.
+- **Signing in:** a proxy in front names the person (oauth2-proxy, which the chart can run with
+  Istio or in schedr's own pods without a mesh), or schedr checks HTTP Basic against a users
+  file; `examples/oauth2-proxy/` does it outside Kubernetes.
 - **Surviving failures:** workers keep running tasks while the master restarts; a worker's
   journal survives its restarts; drains on SIGTERM; a standby master takes over through a
   lease in the database; liveness decided on the master's monotonic clock; retries by rule
@@ -106,17 +114,20 @@ What works:
   `/healthz`, `/readyz` and Prometheus `/metrics` on an ops port.
 - **Tested under faults:** a stress suite and chaos scenarios (links cut one way or both,
   slowed, a frozen worker, a seeded random schedule), and a simulator of the master and its
-  workers on one virtual clock, all nightly.
-- **Kubernetes:** images (`schedr` with Python for workers and standalone, `schedr-slim`
-  without the task libraries, `schedr-server` without Python for the master and webserver),
-  on glibc and on Alpine, and a Helm chart (`charts/schedr`: standalone or distributed,
-  git-sync or DAGs from values, Istio, Vault), tested on kind.
-- **Web UI:** `schedr ui` (in standalone too): DAGs, runs and their graphs (groups, mapped
-  tasks), logs and outputs live, import errors, resources, cleanups and connections, actions
-  with confirmations, several deployments in one UI; the Metrics page (memory, CPU, throughput
-  and start latency per deployment), a Status block on the Deployments page, and each task's
-  memory over its last attempts; the Extensions page (a tab per extension, one version at a
-  time, its deployments and workers, its panels and events); runs and DAGs in numbered pages.
+  workers on one virtual clock, all nightly; on kind, messages and Parcels between federations
+  while pods, postmen and the broker fail.
+- **Kubernetes:** images (`schedr` with Python for workers and standalone, `schedr-slim` without
+  the task libraries, `schedr-server` without Python for the master and webserver), on glibc and
+  on Alpine, and a Helm chart (`charts/schedr`: standalone, distributed or a postman, git-sync or
+  DAGs from values, Istio, Vault), published to `oci://ghcr.io/ptutak/charts` and tested on kind.
+- **Web UI:** `schedr ui` (in standalone too): DAGs, runs and their graphs (groups, mapped tasks),
+  logs and outputs live, import errors, resources, cleanups and connections, actions with
+  confirmations, several deployments in one UI; the Metrics page (memory, CPU, throughput and
+  start latency per deployment), a Status block on the Deployments page, and each task's memory
+  over its last attempts; the Extensions page (a tab per extension, one version at a time, its
+  deployments and workers, its panels and events); the messages and Parcels a DAG takes, the
+  postmen and buses between deployments, and the federated postman UI; runs and DAGs in numbered
+  pages.
 
 ## Documentation
 
@@ -154,8 +165,15 @@ Wheels for Linux x86_64 (glibc and musl), Linux aarch64 and macOS arm64; each ca
 the package: standalone and workers, the base for your own image), `ghcr.io/ptutak/schedr-slim`
 (the same without the task libraries and connection clients) and
 `ghcr.io/ptutak/schedr-server` (the binary alone: master, webserver and UI), on Debian
-(glibc), tagged with the version (`1.3.0`) and its series (`1.3`); the same on Alpine add
-`-alpine` (`1.3.0-alpine`). There is no `latest`: a deployment names the version it runs.
+(glibc), tagged with the version (`1.5.0`) and its series (`1.5`); the same on Alpine add
+`-alpine` (`1.5.0-alpine`). There is no `latest`: a deployment names the version it runs.
+
+On Kubernetes, the Helm chart, its version the release's
+([Deployment](https://ptutak.github.io/schedr/03-guide/10-deployment.html)):
+
+```sh
+helm install schedr oci://ghcr.io/ptutak/charts/schedr --version 1.5.0 -f my-values.yaml
+```
 
 ## Trying it
 
@@ -188,8 +206,11 @@ crates/
   schedr-client/    # a client of the REST API, for the CLI and the web UI
   schedr-ui/        # the web UI: server-rendered pages over the webservers' REST APIs
   schedr-fd/        # the one place schedr touches a raw descriptor: a task's context channel
+  schedr-postman/   # carries messages and Parcels between deployments; the buses (Kafka, RabbitMQ)
+  schedr-extension/ # write an extension's plugin in Rust
+  schedr-ctx/       # the in-task CLI's commands, for `schedr` and the small `schedr-ctx` program
   schedr-tls/       # mTLS on the internal links: certificates, reloading, handshakes
-  schedr/           # the binary: roles, user CLI, in-task CLI
+  schedr/           # the binaries: roles, user CLI, in-task CLI; schedr-postman
     src/<module>.rs         # code
     src/<module>/tests.rs   # its unit tests
     tests/                  # integration tests; tests/stress/ is the stress suite
@@ -223,7 +244,7 @@ make setup            # dev tools, uv sync, pre-commit hooks
 make fmt              # format Rust + Python
 make lint             # clippy, ruff, mypy; mypy --strict and basedpyright over DAG code
 make test             # unit tests: Rust (nextest) + pytest, both with an 85 % coverage floor
-make test-integration # real processes, the binary; Postgres, Vault, MySQL, MariaDB, Mongo, SSH in containers
+make test-integration # real processes, the binary; Postgres, Vault, MySQL, MariaDB, Mongo, SSH, Kafka, RabbitMQ in containers
 make test-ui          # the web UI's browser tests (Playwright, Chromium)
 make upgrade-check    # the previous release's database, every table filled, migrated and read back
 make schema           # regenerate schema/ from the Rust model (CI fails if it's stale)
