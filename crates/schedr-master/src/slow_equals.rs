@@ -2,8 +2,11 @@
 //! before the worker gives back a task. Each heartbeat reports its queue's head age; the master
 //! answers with the median of the latest age of every worker with a queue (an empty one counting
 //! 0; a worker without a queue, which says 0 busy or not, not counted) times a factor, never
-//! below a floor. When every worker is as busy, nothing goes back; at a burst's
-//! end idle workers pull the median down, and a queue still holding work hands it over.
+//! below a floor. Only while another worker says it has a free slot: a task given back goes into
+//! a free slot only, so with none elsewhere (one worker, or all of them busy) it would wait at the
+//! master for what it waited for in the queue (decision note 127); the answer is then zero,
+//! nothing given back. At a burst's end idle workers free slots and pull the median down, and a
+//! queue still holding work hands it over.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -39,12 +42,22 @@ impl Default for SlowEqualsSettings {
     }
 }
 
-/// Each worker's latest queue head age, as its heartbeats said, shared by every stream's
-/// reader (not behind the master's lock).
+/// What a worker's heartbeat says of its slots and its queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Beat {
+    /// The session it came on: it counts while that is its worker's current one.
+    pub session: u64,
+    /// How long its queue's head waited (zero: empty); `None`: it has no queue, so no age counts.
+    pub head_age: Option<Duration>,
+    /// Its free slots.
+    pub free_slots: u32,
+}
+
+/// Each worker's latest [`Beat`], shared by every stream's reader (not behind the master's lock).
 #[derive(Debug, Default)]
 pub struct SlowEquals {
     settings: SlowEqualsSettings,
-    ages: Mutex<BTreeMap<String, (Duration, Instant)>>,
+    beats: Mutex<BTreeMap<String, (Beat, Instant)>>,
 }
 
 impl SlowEquals {
@@ -53,27 +66,39 @@ impl SlowEquals {
     pub fn new(settings: SlowEqualsSettings) -> Self {
         Self {
             settings,
-            ages: Mutex::default(),
+            beats: Mutex::default(),
         }
     }
 
-    /// `worker_id`'s heartbeat said its queue's head waited `age` (zero: empty; `None`: it has
-    /// no queue, so nothing is noted): the slow-equals now returned for its `HeartbeatAck`.
-    pub fn heard(&self, worker_id: &str, age: Option<Duration>, now: Instant) -> Duration {
-        let mut ages = self
-            .ages
+    /// `worker_id`'s heartbeat said `beat`: the slow-equals now, returned for its
+    /// `HeartbeatAck`; zero (nothing given back) while no other worker has a free slot. Only
+    /// what workers said on a session still `current` counts (Codex's review of DN127: one
+    /// disconnected, which is given no task, held its free slot until it was stale).
+    pub fn heard(
+        &self,
+        worker_id: &str,
+        beat: Beat,
+        now: Instant,
+        current: impl Fn(&str, u64) -> bool,
+    ) -> Duration {
+        let mut beats = self
+            .beats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // One without a queue now (restarted so) counts no older age (Codex's review of M5.2e).
-        match age {
-            Some(age) => ages.insert(worker_id.to_owned(), (age, now)),
-            None => ages.remove(worker_id),
-        };
+        beats.insert(worker_id.to_owned(), (beat, now));
         let stale = self.settings.stale_after;
-        ages.retain(|_, (_, at)| now.saturating_duration_since(*at) <= stale);
-        let mut fresh: Vec<Duration> = ages.values().map(|(age, _)| *age).collect();
-        fresh.sort_unstable();
-        median(&fresh)
+        beats.retain(|id, (beat, at)| {
+            now.saturating_duration_since(*at) <= stale && current(id, beat.session)
+        });
+        let free_elsewhere = beats
+            .iter()
+            .any(|(id, (beat, _))| id != worker_id && beat.free_slots > 0);
+        if !free_elsewhere {
+            return Duration::ZERO;
+        }
+        let mut ages: Vec<Duration> = beats.values().filter_map(|(b, _)| b.head_age).collect();
+        ages.sort_unstable();
+        median(&ages)
             .saturating_mul(self.settings.factor)
             .max(self.settings.floor)
     }

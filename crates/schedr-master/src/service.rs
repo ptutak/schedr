@@ -1284,6 +1284,16 @@ impl Hub {
                 });
                 Ok(Vec::new())
             }
+            // A notification's writes away from the lock too, in no particular order (B349; the
+            // user, 2026-12-11: notifications needn't keep their order).
+            ApiCallPlan::Notify(job) => {
+                let hub = self.clone();
+                tokio::spawn(async move {
+                    let answer = (*job).run().await;
+                    hub.deliver(vec![answer]);
+                });
+                Ok(Vec::new())
+            }
         }
     }
 
@@ -2365,23 +2375,28 @@ struct HeartbeatAcks {
 
 impl HeartbeatAcks {
     /// The message numbered `sequence` arrived: noted (the latest's number goes on the
-    /// master's next stamps, B225), and a heartbeat (`Some`: its queue's head age) answered
+    /// master's next stamps, B225), and a heartbeat (`Some`: its queue's head age, free slots) answered
     /// with it on the answer's stamp, and the cluster's slow-equals (decision 509).
-    fn heard(&self, sequence: u64, heartbeat: Option<Duration>) {
+    fn heard(&self, sequence: u64, heartbeat: Option<(Duration, u32)>) {
         let Some(session) = self.session.upgrade() else {
             return;
         };
         session.hear(sequence);
         let heard = session.heard();
-        if let Some(head_age) = heartbeat
+        if let Some((head_age, free_slots)) = heartbeat
             && *self.leading.borrow()
             && self.sessions.is_current(&session)
         {
             let (slow_equals, has_queue) = &self.slow_equals;
             let slow = slow_equals.heard(
                 session.worker_id(),
-                has_queue.then_some(head_age),
+                crate::slow_equals::Beat {
+                    session: session.id(),
+                    head_age: has_queue.then_some(head_age),
+                    free_slots,
+                },
                 tokio::time::Instant::now(),
+                |id, on| self.sessions.current(id).is_some_and(|s| s.id() == on),
             );
             let ack = pb::MasterMessage {
                 message: Some(master_message::Message::HeartbeatAck(pb::HeartbeatAck {
@@ -2431,9 +2446,10 @@ async fn read_stream(
                 }
                 // A heartbeat is answered whatever it carries; its numbers count when stamped.
                 let heartbeat = match &message.message {
-                    Some(worker_message::Message::Heartbeat(beat)) => {
-                        Some(Duration::from_millis(beat.queue_head_age_ms))
-                    }
+                    Some(worker_message::Message::Heartbeat(beat)) => Some((
+                        Duration::from_millis(beat.queue_head_age_ms),
+                        beat.free_slots,
+                    )),
                     _ => None,
                 };
                 acks.heard(message.clock.as_ref().map_or(0, |c| c.sequence), heartbeat);

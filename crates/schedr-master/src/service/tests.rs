@@ -3383,8 +3383,58 @@ async fn next_ack(stream: &mut tonic::Streaming<pb::MasterMessage>) -> pb::Heart
     }
 }
 
+/// `worker_id` registered with a queue of `queue_depth`: its stream both ways.
+async fn with_queue(
+    client: &mut MasterClient<Channel>,
+    worker_id: &str,
+    queue_depth: u32,
+) -> (
+    mpsc::Sender<pb::WorkerMessage>,
+    tonic::Streaming<pb::MasterMessage>,
+) {
+    let (to_master, outbound) = mpsc::channel(16);
+    let mut first = register(PROTOCOL_VERSION);
+    if let Some(worker_message::Message::Register(r)) = &mut first.message {
+        r.worker_id = worker_id.to_owned();
+        r.queue_depth = queue_depth;
+    }
+    to_master.send(first).await.unwrap();
+    let stream = client
+        .control(ReceiverStream::new(outbound))
+        .await
+        .unwrap()
+        .into_inner();
+    (to_master, stream)
+}
+
+/// A heartbeat's answer: `free_slots` free, the queue's head waiting for `head_age_ms`.
+async fn slow_equals_after(
+    (to_master, stream): &mut (
+        mpsc::Sender<pb::WorkerMessage>,
+        tonic::Streaming<pb::MasterMessage>,
+    ),
+    sequence: u64,
+    (free_slots, head_age_ms): (u32, u64),
+) -> u64 {
+    let beat = pb::Heartbeat {
+        free_slots,
+        queue_head_age_ms: head_age_ms,
+        ..pb::Heartbeat::default()
+    };
+    to_master
+        .send(numbered(
+            worker_message::Message::Heartbeat(beat),
+            sequence,
+            0,
+        ))
+        .await
+        .unwrap();
+    next_ack(stream).await.slow_equals_ms
+}
+
 /// Decision 509: a worker with a queue counts its head's age in the slow-equals its acks
 /// carry (the median times 3, at least 1 s); one without a queue gets it and counts nothing.
+/// Decision note 127: 0, nothing given back, while no other connected worker has a free slot.
 #[rstest::rstest]
 #[case(4, 6000)]
 #[case(0, 1000)]
@@ -3393,27 +3443,28 @@ async fn a_heartbeat_ack_carries_the_clusters_slow_equals(
     #[case] queue_depth: u32,
     #[case] expected_ms: u64,
 ) {
-    let (_hub, _db, mut client) = connected().await;
-    let (to_master, outbound) = mpsc::channel(16);
-    let mut first = register(PROTOCOL_VERSION);
-    if let Some(worker_message::Message::Register(r)) = &mut first.message {
-        r.queue_depth = queue_depth;
+    let (hub, _db, mut client) = connected().await;
+    let mut busy = with_queue(&mut client, "busy", queue_depth).await;
+    // Alone: its own free slots are no other's.
+    assert_eq!(slow_equals_after(&mut busy, 1, (3, 2000)).await, 0);
+    let mut other = with_queue(&mut client, "other", 0).await;
+    slow_equals_after(&mut other, 1, (0, 0)).await;
+    assert_eq!(slow_equals_after(&mut busy, 2, (0, 2000)).await, 0);
+    slow_equals_after(&mut other, 2, (1, 0)).await;
+    assert_eq!(
+        slow_equals_after(&mut busy, 3, (0, 2000)).await,
+        expected_ms
+    );
+    // Disconnected, it is given no task, whatever it last said (Codex's review).
+    drop(other);
+    for _ in 0..500 {
+        if !hub.sessions.has("other") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    to_master.send(first).await.unwrap();
-    let mut stream = client
-        .control(ReceiverStream::new(outbound))
-        .await
-        .unwrap()
-        .into_inner();
-    let beat = pb::Heartbeat {
-        queue_head_age_ms: 2000,
-        ..pb::Heartbeat::default()
-    };
-    to_master
-        .send(numbered(worker_message::Message::Heartbeat(beat), 1, 0))
-        .await
-        .unwrap();
-    assert_eq!(next_ack(&mut stream).await.slow_equals_ms, expected_ms);
+    assert!(!hub.sessions.has("other"), "its session didn't end");
+    assert_eq!(slow_equals_after(&mut busy, 4, (0, 2000)).await, 0);
 }
 
 /// M5.2f: trigger messages are timed as their own part of a turn, the rest not.

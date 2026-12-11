@@ -53,6 +53,13 @@ RabbitMQ as over Kafka. A migration (0006); the protocol is 2.4, additive.
   and RabbitMQ in turn (`BUSES`), killing the broker, the postmen and a deployment; Stress
   scenario 28b runs Parcels under chaos over RabbitMQ.
 
+- **The waiting queue**: a worker's queue gives a task back for being slow only while another worker
+  has a free slot (decision note 127): a worker alone, a standalone's, gave one back every few
+  seconds, which then waited at the master for the same slot.
+- **The UI** shows what a DAG takes from other deployments (decision 551): its page lists the
+  messages and Parcels it takes and from whom, the DAG list a `messages` badge, and a Parcels
+  trigger has a kind of its own, its **Trigger** dialog asking for the Parcel.
+
 - **Libraries**: every Rust crate and Python package at its newest version published by
   2026-11-27 (two weeks before the release), majors included: jsonschema 0.63,
   prometheus-client 0.26 and rstest 0.29 among them, maturin 1.16 for the wheels. Held back:

@@ -636,6 +636,8 @@ fn a_dag_in_conflict_says_so() {
         limits: vec![],
         params: vec![],
         warnings: Vec::new(),
+        messages: Vec::new(),
+        parcels: Vec::new(),
     };
     let held = DagView {
         dag_id: "sync".to_owned(),

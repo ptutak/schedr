@@ -109,6 +109,8 @@
 {% endif %}
 <dl class="facts">
   <dt>Trigger</dt><dd class="trigger"><span class="trigger-kind">{{ row.trigger_kind }}</span>{% if !row.manual_only() %} <span class="mono">{{ row.schedule }}</span>{% endif %}{% if row.paused %} <span class="badge paused" title="Its trigger is switched off: it starts no runs">paused</span>{% else if !row.manual_only() %} <span class="badge active" title="Its trigger starts its runs">active</span>{% endif %}</dd>
+  {% if !row.messages.is_empty() %}<dt>Messages</dt><dd><ul class="accepts">{% for taken in row.messages %}<li><code>{{ taken.name }}</code> {{ taken.at }}, from {{ taken.from }}</li>{% endfor %}</ul></dd>{% endif %}
+  {% if !row.parcels.is_empty() %}<dt>Parcels</dt><dd><ul class="accepts">{% for taken in row.parcels %}<li><code>{{ taken.name }}</code> {{ taken.at }}, from {{ taken.from }}</li>{% endfor %}</ul></dd>{% endif %}
   <dt>Defined in</dt><dd class="mono">{{ row.location }}</dd>
   {% if !row.tags.is_empty() %}<dt>Tags</dt><dd>{% for tag in row.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</dd>{% endif %}
   {% if !limits.is_empty() %}<dt>Limits</dt><dd><ul class="limits">{% for limit in limits %}<li{% if limit.reached %} class="reached"{% endif %}><code>{{ limit.name }}</code> {{ limit.value }} on {{ limit.of }}: {{ limit.running }}{% if limit.reached %} (reached: the rest wait){% endif %}</li>{% endfor %}</ul></dd>{% endif %}

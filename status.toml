@@ -1,10 +1,10 @@
 # STATUS.md's notes: only what the records can't show. `make records` writes STATUS.md from the
 # plan, decisions, questions, bugs, JOURNAL.md and this file. Rewrite it at each step's or
 # session's end (never append): what's half-done, what waits for the user, the rules in force.
-updated = 2026-12-10
+updated = 2026-12-11
 
 in_progress = [
-    "Unattended run (2026-12-11): 1.5.0rc1 released (TestPyPI, ghcr.io images, the Helm chart at oci://ghcr.io/ptutak/charts, public, a GitHub pre-release); then every open bug but B38, B39: B314, B338, B339, B326, B342, B346, B347, B348, B350 fixed (causes from Grok's hunt and runs under load), B306 and B315 closed without a cause (JOURNAL.md); B325 and the new B349 left as design questions for the user (heartbeats during the agent's journal wait; a plugin's notifications on the master's core, their order); then the library updates by 2026-11-27 (jiff 0.2 and croner 4, types-paramiko and uvloop held, serde 1.0.230 as 1.0.229 was yanked; the image's task libraries in images/schedr/requirements.txt not touched); then 1.5.0's version commit and tag, its PyPI publish waiting for the user's approval of the `pypi` environment.",
+    "R1.5 (2026-12-11): 1.5.0rc1 released; every open bug fixed but B38 and B39 (B315 closed without a cause, JOURNAL.md); the library updates by 2026-11-27 (held: jiff 0.2, croner 4, types-paramiko, uvloop; images/schedr/requirements.txt not touched); version 1.5.0 committed. Since then, before the tag: B325, B349 and B351 fixed, M5.5f (D551, DN126: the UI shows the messages and Parcels a DAG takes), DN127 (a queue gives a task back only while another worker has a free slot). Left: full checks, push, CI, Kind and a paired Stress run, then the user's word for the tag v1.5.0 and the `pypi` environment's approval.",
     "1.4.0 released (2026-12-07) on 3837dbd1; R1.4 done.",
     "Left for the user: Grok's third idea on B322, `schedr_changes` announced once per master round instead of by each commit's triggers: a decision on the live updates' design, not taken.",
     "Left for the user (2026-12-04): Grok's third review of M5.4d2 (a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key); overrule if wanted.",

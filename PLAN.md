@@ -321,6 +321,7 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.5d | Parcels between deployments: the DAG side (Parcel node, depots' readers, settling, replies) | done 2026-12-10 | D549 |
 | M5.5e | Chaos over RabbitMQ: events and Parcels between federations while the broker and postmen fail | done 2026-12-10 |  |
 | M5.5b | Sign-in without a mesh: oauth2-proxy in schedr's own pod, and outside Kubernetes | done 2026-12-10 | D548, D550 |
+| M5.5f | The UI shows what a DAG takes from other deployments: messages and Parcels | done 2026-12-11 | D551 |
 | R1.5 | Release 1.5.0 | planned |  |
 
 ## M6: Airflow migration tools

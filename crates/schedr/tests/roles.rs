@@ -1684,6 +1684,62 @@ with Dag("left_behind"):
     )
 }
 
+/// Waits until a worker's journal has the handle of [`left_behind`]'s task: registered, whatever
+/// the master knows of it. A started task is a process whose Python still has to start: under the
+/// suite's load that outlasted the fixed 2 and 3 s these tests gave it, and the cleanup then ran,
+/// rightly, without a handle (B352).
+fn handle_journaled(cluster: &Cluster) {
+    let journals = cluster.dir.path().join("data/journal");
+    cluster.wait("the handle in the worker's journal", || {
+        let workers = std::fs::read_dir(&journals).into_iter().flatten().flatten();
+        workers
+            .filter_map(|worker| std::fs::read_dir(worker.path()).ok())
+            .flatten()
+            .flatten()
+            .any(|file| {
+                file.path().extension().is_some_and(|e| e == "handles")
+                    && file.metadata().is_ok_and(|m| m.len() > 0)
+            })
+    });
+}
+
+/// `dag` (a [`left_behind`]) whose task says it runs (a file beside `marker`), then registers its
+/// handle only once told ([`tell_to_register`]): after what the test does in between, however
+/// slowly its Python starts (B352).
+fn registering_once_told(dag: &str, marker: &std::path::Path) -> String {
+    let (up, told) = (marker.with_extension("up"), marker.with_extension("told"));
+    let waits = format!(
+        "    import os\n    open(\"{}\", \"w\").close()\n    while not os.path.exists(\"{}\"):\n        \
+         time.sleep(0.05)\n    cleanup_handle(Job",
+        up.display(),
+        told.display()
+    );
+    let told = dag.replace("    cleanup_handle(Job", &waits);
+    assert_ne!(told, dag, "the DAG registers no handle");
+    told
+}
+
+/// Waits until the task of [`registering_once_told`] runs.
+fn up(cluster: &Cluster, marker: &std::path::Path) {
+    cluster.wait("the task's code to run", || {
+        marker.with_extension("up").exists()
+    });
+}
+
+/// Tells the task of [`registering_once_told`] to register its handle.
+fn tell_to_register(marker: &std::path::Path) {
+    std::fs::write(marker.with_extension("told"), "").unwrap();
+}
+
+/// Waits until the master has the handle of `run_id`'s task (see [`handle_journaled`]).
+fn handle_at_the_master(cluster: &Cluster, run_id: &str) {
+    cluster.wait("the handle at the master", || {
+        cluster.attempts(run_id, "work")[0]["cleanup"]["handles"]
+            .as_array()
+            .is_some_and(|handles| !handles.is_empty())
+    });
+}
+
 #[test]
 fn a_killed_workers_cleanup_runs_on_another_with_cleanup_anywhere() {
     let mut cluster = Cluster::new(Some(postgres_database()), "100ms");
@@ -1711,8 +1767,7 @@ fn a_killed_workers_cleanup_runs_on_another_with_cleanup_anywhere() {
             .first()
             .is_some_and(|a| !a["started_at"].is_null())
     });
-    // Time for its handle to reach the master.
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    handle_at_the_master(&cluster, &run_id);
     let first = cluster.attempts(&run_id, "work")[0]["worker_id"]
         .as_str()
         .unwrap()
@@ -1762,7 +1817,7 @@ fn a_restarted_agent_runs_the_cleanup_of_the_task_it_lost() {
             .first()
             .is_some_and(|a| !a["started_at"].is_null())
     });
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    handle_journaled(&cluster);
     cluster.kill("worker");
     cluster.start("worker");
     cluster.wait("the run to end", || cluster.run_state(&run_id) == "failed");
@@ -1818,8 +1873,7 @@ fn a_master_gone_stops_a_task_whose_cleanup_may_move_and_the_cleanup_waits_for_i
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("cleaned");
     let (mut cluster, run_id) = running(&left_behind_for(&marker, 30));
-    // Time for its handle to reach the master.
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    handle_at_the_master(&cluster, &run_id);
     cluster.kill("master");
     // Past the lease, and the stop: with nobody to ask, the cleanup hasn't started.
     std::thread::sleep(std::time::Duration::from_secs(6));
@@ -1837,10 +1891,7 @@ fn a_handle_registered_while_the_master_is_down_is_cleaned_up_after_its_restart(
     // got). Its first wait asks for 14 s, far past the test cluster's 5 s lease.
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("cleaned");
-    let late = left_behind_for(&marker, 30).replace(
-        "    cleanup_handle(Job",
-        "    time.sleep(1)\n    cleanup_handle(Job",
-    );
+    let late = registering_once_told(&left_behind_for(&marker, 30), &marker);
     let mut cluster = Cluster::new(Some(postgres_database()), "100ms");
     std::fs::write(cluster.root().join("left_behind.py"), late).unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
@@ -1863,8 +1914,10 @@ fn a_handle_registered_while_the_master_is_down_is_cleaned_up_after_its_restart(
             .is_some_and(|a| !a["started_at"].is_null())
     });
     // Gone before the task registers its handle.
+    up(&cluster, &marker);
     cluster.kill("master");
-    std::thread::sleep(std::time::Duration::from_secs(6));
+    tell_to_register(&marker);
+    handle_journaled(&cluster);
     cluster.start("master");
     cluster.wait("the run to end", || cluster.run_state(&run_id) == "failed");
     let attempt = &cluster.attempts(&run_id, "work")[0];
@@ -1887,7 +1940,7 @@ fn signal_role(cluster: &Cluster, name: &str, signal: &str) {
     assert!(sent.success(), "kill -s {signal} {pid}");
 }
 
-/// [`left_behind_for`] registering its handle 1 s in, run by `w1` with `move_wait`; the
+/// [`left_behind_for`] registering its handle once told, run by `w1` with `move_wait`; the
 /// handle registered while the master is down, then `w1`'s agent frozen (not its task) while
 /// the master, back, takes it for lost: the master never got the handle. Returns the
 /// cluster, the run and the marker, `w1` still frozen.
@@ -1897,11 +1950,7 @@ fn handle_the_master_never_got(
 ) -> (Cluster, String, PathBuf) {
     let marker = dir.join("cleaned");
     // Its cleanup appends the handles it has: a moved one may have none.
-    let late = left_behind_for(&marker, 120)
-        .replace(
-            "    cleanup_handle(Job",
-            "    time.sleep(1)\n    cleanup_handle(Job",
-        )
+    let late = registering_once_told(&left_behind_for(&marker, 120), &marker)
         .replace(
             r#"open("{marker}", "w")"#.replace("{marker}", &marker.display().to_string()).as_str(),
             &format!(r#"open("{}", "a")"#, marker.display()),
@@ -1932,9 +1981,11 @@ fn handle_the_master_never_got(
             .first()
             .is_some_and(|a| !a["started_at"].is_null())
     });
+    up(&cluster, &marker);
     cluster.kill("master");
-    // The handle is registered meanwhile, kept by the agent for the master.
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    // Registered meanwhile, kept by the agent for the master.
+    tell_to_register(&marker);
+    handle_journaled(&cluster);
     signal_role(&cluster, "worker", "STOP");
     cluster.start_with("master", &master_env);
     cluster.wait("the worker taken for lost", || {

@@ -169,7 +169,8 @@ chaos_on() {
 
     say "messages over $BUS: a burst of $COUNT from s1 to s4, while the taking postman, s4 and the sending postman fail"
     cli s1 runs trigger chaos_events_send >/dev/null
-    sleep 5
+    # 2 s, not 5: RabbitMQ on CI delivered a whole burst of 100 within 5 s (2026-12-11).
+    sleep 2
     in_flight "runs_of chaos_events" "$COUNT"
     kill_pod postman-c
     sleep 10
@@ -183,7 +184,8 @@ chaos_on() {
 
     say "Parcels over $BUS: a burst of $COUNT from s1 to s4's depot, while $BUS, the sending postman and s4 fail and the taking postman is cut off"
     cli s1 runs trigger chaos_parcels_send >/dev/null
-    sleep 5
+    # 2 s, not 5: RabbitMQ on CI delivered a whole burst of 100 within 5 s (2026-12-11).
+    sleep 2
     in_flight "runs_of chaos_parcels" "$COUNT"
     kill_broker
     sleep 10

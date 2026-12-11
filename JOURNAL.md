@@ -5268,3 +5268,29 @@ found after a real attempt (Grok's and Claude's) is logged here and its record r
   incarnation doesn't report ends only once that lease is out. Ruled out: the cleanup barrier, a
   hold-ID mismatch, the cluster's default lease. Next time: keep the whole log, and whether
   `Registered` carried `Continue`.
+
+### <a id="D551"></a>2026-12-11: The UI shows what a DAG takes from other deployments: messages and Parcels
+
+The user, before 1.5.0: "we have to show in the UI that the DAG accepts messages and parcels".
+Claude proposed: A, the DAG page's two rows (Messages: each event, where, from whom; Parcels: each
+depot read with its senders and key, the reply boxes) and a `messages` / `parcels` badge in the
+DAGs list; B, the rows alone; C, badges alone. The user chose A. The API's DAG view gains
+`messages` and `parcels`, from the DAG's current version.
+
+### <a id="DN126"></a>2026-12-11: A Parcels trigger is shown as the kind Parcels; no parcels badge in the DAG list (decision note 126; corrects D551)
+
+The user, looking at D551 on a standalone: "Right now we show "Other" trigger when we accept
+parcels, we should explicitly say Parcels instead and remove the "parcels" badge." A DAG reading
+Parcels only in a wait step, or only replies, is told by its page's Parcels row alone.
+
+### <a id="DN127"></a>2026-12-11: A queue gives a task back for being slow only while another worker has a free slot (decision note 127; corrects D509)
+
+The user's standalone, one worker with a queue, logged "a queued task given back" (`slow`) every
+2 to 3 s, each time another task. The slow-equals is three times the median of the queues' head
+ages; with one worker that is its own age at its last heartbeat (10 s), at the floor (1 s) after an
+empty queue. A task given back goes into a free slot only, so it waited at the master for the
+same slot. The user proposed the mean times 1.05; simulated (one worker, 5 s tasks, more work than
+slots), give-backs a minute: today 5.7, the mean times 1.05 18.4, either one with a free slot
+elsewhere required 0 (four workers, 20 s tasks, 90 % busy: 5.2, 5.2, 3.2, 3.2). The user chose
+Claude's option A: the median times 3 kept, the slow-equals 0 while no other worker's last
+heartbeat reports a free slot. Both ends of that are up to a heartbeat old each.

@@ -6191,6 +6191,101 @@ async fn a_poke_trigger_crossing_failing_after_tells_its_channels_once() {
     );
 }
 
+/// B349: a notification is planned as a job, its writes done when it runs, not under the core
+/// (a chatty plugin's writes on a slow database held the core's turns up).
+#[tokio::test]
+async fn a_notification_is_queued_by_its_job_not_by_the_cores_turn() {
+    let mut section = schedr_config::config::NotificationsSection::default();
+    section.channels.insert(
+        "ops".to_owned(),
+        schedr_config::config::ChannelConfig {
+            kind: schedr_config::config::ChannelKind::Webhook,
+            url: Some("https://hooks.example.com/ops".to_owned()),
+            headers_env: BTreeMap::new(),
+            body: None,
+            to: Vec::new(),
+        },
+    );
+    let settings =
+        crate::notifications::Notifications::from_config(&section, &BTreeMap::new()).unwrap();
+    let mut core = with_dag().await.with_notifications(Arc::new(settings));
+    trigger(&mut core).await;
+    let out = core.tick(ts(NOW)).await.unwrap();
+    let master_message::Message::AssignTask(assign) = message(&out[0]) else {
+        panic!("expected AssignTask, got {out:?}")
+    };
+    let call = pb::ApiCall {
+        request_id: 7,
+        attempt_id: assign.attempt_id.clone(),
+        method: "POST".to_owned(),
+        path: "/api/v1/notifications".to_owned(),
+        body_json: br#"{"channel": "ops", "text": "loaded"}"#.to_vec(),
+        idempotency_key: "a".to_owned(),
+        ..pb::ApiCall::default()
+    };
+    let plan = core.plan_api_call("w1", call, ts(NOW)).await.unwrap();
+    let crate::core::task_api::ApiCallPlan::Notify(job) = plan else {
+        panic!("expected a job to run away from the core, got {plan:?}")
+    };
+    assert_eq!(
+        core.db
+            .due_notifications(later(10), 10)
+            .await
+            .unwrap()
+            .len(),
+        0,
+        "queued by the turn"
+    );
+    let answer = (*job).run().await;
+    let master_message::Message::ApiAnswer(answer) = message(&answer) else {
+        panic!("expected ApiAnswer, got {answer:?}")
+    };
+    assert_eq!((answer.request_id, answer.status), (7, 202));
+    assert_eq!(
+        core.db
+            .due_notifications(later(10), 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    // Codex's review: the attempt ended after the plan, before its job wrote: refused, and
+    // neither queued nor counted (the ownership checked in the write itself).
+    let again = pb::ApiCall {
+        request_id: 8,
+        attempt_id: assign.attempt_id.clone(),
+        method: "POST".to_owned(),
+        path: "/api/v1/notifications".to_owned(),
+        body_json: br#"{"channel": "ops", "text": "late"}"#.to_vec(),
+        idempotency_key: "b".to_owned(),
+        ..pb::ApiCall::default()
+    };
+    let plan = core.plan_api_call("w1", again, ts(NOW)).await.unwrap();
+    let crate::core::task_api::ApiCallPlan::Notify(job) = plan else {
+        panic!("expected a job, got {plan:?}")
+    };
+    let lost = schedr_db::attempts::AttemptEnd::by_master(schedr_model::AttemptStatus::Lost);
+    assert!(
+        core.db
+            .end_attempt(&assign.attempt_id, &lost, ts(NOW))
+            .await
+            .unwrap()
+    );
+    let answer = (*job).run().await;
+    let master_message::Message::ApiAnswer(answer) = message(&answer) else {
+        panic!("expected ApiAnswer, got {answer:?}")
+    };
+    assert_eq!((answer.request_id, answer.status), (8, 403));
+    assert_eq!(
+        core.db
+            .due_notifications(later(10), 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 /// M4.13a (decisions 421, 422): a task's own notification is queued once per call, a call sent
 /// again (same key) answered without queueing it twice, and the quota refuses past it, again on
 /// a resend; a Python task can't send an extension's event (M5.2i8).

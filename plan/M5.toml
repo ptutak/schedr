@@ -1639,6 +1639,31 @@ spec_diff = [
 ]
 
 [[steps]]
+id = "M5.5f"
+title = "The UI shows what a DAG takes from other deployments: messages and Parcels"
+scope = '''
+(decision 551, the user, 2026-12-11, before 1.5.0) A DAG's view in the API gains `messages` (each
+event name or prefix its trigger or a wait step takes from other deployments, with the senders
+its `messages=` accepts) and `parcels` (each depot it reads with its reader's senders and key, and
+its `Parcel` nodes' reply boxes), from its current version. The DAG page shows them in two rows,
+Messages and Parcels; the DAGs page a `messages` badge beside the trigger, and the trigger's kind
+`Parcels` (decision note 126; no `parcels` badge).
+'''
+done_when = '''
+The API's DAG view carries both, the DAG page and the DAGs list show them, in the unit and UI
+tests; the guide's UI page says so.
+'''
+status = "done"
+done = 2026-12-11
+spec_changes = ["ui-cli/api/dag-accepts", "ui-cli/pages/dag-accepts"]
+spec_diff = [
+  "-- `ui-cli/api/dag-accepts` [decided M5.5f] (D551): A DAG's view in the API carries `messages` and `parcels`, what its current version takes from other deployments, as the DAG page shows them.",
+  "+- `ui-cli/api/dag-accepts` [built] (D551): A DAG's view in the API carries `messages` and `parcels`, what its current version takes from other deployments, as the DAG page shows them.",
+  "-- `ui-cli/pages/dag-accepts` [decided M5.5f] (D551, DN126): The DAG page shows what it takes from other deployments: Messages, each event name or prefix, where (its trigger or a wait step) and from which senders; Parcels, each depot it reads with its senders and key, and its `Parcel` nodes' reply boxes, read or not. The DAGs page shows a `messages` badge beside the trigger of a DAG taking messages; a Parcels trigger is named by its kind.",
+  "+- `ui-cli/pages/dag-accepts` [built] (D551, DN126): The DAG page shows what it takes from other deployments: Messages, each event name or prefix, where (its trigger or a wait step) and from which senders; Parcels, each depot it reads with its senders and key, and its `Parcel` nodes' reply boxes, read or not. The DAGs page shows a `messages` badge beside the trigger of a DAG taking messages; a Parcels trigger is named by its kind.",
+]
+
+[[steps]]
 id = "R1.5"
 title = "Release 1.5.0"
 scope = '''

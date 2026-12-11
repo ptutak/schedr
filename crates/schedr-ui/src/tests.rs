@@ -1196,6 +1196,64 @@ async fn a_dag_page_shows_its_limits_and_which_are_reached() {
     assert_eq!(texts(&html, "ul.limits"), Vec::<String>::new());
 }
 
+#[tokio::test]
+async fn a_dag_page_and_the_list_show_the_messages_and_parcels_it_takes() {
+    // Decision 551.
+    let mut webserver = etl();
+    let mut sync = dag("sync", false);
+    sync["messages"] = json!([
+        {"event": "orders.", "prefix": true, "task_id": null,
+         "from": ["own"], "senders": ["acme-eu/*"]},
+        {"event": "orders.packed", "prefix": false, "task_id": "packed",
+         "from": ["trusted"], "senders": []},
+        {"event": "orders.named", "prefix": false, "task_id": "named",
+         "from": [], "senders": ["anyone"]}
+    ]);
+    sync["trigger"] = json!({"kind": "parcels", "depot": "orders"});
+    sync["parcels"] = json!([
+        {"depot": "orders", "replies_to": null, "read": true, "senders": ["acme-us/*"], "key": "o-1"},
+        {"depot": null, "replies_to": "send", "read": true, "senders": [], "key": null},
+        {"depot": null, "replies_to": "tell", "read": false, "senders": [], "key": null}
+    ]);
+    webserver
+        .answers
+        .insert("/api/v1/dags/sync".to_owned(), (200, sync.clone()));
+    webserver.answers.insert(
+        "/api/v1/dags".to_owned(),
+        (200, json!({"dags": [sync, dag("archive", true)]})),
+    );
+    let app = ui(vec![deployment("etl", webserver)]);
+    let (_, html) = get(&app, "/d/etl/dags/sync", &[]).await;
+    assert_eq!(
+        texts(&html, "ul.accepts li"),
+        [
+            "orders.… by its trigger, from its own federation, sender acme-eu/*",
+            "orders.packed by wait step packed, from any verified sender",
+            "orders.named by wait step named, from sender anyone",
+            "orders depot, key o-1, from acme-us/*",
+            "send replies to its Parcel, from whoever it was sent to",
+            "tell replies to its Parcel, which nothing in it reads, from whoever it was sent to",
+        ]
+    );
+    let (_, html) = get(&app, "/", &[]).await;
+    // Parcels: the trigger's kind says it, no badge (decision note 126).
+    assert_eq!(texts(&html, ".badge.accepts"), ["messages"]);
+    assert_eq!(
+        texts(&html, "table.dags td.trigger .trigger-kind"),
+        ["Schedule", "Parcels"]
+    );
+    assert_eq!(
+        texts(&html, "table.dags td.trigger .mono")[1],
+        "depot orders"
+    );
+    // Taking neither: no rows, no badges.
+    let app = ui(vec![deployment("etl", etl())]);
+    let (_, html) = get(&app, "/d/etl/dags/sync", &[]).await;
+    assert_eq!(texts(&html, "ul.accepts"), Vec::<String>::new());
+    let (_, html) = get(&app, "/", &[]).await;
+    assert_eq!(texts(&html, ".badge.accepts"), Vec::<String>::new());
+}
+
 /// `etl()` with DAG `sync` started by a trigger.
 fn etl_with_trigger() -> Scripted {
     let mut etl = etl();
@@ -1309,7 +1367,10 @@ async fn a_manual_run_of_a_dag_started_by_another_asks_for_its_event() {
     for trigger in [
         json!({"kind": "run_of", "run_of": {"dag": "orders"}}),
         json!({"kind": "event_named", "event": {"name": "paid"}}),
+        // B351: the scheduler refused every run the dialog asked for.
+        json!({"kind": "parcels", "depot": "orders"}),
     ] {
+        let parcels = trigger["kind"] == "parcels";
         let mut scripted = etl();
         let mut sync = dag("sync", false);
         sync["trigger"] = trigger;
@@ -1319,6 +1380,28 @@ async fn a_manual_run_of_a_dag_started_by_another_asks_for_its_event() {
         let app = ui(vec![deployment("etl", scripted)]);
         let (_, html) = get(&app, "/d/etl/dags/sync", &[]).await;
         assert!(html.contains(r#"name="event_key""#), "{html}");
+        let data = texts(&html, r#"textarea[name="event_data"]"#);
+        if parcels {
+            // A whole Parcel to change: `ReceivedParcel` has no defaults.
+            let parcel: Value = serde_json::from_str(&data[0]).unwrap();
+            let fields: Vec<_> = parcel.as_object().unwrap().keys().collect();
+            assert_eq!(
+                fields,
+                [
+                    "data",
+                    "depot",
+                    "id",
+                    "in_reply_to",
+                    "key",
+                    "received_at",
+                    "sender"
+                ]
+            );
+            // Tagged: a plain string isn't a datetime to the task.
+            assert!(parcel["received_at"]["$datetime"].is_string());
+        } else {
+            assert_eq!(data, [""]);
+        }
     }
     let app = ui(vec![deployment("etl", etl())]);
     let (_, html) = get(&app, "/d/etl/dags/sync", &[]).await;

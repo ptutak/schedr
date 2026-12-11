@@ -1,0 +1,24 @@
+title = "The UI shows what a DAG takes from other deployments: messages and Parcels"
+date = 2026-12-11
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "ui-cli"  # a topic of design/README.md
+section = "Pages and live updates"  # the subheading of the topic's page it goes under
+summary = '''
+Nothing in the UI said that a DAG takes messages or Parcels from other deployments. A DAG's view
+in the API gains `messages` (each event name or prefix its trigger or a wait step takes, with the
+senders its `messages=` accepts; events posted in its own deployment are always taken, not
+listed) and `parcels` (each depot it reads with its reader's senders and key, and its `Parcel`
+nodes' reply boxes). The DAG page shows them in two rows; the DAGs page a `messages` badge
+beside the trigger (the user, 2026-12-11, option A; its `parcels` badge dropped by DN126, a
+Parcels trigger shown as its own kind). Not chosen: the DAG page's rows alone
+(B); badges alone, without from whom (C).
+'''
+history = "JOURNAL.md#D551"  # <a id="D551"></a> starts its JOURNAL.md entry
+step = "M5.5f"  # the plan step that builds it; "later"; "n/a" for a rule
+code = []
+changes = ["ui-cli/api/dag-accepts", "ui-cli/pages/dag-accepts"]
+diff = [
+  "+- `ui-cli/api/dag-accepts` [decided M5.5f] (D551): A DAG's view in the API carries `messages` and `parcels`, what its current version takes from other deployments, as the DAG page shows them.",
+  "+- `ui-cli/pages/dag-accepts` [decided M5.5f] (D551): The DAG page shows what it takes from other deployments: Messages, each event name or prefix, where (its trigger or a wait step) and from which senders; Parcels, each depot it reads with its senders and key, and its Parcels' reply boxes. The DAGs page shows a `messages` or `parcels` badge beside such a DAG's trigger.",
+]

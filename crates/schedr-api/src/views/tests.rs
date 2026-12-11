@@ -323,3 +323,106 @@ fn sample_attempt() -> AttemptRecord {
         links: Vec::new(),
     }
 }
+
+/// Decision 551: what a DAG takes from other deployments, as its view lists it: each event its
+/// trigger or a wait step takes with the senders it takes (one taking no messages left out),
+/// each depot it reads and each reply box, with the senders and the key.
+#[test]
+fn a_dags_view_lists_the_messages_and_parcels_it_takes() {
+    let settings = json!({
+        "retries": 0, "retry_delay_ms": 0, "timeout_ms": null,
+        "queue": "default", "max_output_size": 1_048_576
+    });
+    let wait = |id: &str, event: serde_json::Value| {
+        json!({"id": id, "kind": "wait_for_event", "event": event,
+               "settings": settings, "output_type": {"type": "any"}})
+    };
+    let messages: schedr_model::Dag = serde_json::from_value(json!({
+        "produced_by": "1.0", "id": "orders", "location": {"root": "etl", "path": "a.py"},
+        "trigger": {"kind": "event_named",
+                    "event": {"prefix": "orders.", "messages": ["own", {"sender": "acme-eu/*"}]}},
+        "tasks": [
+            wait("packed", json!({"name": "orders.packed"})),
+            wait("local", json!({"name": "orders.local", "messages": []})),
+            wait("named", json!({"name": "orders.named", "messages": [{"sender": "anyone"}]})),
+            wait("open", json!({"name": "orders.open", "messages": ["anyone"]})),
+        ],
+        "edges": []
+    }))
+    .unwrap();
+    let shown: Vec<_> = MessagesView::of(&messages)
+        .into_iter()
+        .map(|m| (m.event, m.prefix, m.task_id, m.from, m.senders))
+        .collect();
+    let list = |items: &[&str]| items.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let row = |event: &str, prefix, step: Option<&str>, from: &[&str], senders: &[&str]| {
+        (
+            event.to_owned(),
+            prefix,
+            step.map(ToOwned::to_owned),
+            list(from),
+            list(senders),
+        )
+    };
+    assert_eq!(
+        shown,
+        [
+            row("orders.", true, None, &["own"], &["acme-eu/*"]),
+            row("orders.packed", false, Some("packed"), &["trusted"], &[]),
+            // A sender named `anyone` isn't anyone (Codex's review).
+            row("orders.named", false, Some("named"), &[], &["anyone"]),
+            row("orders.open", false, Some("open"), &["anyone"], &[]),
+        ]
+    );
+    assert_eq!(ParcelsView::of(&messages), []);
+    let parcels: schedr_model::Dag = serde_json::from_value(json!({
+        "produced_by": "1.0", "id": "intake", "location": {"root": "etl", "path": "b.py"},
+        "trigger": {"kind": "parcels", "depot": "orders"},
+        "tasks": [
+            {"id": "send", "kind": "parcel",
+             "address": {"to": {"to": {"contact": "billing"}, "depot": "invoices"}},
+             "data": {"literal": 1}, "wait_for": "read",
+             "settings": settings, "output_type": {"type": "str"}},
+            {"id": "unread", "kind": "parcel",
+             "address": {"to": {"to": {"contact": "billing"}, "depot": "invoices"}},
+             "data": {"literal": 1},
+             "settings": settings, "output_type": {"type": "str"}},
+        ],
+        "edges": [],
+        "depots": [{
+            "name": "orders", "declared": {"file": "depots.py", "line": 3},
+            "reader": {"senders": ["acme-us/*", "acme-eu/shop"], "key": {"literal": "token=s3cr3t"}}
+        }],
+        "replies": [{"parcel": "send", "reader": {"key": {"literal": "password=hunter2"}}}]
+    }))
+    .unwrap();
+    assert_eq!(
+        ParcelsView::of(&parcels),
+        [
+            // A secret in a key is masked, as the Parcels' own views do (Codex's review).
+            ParcelsView {
+                depot: Some("orders".to_owned()),
+                replies_to: None,
+                read: true,
+                senders: vec!["acme-us/*".to_owned(), "acme-eu/shop".to_owned()],
+                key: Some("token=****".to_owned()),
+            },
+            ParcelsView {
+                depot: None,
+                replies_to: Some("send".to_owned()),
+                read: true,
+                senders: Vec::new(),
+                key: Some("password=****".to_owned()),
+            },
+            // Its replies are stored all the same, with no reader of them (Codex's review).
+            ParcelsView {
+                depot: None,
+                replies_to: Some("unread".to_owned()),
+                read: false,
+                senders: Vec::new(),
+                key: None,
+            },
+        ]
+    );
+    assert_eq!(MessagesView::of(&parcels), []);
+}

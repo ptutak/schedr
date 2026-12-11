@@ -109,12 +109,13 @@ The queue holds ceil(slots × 0.5) tasks: 1 for 2 slots, 4 for 8 (the factor is 
 
 A queue behind long tasks gives its work back. Each heartbeat reports how long the queue's
 oldest task has waited; the master answers with the cluster's slow-equals, three times the
-median of those ages over the workers with a queue, at least 1 s. A worker whose oldest queued
+median of those ages over the workers with a queue, at least 1 s, or 0 (nothing is slow) while no
+other worker reported a free slot (decision note 127). A worker whose oldest queued
 task waited longer gives back one task each second, from the end of its queue: it is ready
 again at the master, no retry used, and goes only into a free slot (the master keeps that in
-memory: after a master restart such a task may be queued again). When every worker is as
-busy, nothing goes back; at a burst's end, idle workers pull the median down, and a queue still
-holding work hands it to them.
+memory: after a master restart such a task may be queued again). With one worker, or every other
+one full, nothing goes back: there is no free slot to go to. At a burst's end, idle workers pull
+the median down, and a queue still holding work hands it to them.
 
 A moved cleanup goes ahead of the queued tasks (decision note 45): with no slot free, it takes
 a queue's room, waits at the queue's front behind any cleanups already there, and takes the next

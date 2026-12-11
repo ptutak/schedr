@@ -157,6 +157,8 @@ dl.facts dd { margin: 0; }
 .badge.warning { background: var(--failed-bg); color: var(--failed); }
 /* Waiting on something outside it (a trigger not placed yet): amber, not an error's red. */
 .badge.waiting { background: var(--waiting-bg); color: var(--waiting); }
+/* What a DAG takes from other deployments (messages, Parcels): a fact, not a state. */
+.badge.accepts { background: var(--running-bg); color: var(--running); }
 
 /* Run and task states. */
 .state.success { background: var(--ok-bg); color: var(--ok); }
@@ -370,6 +372,7 @@ table.import-errors pre.traceback { margin: 0.3em 0 0; padding: 0.5em 0.7em; ove
 table.import-errors .sub { color: var(--dim); font-size: 12px; }
 /* The DAG page's concurrency limits (decision 96): a reached one in the waiting colour. */
 ul.limits { margin: 0; padding-left: 0; list-style: none; }
+ul.accepts { margin: 0; padding-left: 0; list-style: none; }
 ul.limits li.reached { color: var(--waiting); }
 
 /* The Deployments page (M4.4b): a rectangle per process, a box per master or worker; a node's

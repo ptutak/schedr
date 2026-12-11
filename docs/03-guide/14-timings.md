@@ -260,7 +260,7 @@ after measuring yours, and one at a time.
 | `SCHEDR_HIDDEN__MASTER__FAILED_GROUP_MESSAGES_PER_TURN` | 10 | The most messages of a failed batch of results handled one by one in a round (M4B.3), so a failing batch doesn't hold the lock for a long run of single transactions; the rest wait for the next round. |
 | `SCHEDR_HIDDEN__MASTER__WORKER_STREAM_BUFFER` | 1024 | The messages that wait for a worker before it is taken for one that stopped reading and disconnected. Less disconnects a slow worker sooner; more holds more memory per worker. |
 | `SCHEDR_HIDDEN__MASTER__NOTIFICATIONS_PER_PASS` | 50 | The most notifications one pass of the sender delivers; the rest go in the next pass. |
-| `SCHEDR_HIDDEN__MASTER__SLOW_EQUALS_FACTOR` | 3 | The cluster's slow-equals is the median of every worker's queue head age (an empty queue 0) times this, at least the floor (decision 509): a queue that much slower than the cluster's usual gives work back. |
+| `SCHEDR_HIDDEN__MASTER__SLOW_EQUALS_FACTOR` | 3 | The cluster's slow-equals is the median of every worker's queue head age (an empty queue 0) times this, at least the floor, or 0 while no other worker has a free slot (decision 509, decision note 127): a queue that much slower than the cluster's usual gives work back. |
 
 ### Webserver and UI
 

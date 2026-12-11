@@ -892,10 +892,24 @@
               }
             ]
           },
+          "messages": {
+            "description": "The messages its current version takes from other deployments (decision 551): each\nevent its trigger or a wait step waits for, with the senders it takes. Events posted in\nits own deployment are always taken, so not listed.",
+            "items": {
+              "$ref": "#/components/schemas/MessagesView"
+            },
+            "type": "array"
+          },
           "params": {
             "description": "The run parameters its current version takes, as the UI's trigger form shows them\n(decision 149): only on one DAG's view, not in the list; none when it takes none.",
             "items": {
               "$ref": "#/components/schemas/ParamFieldView"
+            },
+            "type": "array"
+          },
+          "parcels": {
+            "description": "The Parcels its current version takes (decision 551): each depot it reads, and each of\nits `Parcel` nodes' reply boxes.",
+            "items": {
+              "$ref": "#/components/schemas/ParcelsView"
             },
             "type": "array"
           },
@@ -1974,6 +1988,47 @@
         },
         "type": "object"
       },
+      "MessagesView": {
+        "description": "Messages a DAG takes from other deployments: an event its trigger or a wait step waits for.",
+        "properties": {
+          "event": {
+            "description": "The event's name, or the prefix of the names it takes, as written.",
+            "type": "string"
+          },
+          "from": {
+            "description": "Whom it takes them from, beside the senders named: `trusted` (any verified sender),\n`anyone` (unverified too), `own` (its own federation's).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "prefix": {
+            "description": "Whether `event` is a prefix: every name starting with it.",
+            "type": "boolean"
+          },
+          "senders": {
+            "description": "The senders `messages=` names: `prod-eu`, `acme-eu/prod-eu`, `acme-eu/*`, `*/prod-eu`.\nApart from `from`: a sender may be named `anyone`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "task_id": {
+            "description": "The wait step waiting for it; none for its trigger.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "event",
+          "prefix",
+          "from",
+          "senders"
+        ],
+        "type": "object"
+      },
       "NamedEventList": {
         "description": "Posted events.",
         "properties": {
@@ -2214,6 +2269,48 @@
           "json"
         ],
         "type": "string"
+      },
+      "ParcelsView": {
+        "description": "Parcels a DAG takes: from a depot, or into a `Parcel` node's reply box.",
+        "properties": {
+          "depot": {
+            "description": "The depot; none for a reply box.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "Only Parcels of this key: its value (a secret in it masked), or `set for each run` when\nthe run decides it; none for any key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "read": {
+            "description": "Whether the DAG reads them: a `Parcel` node's replies are kept while its run lives, read\nby a `.replies()` or not. Always for a depot.",
+            "type": "boolean"
+          },
+          "replies_to": {
+            "description": "The `Parcel` node whose replies it takes; none for a depot.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "senders": {
+            "description": "The senders its reader takes (`acme-eu/prod-eu`, `acme-eu/*`, ...); none for a reply\nbox, which takes whoever its Parcel was sent to.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "read",
+          "senders"
+        ],
+        "type": "object"
       },
       "PartsPointView": {
         "description": "A worker's memory by part in a bucket, on average.",

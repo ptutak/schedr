@@ -216,6 +216,9 @@ for one sender's messages of every name under it together, so a sender inventing
 fresh cap for each. A message is kept for `[messages] inbox_max_age` (7 days) at most, or
 `[retention] events` if shorter.
 
+The DAG's page in the UI lists the events it takes from other deployments and from whom, and the
+DAG list marks it `messages` (decision 551; [A DAG](../03-guide/12-ui.md#a-dag)).
+
 ## Running `schedr-postman`
 
 `schedr-postman` comes in the `schedr` wheel and images beside `schedr`. It keeps no database:

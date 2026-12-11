@@ -188,28 +188,52 @@ impl Database {
         Ok(())
     }
 
-    /// Counts a notification attempt `attempt_id` sends itself, if it has sent fewer than
-    /// `max`: whether it may.
+    /// Counts a notification the attempt `hold` names sends itself, if it is still open on
+    /// `worker_id` under that hold and has sent fewer than `max`. Checked in the write itself
+    /// (Codex's review of B349: checked before it, off the core's lock, an attempt ended or its
+    /// cleanup moved in between still had its notification counted).
     ///
     /// # Errors
     ///
-    /// [`DbError::Sqlx`] if the statement fails.
+    /// [`DbError::Sqlx`] if a statement fails.
     pub async fn count_attempt_notification(
         &self,
-        attempt_id: &str,
+        hold: &schedr_model::hold::HoldId,
+        worker_id: &str,
         max: u32,
-    ) -> Result<bool, DbError> {
+    ) -> Result<NotificationCount, DbError> {
         const COUNT: &str = "UPDATE attempts SET notifications_sent = notifications_sent + 1 \
-            WHERE id = $1{uuid} AND notifications_sent < $2";
-        let counted = in_tx!(self, |tx, backend| {
-            crate::query::query(sql(backend, COUNT))
-                .bind(attempt_id)
+            WHERE id = $1{uuid} AND status IS NULL AND worker_id = $2 AND cleanup_holder = $3 \
+            AND notifications_sent < $4";
+        const OPEN: &str = "SELECT COUNT(*) FROM attempts \
+            WHERE id = $1{uuid} AND status IS NULL AND worker_id = $2 AND cleanup_holder = $3";
+        let holder = i64::from(hold.holder());
+        let (counted, open) = in_tx!(self, |tx, backend| {
+            let counted = crate::query::query(sql(backend, COUNT))
+                .bind(hold.attempt())
+                .bind(worker_id)
+                .bind(holder)
                 .bind(i64::from(max))
                 .execute(&mut *tx)
                 .await?
-                .rows_affected()
+                .rows_affected();
+            let open: i64 = if counted == 1 {
+                1
+            } else {
+                crate::query::query_scalar(sql(backend, OPEN))
+                    .bind(hold.attempt())
+                    .bind(worker_id)
+                    .bind(holder)
+                    .fetch_one(&mut *tx)
+                    .await?
+            };
+            (counted, open)
         });
-        Ok(counted == 1)
+        Ok(match (counted, open) {
+            (1, _) => NotificationCount::Counted,
+            (_, 0) => NotificationCount::NotOpen,
+            _ => NotificationCount::OverQuota,
+        })
     }
 
     /// Records attempt `attempt_id`'s call `request_key`: whether it is new (one sent again
@@ -454,4 +478,15 @@ impl Database {
         });
         Ok(())
     }
+}
+
+/// What counting an attempt's own notification found ([`Database::count_attempt_notification`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationCount {
+    /// Counted: it may send it.
+    Counted,
+    /// It has sent `[notifications] max_per_attempt` already.
+    OverQuota,
+    /// It is no longer open on that worker under that hold (ended, or its cleanup moved).
+    NotOpen,
 }

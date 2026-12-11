@@ -250,19 +250,36 @@ impl Dag {
     /// wait steps', in the graph's order.
     #[must_use]
     pub fn listened(&self) -> Vec<(&crate::task::EventNamed, Listens)> {
+        self.listened_at()
+            .into_iter()
+            .map(|(event, step)| {
+                let listens = if step.is_some() {
+                    Listens::WaitStep
+                } else {
+                    Listens::Trigger
+                };
+                (event, listens)
+            })
+            .collect()
+    }
+
+    /// [`Self::listened`], each with the wait step taking it (none: its trigger; decision 551,
+    /// the UI showing what a DAG takes from other deployments).
+    #[must_use]
+    pub fn listened_at(&self) -> Vec<(&crate::task::EventNamed, Option<&TaskId>)> {
         let trigger = match &self.trigger {
             Trigger::EventNamed { event } => Some(event),
             Trigger::Event { task, .. } => sensor_event(task),
             _ => None,
         };
         let steps = self.tasks.iter().filter_map(|task| match &task.kind {
-            crate::task::TaskKind::WaitForEvent { event, .. } => Some(event),
-            _ => sensor_event(task),
+            crate::task::TaskKind::WaitForEvent { event, .. } => Some((event, &task.id)),
+            _ => sensor_event(task).map(|event| (event, &task.id)),
         });
         trigger
-            .map(|event| (event, Listens::Trigger))
+            .map(|event| (event, None))
             .into_iter()
-            .chain(steps.map(|event| (event, Listens::WaitStep)))
+            .chain(steps.map(|(event, id)| (event, Some(id))))
             .collect()
     }
 

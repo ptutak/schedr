@@ -33,6 +33,8 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN127 | 2026-12-11 | user | corrects D509 | A queue gives a task back for being slow only while another worker has a free slot |
+| DN126 | 2026-12-11 | user | corrects D551 | A Parcels trigger is shown as the kind Parcels; no parcels badge in the DAG list |
 | DN125 | 2026-12-10 | user | adds to D549 | A depot's readers disagreeing are a warning among the master's problems, in the Status block |
 | DN124 | 2026-12-10 | user | adds to D549 | A depot's read rules are checked within a parse; across parses its readers disagreeing read it all, shown as a problem |
 | DN123 | 2026-12-10 | user | adds to D543 | A Kafka join is never waited for: a start not committed is tried again, a restart or renewal before it starts at the log's end |
@@ -163,6 +165,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D551 | 2026-12-11 | user | built M5.5f | ui-cli | The UI shows what a DAG takes from other deployments: messages and Parcels |
 | D550 | 2026-12-10 | user | built M5.5b | deployment | The webserver's three ports each with an address of its own: api_bind, ui_bind, mailbox_bind |
 | D549 | 2026-12-07 | user | built M5.5d | parcels | Parcels: addressed data between deployments, confirmed and resent (TCP beside events' UDP); depots, receipts, replies |
 | D548 | 2026-12-06 | user | built M5.5b | deployment | oauth2-proxy without a mesh, in schedr's own pod; outside Kubernetes beside each process; no LDAP sign-in |
@@ -1198,6 +1201,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### ui-cli
 
+- D551: The UI shows what a DAG takes from other deployments: messages and Parcels
 - D517: Runs and DAGs in numbered pages
 - D500: The DAGs page filters by name, trigger switch, kind and tag
 - D499: The Metrics page folds the processes that ended into one line

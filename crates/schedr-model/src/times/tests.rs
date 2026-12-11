@@ -148,6 +148,10 @@ fn triggers_are_written_as_people_write_them() {
         trigger_text(&json!({"kind": "once", "at": "2026-12-24T22:00:00Z"}), &utc),
         "once at 2026-12-24 22:00Z"
     );
+    assert_eq!(
+        trigger_text(&json!({"kind": "parcels", "depot": "orders"}), &utc),
+        "depot orders"
+    );
     assert_eq!(trigger_text(&json!({"kind": "none"}), &utc), "-");
 }
 

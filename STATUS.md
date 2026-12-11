@@ -3,7 +3,7 @@
 
 Start here, then read only what the step needs: `PLAN.md` (the step's row), `DECISIONS.md` and `design/<topic>.md`, `BUGS.md`. Reasons are in `JOURNAL.md` (`archive/PROJECT.md` before D367). The notes below come from `status.toml`: edit that, then `make records`.
 
-## Now (2026-12-10)
+## Now (2026-12-11)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
 - **Next step:** M5.4, schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka and RabbitMQ) (decisions D543). Done when: M5.4a to M5.4h done: two deployments exchange messages through a postman, duplicates dropped, an
@@ -13,22 +13,22 @@ federations' postmen and the trust between them.
 - **Then:** R1.5, M6.1, M6.2, M6.3, M6.4.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
-- **Open bugs:** 4; first: B349 (low/possible), B325 (low/possible), B39 (low/possible), B38 (low/possible) (`BUGS.md`).
+- **Open bugs:** 2; first: B39 (low/possible), B38 (low/possible) (`BUGS.md`).
 
 ## Recent
 
+- DN127 (2026-12-11): A queue gives a task back for being slow only while another worker has a free slot (corrects D509)
+- DN126 (2026-12-11): A Parcels trigger is shown as the kind Parcels; no parcels badge in the DAG list (corrects D551)
+- D551 (2026-12-11): The UI shows what a DAG takes from other deployments: messages and Parcels
 - D550 (2026-12-10): The webserver's three ports each with an address of its own
 - DN125 (2026-12-10): A depot's readers disagreeing are a warning among the master's problems, in the Status block (adds to D549)
-- DN124 (2026-12-10): A depot's read rules are checked within a parse; across parses its readers disagreeing read it all, shown as a problem (adds to D549)
-- DN123 (2026-12-10): A Kafka join is never waited for: a start not committed is tried again, a restart or renewal before it starts at the log's end (adds to D543)
-- DN122 (2026-12-10): A Kafka bus makes its clients anew after reading nothing for 10 minutes, the wait doubling while quiet (adds to D543)
+- M5.5f (2026-12-11): The UI shows what a DAG takes from other deployments: messages and Parcels
 - M5.5e (2026-12-10): Chaos over RabbitMQ: events and Parcels between federations while the broker and postmen fail
 - M5.5d (2026-12-10): Parcels between deployments: the DAG side (Parcel node, depots' readers, settling, replies)
-- M5.5b (2026-12-10): Sign-in without a mesh: oauth2-proxy in schedr's own pod, and outside Kubernetes
 
 ## In progress
 
-- Unattended run (2026-12-11): 1.5.0rc1 released (TestPyPI, ghcr.io images, the Helm chart at oci://ghcr.io/ptutak/charts, public, a GitHub pre-release); then every open bug but B38, B39: B314, B338, B339, B326, B342, B346, B347, B348, B350 fixed (causes from Grok's hunt and runs under load), B306 and B315 closed without a cause (JOURNAL.md); B325 and the new B349 left as design questions for the user (heartbeats during the agent's journal wait; a plugin's notifications on the master's core, their order); then the library updates by 2026-11-27 (jiff 0.2 and croner 4, types-paramiko and uvloop held, serde 1.0.230 as 1.0.229 was yanked; the image's task libraries in images/schedr/requirements.txt not touched); then 1.5.0's version commit and tag, its PyPI publish waiting for the user's approval of the `pypi` environment.
+- R1.5 (2026-12-11): 1.5.0rc1 released; every open bug fixed but B38 and B39 (B315 closed without a cause, JOURNAL.md); the library updates by 2026-11-27 (held: jiff 0.2, croner 4, types-paramiko, uvloop; images/schedr/requirements.txt not touched); version 1.5.0 committed. Since then, before the tag: B325, B349 and B351 fixed, M5.5f (D551, DN126: the UI shows the messages and Parcels a DAG takes), DN127 (a queue gives a task back only while another worker has a free slot). Left: full checks, push, CI, Kind and a paired Stress run, then the user's word for the tag v1.5.0 and the `pypi` environment's approval.
 - 1.4.0 released (2026-12-07) on 3837dbd1; R1.4 done.
 - Left for the user: Grok's third idea on B322, `schedr_changes` announced once per master round instead of by each commit's triggers: a decision on the live updates' design, not taken.
 - Left for the user (2026-12-04): Grok's third review of M5.4d2 (a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key); overrule if wanted.

@@ -153,6 +153,12 @@ case $signed_in in
         ;;
 esac
 [ "$signed_in" = "200 $UI/" ] || fail "signing in ended at '$signed_in', not back on the UI"
+# Read again, signed in, until the DAG is parsed: on CI the first page came before it (2026-12-11).
+for _ in $(seq 1 60); do
+    grep -q daily_report "$WORK/page.html" && break
+    sleep 2
+    curl -s -c "$jar" -b "$jar" -o "$WORK/page.html" "$UI/"
+done
 grep -q daily_report "$WORK/page.html" || fail "the UI's page through the proxy has no DAG"
 echo "ok: signed in as $EMAIL, back on the UI"
 

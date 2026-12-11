@@ -1084,6 +1084,12 @@ fn kinds(messages: &[pb::WorkerMessage]) -> Vec<&'static str> {
         .collect()
 }
 
+/// Asks for a shutdown, once, when `now`: on what the master got, not a time guessed (B353: a
+/// `Started` waits for the journal's write, which under load outlasted the 300 ms given it).
+fn shut_down_when(now: bool, requests: &watch::Sender<u32>) {
+    requests.send_if_modified(|asked| now && std::mem::replace(asked, 1) == 0);
+}
+
 /// The one `Rejected` among `seen`.
 fn rejection(seen: &[pb::WorkerMessage]) -> &pb::Rejected {
     seen.iter()
@@ -1804,18 +1810,15 @@ async fn a_shutdown_drains_interrupts_what_still_runs_and_deregisters() {
     let mut waiting = task_json(&json!({"kind": "python"}));
     waiting["id"] = json!("wait");
     let script = vec![assign("a1", &waiting, "sync.py", false)];
-    let done = |m: &[pb::WorkerMessage]| kinds(m).contains(&"leaving");
+    let (requests, shutdown) = watch::channel(0);
+    let done = |m: &[pb::WorkerMessage]| {
+        shut_down_when(kinds(m).contains(&"started"), &requests);
+        kinds(m).contains(&"leaving")
+    };
     let (seen, left) = against_script_with(2, Start::With(vec![]), script, done, |agent| {
         // No grace: the running attempt is interrupted as soon as the drain starts.
         agent.settings.drain.grace = Duration::ZERO;
-        let (requests, shutdown) = watch::channel(0);
         agent.shutdown = Some(shutdown);
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let _ = requests.send(1);
-            // Kept open until the test ends.
-            tokio::time::sleep(Duration::from_secs(30)).await;
-        });
     })
     .await;
     assert_eq!(
@@ -4127,15 +4130,14 @@ async fn a_drain_stops_a_task_early_enough_for_one_try_of_its_cleanup() {
         assign("a1", &with_cleanup, "sync.py", false),
         assign("a2", &plain, "sync.py", false),
     ];
-    let done = |m: &[pb::WorkerMessage]| kinds(m).contains(&"finished: interrupted");
+    let (requests, shutdown) = watch::channel(0);
+    let done = |m: &[pb::WorkerMessage]| {
+        let both = ["a1", "a2"].iter().all(|id| started_at(m, id).is_some());
+        shut_down_when(both, &requests);
+        kinds(m).contains(&"finished: interrupted")
+    };
     let (seen, _) = against_script_with(2, Start::With(vec![]), script, done, |agent| {
-        let (requests, shutdown) = watch::channel(0);
         agent.shutdown = Some(shutdown);
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let _ = requests.send(1);
-            tokio::time::sleep(Duration::from_secs(30)).await;
-        });
     })
     .await;
     assert_eq!(result_in(&seen).attempt_id, "a1");
@@ -4423,6 +4425,88 @@ async fn a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats() {
         .filter(|m| matches!(m.message, Some(worker_message::Message::Heartbeat(_))))
         .count();
     assert!(beats >= 1, "{:?}", kinds(&seen));
+}
+
+/// B325: the journal's wait in front of a fetch keeps the heartbeats going, as the fetch does:
+/// with the writer on a slow disk, a burst's first start was all the master heard of nothing.
+#[tokio::test]
+async fn heartbeats_go_on_while_a_burst_waits_for_the_journal_before_a_fetch() {
+    let mut script = silent_master_leased(true, 60_000);
+    let mut other = assign(
+        "a2",
+        &task_json(&json!({"kind": "python"})),
+        "sync.py",
+        false,
+    );
+    let Some(master_message::Message::AssignTask(assigned)) = &mut other.message else {
+        panic!("expected an assignment")
+    };
+    assigned.inputs_external = true;
+    script.push(other);
+    let master = Scripted {
+        script,
+        inputs_stuck: true,
+        ..Scripted::default()
+    };
+    let (seen, _) = against_master(
+        2,
+        Start::With(vec![]),
+        master,
+        |seen| started_at(seen, "a1").is_some(),
+        |agent| agent.writer_stall = Duration::from_millis(800),
+    )
+    .await;
+    let started = started_at(&seen, "a1").unwrap();
+    let beats = seen[..started]
+        .iter()
+        .filter(|m| matches!(m.message, Some(worker_message::Message::Heartbeat(_))))
+        .count();
+    assert!(
+        beats >= 2,
+        "{beats} heartbeats before a1 started: {:?}",
+        kinds(&seen)
+    );
+}
+
+/// Codex's review of B325: the lease out while the journal is stalled, the wait is given up
+/// whatever finished meanwhile. A task's end handled there waited, untimed, on the same writer
+/// for its own record.
+#[tokio::test]
+async fn a_wait_for_the_journal_given_up_at_the_lease_handles_nothing_more() {
+    let stall = Duration::from_secs(3);
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut agent = offline_agent(dir.path());
+    agent.writer_stall = stall;
+    agent.lease = Some(Duration::from_millis(50));
+    agent.writer().submit(
+        "a1",
+        crate::journal_writer::Op::Write(Box::new(JournalRecord::Running(None))),
+        Journaled::Acknowledged,
+    );
+    let ended = pb::Finished {
+        attempt_id: "a0".to_owned(),
+        ..finished_with(1, 1)
+    };
+    assert!(agent.done_tx.send(Done::TaskEnded(ended)).is_ok());
+    let channel = Channel::from_static("http://127.0.0.1:1").connect_lazy();
+    let (sender, _received) = mpsc::unbounded_channel();
+    let to_master = ToMaster {
+        sender,
+        outbox: SharedOutbox::default(),
+    };
+    let mut heartbeat = tokio::time::interval(Duration::from_millis(20));
+    let began = Instant::now();
+    agent
+        .settle_starts(
+            &to_master,
+            &mut MasterClient::new(channel),
+            (&mut heartbeat, tokio::time::Instant::now()),
+        )
+        .await;
+    let took = began.elapsed();
+    assert!(took < stall / 2, "given up after {took:?}, the lease 50 ms");
+    // Left for the loop, not lost.
+    assert!(matches!(agent.done_rx.try_recv(), Ok(Done::TaskEnded(_))));
 }
 
 #[tokio::test]
@@ -6055,6 +6139,7 @@ async fn a_queued_assignment_is_never_reported_handled_before_it_starts() {
 /// Decision 509: a drain gives the queue back, withdrawn.
 #[tokio::test]
 async fn a_drain_gives_the_queue_back() {
+    let (requests, shutdown) = watch::channel(0);
     let master = Scripted {
         script: [vec![registered()], waits(&["a1"]), quick(&["a2"])].concat(),
         ..Scripted::default()
@@ -6063,16 +6148,18 @@ async fn a_drain_gives_the_queue_back() {
         1,
         Start::With(vec![]),
         master,
-        |sent| !rejected_as(sent, pb::RejectReason::Withdrawn).is_empty(),
+        |sent| {
+            // a1 runs and a2, behind it, is in the queue.
+            let queued = sent.iter().any(|m| match &m.message {
+                Some(worker_message::Message::Heartbeat(beat)) => beat.queue_head_age_ms > 0,
+                _ => false,
+            });
+            shut_down_when(queued && started_at(sent, "a1").is_some(), &requests);
+            !rejected_as(sent, pb::RejectReason::Withdrawn).is_empty()
+        },
         |agent| {
             agent.settings.queue_depth = 1;
-            let (requests, shutdown) = watch::channel(0);
             agent.shutdown = Some(shutdown);
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                let _ = requests.send(1);
-                tokio::time::sleep(Duration::from_secs(30)).await;
-            });
         },
     )
     .await;

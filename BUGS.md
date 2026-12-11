@@ -53,25 +53,8 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B349: a chatty plugin's notifications are answered on the master's core, delaying its rounds on a slow database | 2 | low | possible | performance |
-| 2 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
-| 3 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 4 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-
-## B349: a chatty plugin's notifications are answered on the master's core, delaying its rounds on a slow database
-
-- **Rating:** severity **low**, probability **possible**, performance (score 2): A task's or plugin's notification (`NOTIFICATIONS`) is planned and written under the master's core lock (`plan_api_call` answers it inline, core/task_api.rs:289; `alone_served` holds the core across it, service.rs:1696), its reads of the attempt, the run and its record and its quota write all in the worker's turn; other API calls run outside the lock. A plugin sending at its cap (100 on their way) on a slow database delays the master's rounds by those writes.
-- **Found:** Grok's hunt of B348 (2026-12-11), from that test's make check log: the plain run missed its 30 s while three plugins filled their notification queues (the test's budget is raised; this is the code side).
-- **Why not fixed in the unattended run:** answering notifications outside the core changes their order: today one worker's notifications are checked and queued in the order it sent them, within its turn; as jobs they could be written out of order, or find their attempt ended. A change to the component's shape (message order): a design question for the user.
-- **A fix:** check the attempt under the core (as now), and run the rest (the run's reads, the quota write) as a job outside it, keeping one worker's notifications in order (a queue per worker, or per attempt).
-
-## B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load
-
-- **Rating:** severity **low**, probability **possible**, tests (score 2): the test drives the agent against a scripted master (no database) and waits 10 s for a stop and a heartbeat; under `make check`'s coverage build the agent sent its Register and Warnings and nothing more in those 10 s; alone it passes in 1.6 s (5 of 5), and in 3 runs of the agent suite it didn't fail.
-- **Found:** `make check` on 2026-12-07 (the squashed B322 and B323 commits, which don't touch the agent): `crates/schedr-agent/src/agent/tests.rs:1004`, `the agent didn't send what was expected` with only Register and Warnings seen. Cause not known: timing under load or a race the load exposes.
-- **Cause (Grok's hunt, 2026-12-11, proven with a throwaway test stalling the journal):** before the fetch, `assign_group` awaits `start_group`, then `settle_starts` and `flush_journal` (agent.rs:4037), which polls neither the heartbeat nor the lease's cutoff, as `fetch_with_timers` does; a journal flush slow under make check's disk leaves only Register and Warnings sent for the harness's 10 s. A deployment meets the same gap for the length of a journal flush (no late launch: `start_journaled` refuses a start past the lease).
-- **Why not fixed in the unattended run:** polling the heartbeat and the cutoff during the journal's wait reworks the agent's session loop (its heartbeat and cutoff timing): a design question for the user.
-- **A fix:**
+| 1 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 2 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
 
 ## B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7)
 

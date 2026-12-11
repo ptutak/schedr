@@ -23,7 +23,7 @@
 ## queue
 
 - `assignment/queue/worker-queue` [built] (D509, DN13): A worker holds assigned tasks past its slots, ceil(slots x `SCHEDR_HIDDEN__WORKER__QUEUE_FACTOR` (0.5)) deep, unless `[worker] queue = false`; the master fills free slots first, then queues where there is most room, never moving a queued task.
-- `assignment/queue/give-back` [built] (D509, DN13): Every `WORKER__QUEUE_CHECK_INTERVAL` (1 s) a worker whose queue head is older than the cluster's slow-equals (the median head age of workers with a queue times 3, at least 1 s) gives back its tail task, withdrawn without a retry; a cancel gives a queued task back withdrawn, a drain the whole queue.
+- `assignment/queue/give-back` [built] (D509, DN13, DN127): Every `WORKER__QUEUE_CHECK_INTERVAL` (1 s) a worker whose queue head is older than the cluster's slow-equals (the median head age of workers with a queue times 3, at least 1 s) gives back its tail task, withdrawn without a retry, only while another worker's last heartbeat reports a free slot (else the master answers 0: nothing is slow); a cancel gives a queued task back withdrawn, a drain the whole queue.
 
 ## extensions
 

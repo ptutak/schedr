@@ -3938,8 +3938,10 @@ impl<E: Executor> Agent<E> {
             // network, they start now.
             if assign.inputs_external && !ready.is_empty() {
                 Box::pin(self.start_group(std::mem::take(&mut ready), to_master, opened)).await;
-                // Started now, on disk first (M5.2d): not held up by the fetch.
-                Box::pin(self.settle_starts(to_master, client)).await;
+                // Started now, on disk first (M5.2d): not held up by the fetch. The session's
+                // timers go on meanwhile (B325).
+                let timers = (&mut *heartbeat, opened);
+                Box::pin(self.settle_starts(to_master, client, timers)).await;
                 held = Held::default();
             }
             // Cut off (a fetch reaching the cutoff, or the alive tick) or past the lease: the
@@ -4032,9 +4034,43 @@ impl<E: Executor> Agent<E> {
     }
 
     /// Waits for the journal writer, then handles what it reported (and anything else done
-    /// meanwhile, in order): starts handed to it are launched before the loop is held up.
-    async fn settle_starts(&mut self, to_master: &ToMaster, client: &mut MasterClient<Channel>) {
-        self.flush_journal().await;
+    /// meanwhile, in order): starts handed to it are launched before the loop is held up. The
+    /// session's timers go on meanwhile, as during a fetch
+    /// ([`Self::fetch_with_timers`]): heartbeats sent, triggers stopped at their cutoff, and the
+    /// wait given up once the lease has run out (B325: a slow disk under load sent nothing but
+    /// the registration for 10 s). Given up, what the writer reports later is handled in the
+    /// loop, where a start past the lease is refused ([`Self::start_journaled`]).
+    async fn settle_starts(
+        &mut self,
+        to_master: &ToMaster,
+        client: &mut MasterClient<Channel>,
+        (heartbeat, opened): (&mut tokio::time::Interval, tokio::time::Instant),
+    ) {
+        if let Some(flushed) = self
+            .writer
+            .as_ref()
+            .map(crate::journal_writer::Writer::flushed)
+        {
+            tokio::pin!(flushed);
+            loop {
+                self.publish_deadline();
+                let give_up_at = earliest(self.cut_off_at(), self.silent_at(opened));
+                let triggers_at = self.triggers_cut_off_at();
+                tokio::select! {
+                    () = &mut flushed => break,
+                    () = at(triggers_at) => self.stop_triggers_cut_off(),
+                    _ = heartbeat.tick() => self.send_beat(to_master),
+                    () = at(give_up_at) => {
+                        // Given up: what finished meanwhile is left to the loop, which ends the
+                        // session now. Handled here, an end's own journal write would wait on
+                        // the same stalled writer, untimed (Codex's review of B325).
+                        if self.silent_too_long(opened) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
         while let Ok(done) = self.done_rx.try_recv() {
             Box::pin(self.on_done(done, Some((to_master, &mut *client)))).await;
         }

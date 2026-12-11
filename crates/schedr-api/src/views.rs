@@ -107,6 +107,128 @@ pub struct DagView {
     /// (decision 179). Only on one DAG's view, not in the list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// The messages its current version takes from other deployments (decision 551): each
+    /// event its trigger or a wait step waits for, with the senders it takes. Events posted in
+    /// its own deployment are always taken, so not listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<MessagesView>,
+    /// The Parcels its current version takes (decision 551): each depot it reads, and each of
+    /// its `Parcel` nodes' reply boxes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parcels: Vec<ParcelsView>,
+}
+
+/// Messages a DAG takes from other deployments: an event its trigger or a wait step waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MessagesView {
+    /// The event's name, or the prefix of the names it takes, as written.
+    pub event: String,
+    /// Whether `event` is a prefix: every name starting with it.
+    pub prefix: bool,
+    /// The wait step waiting for it; none for its trigger.
+    pub task_id: Option<String>,
+    /// Whom it takes them from, beside the senders named: `trusted` (any verified sender),
+    /// `anyone` (unverified too), `own` (its own federation's).
+    pub from: Vec<String>,
+    /// The senders `messages=` names: `prod-eu`, `acme-eu/prod-eu`, `acme-eu/*`, `*/prod-eu`.
+    /// Apart from `from`: a sender may be named `anyone`.
+    pub senders: Vec<String>,
+}
+
+/// Parcels a DAG takes: from a depot, or into a `Parcel` node's reply box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ParcelsView {
+    /// The depot; none for a reply box.
+    pub depot: Option<String>,
+    /// The `Parcel` node whose replies it takes; none for a depot.
+    pub replies_to: Option<String>,
+    /// Whether the DAG reads them: a `Parcel` node's replies are kept while its run lives, read
+    /// by a `.replies()` or not. Always for a depot.
+    pub read: bool,
+    /// The senders its reader takes (`acme-eu/prod-eu`, `acme-eu/*`, ...); none for a reply
+    /// box, which takes whoever its Parcel was sent to.
+    pub senders: Vec<String>,
+    /// Only Parcels of this key: its value (a secret in it masked), or `set for each run` when
+    /// the run decides it; none for any key.
+    pub key: Option<String>,
+}
+
+impl MessagesView {
+    /// What `dag` takes from other deployments as messages.
+    #[must_use]
+    pub fn of(dag: &schedr_model::Dag) -> Vec<Self> {
+        dag.listened_at()
+            .into_iter()
+            .filter(|(event, _)| event.messages.takes_messages())
+            .map(|(event, step)| {
+                let (mut from, mut senders) = (Vec::new(), Vec::new());
+                for accept in &event.messages.0 {
+                    match accept {
+                        schedr_model::messages::Accept::Trusted => from.push("trusted".to_owned()),
+                        schedr_model::messages::Accept::Anyone => from.push("anyone".to_owned()),
+                        schedr_model::messages::Accept::Own => from.push("own".to_owned()),
+                        schedr_model::messages::Accept::Sender(form) => {
+                            senders.push(form.to_string());
+                        }
+                    }
+                }
+                Self {
+                    event: event.of.as_str().to_owned(),
+                    prefix: matches!(event.of, schedr_model::task::EventOf::Prefix(_)),
+                    task_id: step.map(ToString::to_string),
+                    from,
+                    senders,
+                }
+            })
+            .collect()
+    }
+}
+
+impl ParcelsView {
+    /// What `dag` takes as Parcels: the depots it reads, then its `Parcel` nodes' reply boxes.
+    #[must_use]
+    pub fn of(dag: &schedr_model::Dag) -> Vec<Self> {
+        // Masked, as every view of a Parcel's key (Codex's review of M5.5f).
+        let key = |reader: &schedr_model::parcels::Reader| {
+            reader.key.as_ref().map(|key| match key {
+                schedr_model::value::Value::Literal(serde_json::Value::String(text)) => {
+                    mask_text(text)
+                }
+                schedr_model::value::Value::Literal(value) => mask_text(&value.to_string()),
+                _ => "set for each run".to_owned(),
+            })
+        };
+        let depots = dag.depots.iter().map(|depot| Self {
+            depot: Some(depot.name.as_str().to_owned()),
+            replies_to: None,
+            read: true,
+            senders: depot
+                .reader
+                .senders
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            key: key(&depot.reader),
+        });
+        // Every `Parcel` node's, read or not: its replies are stored while its run lives. By
+        // node once: the DAG list makes this view of every DAG at each refresh.
+        let readers: HashMap<_, _> = dag.replies.iter().map(|r| (&r.parcel, &r.reader)).collect();
+        let replies = dag
+            .tasks
+            .iter()
+            .filter(|task| matches!(task.kind, schedr_model::TaskKind::Parcel { .. }))
+            .map(|task| {
+                let reader = readers.get(&task.id);
+                Self {
+                    depot: None,
+                    replies_to: Some(task.id.to_string()),
+                    read: reader.is_some(),
+                    senders: Vec::new(),
+                    key: reader.and_then(|reader| key(reader)),
+                }
+            });
+        depots.chain(replies).collect()
+    }
 }
 
 /// A concurrency limit and how many of what it limits run now: open attempts (assigned, not
@@ -210,6 +332,8 @@ impl DagView {
             limits: Vec::new(),
             params: Vec::new(),
             warnings: Vec::new(),
+            messages: current.map(MessagesView::of).unwrap_or_default(),
+            parcels: current.map(ParcelsView::of).unwrap_or_default(),
         }
     }
 }

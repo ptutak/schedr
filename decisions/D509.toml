@@ -17,7 +17,8 @@ master fills free slots first, then queues on the worker with the most queue roo
 Each heartbeat carries the queue head's age (`queue_head_age_ms`, 0 when empty); the
 `HeartbeatAck` carries the cluster's slow-equals: the median of the ages of the workers with a
 queue (one without, which says 0 busy or not, not counted) times k, at least a floor (hidden:
-`MASTER__SLOW_EQUALS_FACTOR` 3, `MASTER__SLOW_EQUALS_FLOOR` 1 s). Every
+`MASTER__SLOW_EQUALS_FACTOR` 3, `MASTER__SLOW_EQUALS_FLOOR` 1 s), or 0, nothing slow, while no
+other worker's last heartbeat reports a free slot (decision note 127). Every
 `WORKER__QUEUE_CHECK_INTERVAL` (1 s) a worker whose head is older than the latest slow-equals
 gives back one task from the tail, `Rejected` withdrawn: undone, no retry used. A cancel gives a
 queued task back the same way (the master ends it cancelled, no try); a drain gives the queue

@@ -35,7 +35,7 @@
     <tr>
       <td><a href="{{ row.href }}">{{ row.dag_id }}</a>{% if row.conflict %} <span class="badge warning" title="Other files define the same ID">conflict</span>{% endif %}{% if let Some(why) = row.held %} <span class="badge warning" title="{{ why }}">held</span>{% endif %}{% if !row.description.is_empty() %}<div class="summary" title="{{ row.description }}">{{ row.description }}</div>{% endif %}</td>
       {% if several %}<td>{{ row.deployment }}</td>{% endif %}
-      <td class="trigger"><span class="trigger-kind">{{ row.trigger_kind }}</span>{% if !row.manual_only() %} <span class="mono">{{ row.schedule }}</span>{% endif %}{% if row.paused %} <span class="badge paused" title="Its trigger is switched off: it starts no runs">paused</span>{% else if !row.manual_only() %} <span class="badge active" title="Its trigger starts its runs">active</span>{% endif %}</td>
+      <td class="trigger"><span class="trigger-kind">{{ row.trigger_kind }}</span>{% if !row.manual_only() %} <span class="mono">{{ row.schedule }}</span>{% endif %}{% if row.paused %} <span class="badge paused" title="Its trigger is switched off: it starts no runs">paused</span>{% else if !row.manual_only() %} <span class="badge active" title="Its trigger starts its runs">active</span>{% endif %}{% if !row.messages.is_empty() %} <span class="badge accepts" title="It takes messages from other deployments: its page says which, and from whom">messages</span>{% endif %}</td>
       <td>{% for tag in row.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</td>
       <td class="mono dim">{{ row.location }}</td>
     </tr>

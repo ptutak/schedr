@@ -54,7 +54,7 @@ pub struct DagRow {
     /// What starts its runs.
     pub starts: Starts,
     /// Its trigger's kind, as the UI names it: `Schedule` (cron, every, once), `Run of`,
-    /// `Chained`, `Event`, or `Manual` (none).
+    /// `Chained`, `Event`, `Parcels`, or `Manual` (none).
     pub trigger_kind: &'static str,
     /// Its trigger as people write it (`0 3 * * * (Europe/Warsaw)`, `every 1h`, `-`).
     pub schedule: String,
@@ -69,6 +69,85 @@ pub struct DagRow {
     /// Why it is held, while its file fails to import (decision 72): no runs are created and
     /// it can't be triggered.
     pub held: Option<String>,
+    /// The messages it takes from other deployments (decision 551): the DAG page lists them,
+    /// the DAGs page shows a badge.
+    pub messages: Vec<Accepted>,
+    /// The Parcels it takes (decision 551), listed on the DAG page.
+    pub parcels: Vec<Accepted>,
+}
+
+/// One thing a DAG takes from other deployments, as the DAG page lists it: `name` (an event, a
+/// depot, a `Parcel` node), where it is taken, and from whom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accepted {
+    /// The event's name or prefix, the depot's name, or the `Parcel` node's ID.
+    pub name: String,
+    /// Where: `by its trigger`, `by wait step x`, `depot`, `replies to its Parcel`; with its key.
+    pub at: String,
+    /// From whom.
+    pub from: String,
+}
+
+impl Accepted {
+    /// The messages of `dag`.
+    fn messages(dag: &DagView) -> Vec<Self> {
+        dag.messages
+            .iter()
+            .map(|m| Self {
+                name: if m.prefix {
+                    format!("{}…", m.event)
+                } else {
+                    m.event.clone()
+                },
+                at: m.task_id.as_ref().map_or_else(
+                    || "by its trigger".to_owned(),
+                    |task| format!("by wait step {task}"),
+                ),
+                from: m
+                    .from
+                    .iter()
+                    .map(|from| match from.as_str() {
+                        "trusted" => "any verified sender".to_owned(),
+                        "anyone" => "anyone, unverified too".to_owned(),
+                        "own" => "its own federation".to_owned(),
+                        other => other.to_owned(),
+                    })
+                    .chain(m.senders.iter().map(|sender| format!("sender {sender}")))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            })
+            .collect()
+    }
+
+    /// The Parcels `dag` takes.
+    fn parcels(dag: &DagView) -> Vec<Self> {
+        dag.parcels
+            .iter()
+            .map(|p| {
+                let key = p
+                    .key
+                    .as_ref()
+                    .map(|key| format!(", key {key}"))
+                    .unwrap_or_default();
+                match (&p.depot, &p.replies_to) {
+                    (Some(depot), _) => Self {
+                        name: depot.clone(),
+                        at: format!("depot{key}"),
+                        from: p.senders.join(", "),
+                    },
+                    (None, replies_to) => Self {
+                        name: replies_to.clone().unwrap_or_default(),
+                        at: if p.read {
+                            format!("replies to its Parcel{key}")
+                        } else {
+                            "replies to its Parcel, which nothing in it reads".to_owned()
+                        },
+                        from: "whoever it was sent to".to_owned(),
+                    },
+                }
+            })
+            .collect()
+    }
 }
 
 /// `GET /`: the DAGs of every deployment, by ID.
@@ -113,6 +192,20 @@ struct ViewTab {
 const EVENT_FIELDS: &str = r#"<label class="field">Event key <input name="event_key" required size="28" autocomplete="off"></label>
 <label class="field">Event data (JSON) <textarea name="event_data" rows="3" cols="40" placeholder="null"></textarea></label>
 <p class="dim">Its tasks read this as <code>dag_ctx.event</code>. It isn't stored as an event, so the real one with this key still starts a run.</p>"#;
+
+/// The same for a DAG started by Parcels (B351): its run's event is a Parcel, whose every field
+/// `ReceivedParcel` needs, its time tagged as the master's `parcel_value` writes it.
+const PARCEL_FIELDS: &str = r#"<label class="field">Event key <input name="event_key" required size="28" autocomplete="off"></label>
+<label class="field">The Parcel (JSON) <textarea name="event_data" rows="9" cols="60" required>{
+  "id": "by-hand",
+  "sender": "federation/sender",
+  "depot": null,
+  "key": null,
+  "in_reply_to": null,
+  "data": null,
+  "received_at": {"$datetime": "2026-01-01T00:00:00Z"}
+}</textarea></label>
+<p class="dim">Its tasks read this as <code>dag_ctx.event.data</code>, a <code>ReceivedParcel</code>. It isn't stored as a Parcel: no depot holds it, and a reply to it has no Parcel to answer.</p>"#;
 
 /// How many events a DAG's page lists.
 const EVENTS_SHOWN: u32 = 20;
@@ -177,15 +270,15 @@ async fn switched_off_in<T: Transport>(
     (switched_off, why)
 }
 
-/// Whether a manual run of the DAG brings an event: an event trigger's, a `RunOf`'s (decision
-/// 353) or an `EventNamed`'s (decision 354).
-fn takes_event(dag: &DagView) -> bool {
-    dag.trigger.as_ref().is_some_and(|trigger| {
-        matches!(
-            trigger["kind"].as_str(),
-            Some("event" | "run_of" | "event_named")
-        )
-    })
+/// The trigger dialog's fields for the event a manual run of the DAG brings, as
+/// `Trigger::brings_event` says: an event trigger's, a `RunOf`'s (decision 353), an
+/// `EventNamed`'s (decision 354) or a Parcel (decision 549); empty for a DAG whose runs bring none.
+fn event_fields(dag: &DagView) -> &'static str {
+    match dag.trigger.as_ref().and_then(|t| t["kind"].as_str()) {
+        Some("event" | "run_of" | "event_named") => EVENT_FIELDS,
+        Some("parcels") => PARCEL_FIELDS,
+        _ => "",
+    }
 }
 
 /// Its trigger, for a DAG a trigger starts.
@@ -358,11 +451,7 @@ struct DagPage {
 /// and the backfill dialog's, rendered.
 fn dialog_params(dag: &DagView) -> Result<(String, String), askama::Error> {
     let params = TriggerParams::of(&dag.params).render()?;
-    let trigger = if takes_event(dag) {
-        format!("{params}{EVENT_FIELDS}")
-    } else {
-        params.clone()
-    };
+    let trigger = format!("{params}{}", event_fields(dag));
     Ok((trigger, params))
 }
 
@@ -884,6 +973,7 @@ fn dag_row<T>(page: &Page, deployment: &Deployment<T>, dag: &DagView) -> DagRow 
             Some("run_of") => "Run of",
             Some("chained") => "Chained",
             Some("event" | "event_named") => "Event",
+            Some("parcels") => "Parcels",
             Some(_) => "Other",
         },
         schedule: dag.trigger.as_ref().map_or_else(
@@ -895,6 +985,8 @@ fn dag_row<T>(page: &Page, deployment: &Deployment<T>, dag: &DagView) -> DagRow 
         location: dag.location.as_ref().map(location).unwrap_or_default(),
         conflict: dag.conflict.as_ref().is_some_and(|c| !c.is_empty()),
         held: dag.held.as_ref().map(|h| h.reason.clone()),
+        messages: Accepted::messages(dag),
+        parcels: Accepted::parcels(dag),
     }
 }
 

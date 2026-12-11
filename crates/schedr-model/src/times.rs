@@ -192,6 +192,7 @@ pub fn trigger_text(trigger: &serde_json::Value, local: &TimeZone) -> String {
                 trigger["event"]["prefix"].as_str().unwrap_or_default()
             ),
         },
+        Some("parcels") => format!("depot {}", trigger["depot"].as_str().unwrap_or_default()),
         _ => "-".to_owned(),
     };
     let mut parts = vec![text];

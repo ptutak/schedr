@@ -167,12 +167,25 @@ impl<T: Send + 'static> Writer<T> {
 
     /// Waits until every request handed in so far is handled.
     pub async fn flush(&self) {
+        flushed(Arc::clone(&self.pending)).await;
+    }
+
+    /// [`Self::flush`] as a future of its own, holding no borrow of the writer: a caller waits
+    /// for it beside its other timers (B325: the agent's heartbeats during the wait).
+    pub fn flushed(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        flushed(Arc::clone(&self.pending))
+    }
+}
+
+/// Waits until `pending`'s count is 0.
+async fn flushed(pending: Arc<(AtomicUsize, Notify)>) {
+    {
         loop {
             // Armed before the count is read: a group ending in between still wakes it.
-            let notified = self.pending.1.notified();
+            let notified = pending.1.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if self.pending.0.load(Ordering::SeqCst) == 0 {
+            if pending.0.load(Ordering::SeqCst) == 0 {
                 return;
             }
             notified.await;

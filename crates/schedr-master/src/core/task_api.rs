@@ -116,6 +116,164 @@ pub enum ApiCallPlan {
     Answered(Box<Outgoing>),
     /// To run (boxed: a task's Parcel makes it the larger by far).
     Run(Box<ApiJob>),
+    /// A notification to queue, away from the core's lock as a call to run is (B349: a chatty
+    /// plugin's writes on a slow database held the core up); in no particular order.
+    Notify(Box<NotifyJob>),
+}
+
+/// A task's or plugin's notification (`POST /api/v1/notifications`), checked and queued with
+/// what it needs, none of it the core's own state.
+#[derive(Debug)]
+pub struct NotifyJob {
+    db: schedr_db::Database,
+    notifications: std::sync::Arc<crate::notifications::Notifications>,
+    metrics: crate::metrics::MasterMetrics,
+    worker_id: String,
+    call: pb::ApiCall,
+    now: jiff::Timestamp,
+}
+
+impl NotifyJob {
+    /// Checks and queues the notification: the answer for the worker. A database failure is
+    /// answered 503 (its key makes sending it again safe) and logged.
+    pub async fn run(self) -> Outgoing {
+        let (status, body) = match self.queue().await {
+            Ok(answered) => answered,
+            Err(error) => {
+                tracing::error!(worker_id = self.worker_id, %error, "a notification not queued");
+                (
+                    503,
+                    refusal("the master's database failed: send it again (its key keeps it once)"),
+                )
+            }
+        };
+        answer(&self.worker_id, self.call.request_id, status, body)
+    }
+
+    /// What `to` queues for `event`, or the call's refusal.
+    fn rows(
+        &self,
+        event: &mut crate::notifications::Event<'_>,
+        task_id: &schedr_model::TaskId,
+        to: &NotifyTo,
+    ) -> Result<Vec<schedr_db::notifications::NewNotification>, (u16, Vec<u8>)> {
+        match to {
+            NotifyTo::Channel(channel) => match self.notifications.message(event, channel) {
+                Ok(queued) => Ok(vec![queued]),
+                Err(why) => Err((400, refusal(&why))),
+            },
+            NotifyTo::ExtensionEvent(name) => {
+                extension_event(&self.notifications, &self.metrics, event, task_id, name)
+                    .ok_or_else(|| {
+                        (
+                            403,
+                            refusal("only an extension's plugin tells of an extension's event"),
+                        )
+                    })
+            }
+        }
+    }
+
+    /// A task's own notification (decision 421): to a channel of its DAG, or a server one,
+    /// queued with its count, at most `[notifications] max_per_attempt` an attempt.
+    async fn queue(&self) -> Result<(u16, Vec<u8>), CoreError> {
+        let (worker_id, call, now) = (self.worker_id.as_str(), &self.call, self.now);
+        if !call.trigger_dag_id.is_empty() {
+            return Ok((
+                403,
+                refusal("a trigger can't send notifications; a task can"),
+            ));
+        }
+        // A moved cleanup's process calls under its hold's ID, and only the current hold's
+        // counts (decision 535).
+        let hold = HoldId::parse(&call.attempt_id);
+        let attempt = self.db.attempt(hold.attempt()).await?;
+        let Some(attempt) =
+            attempt.filter(|a| a.worker_id == worker_id && a.hold() == hold && a.status.is_none())
+        else {
+            return Ok((403, refusal("no open attempt of this worker makes it")));
+        };
+        let request = match NotifyRequest::read(&call.body_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return Ok((
+                    400,
+                    refusal(&format!(
+                        "the body is {{\"channel\": ..., \"text\": ..., \"data\": ...}}: {error}"
+                    )),
+                ));
+            }
+        };
+        let Some(run) = self.db.run_tasks(&attempt.run_id).await? else {
+            return Ok((404, refusal("the attempt's run is gone")));
+        };
+        let task = if attempt.map_index >= 0 {
+            format!("{}[{}]", attempt.task_id, attempt.map_index)
+        } else {
+            attempt.task_id.to_string()
+        };
+        let mut event = crate::notifications::Event::new(&run.dag, now);
+        event.run_id = Some(&attempt.run_id);
+        event.task = Some(&task);
+        event.attempt = Some(attempt.try_number);
+        event.state = Some("running");
+        event.text = request.text;
+        event.data = request.data;
+        event.planned_for = self
+            .db
+            .run_record(&attempt.run_id)
+            .await?
+            .map(|r| r.planned_for);
+        let queued = match self.rows(&mut event, &attempt.task_id, &request.to) {
+            Ok(queued) => queued,
+            Err(refused) => return Ok(refused),
+        };
+        let max = self.notifications.max_per_attempt;
+        let db = &self.db;
+        let key = call.idempotency_key.as_str();
+        // Over the quota rolls the whole write back, the call's key with it: sent again, it is
+        // refused again (not taken for one that was queued).
+        let sent = Box::pin(db.atomically(async {
+            // Sent again (its agent reconnected before the answer): queued already.
+            if !key.is_empty() && !db.first_notification_request(&attempt.id, key).await? {
+                return Ok(());
+            }
+            match db.count_attempt_notification(&hold, worker_id, max).await? {
+                schedr_db::notifications::NotificationCount::Counted => {}
+                schedr_db::notifications::NotificationCount::OverQuota => {
+                    return Err(Unsent::OverQuota);
+                }
+                schedr_db::notifications::NotificationCount::NotOpen => {
+                    return Err(Unsent::NotOpen);
+                }
+            }
+            db.queue_notifications(&queued, now).await?;
+            Ok(())
+        }))
+        .await;
+        let counted = match sent {
+            Ok(()) => true,
+            Err(Unsent::OverQuota) => false,
+            Err(Unsent::NotOpen) => {
+                return Ok((403, refusal("no open attempt of this worker makes it")));
+            }
+            Err(Unsent::Db(error)) => return Err(error.into()),
+        };
+        Ok(if counted {
+            (
+                202,
+                serde_json::to_vec(&serde_json::json!({"queued": true})).unwrap_or_default(),
+            )
+        } else {
+            (
+                429,
+                refusal(&format!(
+                    "this attempt has sent {max} notifications, the most it may \
+                     ([notifications] max_per_attempt)"
+                )),
+            )
+        })
+    }
 }
 
 fn answer(worker_id: &str, request_id: u64, status: u16, body: Vec<u8>) -> Outgoing {
@@ -138,6 +296,9 @@ fn answer(worker_id: &str, request_id: u64, status: u16, body: Vec<u8>) -> Outgo
 enum Unsent {
     /// Past `[notifications] max_per_attempt`.
     OverQuota,
+    /// Its attempt ended, or its cleanup moved, since it was checked (as Codex's review of
+    /// B349 found the job could meet).
+    NotOpen,
     /// The database failed.
     Db(schedr_db::DbError),
 }
@@ -202,39 +363,39 @@ fn refusal(why: &str) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({ "error": why })).unwrap_or_default()
 }
 
-impl MasterCore {
-    /// What a plugin's event (M5.2i8) queues: to each channel of `event`'s DAG subscribed to
-    /// `EXTENSION_EVENT` (DN20), its extension, version and `name` in its details. Only an
-    /// extension task's plugin, through its worker (which checked the event is declared), tells
-    /// of one: none for another task.
-    fn extension_event(
-        &self,
-        event: &mut crate::notifications::Event<'_>,
-        task_id: &schedr_model::TaskId,
-        name: &str,
-    ) -> Option<Vec<schedr_db::notifications::NewNotification>> {
-        let (extension, version) =
-            event
-                .dag
-                .tasks
-                .iter()
-                .find(|t| &t.id == task_id)
-                .and_then(|t| match &t.kind {
-                    schedr_model::TaskKind::Extension { name, version, .. } => {
-                        Some((name.clone(), version.clone()))
-                    }
-                    _ => None,
-                })?;
-        event.details = serde_json::json!({
-            "extension": extension, "version": version, "event": name,
-        });
-        Some(self.notifications.queued(
-            event,
-            schedr_model::notify::NotifyEvent::ExtensionEvent,
-            &self.metrics,
-        ))
-    }
+/// What a plugin's event (M5.2i8) queues: to each channel of `event`'s DAG subscribed to
+/// `EXTENSION_EVENT` (DN20), its extension, version and `name` in its details. Only an
+/// extension task's plugin, through its worker (which checked the event is declared), tells
+/// of one: none for another task.
+fn extension_event(
+    notifications: &crate::notifications::Notifications,
+    metrics: &crate::metrics::MasterMetrics,
+    event: &mut crate::notifications::Event<'_>,
+    task_id: &schedr_model::TaskId,
+    name: &str,
+) -> Option<Vec<schedr_db::notifications::NewNotification>> {
+    let (extension, version) = event
+        .dag
+        .tasks
+        .iter()
+        .find(|t| &t.id == task_id)
+        .and_then(|t| match &t.kind {
+            schedr_model::TaskKind::Extension { name, version, .. } => {
+                Some((name.clone(), version.clone()))
+            }
+            _ => None,
+        })?;
+    event.details = serde_json::json!({
+        "extension": extension, "version": version, "event": name,
+    });
+    Some(notifications.queued(
+        event,
+        schedr_model::notify::NotifyEvent::ExtensionEvent,
+        metrics,
+    ))
+}
 
+impl MasterCore {
     /// A task's request through its worker, run here (the core's callers that hold no lock
     /// across it; the hub runs [`Self::plan_api_call`]'s job outside its lock).
     pub(crate) async fn api_call(
@@ -247,6 +408,7 @@ impl MasterCore {
             match self.plan_api_call(worker_id, call, now).await? {
                 ApiCallPlan::Answered(answer) => *answer,
                 ApiCallPlan::Run(job) => (*job).run().await,
+                ApiCallPlan::Notify(job) => (*job).run().await,
             },
         ])
     }
@@ -292,13 +454,14 @@ impl MasterCore {
             .map_or(call.path.as_str(), |(bare, _)| bare)
             == NOTIFICATIONS
         {
-            let (status, body) = self.notify_call(worker_id, &call, now).await?;
-            return Ok(ApiCallPlan::Answered(Box::new(answer(
-                worker_id,
-                call.request_id,
-                status,
-                body,
-            ))));
+            return Ok(ApiCallPlan::Notify(Box::new(NotifyJob {
+                db: self.db.clone(),
+                notifications: std::sync::Arc::clone(&self.notifications),
+                metrics: self.metrics.clone(),
+                worker_id: worker_id.to_owned(),
+                call,
+                now,
+            })));
         }
         let Some(caller) = self.api_caller(worker_id, &call).await? else {
             return refuse(403, "no open attempt or trigger of this worker makes it");
@@ -400,115 +563,6 @@ impl MasterCore {
                 run_id: attempt.run_id,
             },
         )))
-    }
-
-    /// A task's own notification (decision 421): to a channel of its DAG, or a server one,
-    /// queued with its count, at most `[notifications] max_per_attempt` an attempt.
-    async fn notify_call(
-        &self,
-        worker_id: &str,
-        call: &pb::ApiCall,
-        now: jiff::Timestamp,
-    ) -> Result<(u16, Vec<u8>), CoreError> {
-        if !call.trigger_dag_id.is_empty() {
-            return Ok((
-                403,
-                refusal("a trigger can't send notifications; a task can"),
-            ));
-        }
-        // A moved cleanup's process calls under its hold's ID, and only the current hold's
-        // counts (decision 535).
-        let hold = HoldId::parse(&call.attempt_id);
-        let attempt = self.db.attempt(hold.attempt()).await?;
-        let Some(attempt) =
-            attempt.filter(|a| a.worker_id == worker_id && a.hold() == hold && a.status.is_none())
-        else {
-            return Ok((403, refusal("no open attempt of this worker makes it")));
-        };
-        let request = match NotifyRequest::read(&call.body_json) {
-            Ok(request) => request,
-            Err(error) => {
-                return Ok((
-                    400,
-                    refusal(&format!(
-                        "the body is {{\"channel\": ..., \"text\": ..., \"data\": ...}}: {error}"
-                    )),
-                ));
-            }
-        };
-        let Some(run) = self.db.run_tasks(&attempt.run_id).await? else {
-            return Ok((404, refusal("the attempt's run is gone")));
-        };
-        let task = if attempt.map_index >= 0 {
-            format!("{}[{}]", attempt.task_id, attempt.map_index)
-        } else {
-            attempt.task_id.to_string()
-        };
-        let mut event = crate::notifications::Event::new(&run.dag, now);
-        event.run_id = Some(&attempt.run_id);
-        event.task = Some(&task);
-        event.attempt = Some(attempt.try_number);
-        event.state = Some("running");
-        event.text = request.text;
-        event.data = request.data;
-        event.planned_for = self
-            .db
-            .run_record(&attempt.run_id)
-            .await?
-            .map(|r| r.planned_for);
-        let queued = match &request.to {
-            NotifyTo::Channel(channel) => match self.notifications.message(&event, channel) {
-                Ok(queued) => vec![queued],
-                Err(why) => return Ok((400, refusal(&why))),
-            },
-            NotifyTo::ExtensionEvent(name) => {
-                match self.extension_event(&mut event, &attempt.task_id, name) {
-                    Some(queued) => queued,
-                    None => {
-                        return Ok((
-                            403,
-                            refusal("only an extension's plugin tells of an extension's event"),
-                        ));
-                    }
-                }
-            }
-        };
-        let max = self.notifications.max_per_attempt;
-        let db = &self.db;
-        let key = call.idempotency_key.as_str();
-        // Over the quota rolls the whole write back, the call's key with it: sent again, it is
-        // refused again (not taken for one that was queued).
-        let sent = Box::pin(db.atomically(async {
-            // Sent again (its agent reconnected before the answer): queued already.
-            if !key.is_empty() && !db.first_notification_request(&attempt.id, key).await? {
-                return Ok(());
-            }
-            if !db.count_attempt_notification(&attempt.id, max).await? {
-                return Err(Unsent::OverQuota);
-            }
-            db.queue_notifications(&queued, now).await?;
-            Ok(())
-        }))
-        .await;
-        let counted = match sent {
-            Ok(()) => true,
-            Err(Unsent::OverQuota) => false,
-            Err(Unsent::Db(error)) => return Err(error.into()),
-        };
-        Ok(if counted {
-            (
-                202,
-                serde_json::to_vec(&serde_json::json!({"queued": true})).unwrap_or_default(),
-            )
-        } else {
-            (
-                429,
-                refusal(&format!(
-                    "this attempt has sent {max} notifications, the most it may \
-                     ([notifications] max_per_attempt)"
-                )),
-            )
-        })
     }
 
     /// Who makes `call`: the attempt it names, open on this worker, or its trigger instance.
