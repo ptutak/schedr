@@ -141,6 +141,15 @@ wait_for() {
     fail "$what: $got, not $want, after $minutes minutes"
 }
 runs_of() { cli s4 runs list "$1" --limit 500 --json | count; }
+# Fails unless part of a burst is still in flight as its first fault strikes: `$1` (a command
+# printing how many arrived) below $2. A burst delivered before it tests no recovery (B346).
+in_flight() {
+    local arrived
+    arrived=$(eval "$1" 2>/dev/null || echo 0)
+    [ "$arrived" -lt "$2" ] \
+        || fail "the burst was all delivered ($arrived of $2) before its first fault: nothing tested; raise COUNT"
+    echo "in flight as the first fault strikes: $arrived of $2 arrived"
+}
 successful_runs_of() {
     cli s4 runs list "$1" --limit 500 --json \
         | python3 -c 'import json, sys; print(sum(r["state"] == "success" for r in json.load(sys.stdin)["runs"]))'
@@ -161,6 +170,7 @@ chaos_on() {
     say "messages over $BUS: a burst of $COUNT from s1 to s4, while the taking postman, s4 and the sending postman fail"
     cli s1 runs trigger chaos_events_send >/dev/null
     sleep 5
+    in_flight "runs_of chaos_events" "$COUNT"
     kill_pod postman-c
     sleep 10
     cut_off postman-a 30
@@ -174,6 +184,7 @@ chaos_on() {
     say "Parcels over $BUS: a burst of $COUNT from s1 to s4's depot, while $BUS, the sending postman and s4 fail and the taking postman is cut off"
     cli s1 runs trigger chaos_parcels_send >/dev/null
     sleep 5
+    in_flight "runs_of chaos_parcels" "$COUNT"
     kill_broker
     sleep 10
     kill_pod postman-a
