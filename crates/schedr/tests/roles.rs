@@ -2221,7 +2221,7 @@ fn a_master_whose_extension_writes_are_held_up_keeps_its_rounds_and_drops_them()
             .first()
             .is_some_and(|a| a["statuses"].as_array().is_some_and(|s| !s.is_empty()))
     });
-    // Another session holds the extensions' tables for 40 s: their writes wait on it.
+    // Another session holds the extensions' tables for 120 s: their writes wait on it.
     let mut holder = Command::new("psql")
         .args([
             cluster.database_url.as_str(),
@@ -2229,7 +2229,7 @@ fn a_master_whose_extension_writes_are_held_up_keeps_its_rounds_and_drops_them()
             "-c",
             &format!(
                 "BEGIN; LOCK TABLE {EXTENSION_TABLES} IN ACCESS EXCLUSIVE MODE; \
-                 SELECT pg_sleep(40); COMMIT;"
+                 SELECT pg_sleep(120); COMMIT;"
             ),
         ])
         .stdout(std::process::Stdio::null())
@@ -2251,7 +2251,9 @@ fn a_master_whose_extension_writes_are_held_up_keeps_its_rounds_and_drops_them()
     let locked = Instant::now();
     let (code, out, err) = cluster.cli(&["runs", "trigger", "chain", "--for", "2026-10-15"]);
     assert_eq!(code, 0, "{out}{err}");
-    cluster.wait_for("the plain run to succeed", Duration::from_secs(30), || {
+    // Its three quick tasks beside three plugins filling their notifications' queue: 30 s ran
+    // out under make check's load (B348), well within the lock's 120 s.
+    cluster.wait_for("the plain run to succeed", Duration::from_secs(90), || {
         cluster
             .cli_json(&["runs", "list", "chain", "--for", "2026-10-15"])
             .is_some_and(|runs| runs["runs"][0]["state"] == "success")

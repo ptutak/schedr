@@ -585,6 +585,9 @@ struct Scripted {
     late: Option<(Duration, Vec<pb::MasterMessage>)>,
     /// A second batch, this long after the script.
     later: Option<(Duration, Vec<pb::MasterMessage>)>,
+    /// Messages sent once the worker reports this attempt started, not on a timer (B338: a
+    /// cancel timed to land on a running task found it still starting under a loaded suite).
+    on_started: Option<(String, Vec<pb::MasterMessage>)>,
     /// Each heartbeat answered with a `HeartbeatAck`, as the master does, once this long has
     /// passed since the stream opened (before it, none: a paused master).
     ack_heartbeats: Option<Duration>,
@@ -677,8 +680,18 @@ impl pb::master_server::Master for Scripted {
         }
         let ack_heartbeats = self.ack_heartbeats;
         let slow_equals_ms = self.slow_equals_ms;
+        let mut on_started = self.on_started.clone();
         tokio::spawn(async move {
             while let Ok(Some(message)) = inbound.message().await {
+                if let (Some(worker_message::Message::Started(started)), Some((attempt, _))) =
+                    (&message.message, &on_started)
+                    && started.attempt_id == *attempt
+                    && let Some((_, messages)) = on_started.take()
+                {
+                    for reply in messages {
+                        let _ = sender.send(Ok(stamp(reply))).await;
+                    }
+                }
                 let beat = match &message.message {
                     Some(worker_message::Message::Heartbeat(_)) => {
                         message.clock.as_ref().map(|clock| clock.sequence)
@@ -5793,7 +5806,9 @@ fn cancel_of(attempt: &str) -> pb::MasterMessage {
 async fn an_assignment_past_the_slots_waits_and_starts_when_a_slot_frees() {
     let master = Scripted {
         script: [vec![registered()], waits(&["a1"]), quick(&["a2"])].concat(),
-        late: Some((Duration::from_millis(300), vec![cancel_of("a1")])),
+        // Once a1 runs, not at a time: a cancel landing while it still started freed its slot
+        // at once, and a2 started before a1's end was told (B338).
+        on_started: Some(("a1".to_owned(), vec![cancel_of("a1")])),
         ..Scripted::default()
     };
     let (seen, _) = against_master(

@@ -5553,10 +5553,15 @@ fn two_deployments_exchange_messages_through_a_postman() {
         succeeded(&eu, "ship") == 1
     });
     postman.wait(&eu, "an invoice on eu", || succeeded(&eu, "invoice") == 1);
+    // Waited for, as the others: read at once after eu's, a loaded suite found it still on its
+    // way (0 of 1, B350).
+    postman.wait(&us, "an invoice on us, its own packed message", || {
+        succeeded(&us, "invoice") == 1
+    });
     assert_eq!(
         succeeded(&us, "invoice"),
         1,
-        "us got its own packed message too"
+        "us got its own packed message too, once"
     );
     let shipped = logs(us.dir.path());
     assert!(

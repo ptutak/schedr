@@ -1218,8 +1218,11 @@ async fn a_blocked_loop_fails_who_blocked_it_and_the_others_start_again() {
 #[tokio::test]
 async fn a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost() {
     let mut worker = Worker::new().await;
-    worker.setup.timeouts.watcher_block_limit = Duration::from_millis(500);
-    worker.setup.timeouts.watcher_import_limit = Duration::from_millis(500);
+    // 1 s each, silence at 2 s: at 500 ms, a loaded suite's pause of 0.5 to 1 s before the host
+    // holds the GIL let its watchdog report a blocked loop first, a watcher's failure, not the
+    // silence this tests (B326; as a_slow_import_isnt_a_blocked_loop's 1 s, B197).
+    worker.setup.timeouts.watcher_block_limit = Duration::from_secs(1);
+    worker.setup.timeouts.watcher_import_limit = Duration::from_secs(1);
     let ran = worker.run("holds_everything", no_stop(), mask_none()).await;
     assert_eq!(ran.runner_result, None);
     let why = ran.host_lost.unwrap();

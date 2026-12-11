@@ -171,9 +171,12 @@ async fn another_attempts_request_doesnt_wait_for_a_group_in_flight() {
     assert_eq!(ids(&journal), ["a1", "a2"]);
     let when = when.lock().unwrap().clone();
     let at = |id: &str| when.iter().find(|(i, _)| *i == id).unwrap().1;
+    // After it, a2's write starts when a1's group ends: a whole stall after a1's report at
+    // least. Beside it, a2's group lags a1's only by how late it started, which a loaded suite
+    // stretched to 0.6 s (B339: the half-stall bound counted that as waiting).
     let gap = at("a2").saturating_duration_since(at("a1"));
     assert!(
-        gap < stall / 2,
+        gap < stall * 9 / 10,
         "beside it, not after it: a2 reported {gap:?} after a1"
     );
 }

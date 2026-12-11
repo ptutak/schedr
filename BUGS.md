@@ -53,23 +53,12 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B350: a postman test reads us's own invoice without waiting for it | 2 | low | possible | tests |
-| 2 | B349: a chatty plugin's notifications are answered on the master's core, delaying its rounds on a slow database | 2 | low | possible | performance |
-| 3 | B348: a master integration test of held-up extension writes waits over 60 s for its plain run under make check's load | 2 | low | possible | tests |
-| 4 | B339: a journal writer test of a request not waiting for another group fails under load (Suspected) | 2 | low | possible | tests |
-| 5 | B338: an agent test of a waiting assignment starting when a slot frees fails under load (Suspected) | 2 | low | possible | tests |
-| 6 | B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load | 2 | low | possible | tests |
-| 7 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
-| 8 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
-| 9 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 10 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-| 11 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
-
-## B350: a postman test reads us's own invoice without waiting for it
-
-- **Rating:** severity **low**, probability **possible**, tests (score 2): `schedr::standalone two_deployments_exchange_messages_through_a_postman` waits for us's ship, eu's ship and eu's invoice, then asserts us's own invoice at once: under make check's load it was still on its way (0, 1 expected), 2026-12-11.
-- **Found:** make check on the library updates (2026-12-11), crates/schedr/tests/standalone.rs:5556.
-- **Fix:** waited for as the other runs are, then checked once.
+| 1 | B349: a chatty plugin's notifications are answered on the master's core, delaying its rounds on a slow database | 2 | low | possible | performance |
+| 2 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
+| 3 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
+| 4 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 5 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 6 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
 
 ## B349: a chatty plugin's notifications are answered on the master's core, delaying its rounds on a slow database
 
@@ -77,30 +66,6 @@ step touches their code or the user schedules them.
 - **Found:** Grok's hunt of B348 (2026-12-11), from that test's make check log: the plain run missed its 30 s while three plugins filled their notification queues (the test's budget is raised; this is the code side).
 - **Why not fixed in the unattended run:** answering notifications outside the core changes their order: today one worker's notifications are checked and queued in the order it sent them, within its turn; as jobs they could be written out of order, or find their attempt ended. A change to the component's shape (message order): a design question for the user.
 - **A fix:** check the attempt under the core (as now), and run the rest (the run's reads, the quota write) as a job outside it, keeping one worker's notifications in order (a queue per worker, or per attempt).
-
-## B348: a master integration test of held-up extension writes waits over 60 s for its plain run under make check's load
-
-- **Rating:** severity **low**, probability **possible**, tests (score 2): `schedr::roles a_master_whose_extension_writes_are_held_up_keeps_its_rounds_and_drops_them` failed in make check's integration stage (2026-12-11, the 1.5.0rc1 version commit): `waited too long for the plain run to succeed` after 60 s, the master's log showing its extension writes dropped as slow and statement alerts on attempt_statuses and extension_events; the suite stopped there (80 of 412 run).
-- **Found:** `make check` on 96f87638 (the version commit; no code changed since its CI-passing parent), crates/schedr/tests/support/mod.rs:513.
-- **A fix:** find why the plain run waits past 60 s while the extension writes are held (B314's family: a slow write under load).
-
-## B339: a journal writer test of a request not waiting for another group fails under load (Suspected)
-
-- **Rating:** severity **low**, probability **possible**, tests (score 2): schedr-agent journal_writer::tests::another_attempts_request_doesnt_wait_for_a_group_in_flight failed once in the workspace's library tests beside an agy review and a kind cluster, passing alone.
-- **Found:** M5.5d's checks, 2026-12-09, under load; not reproduced alone.
-- **When:** after the 1.5.0 candidate (the user, 2026-12-09: flaky tests after the rc).
-
-## B338: an agent test of a waiting assignment starting when a slot frees fails under load (Suspected)
-
-- **Rating:** severity **low**, probability **possible**, tests (score 2): schedr-agent agent::tests::an_assignment_past_the_slots_waits_and_starts_when_a_slot_frees failed once in the workspace's library tests beside an agy review and a kind cluster, passing alone.
-- **Found:** M5.5d's checks, 2026-12-09, under load; not reproduced alone.
-- **When:** after the 1.5.0 candidate (the user, 2026-12-09: flaky tests after the rc).
-
-## B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load
-
-- **Rating:** severity **low**, probability **possible**, tests (score 2): the watchers' integration test failed once in 3 runs of the schedr-agent suite (5.2 s), and passed alone 6 of 6 (2.6 to 3.0 s).
-- **Found:** three runs of `cargo nextest run -p schedr-agent` on 2026-12-07; the run's output was filtered to its summary, so the panic message wasn't kept. The test uses no database. Cause not known.
-- **A fix:**
 
 ## B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load
 
