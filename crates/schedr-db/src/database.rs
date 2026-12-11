@@ -379,13 +379,20 @@ impl DbError {
 
     /// Whether a statement or the wait for a connection ran past the query limit
     /// ([`Self::QueryTimeout`], or the pool's own wait, set to the same limit): a stall, which a
-    /// statement tried again may not meet (B263).
+    /// statement tried again may not meet (B263). SQLite's own wait for another's write lock
+    /// counts too: its busy timeout is the query limit, so either may end first (B354).
     #[must_use]
-    pub const fn is_timeout(&self) -> bool {
-        matches!(
-            self,
-            Self::QueryTimeout(_) | Self::Sqlx(sqlx::Error::PoolTimedOut)
-        )
+    pub fn is_timeout(&self) -> bool {
+        match self {
+            Self::QueryTimeout(_) | Self::Sqlx(sqlx::Error::PoolTimedOut) => true,
+            Self::Sqlx(sqlx::Error::Database(error)) => {
+                error
+                    .try_downcast_ref::<sqlx::sqlite::SqliteError>()
+                    .is_some()
+                    && error.code().as_deref() == Some(SQLITE_BUSY)
+            }
+            _ => false,
+        }
     }
 
     /// Whether this is about the data a statement touched (stored data that won't read, a
@@ -451,6 +458,9 @@ impl From<Pool> for Database {
         }
     }
 }
+
+/// SQLite's code for a lock another connection kept past the busy timeout.
+const SQLITE_BUSY: &str = "5";
 
 tokio::task_local! {
     /// Set inside [`Database::quietly`]: its writes don't tell [`Database::changed`].

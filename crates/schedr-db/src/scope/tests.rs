@@ -179,6 +179,9 @@ async fn a_refused_statement_is_the_datas_fault_and_a_busy_database_isnt() {
     .unwrap()
     .unwrap_err();
     assert!(!busy.is_data_fault(), "{busy}");
+    // B354: SQLite's own wait for the lock has the query limit's length, so either may end first;
+    // both are the same stall, tried again alike.
+    assert!(busy.is_timeout(), "{busy}");
     // A role starting waits for a busy database (the review of M5.1q), and says so in codes.
     assert!(busy.is_transient(), "{busy}");
     assert!(!duplicate.is_transient(), "{duplicate}");

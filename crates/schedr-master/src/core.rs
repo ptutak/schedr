@@ -468,7 +468,7 @@ impl CoreError {
     /// master's own (frozen, a VM paused) or the database's, that a try again may not meet
     /// (B263).
     #[must_use]
-    pub const fn is_query_timeout(&self) -> bool {
+    pub fn is_query_timeout(&self) -> bool {
         match self {
             Self::Db(error)
             | Self::Dispatch(
