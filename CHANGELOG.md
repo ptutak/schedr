@@ -53,6 +53,14 @@ RabbitMQ as over Kafka. A migration (0006); the protocol is 2.4, additive.
   and RabbitMQ in turn (`BUSES`), killing the broker, the postmen and a deployment; Stress
   scenario 28b runs Parcels under chaos over RabbitMQ.
 
+- **Libraries**: every Rust crate and Python package at its newest version published by
+  2026-11-27 (two weeks before the release), majors included: jsonschema 0.63,
+  prometheus-client 0.26 and rstest 0.29 among them, maturin 1.16 for the wheels. Held back:
+  jiff at 0.2 (schemars, which writes the configuration's and the API's schemas, supports no
+  jiff 1 yet) and croner at 4 with it (its 5 works on jiff 1 only); types-paramiko at its
+  previous stubs (the newer leave `exec_command`'s timeout untyped); uvloop at 0.23 (0.24 is
+  newer than two weeks). serde is at 1.0.230, newer than two weeks, as 1.0.229 was yanked.
+
 Upgrading: `schedr db migrate` (or the chart's migration) applies migration 0006 before the new
 roles start.
 

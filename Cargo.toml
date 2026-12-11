@@ -37,9 +37,9 @@ clap = { version = "4.6.7", features = ["derive", "env"] }
 figment = { version = "0.10.19", features = ["toml", "parse-value"] }
 ignore = "0.4.33"
 # Run params against their JSON Schema (decision 133): no remote `$ref`s, so no default features.
-jsonschema = { version = "0.60.2", default-features = false }
+jsonschema = { version = "0.63.2", default-features = false }
 jiff = { version = "0.2.38", features = ["serde", "tzdb-bundle-always"] }
-prometheus-client = "0.25.2"
+prometheus-client = "0.26.0"
 prost = "0.14.4"
 lettre = { version = "0.11.23", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier", "hostname"] }
 # The buses (decision notes 58, 89): linked only into `schedr-postman`. librdkafka built from
@@ -87,7 +87,7 @@ insta = { version = "1.49.0", features = ["json"] }
 pretty_assertions = "1.4.1"
 scraper = "0.29.0"
 proptest = "1.12.0"
-rstest = "0.28.0"
+rstest = "0.29.0"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 tempfile = "3.27.0"
 

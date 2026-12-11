@@ -55,28 +55,28 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "pre-commit>=4.0",
-    "pyyaml==6.0.3",
+    "pyyaml==6.0.4",
     "jsonschema>=4.25",
     # Type-checks DAG code as an editor does (`make lint`, over examples/; decision 57).
     "basedpyright==1.40.2",
     # Tests `schedr.pydantic.Model` and Pydantic outcome unions; never a runtime dependency.
-    "pydantic==2.14.2",
+    "pydantic==2.14.4",
     # The `uvloop` extra's loop, for the tests running on it.
     "uvloop==0.23.0",
     # The typed connections' clients (the extras above), for their tests and type checks.
-    "httpx==0.28.1",
-    "pymongo==4.19.0",
+    "httpx==0.29.0",
+    "pymongo==4.20.2",
     "paramiko==5.1.0",
     "psycopg[binary]==3.3.6",
-    "pymysql==1.2.3",
+    "pymysql==1.2.4",
     # Their type stubs (neither ships its own); the newest at least two weeks old.
     "types-paramiko==5.0.0.20261006",
-    "types-PyMySQL==1.2.0.20260923",
+    "types-PyMySQL==1.2.4.20261122",
     "kubernetes-asyncio>=32",
 ]
 # The web UI's browser tests (`make test-ui`, decision 27A); not in `uv sync`'s default.
 ui-test = [
-    "playwright==1.64.0",
+    "playwright==1.65.2",
     "pytest-playwright==0.10.0",
 ]
 docs = [
