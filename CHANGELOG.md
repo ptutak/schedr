@@ -5,6 +5,14 @@ on, the database schema changes only through new migrations and the protocol bet
 processes only additively within a major version (decision 456); 0.1.0 was a preview, its
 schema and protocol changed in place (decision 156).
 
+## 1.5.1
+
+A fix. No migration; the protocol is still 2.4.
+
+- **`schedr db migrate` on a locked SQLite file** (B354): SQLite's "database is locked"
+  counts as a timeout, as the query limit does, so the migration tries again within the
+  lease's period instead of giving up after one try. In 1.4.0 and 1.5.0 too.
+
 ## 1.5.0
 
 Parcels between deployments (M5.5c, M5.5d, decision 549): addressed data delivered once and

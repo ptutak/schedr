@@ -38,11 +38,12 @@ with Dag(
 
 ## Status
 
-**1.5.0 is the current release** (`pip install schedr`). What each one brought, in full in
+**1.5.1 is the current release** (`pip install schedr`). What each one brought, in full in
 `CHANGELOG.md`:
 
 | Release | What it brought |
 |---|---|
+| 1.5.1 | `schedr db migrate` on a locked SQLite file tries again within the lease's period instead of giving up after one try |
 | 1.5.0 | Parcels: data sent to one depot of one other deployment, confirmed and resent; signing in through oauth2-proxy without a mesh; the Helm chart published with each release |
 | 1.4.0 | Messages between deployments, carried by `schedr-postman`, over Kafka or RabbitMQ between federations, signed and verified; the chart in Istio's ambient mode by default |
 | 1.3.0 | Typed extensions, `cleanup_anywhere`, `schedr-ctx`; a worker's new connection replaces one that died without a word |
@@ -172,7 +173,7 @@ On Kubernetes, the Helm chart, its version the release's
 ([Deployment](https://ptutak.github.io/schedr/03-guide/10-deployment.html)):
 
 ```sh
-helm install schedr oci://ghcr.io/ptutak/charts/schedr --version 1.5.0 -f my-values.yaml
+helm install schedr oci://ghcr.io/ptutak/charts/schedr --version 1.5.1 -f my-values.yaml
 ```
 
 ## Trying it
