@@ -120,16 +120,27 @@ async fn a_slow_database_drops_reports_and_never_holds_up_whoever_hands_them_ove
         waited.elapsed()
     );
     sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
-    // The database back: the next report is written.
-    reports.offer(events("w1", "dummy", 1));
-    reports.flushed().await;
-    assert_eq!(
-        db.extension_events("dummy", (None, None), 100)
+    // The database back: a report is written. Offered until one is, as one write may still take
+    // past the 200 ms limit under a loaded suite's disk and be dropped as slow, as it should
+    // (B314: one offer expected written failed under `make check`).
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        reports.offer(events("w1", "dummy", 1));
+        reports.flushed().await;
+        let written = db
+            .extension_events("dummy", (None, None), 100)
             .await
             .unwrap()
-            .len(),
-        1
-    );
+            .len();
+        if written > 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the database back, nothing written in 10 s ({} dropped as slow)",
+            dropped(&metrics, "slow")
+        );
+    }
 }
 
 #[test]
@@ -418,13 +429,21 @@ async fn a_failed_minutes_write_spends_none_of_the_series_cap() {
     reports.offer(queued("w1", "a"));
     reports.flushed().await;
     sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
-    reports.offer(queued("w1", "b"));
-    reports.flushed().await;
+    // Offered until stored: one write may take past its 200 ms under a loaded suite and be
+    // dropped as slow (B314); the same labels make one series however often offered.
     let since = Timestamp::now() - jiff::SignedDuration::from_hours(2);
-    let series = db
-        .extension_series_since("dummy", "jobs", since)
-        .await
-        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let series = loop {
+        reports.offer(queued("w1", "b"));
+        reports.flushed().await;
+        let series = db
+            .extension_series_since("dummy", "jobs", since)
+            .await
+            .unwrap();
+        if !series.is_empty() || Instant::now() > deadline {
+            break series;
+        }
+    };
     let queues: Vec<&str> = series
         .iter()
         .map(|labels| labels["queue"].as_str())

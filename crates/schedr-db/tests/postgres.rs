@@ -2307,7 +2307,10 @@ async fn an_atomic_write_waits_for_a_connection_longer_than_one_query_limit() {
         .migrate()
         .await
         .unwrap();
-    let limit = std::time::Duration::from_secs(1);
+    // The connections back past one limit, well within the pool's two: with a 1 s limit and
+    // the release at 1.5 s, the 0.5 s left to wake, return them and take one ran out under a
+    // loaded suite (B342).
+    let limit = std::time::Duration::from_secs(2);
     let db = Database::connect_with_timeout(&url, limit).await.unwrap();
     let schedr_db::database::Pool::Postgres(pool) = db.pool() else {
         unreachable!()
@@ -2317,7 +2320,7 @@ async fn an_atomic_write_waits_for_a_connection_longer_than_one_query_limit() {
         held.push(pool.acquire().await.unwrap());
     }
     let release = tokio::spawn(async move {
-        tokio::time::sleep(limit * 3 / 2).await;
+        tokio::time::sleep(limit * 6 / 5).await;
         drop(held);
     });
     let began = std::time::Instant::now();
@@ -2325,6 +2328,11 @@ async fn an_atomic_write_waits_for_a_connection_longer_than_one_query_limit() {
         .atomically(async { Ok::<_, schedr_db::database::DbError>(()) })
         .await;
     assert!(done.is_ok(), "after {:?}: {done:?}", began.elapsed());
+    assert!(
+        began.elapsed() > limit,
+        "it waited past one query limit: {:?}",
+        began.elapsed()
+    );
     release.await.unwrap();
 }
 

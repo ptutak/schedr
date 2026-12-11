@@ -54,28 +54,20 @@ step touches their code or the user schedules them.
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
 | 1 | B348: a master integration test of held-up extension writes waits over 60 s for its plain run under make check's load | 2 | low | possible | tests |
-| 2 | B342: a Postgres test of an atomic write waiting for a connection times out under load (Suspected) | 2 | low | possible | tests |
-| 3 | B339: a journal writer test of a request not waiting for another group fails under load (Suspected) | 2 | low | possible | tests |
-| 4 | B338: an agent test of a waiting assignment starting when a slot frees fails under load (Suspected) | 2 | low | possible | tests |
-| 5 | B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load | 2 | low | possible | tests |
-| 6 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
-| 7 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
-| 8 | B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected) | 2 | low | possible | tests |
-| 9 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 10 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-| 11 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
+| 2 | B339: a journal writer test of a request not waiting for another group fails under load (Suspected) | 2 | low | possible | tests |
+| 3 | B338: an agent test of a waiting assignment starting when a slot frees fails under load (Suspected) | 2 | low | possible | tests |
+| 4 | B326: watchers test a_host_that_stops_answering_is_killed_and_its_wait_steps_are_lost fails now and then under load | 2 | low | possible | tests |
+| 5 | B325: agent test a_stuck_fetch_of_inputs_doesnt_hold_up_the_stop_or_the_heartbeats fails under make check's load | 2 | low | possible | tests |
+| 6 | B315: an integration test of a restarted agent's cleanup timed out once under the full suite (Suspected) | 2 | low | possible | tests |
+| 7 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 8 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 9 | B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected) | 1 | low | rare | tests |
 
 ## B348: a master integration test of held-up extension writes waits over 60 s for its plain run under make check's load
 
 - **Rating:** severity **low**, probability **possible**, tests (score 2): `schedr::roles a_master_whose_extension_writes_are_held_up_keeps_its_rounds_and_drops_them` failed in make check's integration stage (2026-12-11, the 1.5.0rc1 version commit): `waited too long for the plain run to succeed` after 60 s, the master's log showing its extension writes dropped as slow and statement alerts on attempt_statuses and extension_events; the suite stopped there (80 of 412 run).
 - **Found:** `make check` on 96f87638 (the version commit; no code changed since its CI-passing parent), crates/schedr/tests/support/mod.rs:513.
 - **A fix:** find why the plain run waits past 60 s while the extension writes are held (B314's family: a slow write under load).
-
-## B342: a Postgres test of an atomic write waiting for a connection times out under load (Suspected)
-
-- **Rating:** severity **low**, probability **possible**, tests (score 2): schedr-db::postgres an_atomic_write_waits_for_a_connection_longer_than_one_query_limit failed with PoolTimedOut once in the Postgres suite, passing alone.
-- **Found:** M5.5d's Postgres tests, 2026-12-09, beside other work; not reproduced alone.
-- **When:** after the 1.5.0 candidate (the user, 2026-12-09: flaky tests after the rc).
 
 ## B339: a journal writer test of a request not waiting for another group fails under load (Suspected)
 
@@ -112,18 +104,6 @@ step touches their code or the user schedules them.
 - **A fix:** first reproduce under load (the suite's parallelism, or the stress build), with the
   master's log of the lost attempt: when its lease ends, whether the cleanup is assigned, and to
   which incarnation.
-
-## B314: two extension-report tests fail under a loaded full suite: the write after the database is back exceeds the tests' 200 ms limit (Suspected)
-
-- **Rating:** severity **low**, probability **possible**, tests (score 2): In `make check`'s coverage run, `a_slow_database_drops_reports_and_never_holds_up_whoever_hands_them_over` (tests.rs:126, 0 written, 1 expected) and `a_failed_minutes_write_spends_none_of_the_series_cap` (tests.rs:432, no series, ["b"] expected) failed together; alone they pass in 0.75 s. Suspected: after `ROLLBACK` each offers one report and expects it written, but the tests' `write_timeout` is 200 ms, and under the suite's load the one SQLite write can take longer and is dropped as slow.
-- **Found:** M5.4c2's `make check` (2026-12-03), a step changing no Rust code but comments; both
-  failed at 1.8 s and 2.3 s, against 0.75 s alone. Not reproduced: 0 failures in 10 runs of the
-  seven tests alone and 10 under a CPU burner on all 12 cores, so the load that matters is
-  likely the disk (the coverage build, the suite's many SQLite and Postgres tests at once).
-- **A fix:** the "database back" half shouldn't rest on one write within 200 ms: offer and flush
-  until the report is written, under a deadline of seconds (the held half keeps its 200 ms,
-  which is what it tests). Check first that the dropped write is the slow one: count
-  `dropped(&metrics, "slow")` before and after the second offer.
 
 ## B306: standalone: a_task_and_a_trigger_call_a_rust_service_through_a_python_shell failed once after 68 s in the extension group (Suspected)
 
