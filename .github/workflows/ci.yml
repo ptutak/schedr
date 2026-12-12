@@ -32,14 +32,18 @@ jobs:
       # BUGS.md must match bugs/ (see the Makefile, bugs-check).
       - run: make bugs-check
       # No pushed commit removes what the 10 before it added, unless it says so (B190).
-      # A new branch or a tag (no "before") is not checked.
+      # A new branch (no "before") is not checked, nor a tag: its commits were checked when
+      # pushed to their branch, and a moved tag's "before" is a tag object no longer fetched
+      # (B356: moving v1.5.1 failed the release's CI here).
       - env:
           EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
+          if [ "$REF_TYPE" = tag ]; then exit 0; fi
           if [ "$EVENT" = pull_request ]; then BEFORE=$BASE AFTER=$HEAD; fi
           if [ "$EVENT" = push ] || [ "$EVENT" = pull_request ]; then
             if [ -n "$BEFORE" ] && [ -z "${BEFORE//0/}" ]; then exit 0; fi
