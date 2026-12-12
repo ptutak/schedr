@@ -22,17 +22,33 @@ fn broker() -> (String, String) {
     (url, password)
 }
 
-/// The limit on each call to the broker in the tests binding 1000 keys: far above one bind (some
-/// 10 ms each, here and on CI), far below all of them (some 10 s). 300 ms was too close to one:
-/// a loaded CI runner took longer for a single bind, and the first `listen` failed (B355).
+/// The limit on each call to the broker in the tests binding many keys (B345): one bind is far
+/// within it (some 2 ms on CI, 4 ms here), all of them far beyond (some 6 s on CI).
 const CALL_LIMIT: Duration = Duration::from_secs(2);
 
-/// Fails a test whose 1000 binds didn't outlast one call's limit: it would prove nothing.
-fn assert_outlasts_one_call(took: Duration) {
+/// How many keys those tests listen to.
+const KEYS: usize = 3000;
+
+/// The keys those tests listen to.
+fn many_names() -> BTreeSet<String> {
+    (0..KEYS).map(|i| format!("orders.k{i}")).collect()
+}
+
+/// `listen` to `names` on a bus not connected yet, in one attempt: it connects and binds every
+/// key once, without failing and connecting again. How long it took, at least one call's limit:
+/// a limit on the whole binding would have failed it.
+async fn listen_in_one_attempt(bus: &RabbitBus, names: &BTreeSet<String>) -> Duration {
+    let start = Instant::now();
+    let listened = bus.listen(names, None).await;
+    let took = start.elapsed();
+    if let Err(e) = listened {
+        panic!("listening to {KEYS} keys failed after {took:?}, so it would connect again: {e}");
+    }
     assert!(
-        took > CALL_LIMIT,
-        "binding 1000 keys took {took:?}, within one call's limit ({CALL_LIMIT:?}): the test proves nothing"
+        took >= CALL_LIMIT,
+        "binding {KEYS} keys took {took:?}, within one call's limit ({CALL_LIMIT:?})"
     );
+    took
 }
 
 /// A name of this run's own, so runs sharing a broker don't meet.
@@ -118,7 +134,7 @@ async fn a_queue_the_broker_lost_is_bound_again_on_the_next_connection() {
 
 /// B345: connecting bound every key one after another under one timeout, so a postman listening
 /// to more names than it could bind in that time never connected, each attempt starting over.
-/// Each call to the broker waits the timeout now, not the whole: 1000 keys, each bind answered
+/// Each call to the broker waits the timeout now, not the whole: 3000 keys, each bind answered
 /// well within the limit, all of them not.
 #[tokio::test]
 async fn binding_more_keys_than_fit_in_one_timeout_still_connects() {
@@ -134,13 +150,10 @@ async fn binding_more_keys_than_fit_in_one_timeout_still_connects() {
         CALL_LIMIT,
     )
     .unwrap();
-    let names: BTreeSet<String> = (0..1000).map(|i| format!("orders.k{i}")).collect();
-    let start = Instant::now();
-    bus.listen(&names, None).await.unwrap();
-    let took = start.elapsed();
-    assert_outlasts_one_call(took);
+    let names = many_names();
+    let took = listen_in_one_attempt(&bus, &names).await;
     // The queue lost, as a broker restarted without its data leaves it: the next connection
-    // binds all 1000 again.
+    // binds all of them again.
     let mut uri: AMQPUri = url.parse().unwrap();
     uri.authority.userinfo.password = password;
     let other = Connection::connect_uri(uri, ConnectionProperties::default())
@@ -167,7 +180,7 @@ async fn binding_more_keys_than_fit_in_one_timeout_still_connects() {
     loop {
         assert!(
             start.elapsed() < Duration::from_secs(60),
-            "never connected again (binding 1000 keys took {took:?} the first time)"
+            "never connected again (binding {KEYS} keys took {took:?} the first time)"
         );
         if bus.read(10).await.is_ok() && bus.publish(&topic, "k", &envelope).await.is_ok() {
             break;
@@ -190,7 +203,7 @@ async fn binding_more_keys_than_fit_in_one_timeout_still_connects() {
 }
 
 /// Codex's review of M5.5b: a publish connecting again started its confirms' time before
-/// connecting, and binding 1000 keys used it up: the confirm "never came", the new connection
+/// connecting, and binding many keys used it up: the confirm "never came", the new connection
 /// was dropped, and the next publish connected again, the same way, for ever. The confirms'
 /// time starts once connected.
 #[tokio::test]
@@ -207,10 +220,8 @@ async fn a_publish_connecting_again_has_its_confirms_time_after_connecting() {
         CALL_LIMIT,
     )
     .unwrap();
-    let names: BTreeSet<String> = (0..1000).map(|i| format!("orders.k{i}")).collect();
-    let start = Instant::now();
-    bus.listen(&names, None).await.unwrap();
-    assert_outlasts_one_call(start.elapsed());
+    let names = many_names();
+    listen_in_one_attempt(&bus, &names).await;
     let mut uri: AMQPUri = url.parse().unwrap();
     uri.authority.userinfo.password = password;
     let other = Connection::connect_uri(uri, ConnectionProperties::default())
@@ -228,7 +239,7 @@ async fn a_publish_connecting_again_has_its_confirms_time_after_connecting() {
         assert!(start.elapsed() < Duration::from_secs(30), "never noticed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // No read connecting first: the publish does, binding all 1000 again.
+    // No read connecting first: the publish does, binding all of them again.
     let envelope = Envelope {
         payload: b"first".to_vec(),
         ..Envelope::default()
