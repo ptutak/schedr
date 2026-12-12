@@ -3,7 +3,7 @@
 
 Start here, then read only what the step needs: `PLAN.md` (the step's row), `DECISIONS.md` and `design/<topic>.md`, `BUGS.md`. Reasons are in `JOURNAL.md` (`archive/PROJECT.md` before D367). The notes below come from `status.toml`: edit that, then `make records`.
 
-## Now (2026-12-11)
+## Now (2026-12-12)
 
 - **Milestone:** M5, Performance, metrics, the master's throughput.
 - **Next step:** M5.4, schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka and RabbitMQ) (decisions D543). Done when: M5.4a to M5.4h done: two deployments exchange messages through a postman, duplicates dropped, an
@@ -28,7 +28,10 @@ federations' postmen and the trust between them.
 
 ## In progress
 
-- 1.5.0 released (2026-12-11) on 816f33a2; R1.5 done. Library updates held back: jiff 0.2, croner 4, types-paramiko, uvloop; images/schedr/requirements.txt not touched. B354, found after the tag, is fixed on main and ships with the next release. Left: chaos-kind over RabbitMQ passing on CI for this code (it last passed on c7abd1f8; the script tested nothing on 816f33a2).
+- 1.5.1 releasing (2026-12-12): the tag v1.5.1 is on 22b3c301 (moved there from cce5111d, whose release run 48888873602 failed at CI before any upload: B355, two RabbitMQ tests). The release run 48910642858 on 22b3c301 was in progress at the session's end. Next: `gh run view 48910642858`; if it waits for the `pypi` environment, the user approves it on GitHub; then check every job (dist, publish, from-index, images, chart, github-release, pages; `gh run rerun <id> --failed` for one failing after the upload) and mark the release done in the records (a plan row like R1.5's if wanted). If its CI fails before the upload: fix, push, and move the tag again (`git tag -f -a v1.5.1 -m 'schedr 1.5.1' <sha>`, `git push --force origin v1.5.1`): the user allows moving a tag nothing was published from (2026-12-12); tags have no ruleset, main can't be force-pushed. Also read the RabbitMQ tests' times in that CI run's integration job: expected some 6 s of binding (3000 keys) and 12 to 15 s a test, against a 2 s limit per call and 60 s a test.
+- B355 (2026-12-12, fixed on main in 59f1acdb and 22b3c301): crates/schedr-postman/tests/rabbitmq.rs, the two tests guarding B345 (the limit applies to each call to the broker, never to a whole binding or connecting). Settled with the user: 3000 keys, CALL_LIMIT 2 s, the first listen must succeed in one attempt taking at least that limit (else a limit on the whole would pass too), nextest ends each past 60 s (.config/nextest.toml). Not chosen: a retry of the first listen (the user thought aloud about up to 10 reconnects and chose not to); a paused-time unit test with a fake broker (offered, not taken). If it flakes again on CI, show the user the failing attempt's time before changing anything.
+- 1.5.0 released (2026-12-11) on 816f33a2. Library updates held back: jiff 0.2, croner 4, types-paramiko, uvloop; images/schedr/requirements.txt not touched. For 1.5.1 no library was old enough to update (two weeks before 2026-12-11). chaos-kind over RabbitMQ passed on CI on cce5111d (Kind 48885398904, all 8 jobs).
+- Offered, not answered (2026-12-12): a line in AI_PROJECT.md's release section that a tag nothing was published from may be moved after a failed run.
 - Left for the user: Grok's third idea on B322, `schedr_changes` announced once per master round instead of by each commit's triggers: a decision on the live updates' design, not taken.
 - Left for the user (2026-12-04): Grok's third review of M5.4d2 (a hand-set config.WEBSERVER__MAILBOX_PORT_IN_MESH bypassing the chart's mesh policy, rejected as the operator's own key); overrule if wanted.
 - Small decisions the user may overrule (2026-12-09, found writing the Parcels guide's example): a reply box's reader orders itself after its Parcel, once delivered (a plain >> from it, decision 324), the master having refused it unordered; a Parcels trigger's run reads its Parcel as dag_ctx.event.data (a ReceivedParcel), and a run of such a DAG started by hand needs an event, as an EventNamed DAG's; examples/parcels.toml gives the docs example a sender name.
@@ -57,4 +60,4 @@ agy reviewed M5.5c in six rounds (2026-12-07), Grok gave its second security rev
 
 Resume this session with:
 
-claude --resume dffbe3c8-1b94-4b79-84ca-f4ad08b2e6cf
+a fresh session (the user, 2026-12-12): read the first in_progress note; the last one was dffbe3c8-1b94-4b79-84ca-f4ad08b2e6cf
