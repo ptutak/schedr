@@ -6,9 +6,8 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 ## Now (2026-12-14)
 
 - **Milestone:** 1.5.2, 1.5.2: refactors only, the tests as the safety net.
-- **Next step:** R1.5.2a, The survey, and the safety net's check. Done when: the survey covers every crate and the Python package; the script runs in the steps below and has
-its tests; the coverage baseline is recorded.
-- **Then:** R1.5.2b, R1.5.2c, R1.5.2d, R1.5.2e, R1.5.2f.
+- **Next step:** R1.5.2b, Lints first: no unwrap outside tests, large futures caught. Done when: both lints on and passing, each allowance with its reason; the tests unchanged.
+- **Then:** R1.5.2c, R1.5.2d, R1.5.2e, R1.5.2f, R1.5.2g.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 2; first: B39 (low/possible), B38 (low/possible) (`BUGS.md`).
@@ -20,13 +19,14 @@ its tests; the coverage baseline is recorded.
 - D551 (2026-12-11): The UI shows what a DAG takes from other deployments: messages and Parcels
 - D550 (2026-12-10): The webserver's three ports each with an address of its own
 - DN125 (2026-12-10): A depot's readers disagreeing are a warning among the master's problems, in the Status block (adds to D549)
+- R1.5.2a (2026-12-14): The survey, and the safety net's check
 - R1.5 (2026-12-11): Release 1.5.0
 - M5.5f (2026-12-11): The UI shows what a DAG takes from other deployments: messages and Parcels
-- M5.5e (2026-12-10): Chaos over RabbitMQ: events and Parcels between federations while the broker and postmen fail
 
 ## In progress
 
-- 1.5.1 released (2026-12-12) on 7c3f71a3, its release run 48911367349 a success. A full Stress run on v1.5.1 dispatched 2026-12-14 (49261032626): read it as the baseline 1.5.2 is compared with. Not done yet: read the RabbitMQ tests' times in run 48911367349's integration job (expected some 6 s of binding, 3000 keys, and 12 to 15 s a test, against a 2 s limit per call and 60 s a test). Next: 1.5.2, refactors only (plan/1.5.2.toml, the user, 2026-12-14), from R1.5.2a; no library updates for it.
+- 1.5.1 released (2026-12-12) on 7c3f71a3, its release run 48911367349 a success. A full Stress run on v1.5.1 (49261032626, dispatched 2026-12-14) checks that 1.5.1 passes the full profile; it is no speed baseline: 1.5.2 is compared by R1.5.2l's paired runs (the user, 2026-12-14). Not done yet: read the RabbitMQ tests' times in run 48911367349's integration job (expected some 6 s of binding, 3000 keys, and 12 to 15 s a test, against a 2 s limit per call and 60 s a test).
+- 1.5.2, refactors only (plan/1.5.2.toml, the user, 2026-12-14): R1.5.2a done (the survey, plan/1.5.2-survey.md; scripts/test_list.py, the safety net: snapshot and coverage before a step, again after it, compare; agy reviewed it in three rounds, findings 12, 11, 6, none above medium by the second). Next R1.5.2b, the lints; each step takes its own before-snapshots on its base (target/safety/), runs `make test` before `coverage`. No library updates for 1.5.2.
 - B355 (2026-12-12, fixed on main in 59f1acdb and 22b3c301): crates/schedr-postman/tests/rabbitmq.rs, the two tests guarding B345 (the limit applies to each call to the broker, never to a whole binding or connecting). Settled with the user: 3000 keys, CALL_LIMIT 2 s, the first listen must succeed in one attempt taking at least that limit (else a limit on the whole would pass too), nextest ends each past 60 s (.config/nextest.toml). Not chosen: a retry of the first listen (the user thought aloud about up to 10 reconnects and chose not to); a paused-time unit test with a fake broker (offered, not taken). If it flakes again on CI, show the user the failing attempt's time before changing anything.
 - 1.5.0 released (2026-12-11) on 816f33a2. Library updates held back: jiff 0.2, croner 4, types-paramiko, uvloop; images/schedr/requirements.txt not touched. For 1.5.1 no library was old enough to update (two weeks before 2026-12-11). chaos-kind over RabbitMQ passed on CI on cce5111d (Kind 48885398904, all 8 jobs).
 - Offered, not answered (2026-12-12): a line in AI_PROJECT.md's release section that a tag nothing was published from may be moved after a failed run.
@@ -54,8 +54,8 @@ Nothing.
 
 ## Colleagues
 
-agy reviewed M5.5c in six rounds (2026-12-07), Grok gave its second security review and found B328's cause (Grok ~49% of the week used by 2026-12-07). Usage logged in each skill's USAGE.md.
+Grok surveyed 1.5.2 (2026-12-14, ~1.2% of its week); agy reviewed R1.5.2a in three rounds (some 290k, 270k and 270k tokens in). Usage logged in each skill's USAGE.md.
 
 Resume this session with:
 
-a fresh session (2026-12-14): Stress 49261032626 on v1.5.1, then R1.5.2a, the survey; thinking together is the default (AI_INSTRUCTIONS.md, Modes)
+a fresh session (2026-12-14): R1.5.2b next (the user: go on after R1.5.2a); thinking together is the default (AI_INSTRUCTIONS.md, Modes)

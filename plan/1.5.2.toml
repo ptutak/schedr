@@ -57,43 +57,55 @@ done_when = '''
 the survey covers every crate and the Python package; the script runs in the steps below and has
 its tests; the coverage baseline is recorded.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-14
 
 [[steps]]
 id = "R1.5.2b"
-title = "Lints first: large futures, unwraps outside tests, and those the survey names"
+title = "Lints first: no unwrap outside tests, large futures caught"
 scope = '''
-(E) `clippy::large_futures` with a threshold, so a later move growing a future is caught (no lint
-watches the core's futures today: `Box<Settings>` and `Box::pin` guard them by hand);
-`clippy::unwrap_used` outside tests, each of the 64 `unwrap()`s an `expect` saying why it holds,
-or gone; the lints and ruff rules the survey picks for Python and Rust. First, as every later
-step leans on them.
+(E3, E4 of `plan/1.5.2-survey.md`) `clippy::unwrap_used` for the workspace with clippy's
+`allow-unwrap-in-tests`: production has no `unwrap()` today, so it flags only a new one;
+`clippy::large_futures` with a threshold set from a compile so today's futures pass (125 hand
+`Box::pin`s guard them now), so a later move growing a future fails the build. No future boxed
+for the lint on the round or the agent's loop: one there is a question first. First, as every
+later step leans on them.
 '''
 done_when = '''
-the lints on and passing, each allowance with its reason; the tests unchanged.
+both lints on and passing, each allowance with its reason; the tests unchanged.
 '''
 status = "planned"
 
 [[steps]]
 id = "R1.5.2c"
-title = "Large files split by area: the master (core.rs, dispatch.rs, service.rs, validate.rs)"
+title = "The master's large files split by area"
 scope = '''
-(D, M5.6b's moves) pure moves into modules by area: `Arrivals` with `Arrived`, `StreamRead` and
-`Registering` out of `core.rs` beside `core/stream_read.rs`; `dispatch.rs` and the others as the
-survey splits them; `core/tests.rs` (8,600 lines) by area. Nothing but `mod`, `use` and
-visibility changes besides the moved code.
+(D1 to D4) pure moves: `core.rs` (`Arrivals`, `Arrived`, `Registering`, `BeforeRegistration`
+beside `core/stream_read.rs`; registration, the message match, the round, code reports, cleanup
+and deregistering), `dispatch.rs` (assign; started, finished, rejected; expiry, loss, moved
+cleanups; cancel and retry; trigger placement), `service.rs` (startup; the round; the turn and
+the results' queue; the stream), `validate.rs` (parcels; sensors and triggers; edges and
+resources; extensions); their test files (`core/tests.rs`, `dispatch/tests.rs`,
+`service/tests.rs`) by the same areas. Nothing but the moved code and `mod`, `use` and
+visibility lines.
 '''
 done_when = '''
-`git diff --color-moved` shows only moves and module lines; the test list the same but for paths.
+`git diff --color-moved` shows only moves and module lines; the test list the same but for the
+paths the step names.
 '''
 status = "planned"
 
 [[steps]]
 id = "R1.5.2d"
-title = "Large files split by area: the agent, the UI, the binary and the rest"
+title = "The other large files split by area"
 scope = '''
-(D) as R1.5.2c for `agent.rs`, `ui/runs.rs`, `roles.rs`, `config.rs` and what else the survey
-lists, Python modules included.
+(D5 to D10) as R1.5.2c: `agent.rs` (`ProcessExecutor` beside `process.rs`; session, drain and
+journal; the stream loop; assignments; triggers; code, parse, connections) and its tests;
+`ui/runs.rs` (the run graph's layout to `runs/graph.rs`; the task panel); `roles.rs` (one module
+per role, the settings builders apart); `config.rs` (one section per file); `api/routes.rs`,
+`api/views.rs`, `db/attempts.rs`, `client/lib.rs` by resource; `python/schedr/_build.py`
+(`DagBuilder`'s edges, resources, services); the large test files (`schedr/tests/standalone.rs`,
+`db/tests/postgres.rs`, `stress/main.rs`, `schedr/tests/roles.rs`) by feature.
 '''
 done_when = '''
 as R1.5.2c.
@@ -104,12 +116,13 @@ status = "planned"
 id = "R1.5.2e"
 title = "Settings handed over as parts, not copied field by field"
 scope = '''
-(E, M5.6b's settings) a `DispatchSettings` part of the master's `Settings` given to
-`Dispatcher::new` whole, in place of its fifteen `with_*` calls; the same for the other builders
-the survey finds. Set once at start: no cost while running.
+(E1, E2) a `DispatchSettings` part of the master's `Settings` given to `Dispatcher::new` whole,
+in place of its fourteen `with_*` calls (`Arrivals` stays its own argument, shared with the
+core); the same for `Discovery`, `Commander`, `Scheduler`, `RetentionSettings` and `ApiState`
+(thirteen `with_*`). The `with_*` the tests use for one field may stay. Startup only.
 '''
 done_when = '''
-each listed builder takes its part; the tests unchanged but for how they build it.
+each listed builder takes its part; the tests unchanged but for how they build one.
 '''
 status = "planned"
 
@@ -117,14 +130,17 @@ status = "planned"
 id = "R1.5.2f"
 title = "Typed IDs: the types, the database and the master"
 scope = '''
-(A) the ID types in `schedr-model` beside `HoldId` (worker, attempt, run, DAG and those the survey
-names), each a transparent wrapper of the same `String` (serde `transparent`, `Display`, read as
-`&str`): no change of memory or cost, the JSON and schema files the same. Then `schedr-db` and
-`schedr-master` take them; protobuf and SQL stay strings, turned into the type where they enter.
-Pairs of strings (`(String, String)`) become pairs of their types.
+(A1 to A4) `WorkerId`, `AttemptId`, `RunId`, `TaskInstanceId` and `TriggerInstanceId` in
+`schedr-model` beside `HoldId`, each a transparent wrapper of the same `String` (serde
+`transparent`, `Display`, `as_str`, `Borrow<str>` so a lookup builds nothing): the JSON and schema
+files the same. `schedr-db` and `schedr-master` take them and the existing `DagId` and `TaskId`
+where they still take strings; the pairs of IDs (`Arrivals`' starts, `stopping_triggers`,
+`switched_off`, `take_backs`, extension name and version, a parse's root and hash) become pairs of
+their types. Protobuf and SQL stay strings, moved into the type where they are first owned, never
+cloned to probe a map.
 '''
 done_when = '''
-the listed crates take the types; the schema files byte for byte the same; the tests changed only
+the two crates take the types; the schema files byte for byte the same; the tests changed only
 from strings to the types.
 '''
 status = "planned"
@@ -133,19 +149,24 @@ status = "planned"
 id = "R1.5.2g"
 title = "Typed IDs: the agent, the API, the UI, the client, the postman"
 scope = '''
-(A) as R1.5.2f for the other crates.
+(A1 to A3, A5) as R1.5.2f for the other crates; `parse_uuid(text, what)` replaced by each ID
+type's parse with its own noun, the error text the same. Not the API's `Path` extractors (their
+400 text would change) nor Python (DAG authors would see new types).
 '''
 done_when = '''
-as R1.5.2f.
+as R1.5.2f; the API's error texts the same.
 '''
 status = "planned"
 
 [[steps]]
 id = "R1.5.2h"
-title = "Enums for bool parameters"
+title = "Enums for unclear bool parameters"
 scope = '''
-(B) each function the survey lists taking a `bool` that reads unclear at its callers (`f(x, true,
-false)`) takes a two-case enum named for what it decides; in Rust and Python.
+(B1, B2) the round's `round(ahead, full)` and `round_parts(.., slow, commands)`, and the some
+thirty functions the survey lists whose callers pass a bare `true` or `false` (`past_cap`,
+`runs_statement`'s `postgres` becoming the `Backend` it repeats, `masked_lines`, `ssh_value`,
+`set_paused`, `ended`, `scan`, ...), each a two-case enum named for what it decides. SQL built by
+them byte for byte the same (the arms moved, not rewritten).
 '''
 done_when = '''
 the listed functions changed; the tests changed only at their calls.
@@ -154,19 +175,19 @@ status = "planned"
 
 [[steps]]
 id = "R1.5.2i"
-title = "The master's round messages by type: a turn can't be given a result"
+title = "Messages by where they are handled: a turn can't be given a result"
 scope = '''
-(C; was M5.6a, the user, 2026-12-14) The service sorts a worker's message into a `RoundMessage`
-(`Finished`, `Rejected`, `TaskEnded`, `Deregister`) or a `TurnMessage` once, where `is_result`
-decides today (`service.rs`), moving the payload; the core's `handle` takes a `TurnMessage` and
-the round's handler a `RoundMessage`, so `for_the_round` and its `BadMessage` go. Open, decided in
-the step's design: `Started` (in `is_result` for its order with `Finished`, yet accepted out of a
-round by `handle_in`) in the round's type alone or in both. Then the other refusals of the kind
-the survey lists.
+(C1, C2; was M5.6a) The service sorts a worker's message once, moving the payload, into a
+`RoundMessage` (`Finished`, `Rejected`, `TaskEnded`, `Deregister`), a `TriggerMessage`
+(`TriggerEvent`, `TriggerPoked`, `TriggerStopped`) or a `TurnMessage`, where `is_result` and
+`is_trigger_message` decide today (`service.rs`); the core's handlers take their own type, so
+`for_the_round`, its `BadMessage` and the `in_round` flag go. Open, decided in the step's design:
+`Started` (in `is_result` for its order with `Finished`, yet accepted out of a round by
+`handle_in`) in the round's type alone or in both.
 '''
 done_when = '''
-a result handed to a turn no longer compiles; the tests unchanged but for those naming the removed
-refusal.
+a result handed to a turn, or to the trigger batch, no longer compiles; the tests unchanged
+but for those naming the removed refusals.
 '''
 status = "planned"
 
@@ -174,20 +195,36 @@ status = "planned"
 id = "R1.5.2j"
 title = "The core's trigger handling as a component of its own"
 scope = '''
-(was M5.6c, the user, 2026-12-14) `core/triggers.rs` (2,800 lines of `impl MasterCore`) becomes a
-component owning `stopping_triggers` and `trigger_facts`, given what it reads of workers by
-reference (a read-only view of the connections, never a copy per call), after R1.5.2b's lint so a
-grown future shows. Stress on CI after the push (paired runs against main): tasks per second and
-round times unchanged.
+(was M5.6c) `core/triggers.rs` (2,800 lines of `impl MasterCore`) becomes a component owning
+`stopping_triggers` and `trigger_facts`, given what it reads of workers by reference (a
+read-only view of the connections, never a copy per call), after R1.5.2b's lint so a grown
+future shows. Stress on CI after the push (paired runs against main): tasks per second and round
+times unchanged.
 '''
 done_when = '''
-the trigger code no longer reaches into `MasterCore`'s fields; the tests unchanged but for their
-paths; Stress on CI shows no slowdown.
+the trigger code no longer reaches into `MasterCore`'s fields; the tests unchanged but for
+their paths; Stress on CI shows no slowdown.
 '''
 status = "planned"
 
 [[steps]]
 id = "R1.5.2k"
+title = "One copy of small things written several times"
+scope = '''
+(O1 to O3) `proto_time`, written twice (`agent.rs`, `dispatch.rs`), once beside `Timestamp`;
+`as_str()` on `RunState`, `TaskInstanceState`, `AttemptStatus` and `WorkerState` returning
+today's spelling, and the some twenty comparisons with a state's string calling it (the views'
+fields stay `String`, so an unknown state still shows); the UUID checks (`HoldId::is_valid`,
+`parse_uuid`, the two Parcel checks) sharing one scan, each keeping what it accepts today and its
+error.
+'''
+done_when = '''
+each written once; the tests unchanged.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2l"
 title = "Release 1.5.2"
 scope = '''
 As `AI_PROJECT.md` says (no candidate: no migration). The CHANGELOG says what changed inside and

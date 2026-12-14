@@ -10,7 +10,7 @@ approach) are in `plan/notes.md`. A step's decisions are those whose `step` name
 To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `done` with its
 `done` date and `commits` when it is committed), then `make records`.
 
-**Next:** R1.5.2a, The survey, and the safety net's check.
+**Next:** R1.5.2b, Lints first: no unwrap outside tests, large futures caught.
 
 ## M0: Foundations
 
@@ -331,17 +331,18 @@ performance as 1.5.1, every test of 1.5.1 still there and passing. Scope, criter
 
 | Step | Title | State | Decisions |
 |---|---|---|---|
-| R1.5.2a | The survey, and the safety net's check | **next** |  |
-| R1.5.2b | Lints first: large futures, unwraps outside tests, and those the survey names | planned |  |
-| R1.5.2c | Large files split by area: the master (core.rs, dispatch.rs, service.rs, validate.rs) | planned |  |
-| R1.5.2d | Large files split by area: the agent, the UI, the binary and the rest | planned |  |
+| R1.5.2a | The survey, and the safety net's check | done 2026-12-14 |  |
+| R1.5.2b | Lints first: no unwrap outside tests, large futures caught | **next** |  |
+| R1.5.2c | The master's large files split by area | planned |  |
+| R1.5.2d | The other large files split by area | planned |  |
 | R1.5.2e | Settings handed over as parts, not copied field by field | planned |  |
 | R1.5.2f | Typed IDs: the types, the database and the master | planned |  |
 | R1.5.2g | Typed IDs: the agent, the API, the UI, the client, the postman | planned |  |
-| R1.5.2h | Enums for bool parameters | planned |  |
-| R1.5.2i | The master's round messages by type: a turn can't be given a result | planned |  |
+| R1.5.2h | Enums for unclear bool parameters | planned |  |
+| R1.5.2i | Messages by where they are handled: a turn can't be given a result | planned |  |
 | R1.5.2j | The core's trigger handling as a component of its own | planned |  |
-| R1.5.2k | Release 1.5.2 | planned |  |
+| R1.5.2k | One copy of small things written several times | planned |  |
+| R1.5.2l | Release 1.5.2 | planned |  |
 
 ## M6: Airflow migration tools
 
