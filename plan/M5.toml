@@ -909,7 +909,8 @@ outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two fed
 each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
 federations' postmen and the trust between them.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-06
 
 [[steps]]
 id = "M5.4a"

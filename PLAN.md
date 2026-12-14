@@ -10,7 +10,7 @@ approach) are in `plan/notes.md`. A step's decisions are those whose `step` name
 To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `done` with its
 `done` date and `commits` when it is committed), then `make records`.
 
-**Next:** M5.4, schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka and RabbitMQ).
+**Next:** R1.5.2a, The survey, and the safety net's check.
 
 ## M0: Foundations
 
@@ -299,7 +299,7 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.3j | Python service calls and typed extensions: create_service, create_plugin, connect_service | done 2026-12-01 | D536, D537, D538, D539, D540, D541 |
 | M5.3k | A timeline per run and per DAG: what happened to it, in one place | done 2026-11-30 | D542 |
 | R1.3 | Release 1.3.0 | done 2026-12-02 |  |
-| M5.4 | schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka and RabbitMQ) | **next** | D543 |
+| M5.4 | schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka and RabbitMQ) | done 2026-12-06 | D543 |
 | M5.4a (part of M5.4) | Event names: ASCII letters, digits, `-`, `.` and `_`, at most 200 bytes | done 2026-12-02 |  |
 | M5.4b (part of M5.4) | The sending side: `[messages] sender`, `schedr.send`, the outbox and the mailbox port | done 2026-12-02 |  |
 | M5.4c (part of M5.4) | The receiving side: `EventNamed(messages=, prefix=)`, acceptance, storage and caps | done 2026-12-03 |  |
@@ -331,7 +331,7 @@ performance as 1.5.1, every test of 1.5.1 still there and passing. Scope, criter
 
 | Step | Title | State | Decisions |
 |---|---|---|---|
-| R1.5.2a | The survey, and the safety net's check | planned |  |
+| R1.5.2a | The survey, and the safety net's check | **next** |  |
 | R1.5.2b | Lints first: large futures, unwraps outside tests, and those the survey names | planned |  |
 | R1.5.2c | Large files split by area: the master (core.rs, dispatch.rs, service.rs, validate.rs) | planned |  |
 | R1.5.2d | Large files split by area: the agent, the UI, the binary and the rest | planned |  |

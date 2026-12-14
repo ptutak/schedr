@@ -192,8 +192,7 @@ title = "Release 1.5.2"
 scope = '''
 As `AI_PROJECT.md` says (no candidate: no migration). The CHANGELOG says what changed inside and
 that nothing changed outside. Stress on CI, paired runs of 1.5.1 and the release's commit: no
-slowdown. Open: the release rule's library updates (two weeks old) are a change of their own;
-whether 1.5.2 takes them is asked before the release.
+slowdown. No library updates (the user, 2026-12-14: 1.5.1's are fresh).
 '''
 done_when = '''
 1.5.2 on PyPI, its images and chart on ghcr.io; the paired Stress runs show no slowdown.

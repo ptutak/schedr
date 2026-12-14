@@ -5,12 +5,10 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 
 ## Now (2026-12-12)
 
-- **Milestone:** M5, Performance, metrics, the master's throughput.
-- **Next step:** M5.4, schedr-postman: messages between deployments (outbox, inbox, a postman binary, Kafka and RabbitMQ) (decisions D543). Done when: M5.4a to M5.4h done: two deployments exchange messages through a postman, duplicates dropped, an
-outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
-each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
-federations' postmen and the trust between them.
-- **Then:** R1.5.2a, R1.5.2b, R1.5.2c, R1.5.2d, R1.5.2e.
+- **Milestone:** 1.5.2, 1.5.2: refactors only, the tests as the safety net.
+- **Next step:** R1.5.2a, The survey, and the safety net's check. Done when: the survey covers every crate and the Python package; the script runs in the steps below and has
+its tests; the coverage baseline is recorded.
+- **Then:** R1.5.2b, R1.5.2c, R1.5.2d, R1.5.2e, R1.5.2f.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 2; first: B39 (low/possible), B38 (low/possible) (`BUGS.md`).
