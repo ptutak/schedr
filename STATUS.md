@@ -10,7 +10,7 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 outbox emptied by its acks; with Kafka and with RabbitMQ (test brokers), two federations through
 each; the guide's page for it; the chart runs a postman; a federated postman UI draws two
 federations' postmen and the trust between them.
-- **Then:** M5.6a, M5.6b, M5.6c, M6.1, M6.2.
+- **Then:** R1.5.2a, R1.5.2b, R1.5.2c, R1.5.2d, R1.5.2e.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 2; first: B39 (low/possible), B38 (low/possible) (`BUGS.md`).

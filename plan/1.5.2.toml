@@ -1,0 +1,201 @@
+title = "1.5.2: refactors only, the tests as the safety net"
+order = 85
+done_when = '''
+1.5.2 released with the refactors below and nothing else: the same behaviour, outputs and
+performance as 1.5.1, every test of 1.5.1 still there and passing.
+'''
+notes = '''
+(the user, 2026-12-14) After a look at `core.rs`: tidying the whole code base, Rust and Python,
+the kind that reads better or makes future bugs harder to write, never one with a performance
+risk. A refactor that changes a component's shape or a hot path's data (one owner of a worker's
+state, one transaction helper: the ideas #1 and #2 of 2026-12-14) is not in it. The next release
+is 1.5.2 and holds only this: no feature, no protocol or migration change, no config key, API or
+CLI change. M5.6a to M5.6c were moved here from M5.
+
+**The tests are the safety net.** They pass before a step and after it, and are changed only
+where the refactor forces it:
+- before each step, its crates' tests pass on its base; after it, the whole suite (`make check`,
+  `make test-ui` for a step touching the UI);
+- a test may change only as the code it calls did: a type for a string, a path after a move, a
+  constructor's new name. No assertion weakened, removed or given a new expected value; no test
+  deleted, skipped, merged or split away; new tests are welcome (for the new types);
+- each step commits the tests' adaptations apart from the code, so the review reads them alone;
+- the list of tests (`cargo nextest list`, `pytest --collect-only`) before and after a step
+  differs only by the renames and moves the step names, checked by a script (R1.5.2a), and the
+  coverage of each crate is not lower;
+- what schedr gives out stays byte for byte: the generated `schema/` files and reference pages,
+  JSON and protobuf, migrations, config keys, CLI output and log messages (the existing checks
+  plus a look at the diff).
+
+Each step has its own agy review (code and tests, never docs), and is pushed when done, as any
+plan step. Moves are also checked mechanically (`git diff --color-moved`): a pure move shows no
+added line. A bug found meanwhile goes by the Bugs rules, its fix in a commit of its own, never
+inside a refactor. The master's and agent's steps run Stress on CI; the release compares 1.5.1
+and the candidate in paired runs.
+
+Who: the survey is exploring code (Grok's by the rules), checked by Claude; the rest Claude.
+'''
+
+[[steps]]
+id = "R1.5.2a"
+title = "The survey, and the safety net's check"
+scope = '''
+Every crate and the Python package looked through for the refactors of this milestone: (A) IDs as
+plain strings where a type would make swapping two a compile error (203 `worker_id: &str`, 90
+`attempt_id: &str`, 186 `(String, String)` today); (B) `bool` parameters an enum would name (134
+functions); (C) checks at run time refusing a call a type could make impossible (as M5.6a); (D)
+files too large to read, split by area (`agent.rs` 6,600 lines, `dispatch.rs` 5,900,
+`ui/runs.rs` 3,300, `roles.rs` 2,900, `config.rs` 2,700, `core.rs` 3,400); (E) builder chains
+copying settings field by field (as M5.6b's dispatcher), lints worth turning on; and anything else
+of that kind found on the way. Each candidate with its place, its count and its kind, in
+`plan/1.5.2-survey.md`; the steps below then get their exact scope from it (a plan change, asked
+first). Also: a script comparing the test lists before and after a step (names, with the renames
+and moves the step names), with its unit tests, and each crate's coverage recorded as the
+baseline.
+'''
+done_when = '''
+the survey covers every crate and the Python package; the script runs in the steps below and has
+its tests; the coverage baseline is recorded.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2b"
+title = "Lints first: large futures, unwraps outside tests, and those the survey names"
+scope = '''
+(E) `clippy::large_futures` with a threshold, so a later move growing a future is caught (no lint
+watches the core's futures today: `Box<Settings>` and `Box::pin` guard them by hand);
+`clippy::unwrap_used` outside tests, each of the 64 `unwrap()`s an `expect` saying why it holds,
+or gone; the lints and ruff rules the survey picks for Python and Rust. First, as every later
+step leans on them.
+'''
+done_when = '''
+the lints on and passing, each allowance with its reason; the tests unchanged.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2c"
+title = "Large files split by area: the master (core.rs, dispatch.rs, service.rs, validate.rs)"
+scope = '''
+(D, M5.6b's moves) pure moves into modules by area: `Arrivals` with `Arrived`, `StreamRead` and
+`Registering` out of `core.rs` beside `core/stream_read.rs`; `dispatch.rs` and the others as the
+survey splits them; `core/tests.rs` (8,600 lines) by area. Nothing but `mod`, `use` and
+visibility changes besides the moved code.
+'''
+done_when = '''
+`git diff --color-moved` shows only moves and module lines; the test list the same but for paths.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2d"
+title = "Large files split by area: the agent, the UI, the binary and the rest"
+scope = '''
+(D) as R1.5.2c for `agent.rs`, `ui/runs.rs`, `roles.rs`, `config.rs` and what else the survey
+lists, Python modules included.
+'''
+done_when = '''
+as R1.5.2c.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2e"
+title = "Settings handed over as parts, not copied field by field"
+scope = '''
+(E, M5.6b's settings) a `DispatchSettings` part of the master's `Settings` given to
+`Dispatcher::new` whole, in place of its fifteen `with_*` calls; the same for the other builders
+the survey finds. Set once at start: no cost while running.
+'''
+done_when = '''
+each listed builder takes its part; the tests unchanged but for how they build it.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2f"
+title = "Typed IDs: the types, the database and the master"
+scope = '''
+(A) the ID types in `schedr-model` beside `HoldId` (worker, attempt, run, DAG and those the survey
+names), each a transparent wrapper of the same `String` (serde `transparent`, `Display`, read as
+`&str`): no change of memory or cost, the JSON and schema files the same. Then `schedr-db` and
+`schedr-master` take them; protobuf and SQL stay strings, turned into the type where they enter.
+Pairs of strings (`(String, String)`) become pairs of their types.
+'''
+done_when = '''
+the listed crates take the types; the schema files byte for byte the same; the tests changed only
+from strings to the types.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2g"
+title = "Typed IDs: the agent, the API, the UI, the client, the postman"
+scope = '''
+(A) as R1.5.2f for the other crates.
+'''
+done_when = '''
+as R1.5.2f.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2h"
+title = "Enums for bool parameters"
+scope = '''
+(B) each function the survey lists taking a `bool` that reads unclear at its callers (`f(x, true,
+false)`) takes a two-case enum named for what it decides; in Rust and Python.
+'''
+done_when = '''
+the listed functions changed; the tests changed only at their calls.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2i"
+title = "The master's round messages by type: a turn can't be given a result"
+scope = '''
+(C; was M5.6a, the user, 2026-12-14) The service sorts a worker's message into a `RoundMessage`
+(`Finished`, `Rejected`, `TaskEnded`, `Deregister`) or a `TurnMessage` once, where `is_result`
+decides today (`service.rs`), moving the payload; the core's `handle` takes a `TurnMessage` and
+the round's handler a `RoundMessage`, so `for_the_round` and its `BadMessage` go. Open, decided in
+the step's design: `Started` (in `is_result` for its order with `Finished`, yet accepted out of a
+round by `handle_in`) in the round's type alone or in both. Then the other refusals of the kind
+the survey lists.
+'''
+done_when = '''
+a result handed to a turn no longer compiles; the tests unchanged but for those naming the removed
+refusal.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2j"
+title = "The core's trigger handling as a component of its own"
+scope = '''
+(was M5.6c, the user, 2026-12-14) `core/triggers.rs` (2,800 lines of `impl MasterCore`) becomes a
+component owning `stopping_triggers` and `trigger_facts`, given what it reads of workers by
+reference (a read-only view of the connections, never a copy per call), after R1.5.2b's lint so a
+grown future shows. Stress on CI after the push (paired runs against main): tasks per second and
+round times unchanged.
+'''
+done_when = '''
+the trigger code no longer reaches into `MasterCore`'s fields; the tests unchanged but for their
+paths; Stress on CI shows no slowdown.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2k"
+title = "Release 1.5.2"
+scope = '''
+As `AI_PROJECT.md` says (no candidate: no migration). The CHANGELOG says what changed inside and
+that nothing changed outside. Stress on CI, paired runs of 1.5.1 and the release's commit: no
+slowdown. Open: the release rule's library updates (two weeks old) are a change of their own;
+whether 1.5.2 takes them is asked before the release.
+'''
+done_when = '''
+1.5.2 on PyPI, its images and chart on ghcr.io; the paired Stress runs show no slowdown.
+'''
+status = "planned"

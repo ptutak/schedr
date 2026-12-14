@@ -323,9 +323,25 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.5b | Sign-in without a mesh: oauth2-proxy in schedr's own pod, and outside Kubernetes | done 2026-12-10 | D548, D550 |
 | M5.5f | The UI shows what a DAG takes from other deployments: messages and Parcels | done 2026-12-11 | D551 |
 | R1.5 | Release 1.5.0 | done 2026-12-11 |  |
-| M5.6a | The master's round messages by type: a turn can't be given a result | planned |  |
-| M5.6b | core.rs split: Arrivals its own module, the dispatcher's settings in one part, core's tests by area | planned |  |
-| M5.6c | The core's trigger handling as a component of its own | planned |  |
+
+## 1.5.2: 1.5.2: refactors only, the tests as the safety net
+
+**Done when:** 1.5.2 released with the refactors below and nothing else: the same behaviour, outputs and
+performance as 1.5.1, every test of 1.5.1 still there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
+
+| Step | Title | State | Decisions |
+|---|---|---|---|
+| R1.5.2a | The survey, and the safety net's check | planned |  |
+| R1.5.2b | Lints first: large futures, unwraps outside tests, and those the survey names | planned |  |
+| R1.5.2c | Large files split by area: the master (core.rs, dispatch.rs, service.rs, validate.rs) | planned |  |
+| R1.5.2d | Large files split by area: the agent, the UI, the binary and the rest | planned |  |
+| R1.5.2e | Settings handed over as parts, not copied field by field | planned |  |
+| R1.5.2f | Typed IDs: the types, the database and the master | planned |  |
+| R1.5.2g | Typed IDs: the agent, the API, the UI, the client, the postman | planned |  |
+| R1.5.2h | Enums for bool parameters | planned |  |
+| R1.5.2i | The master's round messages by type: a turn can't be given a result | planned |  |
+| R1.5.2j | The core's trigger handling as a component of its own | planned |  |
+| R1.5.2k | Release 1.5.2 | planned |  |
 
 ## M6: Airflow migration tools
 
