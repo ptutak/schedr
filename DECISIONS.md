@@ -173,7 +173,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 | D546 | 2026-12-06 | user | built M5.4k | deployment | The chart runs oauth2-proxy in front of the web UI, Istio checking the token it passes on |
 | D545 | 2026-12-06 | user | built M5.4i | deployment | The chart joins Istio in ambient mode by default, the sidecar the option |
 | D544 | 2026-12-03 | user | built M5.4c2 | development | The spec: what is true now as statements with ids, sources and a map of edges; a decision is a declared change of it |
-| D543 | 2026-11-30 | user | planned (M5.4) | messages | schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond |
+| D543 | 2026-11-30 | user | built M5.4 | messages | schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond |
 | D542 | 2026-11-30 | user | built M5.3k | observability | A run's and a DAG's timeline: what the master did and why, cheap and lossy, written off the round |
 | D541 | 2026-11-30 | user | built M5.3j | task-processes | The task codec in a package of its own, schedr_codec, imported by schedr and schedr_extension |
 | D540 | 2026-11-29 | user | built M5.3j | task-processes | Python service calls and typed extensions in protocol 2.3, additions only: no bump, no migration |
