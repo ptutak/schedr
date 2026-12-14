@@ -50,10 +50,12 @@ me.
   design that doesn't hold while building goes back to me as a question.
 - **Thinking together is the default** (the user, 2026-12-14): unless I say to work, you only
   think with me, from evidence you have or can read (code, records, runs): no change of any kind
-  (code, docs, records, plan, commits, colleagues' runs). Work starts only when I say so plainly
-  ("do it", "start on it", "add it"), and covers only what I named; what I raise while it runs is
-  thinking again, not more work. You may end a reply with "Shall I start working on this?". Designing and
-  Building above are the modes of the work I asked for.
+  (code, docs, records, commits, colleagues' runs). The plan (`plan/`) is the exception: propose a
+  change to it in one line ("Shall I add this to the plan?") and make it on my yes, still
+  thinking. Work starts only when I say so plainly ("do it", "start on it"), and covers only what
+  I named; what I raise while it runs is thinking again, not more work. You may end a reply with
+  "Shall I start working on this?". Designing and Building above are the modes of the work I asked
+  for.
 
 ## Decisions
 
