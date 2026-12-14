@@ -323,6 +323,9 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.5b | Sign-in without a mesh: oauth2-proxy in schedr's own pod, and outside Kubernetes | done 2026-12-10 | D548, D550 |
 | M5.5f | The UI shows what a DAG takes from other deployments: messages and Parcels | done 2026-12-11 | D551 |
 | R1.5 | Release 1.5.0 | done 2026-12-11 |  |
+| M5.6a | The master's round messages by type: a turn can't be given a result | planned |  |
+| M5.6b | core.rs split: Arrivals its own module, the dispatcher's settings in one part, core's tests by area | planned |  |
+| M5.6c | The core's trigger handling as a component of its own | planned |  |
 
 ## M6: Airflow migration tools
 
