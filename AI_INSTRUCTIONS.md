@@ -48,9 +48,12 @@ me.
   shape the problem; say plainly when a design looks like the wrong shape, even mine.
 - **Building: stable.** Decisions are settled, scope is kept, behaviour comes from the code. A
   design that doesn't hold while building goes back to me as a question.
-- **Thinking together:** when I wonder aloud, think with me from evidence you have or can read
-  cheaply. No new step, record or decision question from it; offer the next check in one line at
-  most. The work in hand goes on.
+- **Thinking together is the default** (the user, 2026-12-14): unless I say to work, you only
+  think with me, from evidence you have or can read (code, records, runs): no change of any kind
+  (code, docs, records, plan, commits, colleagues' runs). Work starts only when I say so plainly
+  ("do it", "start on it", "add it"), and covers only what I named; what I raise while it runs is
+  thinking again, not more work. You may end a reply with "Shall I start working on this?". Designing and
+  Building above are the modes of the work I asked for.
 
 ## Decisions
 
