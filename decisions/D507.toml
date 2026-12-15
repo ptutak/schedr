@@ -30,9 +30,9 @@ history = "JOURNAL.md#D507"
 step = "M5.2d"
 code = [
     "crates/schedr-agent/src/journal_writer.rs::Writer",
-    "crates/schedr-agent/src/agent.rs::start_group",
-    "crates/schedr-agent/src/agent.rs::start_journaled",
-    "crates/schedr-agent/src/agent.rs::abandon_starts",
+    "crates/schedr-agent/src/agent/assign.rs::start_group",
+    "crates/schedr-agent/src/agent/assign.rs::start_journaled",
+    "crates/schedr-agent/src/agent/assign.rs::abandon_starts",
     "crates/schedr-agent/src/master_time.rs::Outbox",
 ]
-checked = 2026-12-09
+checked = 2026-12-15

@@ -127,8 +127,8 @@ None.
 ## Where in code
 
 - `crates/schedr-agent/src/agent.rs` (D102, D190)
-- `crates/schedr-agent/src/agent.rs::callers` (D536)
-- `crates/schedr-agent/src/agent.rs::service_link` (D518)
+- `crates/schedr-agent/src/agent/executor.rs::callers` (D536)
+- `crates/schedr-agent/src/agent/executor.rs::service_link` (D518)
 - `crates/schedr-agent/src/attempt.rs::add_connection_env` (D184)
 - `crates/schedr-agent/src/attempt.rs::extension_arguments` (D538)
 - `crates/schedr-agent/src/connection_env.rs::mysql` (D191)

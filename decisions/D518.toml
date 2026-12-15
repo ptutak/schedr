@@ -32,7 +32,7 @@ code = [
   "crates/schedr-agent/src/service.rs::Services",
   "crates/schedr-extension/src/protocol.rs::ServiceMessage",
   "crates/schedr-extension/src/protocol.rs::CallMessage",
-  "crates/schedr-agent/src/agent.rs::service_link",
+  "crates/schedr-agent/src/agent/executor.rs::service_link",
   "crates/schedr/src/roles.rs::service_specs",
   "crates/schedr/src/roles.rs::services_memory",
   "python/schedr_extension/_service.py",

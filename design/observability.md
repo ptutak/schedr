@@ -86,7 +86,7 @@ None.
 
 ## Where in code
 
-- `crates/schedr-agent/src/agent.rs::publish_master_reading` (D448)
+- `crates/schedr-agent/src/agent/session.rs::publish_master_reading` (D448)
 - `crates/schedr-agent/src/fork.rs::Cause` (D20)
 - `crates/schedr-agent/src/jobs.rs` (D297)
 - `crates/schedr-agent/src/master_time.rs::estimate` (D490)

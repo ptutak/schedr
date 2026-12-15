@@ -10,7 +10,7 @@ approach) are in `plan/notes.md`. A step's decisions are those whose `step` name
 To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `done` with its
 `done` date and `commits` when it is committed), then `make records`.
 
-**Next:** R1.5.2d1, The agent split by area.
+**Next:** R1.5.2d2, Roles and config split.
 
 ## M0: Foundations
 
@@ -335,8 +335,8 @@ there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
 | R1.5.2b | Lints first: no unwrap outside tests, large futures caught | done 2026-12-14 | D552, D553 |
 | R1.5.2c | The master's large files split by area | done 2026-12-15 |  |
 | R1.5.2d0 | B364: the racy covered lines get deterministic tests | done 2026-12-15 |  |
-| R1.5.2d1 | The agent split by area | **next** |  |
-| R1.5.2d2 | Roles and config split | planned |  |
+| R1.5.2d1 | The agent split by area | done 2026-12-15 |  |
+| R1.5.2d2 | Roles and config split | **next** |  |
 | R1.5.2d3 | The UI, API, client and database files split by resource | planned |  |
 | R1.5.2d4 | Python's DAG builder split | planned |  |
 | R1.5.2d5 | The large test files split by feature | planned |  |

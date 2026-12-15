@@ -11,5 +11,5 @@ assignment back once the worker's messages show it never started it (decision 46
 history = "archive/PROJECT.md#D281"
 step = "M4.8z"
 also = ["protocol", "assignment"]
-code = ["crates/schedr-agent/src/agent.rs::silent_at", "crates/schedr-agent/src/agent.rs::cut_off_if_late"]
-checked = 2026-12-09
+code = ["crates/schedr-agent/src/agent/session.rs::silent_at", "crates/schedr-agent/src/agent/session.rs::cut_off_if_late"]
+checked = 2026-12-15

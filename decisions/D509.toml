@@ -31,8 +31,8 @@ barrier; `worker_queued`, `worker_queue_wait_seconds`, `worker_queue_given_back`
 history = "JOURNAL.md#D509"
 step = "M5.2e"
 code = [
-    "crates/schedr-agent/src/agent.rs::start_queued",
-    "crates/schedr-agent/src/agent.rs::check_queue",
+    "crates/schedr-agent/src/agent/assign.rs::start_queued",
+    "crates/schedr-agent/src/agent/assign.rs::check_queue",
     "crates/schedr-master/src/workers.rs::free_for",
     "crates/schedr-master/src/slow_equals.rs::SlowEquals",
     "crates/schedr/src/roles.rs::queue_depth",

@@ -91,8 +91,8 @@ None.
 ## Where in code
 
 - `crates/schedr-agent/src/agent.rs` (D122)
-- `crates/schedr-agent/src/agent.rs::drain_running` (D346)
 - `crates/schedr-agent/src/agent.rs::warned_room` (D250)
+- `crates/schedr-agent/src/agent/shutdown.rs::drain_running` (D346)
 - `crates/schedr-agent/src/attempt.rs` (D338)
 - `crates/schedr-agent/src/attempt.rs::WorkerTimeouts` (D493)
 - `crates/schedr-agent/src/connection_env.rs::default_dir` (D201)

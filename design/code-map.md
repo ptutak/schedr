@@ -12,6 +12,11 @@ Where each part of schedr lives, briefly; each topic's "Where in code" has the d
   `reads.rs` (API reads, `run_code_hashes`).
 - `crates/schedr-agent`: the worker agent.
   - `agent.rs`: the loop (sessions, offline waits, assignments, `Finished`, drain wiring).
+    Its parts in `agent/`: `executor.rs` (`Executor`, `ProcessExecutor`), `session.rs`
+    (registering, heartbeats, the master's clock, deadlines), `shutdown.rs` (drain),
+    `journaling.rs` (recovery, records, kept cleanups), `stream.rs` (the master's messages),
+    `assign.rs` (queue, refusals, starts, results), `triggers.rs`, `code.rs` (hashes, parses,
+    connection jobs); the tests in `agent/tests/` by the same areas.
   - `journal.rs`: the on-disk journal and orphan stopping; `drain.rs`: the drain's timing.
   - `logs.rs`: the log endpoint; `retention.rs`: the log sweep.
   - `launch.rs` / `process.rs` / `supervise.rs`: processes; `attempt.rs`: planning;

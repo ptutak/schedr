@@ -125,7 +125,8 @@ scope = '''
 (D5 to D10 of the survey; R1.5.2d split in five, the user, 2026-12-15) `agent.rs` (`ProcessExecutor` beside `process.rs`; session, drain and journal; the stream loop; assignments; triggers; code, parse, connections) and its tests, as R1.5.2c.
 '''
 done_when = "as R1.5.2c: only moves and module lines, the test list the same but for the paths named"
-status = "planned"
+status = "done"
+done = 2026-12-15
 
 [[steps]]
 id = "R1.5.2d2"
