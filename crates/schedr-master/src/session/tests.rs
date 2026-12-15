@@ -223,3 +223,26 @@ fn a_session_ends_once() {
     );
     assert!(stream.try_recv().is_err());
 }
+
+/// A change losing its swap to a close between its read and its write: tried again, it sees the
+/// close and puts nothing in place (B364: the race test above reaches this only sometimes).
+#[test]
+fn a_change_losing_its_swap_to_the_close_is_refused() {
+    let mut writer = SessionWriter::default();
+    let sessions = writer.sessions();
+    let (late, _stream) = session("w1", 1);
+    let mut tries = 0;
+    let published = writer.publish(|table| {
+        tries += 1;
+        if tries == 1 {
+            sessions.close_all(&Status::unavailable("stopping"));
+        }
+        table.insert("w1".to_owned(), Arc::clone(&late));
+    });
+    assert!(matches!(published, Err(Closing)));
+    assert_eq!(
+        tries, 1,
+        "the second try sees the close before changing anything"
+    );
+    assert!(!sessions.has("w1"));
+}

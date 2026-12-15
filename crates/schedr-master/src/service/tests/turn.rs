@@ -646,3 +646,35 @@ async fn a_stop_read_on_a_stream_waits_until_its_turn_handles_it() {
     .await
     .expect("handled, no longer waiting");
 }
+
+/// M5.2cB: a message served alone while its worker's results wait for the round is queued
+/// behind them, so a `Deregister` never overtakes the `Finished` sent before it (B364: the
+/// turn tests reached this only when a round was slow).
+#[tokio::test]
+async fn a_message_behind_waiting_results_is_queued_after_them() {
+    let (hub, _db, mut client) = connected().await;
+    let (_live, _stream) = live_w1(&mut client).await;
+    let session = hub.sessions.current("w1").unwrap();
+    hub.queue_results("w1", &session, &mut vec![finished_msg("a1")]);
+    let (end, took) = hub
+        .alone_served(
+            "w1",
+            &session,
+            worker_message::Message::Deregister(pb::Deregister {}),
+        )
+        .await;
+    assert!(matches!(end, TurnEnd::Goes));
+    assert_eq!(took, std::time::Duration::ZERO, "not served now");
+    let queued: Vec<_> = hub
+        .queued_results()
+        .iter()
+        .map(|r| r.message.clone())
+        .collect();
+    assert_eq!(
+        queued,
+        vec![
+            Some(finished_msg("a1")),
+            Some(worker_message::Message::Deregister(pb::Deregister {}))
+        ]
+    );
+}

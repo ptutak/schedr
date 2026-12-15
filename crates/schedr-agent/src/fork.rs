@@ -313,6 +313,19 @@ pub struct ForkServers {
     answer_timeout: Duration,
 }
 
+#[cfg(test)]
+impl ForkServers {
+    /// For other modules' tests: no server, their memory together `memory`.
+    pub(crate) fn counted(memory: u64) -> Self {
+        Self {
+            servers: Arc::default(),
+            memory: Arc::new(std::sync::atomic::AtomicU64::new(memory)),
+            warnings: watch::channel(Vec::new()).1,
+            answer_timeout: Duration::ZERO,
+        }
+    }
+}
+
 /// An interpreter's fork server settings (`[interpreters.<name>]` with `fork_server = true`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForkConfig {

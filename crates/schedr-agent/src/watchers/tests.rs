@@ -187,6 +187,26 @@ fn lost_hosts_are_told_until_their_code_is_old_and_counted_by_it_for_good() {
     assert_eq!(hosts.metrics.hosts_lost.get_or_create(&old_code).get(), 2);
 }
 
+/// The same copies told again change nothing: no poke told to move, no lost host forgotten
+/// (B364: only the agent's runs told them again, and only sometimes).
+#[test]
+fn the_same_copies_told_again_change_nothing() {
+    let hosts = WatcherHosts::default();
+    let copies = Copies::from([("etl".to_owned(), PathBuf::from("/copies/etl/new"))]);
+    hosts.code_changed(&copies);
+    let code = hosts.code_channel().subscribe();
+    hosts.host_lost(&["/copies/etl/new".to_owned()]);
+    hosts.code_changed(&copies);
+    assert!(!code.has_changed().unwrap(), "no poke told to move");
+    hosts.looked_at(&[], &[]);
+    let told: Vec<(String, u64)> = hosts
+        .reports()
+        .iter()
+        .map(|r| (r.code.clone(), r.hosts_lost))
+        .collect();
+    assert_eq!(told, [("new".to_owned(), 1)]);
+}
+
 #[test]
 fn an_event_whose_key_holds_a_secret_is_noticed() {
     // Grok's review of M4.11f: keys masked alike are stored as one; the log says so (B189).

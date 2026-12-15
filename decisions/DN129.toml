@@ -1,0 +1,18 @@
+title = "A refused copy is neither read nor returned when its run settles: held and settled-by say unless refused"
+date = 2026-12-15
+by = "user"  # user, claude
+on = "D557"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+A copy refused by its run (`parcels/depots/refused`) is neither read nor returned when the run
+settles its copies, whether the run succeeded, failed or was cancelled: `parcels/depots/held` and
+`parcels/depots/settled-by` say "unless refused".
+'''
+history = "JOURNAL.md#DN129"
+changes = ["parcels/depots/held", "parcels/depots/settled-by"]
+diff = [
+  "-- `parcels/depots/held` [built] (D549, DN104): A DAG's copy taken by its reader is held for its run: no other reader gets it, it doesn't age, the depot's cap never pushes it out, a retry gets the same; when the run settles it, that copy is read (a `read` receipt naming the DAG); when the run fails or is cancelled first, it returns unread for that DAG. No limit on holding: the run's own limits end a stuck one.",
+  "+- `parcels/depots/held` [decided R1.5.2o] (D549, DN104, DN129): A DAG's copy taken by its reader is held for its run: no other reader gets it, it doesn't age, the depot's cap never pushes it out, a retry gets the same; when the run settles it, that copy is read (a `read` receipt naming the DAG); when the run fails or is cancelled first, it returns unread for that DAG; unless refused (`parcels/depots/refused`), either way. No limit on holding: the run's own limits end a stuck one.",
+  "-- `parcels/depots/settled-by` [built] (D549, DN103, DN104, DN120): A reader may name the step that settles its copies by its handle (`settled_by=store`), which must come after it in the graph (checked at parse). A run's copies are settled only once it has ended, nothing moving any more: each is read if its `settled_by` step succeeded (even when the run then failed), or, without one, if the run succeeded; else it returns unread. A sender waiting for `read` hears it as the run ends, not as the step succeeds; a DAG wanting it sooner reads in a short run and chains the rest.",
+  "+- `parcels/depots/settled-by` [decided R1.5.2o] (D549, DN103, DN104, DN120, DN129): A reader may name the step that settles its copies by its handle (`settled_by=store`), which must come after it in the graph (checked at parse). A run's copies are settled only once it has ended, nothing moving any more: each is read if its `settled_by` step succeeded (even when the run then failed), or, without one, if the run succeeded; else it returns unread; unless refused (`parcels/depots/refused`), either way. A sender waiting for `read` hears it as the run ends, not as the step succeeds; a DAG wanting it sooner reads in a short run and chains the rest.",
+]

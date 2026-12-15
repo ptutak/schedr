@@ -313,6 +313,33 @@ impl Default for Services {
     }
 }
 
+#[cfg(test)]
+impl Services {
+    /// For other modules' tests: one service of `extension`, ready `readies` times and using
+    /// `memory` bytes, and the drained flag every service reads.
+    pub(crate) fn counted(
+        extension: &str,
+        readies: u64,
+        memory: u64,
+    ) -> (Self, watch::Receiver<bool>) {
+        let counted = Counted::default();
+        counted.readies.store(readies, Ordering::SeqCst);
+        counted.memory.store(memory, Ordering::SeqCst);
+        let handle = Handle {
+            state: watch::channel(State::Starting).1,
+            connects: mpsc::channel(1).0,
+            counted: Arc::new(counted),
+            timeouts: 0,
+        };
+        let services = Self {
+            by_extension: Arc::new(BTreeMap::from([(extension.to_owned(), handle)])),
+            ..Self::default()
+        };
+        let drained = services.drained.subscribe();
+        (services, drained)
+    }
+}
+
 impl Services {
     /// Starts each of `specs` and keeps it up until `stopping` turns true, then stops it after
     /// its last connected attempt.

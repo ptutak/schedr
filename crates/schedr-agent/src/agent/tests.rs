@@ -2039,6 +2039,63 @@ fn with_memory_adds_the_peak_and_says_why_a_task_was_killed() {
     assert_eq!(fine.error_summary_json, Vec::<u8>::new());
 }
 
+/// What a heartbeat reads from a real executor: its services, watcher hosts and memory, and
+/// the code its watchers move to (B364: only an attempt's run that happened to heartbeat or
+/// see its code change read them).
+#[test]
+fn a_process_executor_tells_its_services_watchers_and_memory() {
+    let (mut executor, _spec, _plan, dir) = attempt_with_cleanup("true", "true", 0);
+    // Each answer differs from the `Executor` trait's default (agy's review of R1.5.2d0).
+    let (services, drained) = crate::service::Services::counted("dummy", 2, 4096);
+    executor.services = services;
+    executor.forks = Some(crate::fork::ForkServers::counted(16384));
+    let code = vec![dir.path().join("etl/abc").display().to_string()];
+    let mut moved = executor.watchers.hosting(&code);
+    let _counted = executor.running_memory.watch(
+        schedr_model::usage::TaskMemory {
+            attempt_id: "a1".to_owned(),
+            dag_id: "etl".to_owned(),
+            run_id: "r1".to_owned(),
+            task_id: "load".to_owned(),
+            map_index: None,
+            bytes: 0,
+        },
+        Arc::new(std::sync::Mutex::new(MemorySeen {
+            last: 8192,
+            ..Default::default()
+        })),
+    );
+    executor.code_changed(BTreeMap::from([(
+        "etl".to_owned(),
+        dir.path().join("etl/def"),
+    )]));
+    assert!(moved.has_changed().unwrap(), "the hosts' code moves");
+    assert_eq!(
+        *moved.borrow_and_update(),
+        BTreeMap::from([("etl".to_owned(), dir.path().join("etl/def"))])
+    );
+    assert_eq!(executor.code_in_use(), ["abc"]);
+    assert_eq!(executor.service_readies(), [("dummy".to_owned(), 2)]);
+    assert_eq!(executor.services_memory(), 4096);
+    executor.maintenance_drained(true);
+    assert!(*drained.borrow(), "each service told");
+    let hosts: Vec<(String, u64)> = executor
+        .watcher_hosts()
+        .iter()
+        .map(|h| (h.code.clone(), h.hosts_lost))
+        .collect();
+    assert_eq!(hosts, [("abc".to_owned(), 1)]);
+    let (forks, tasks) = executor.memory_parts();
+    assert_eq!(forks, 16384);
+    assert_eq!(
+        tasks
+            .iter()
+            .map(|t| (t.attempt_id.as_str(), t.bytes))
+            .collect::<Vec<_>>(),
+        [("a1", 8192)]
+    );
+}
+
 #[test]
 fn a_missing_proc_is_warned_once_and_other_identity_errors_every_time() {
     let said = AtomicBool::new(false);

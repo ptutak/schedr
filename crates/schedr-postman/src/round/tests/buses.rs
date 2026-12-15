@@ -959,7 +959,7 @@ async fn an_undeliverable_copy_doesnt_take_the_real_ones_place() {
 
 /// agy's second review of M5.4e: a bus's wait counts from when its failing call ended, not the
 /// round's start; and an empty read (librdkafka may answer it alone) doesn't end the wait.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failing_bus_waits_from_when_its_call_ended_and_an_empty_read_resets_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::default();

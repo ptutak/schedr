@@ -752,6 +752,16 @@ impl WatcherHosts {
         }
     }
 
+    /// For other modules' tests: a host of `sys_path` running and one of it lost, looked at,
+    /// and what the hosts' code moves to.
+    #[cfg(test)]
+    pub(crate) fn hosting(&self, sys_path: &[String]) -> watch::Receiver<Copies> {
+        self.code_set(sys_path, true);
+        self.host_lost(sys_path);
+        self.looked_at(&[], &[]);
+        self.code_channel().subscribe()
+    }
+
     fn code_set(&self, sys_path: &[String], running: bool) {
         let mut sets = self
             .code_sets

@@ -1,5 +1,7 @@
 //! Tests of what keeps the master running.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use pretty_assertions::assert_eq;
 
 use super::*;
@@ -397,4 +399,129 @@ async fn retention_ends_with_its_stop_while_waiting_to_lead() {
     )
     .await
     .expect("ended with its stop");
+}
+
+/// Clock reads of the retention loop below that deletes: the loop reads it once as each pass
+/// starts, so the third read comes after two passes were done and logged.
+static DELETING_READS: AtomicUsize = AtomicUsize::new(0);
+
+fn deleting_now() -> Timestamp {
+    DELETING_READS.fetch_add(1, Ordering::SeqCst);
+    fixed_now()
+}
+
+/// As [`DELETING_READS`], for the retention loop that fails.
+static FAILING_READS: AtomicUsize = AtomicUsize::new(0);
+
+fn failing_now() -> Timestamp {
+    FAILING_READS.fetch_add(1, Ordering::SeqCst);
+    fixed_now()
+}
+
+/// Once `reads` counts `more` past what it counts now.
+fn reads_past(reads: &'static AtomicUsize, more: usize) -> impl Future<Output = ()> {
+    let goal = reads.load(Ordering::SeqCst) + more;
+    async move {
+        while reads.load(Ordering::SeqCst) < goal {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+/// Retention while leading: a pass deleting what is past its age, the next finding nothing,
+/// each logged as it ends (B364: a pass ended in a unit test only when a whole master happened
+/// to run one before its test ended).
+#[tokio::test]
+async fn retention_passes_delete_then_find_nothing_and_go_on() {
+    let (hub, db, _client) = connected_with(deleting_now).await;
+    let day_before: Timestamp = "2026-10-20T08:00:00Z".parse().unwrap();
+    let pause = schedr_model::commands::Command::UnpauseDag {
+        dag_id: DagId::new("ghost").unwrap(),
+    };
+    let old = db.insert_command(&pause, "anna", day_before).await.unwrap();
+    assert!(
+        db.decide_command(
+            &old,
+            schedr_model::commands::CommandStatus::Rejected,
+            Some("no DAG ghost"),
+            None,
+            day_before,
+        )
+        .await
+        .unwrap()
+    );
+    let recent = db
+        .insert_command(&pause, "anna", fixed_now())
+        .await
+        .unwrap();
+    let settings = crate::retention::RetentionSettings {
+        commands: Some(Duration::from_hours(1)),
+        interval: Duration::from_millis(10),
+        ..Default::default()
+    };
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        hub.run_retention(settings, reads_past(&DELETING_READS, 3)),
+    )
+    .await
+    .expect("two passes, then its stop");
+    assert_eq!(db.command(&old).await.unwrap(), None, "a day old: deleted");
+    assert!(
+        db.command(&recent).await.unwrap().is_some(),
+        "pending: kept"
+    );
+}
+
+/// A failing pass is logged and tried again at the next (its table gone here).
+#[tokio::test]
+async fn a_failing_retention_pass_is_tried_again_at_the_next() {
+    use sqlx::Connection as _;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("db.sqlite").display()
+    );
+    let db = Database::connect(&url).await.unwrap();
+    let (hub, _db, _client) = connected_on(db, failing_now).await;
+    let mut other = sqlx::SqliteConnection::connect(&url).await.unwrap();
+    sqlx::query("DROP TABLE commands")
+        .execute(&mut other)
+        .await
+        .unwrap();
+    let settings = crate::retention::RetentionSettings {
+        commands: Some(Duration::from_hours(1)),
+        interval: Duration::from_millis(10),
+        ..Default::default()
+    };
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        hub.run_retention(settings, reads_past(&FAILING_READS, 2)),
+    )
+    .await
+    .expect("a second pass after the failed one, then its stop");
+}
+
+/// The gauges' reads held past their limit are abandoned, and the gauges keep their last
+/// values (B364: abandoned only when a loaded machine made a zero limit's read slow).
+#[tokio::test]
+async fn gauge_reads_held_past_their_limit_are_abandoned() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    db.migrate().await.unwrap();
+    let hub = Hub::with_clock(MasterCore::new(db.clone(), Settings::default()), fixed_now)
+        .with_refresh_limit(Duration::from_millis(200));
+    hub.metrics.outbox_oldest.set(42);
+    // In memory, the pool's one connection: each read waits for it, far past the limit.
+    let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
+        panic!("expected SQLite")
+    };
+    let held = pool.acquire().await.unwrap();
+    let began = std::time::Instant::now();
+    hub.refresh_gauges().await;
+    let took = began.elapsed();
+    assert!(
+        took < Duration::from_secs(10),
+        "abandoned at the limit, not failed at the pool's wait: {took:?}"
+    );
+    assert_eq!(hub.metrics.outbox_oldest.get(), 42, "its last value kept");
+    drop(held);
 }

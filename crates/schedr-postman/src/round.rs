@@ -250,8 +250,9 @@ pub struct Postman<M, B = NoBus> {
     view: Option<tokio::sync::watch::Sender<Option<crate::view::Snapshot>>>,
     /// The round's `now` and when, in real time, it started: what a call ending later counts
     /// from (agy's second review of M5.4e: a wait from the round's start was over before a
-    /// call that timed out was).
-    clock: (Instant, Instant),
+    /// call that timed out was). Tokio's clock, the system's but where a test pauses it (B366:
+    /// tests reading the system's failed under load).
+    clock: (Instant, tokio::time::Instant),
     /// What its federation's Parcel topic gave, verified, not handled yet (decision 549): the
     /// bus, the item, and who sent it (federation, sender, postman).
     parcels_read: Vec<parcels::ReadParcel>,
@@ -332,7 +333,7 @@ impl<M: Mailbox> Postman<M, NoBus> {
             reporting: Reporting::new(REPORT_EVERY, Vec::new(), (Instant::now(), REPORT_NAMES)),
             last_report: None,
             view: None,
-            clock: (Instant::now(), Instant::now()),
+            clock: (Instant::now(), tokio::time::Instant::now()),
             parcels_read: Vec::new(),
         }
     }
@@ -425,7 +426,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
     /// every deployment at once, so one slow mailbox holds back only its own work (agy's and
     /// Grok's reviews of M5.4d).
     pub async fn round(&mut self, now: Instant) -> Turned {
-        let started = Instant::now();
+        let started = tokio::time::Instant::now();
         self.clock = (now, started);
         let mut turned = Turned::default();
         for known in &mut self.known {

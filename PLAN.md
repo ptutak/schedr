@@ -334,6 +334,7 @@ there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
 | R1.5.2a | The survey, and the safety net's check | done 2026-12-14 |  |
 | R1.5.2b | Lints first: no unwrap outside tests, large futures caught | done 2026-12-14 | D552, D553 |
 | R1.5.2c | The master's large files split by area | done 2026-12-15 |  |
+| R1.5.2d0 | B364: the racy covered lines get deterministic tests | done 2026-12-15 |  |
 | R1.5.2d1 | The agent split by area | **next** |  |
 | R1.5.2d2 | Roles and config split | planned |  |
 | R1.5.2d3 | The UI, API, client and database files split by resource | planned |  |
@@ -347,6 +348,7 @@ there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
 | R1.5.2j | The core's trigger handling as a component of its own | planned |  |
 | R1.5.2k | One copy of small things written several times | planned |  |
 | R1.5.2n | Messages, Parcels and replies carry annotations, making the release 1.6.0 | planned | D556 |
+| R1.5.2o | Parcels and receipts: refused | planned | D557 |
 | R1.5.2m | A Go library for schedr's messages and Parcels | planned | D554 |
 | R1.5.2l | Release 1.6.0 | planned |  |
 

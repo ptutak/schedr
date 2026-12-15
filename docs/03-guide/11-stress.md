@@ -160,8 +160,11 @@ least one `run` event per run.
 The two runs with the triggers on are compared with the two without: the average round
 mean, the average round p99, and the average tasks a second. The scenario fails when the
 mean with them on is over 1.3 times the mean without, the p99 over 1.5 times, or the tasks
-a second under 0.9 times. The p99 is a bucket edge, and those buckets are √2 apart, so 1.5
-allows one bucket worse and not two. The report `target/stress/15_change_signals.json`
+a second under 0.9 times (0.75 on SQLite). The p99 is a bucket edge, and those buckets are
+√2 apart, so 1.5 allows one bucket worse and not two. The tasks a second's ratio ranged from
+0.93 to 1.09 on Postgres and from 0.80 to 1.15 on SQLite over CI's runs of 2026-11-26 to
+12-15, so each floor sits under its own noise. A runner whose disk stalled for more than two
+seconds across the four runs has its ratios taken for noise, and the scenario is run again. The report `target/stress/15_change_signals.json`
 (and `15b_change_signals_sqlite.json`) records each side's round mean
 (`round_mean_without_ms`, `round_mean_with_ms`), round p99 (`round_p99_without_s`,
 `round_p99_with_s`) and tasks a second (`tasks_per_s_without`, `tasks_per_s_with`), the

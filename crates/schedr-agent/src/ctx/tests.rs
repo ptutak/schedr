@@ -229,6 +229,34 @@ async fn a_datagram_without_exactly_one_stream_end_is_skipped() {
     assert_eq!(got[1]["params"]["region"], "eu");
 }
 
+/// A connection ending in an error (a message over the limit) is closed with no answer, and
+/// the next one is served (B364: an ending error was reached only when a test's peer happened
+/// to hang up mid-message).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_ending_in_an_error_is_closed_and_the_next_served() {
+    let (ours, theirs) = channel().unwrap();
+    let _serving = serve(ours, info());
+    let task_end = Arc::new(theirs);
+    let (closed, next) = tokio::task::spawn_blocking(move || {
+        let (mut mine, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        send(&task_end, &[OwnedFd::from(theirs)]);
+        mine.write_all(&(MAX_CTX_MESSAGE_SIZE + 1).to_be_bytes())
+            .unwrap();
+        // Ends only when the agent closes its end: the write side stays open.
+        let mut output = Vec::new();
+        mine.read_to_end(&mut output).unwrap();
+        let next = call(
+            &task_end,
+            &[json!({"type": "hello", "protocol": 1, "schedr_version": "1.2.3"})],
+        );
+        (output, next)
+    })
+    .await
+    .unwrap();
+    assert!(closed.is_empty(), "answered: {closed:?}");
+    assert_eq!(next, [json!({"type": "welcome"})]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_after_the_attempt_ended_is_refused_by_the_socket() {
     let (ours, theirs) = channel().unwrap();

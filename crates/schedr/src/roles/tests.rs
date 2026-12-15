@@ -555,6 +555,39 @@ async fn a_signal_stop_starts_unstopped() {
     assert_eq!(*stop_on_signal().borrow(), 0);
 }
 
+/// B165: a master is ready with the last leading its hub told, and the follower ends with the
+/// hub (B364: that end was reached only when a whole master happened to stop before its test
+/// ended).
+#[tokio::test]
+async fn a_master_is_ready_only_while_it_leads_until_its_hub_ends() {
+    let health = Health::new(Duration::from_secs(60));
+    let (leading, watched) = watch::channel(false);
+    leading.send_replace(true);
+    drop(leading);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        ready_while_leading(health.starting("master"), watched),
+    )
+    .await
+    .expect("ended with its hub");
+    assert!(health.not_ready().is_empty(), "leading last: ready");
+
+    let (leading, watched) = watch::channel(true);
+    leading.send_replace(false);
+    drop(leading);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        ready_while_leading(health.starting("master"), watched),
+    )
+    .await
+    .expect("ended with its hub");
+    assert_eq!(
+        health.not_ready(),
+        ["master"],
+        "not leading last: not ready"
+    );
+}
+
 #[test]
 fn an_open_api_is_warned_about_with_its_address() {
     assert_eq!(no_auth_warning(loopback(), "x"), None);

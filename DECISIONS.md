@@ -33,6 +33,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN129 | 2026-12-15 | user | adds to D557 | A refused copy is neither read nor returned when its run settles: held and settled-by say unless refused |
 | DN128 | 2026-12-14 | user | adds to D552 | The Stress workflow's clock simulator explores: a new property-test seed each run, named in its log |
 | DN127 | 2026-12-11 | user | corrects D509 | A queue gives a task back for being slow only while another worker has a free slot |
 | DN126 | 2026-12-11 | user | corrects D551 | A Parcels trigger is shown as the kind Parcels; no parcels badge in the DAG list |
@@ -166,6 +167,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D557 | 2026-12-15 | user | planned (R1.5.2o) | parcels | Parcels and receipts: refused, a reading run's explicit refusal of its copy |
 | D556 | 2026-12-15 | user | planned (R1.5.2n) | messages | Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them |
 | D555 | 2026-12-15 | user | dropped | parcels | Depot names may hold # and : ; the release becomes 1.6.0 |
 | D554 | 2026-12-14 | user | planned (R1.5.2m) | messages | Messages and Parcels on a bus are a contract: JSON with signed headers, no version field, changed only additively |
@@ -1036,6 +1038,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### parcels
 
+- D557: Parcels and receipts: refused, a reading run's explicit refusal of its copy
 - D549: Parcels: addressed data between deployments, confirmed and resent (TCP beside events' UDP); depots, receipts, replies
 
 ### protocol

@@ -5397,3 +5397,34 @@ postman on 1.6.0. Statements: `messages/sending/annotations`, `parcels/addressin
 added; `messages/bus/wire` changed; `parcels/addressing/depot` back to its built text. Not chosen:
 annotations inside the depot name (D555's syntax); keeping them on the receiving side for tasks;
 an unsigned header (forgeable); a signed header (older receivers drop the messages).
+
+### <a id="D557"></a>2026-12-15: Parcels and receipts: refused, a reading run's explicit refusal of its copy
+
+The user wanted a `refused` state for Parcels and receipts. Reading the code first: a receipt's
+`said` is a free string on the wire, already with an optional `reason` and `dag`, and a 1.5.x
+deployment drops a word it doesn't know (`receipt_refusal` in `schedr-api`), its sender timing
+out as before, so the change is additive as D554 asks. Claude asked four questions, the user took
+each recommendation: Q1 A, the reading run refuses explicitly, per copy (`parcel.refuse(reason)`
+in a task), today's only way to say no being to fail until `max_returns` makes it `expired`; Q2
+the Parcel's state from its copies (`ReadBy.ALL`: `refused` once no counted copy was read, none is
+open and one refused, some read and some refused `partly_read_final`; `AT_LEAST_ONE`: `refused`
+once every counted copy is refused or expired), forward only, kept in the tombstones; Q3 a,
+`wait_for=Read` ending `Refused`, grey with the run successful as `TimedOut`, routable; Q4 the
+reason printable and at most `REASON_MOST` (200) characters, as a receipt's. Built in R1.5.2o,
+before the Go library (R1.5.2m), so it learns the receipt with the rest. Statements:
+`parcels/depots/refused` added; `parcels/receipts/kinds` (with `partly_read_final`'s "the rest
+expired" become "expired or refused", which the agreed read-by text implies),
+`parcels/receipts/current-state`, `parcels/receipts/tombstones`, `parcels/depots/read-by`,
+`parcels/sending/node` changed. Not chosen: B, the receiving deployment refusing at the door (no
+such depot, the sender not accepted): against `parcels/receipts/hints`, since under a shared
+sender name another deployment may have that depot, only presence being provable; C, both; the
+node's `Refused` red, the step failed unless routed (a refusal is an answer, as a timeout is).
+
+### <a id="DN129"></a>2026-12-15: A refused copy is neither read nor returned when its run settles: held and settled-by say unless refused (decision note 129; adds to D557)
+
+### <a id="DN129"></a>2026-12-15: A refused copy is neither read nor returned when its run settles: held and settled-by say unless refused (decision note 129; adds to D557)
+
+Re-reading the statements linked to D557's showed `parcels/depots/held` and
+`parcels/depots/settled-by` still saying a settled copy is read, or else returns unread, with no
+word of a refused one, though `parcels/depots/refused` says a refusal outranks both. The user
+asked for "unless refused" in both.

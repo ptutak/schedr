@@ -766,3 +766,16 @@ fn a_reported_notification_shows_no_secret() {
         assert!(!shown.contains("hunter2"), "{body}: {shown}");
     }
 }
+
+/// With no Ctrl-C nor SIGTERM, a local command isn't interrupted: `interrupted` waits (B364:
+/// it was polled only when the work beside it wasn't done at once; the signal itself is the
+/// integration tests').
+#[tokio::test]
+async fn no_signal_interrupts_nothing() {
+    let waited = tokio::select! {
+        biased;
+        () = interrupted() => false,
+        () = std::future::ready(()) => true,
+    };
+    assert!(waited, "interrupted with no signal");
+}

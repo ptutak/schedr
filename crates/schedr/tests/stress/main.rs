@@ -1259,12 +1259,14 @@ enum Backend {
 }
 
 fn change_signals(scenario: &'static str, backend: Backend) {
+    // Before the runs, as every scenario's: the I/O stall it reads spans them, so a stalled
+    // runner's ratios are taken for noise and run again (agy's review of R1.5.2d0).
+    let mut report = Report::new(scenario);
     let runs: Vec<(bool, SignalRun)> = [false, true, true, false]
         .into_iter()
         .enumerate()
         .map(|(i, on)| (on, signal_load(scenario, i + 1, backend, on)))
         .collect();
-    let mut report = Report::new(scenario);
     let mean = |on: bool, value: &dyn Fn(&SignalRun) -> f64| {
         let values: Vec<f64> = runs
             .iter()
@@ -1309,7 +1311,10 @@ fn change_signals(scenario: &'static str, backend: Backend) {
     // bucket edges √2 apart, so 1.5 allows one bucket worse. The round mean's ratio over the
     // nightly runs of 2026-11-05 to 11-10 (15, 15b, 15c: 18 ratios): 0.85 to 1.17, two runs
     // alike differing by up to 31%; 1.15 failed on noise (B166), so 1.3, about three times it:
-    // announcing made expensive would cost far more.
+    // announcing made expensive would cost far more. The tasks a second's ratio over CI's
+    // Stress runs of 2026-11-26 to 12-15 (15, 15b, 15c: 17 runs each): 0.93 to 1.09 on
+    // Postgres, its plain tasks and its Python tasks alike, so 0.9 there; 0.80 to 1.15 on
+    // SQLite (B365: 0.9 failed on that noise), so 0.75 there, under every run measured.
     report.at_most(
         "round_mean_ratio",
         mean(true, &round_mean) / mean(false, &round_mean).max(1e-6),
@@ -1323,7 +1328,10 @@ fn change_signals(scenario: &'static str, backend: Backend) {
     report.at_least(
         "tasks_per_s_ratio",
         mean(true, &tasks_per_s) / mean(false, &tasks_per_s).max(1e-6),
-        0.9,
+        match backend {
+            Backend::Postgres | Backend::PostgresPython => 0.9,
+            Backend::Sqlite => 0.75,
+        },
     );
     report.finish(String::new);
 }

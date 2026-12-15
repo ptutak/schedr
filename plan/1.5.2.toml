@@ -109,6 +109,16 @@ status = "done"
 done = 2026-12-15
 
 [[steps]]
+id = "R1.5.2d0"
+title = "B364: the racy covered lines get deterministic tests"
+scope = '''
+(the user, 2026-12-15, before d1 so its coverage compare and d2 to d5's run on stable numbers) Each of B364's 34 lines that one run covers and another doesn't (`ProcessExecutor`'s pass-throughs in the agent, `watchers.rs:803`, `db/commands.rs:193-237`, `master/service/turn.rs:593-601`, `master/session.rs:318`) gets a test that reaches it every time, as B357's did. B365 with it (the user, 2026-12-15, one push): stress 15b's tasks-per-second floor set from CI's measured spread.
+'''
+done_when = "three make test runs of the same code under load give each crate the same covered lines; B364's and B365's files deleted"
+status = "done"
+done = 2026-12-15
+
+[[steps]]
 id = "R1.5.2d1"
 title = "The agent split by area"
 scope = '''
@@ -286,6 +296,15 @@ done_when = '''
 annotations are sent from every place a message, Parcel or reply is sent, travel signed on Kafka
 and RabbitMQ, and stop at the receiving postman; the release is 1.6.0 in the plan and the notes.
 '''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2o"
+title = "Parcels and receipts: refused"
+scope = '''
+(the user, 2026-12-15, before the Go library so it learns the receipt with the rest; a second feature of 1.6.0) A reading run refuses its copy explicitly, `parcel.refuse(reason)` in a task: that DAG's copy done, never returned or retried, a `refused` receipt naming the DAG with its reason (printable, at most `REASON_MOST` characters). The receiving deployment never refuses at the door: those stay hints (`parcels/receipts/hints`). A Parcel is `refused` once no counted copy was read, none is open and one refused (`ReadBy.ALL`; some read and some refused is `partly_read_final`), or every counted copy is refused or expired with one refused (`ReadBy.AT_LEAST_ONE`); forward only, kept in the tombstones. `Parcel(..., wait_for=Read)` ends `Refused`, grey with the run successful as `TimedOut`, routable with `.on(Refused)`, carrying the reason. A 1.5.x deployment drops a `refused` receipt it doesn't know (its sender times out as before): additive, as decision 554 asks. Its decision and statements agreed before it is built.
+'''
+done_when = "a task's refusal reaches the sending run as Refused with its reason, on both buses, ReadBy.ALL and AT_LEAST_ONE; a repeat after it answered refused; the guide's Parcels pages say so"
 status = "planned"
 
 [[steps]]

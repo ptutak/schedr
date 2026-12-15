@@ -10,24 +10,24 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 - **Then:** R1.5.2d2, R1.5.2d3, R1.5.2d4, R1.5.2d5, R1.5.2e.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
-- **Open bugs:** 3; first: B364 (medium/possible), B39 (low/possible), B38 (low/possible) (`BUGS.md`).
+- **Open bugs:** 2; first: B39 (low/possible), B38 (low/possible) (`BUGS.md`).
 
 ## Recent
 
+- DN129 (2026-12-15): A refused copy is neither read nor returned when its run settles: held and settled-by say unless refused (adds to D557)
+- DN129 (2026-12-15): A refused copy is neither read nor returned when its run settles: held and settled-by say unless refused (adds to D557)
+- D557 (2026-12-15): Parcels and receipts: refused, a reading run's explicit refusal of its copy
 - D556 (2026-12-15): Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them
 - D555 (2026-12-15): Depot names may hold # and : ; the release becomes 1.6.0
-- D554 (2026-12-14): Messages and Parcels on a bus are a contract: JSON with signed headers, no version field, changed only additively
-- D553 (2026-12-14): The postman binary ends with _exit, the one unsafe block of schedr-exit (B359)
-- DN128 (2026-12-14): The Stress workflow's clock simulator explores: a new property-test seed each run, named in its log (adds to D552)
+- R1.5.2d0 (2026-12-15): B364: the racy covered lines get deterministic tests
 - R1.5.2c (2026-12-15): The master's large files split by area
 - R1.5.2b (2026-12-14): Lints first: no unwrap outside tests, large futures caught
-- R1.5.2a (2026-12-14): The survey, and the safety net's check
 
 ## In progress
 
-- R1.5.2c done (2026-12-15): the master's core, dispatch, service and validate split by area into child modules, and their tests, moves only (each piece checked mechanically: every line moved, each item at its old reach); agy reviewed it once (5 findings, 1 medium: doc links; all fixed; no second round, the user). Its coverage compare failed on crates it didn't touch: B364 (34 lines vary under load), left for later by the user; schedr-master's own coverage 93.04% to 93.07%. The release is now 1.6.0 (decision 556: annotations, step R1.5.2n). Next R1.5.2d.
+- R1.5.2d0 done (2026-12-15): B364's racy covered lines get deterministic tests, checked by three make test runs under load on frozen code (a worktree of its own, nothing edited meanwhile): the first check left B364's 34 lines steady and found 24 more in five places, the second one line (the gauges' read limit), each given a test that reaches it every run; the third left two lines of a draining agent's free slots varying, not logged (the user: we move on); B365 (stress 15b's floor per backend: SQLite 0.75) and B366 (the postman's timing tests on tokio's paused clock) fixed with it. agy reviewed it in two rounds (4 findings, 3 medium; then 3, 1 medium; all fixed). Next R1.5.2d1: its local branch r152d1 (the agent split) is rebased onto main, its safety net taken again, reviewed and pushed. R1.5.2o (Parcels and receipts: refused, decision 557, decision note 129) planned before the Go library (R1.5.2m).
 - 1.5.1 released (2026-12-12) on 7c3f71a3, its release run 48911367349 a success. A full Stress run on v1.5.1 (49261032626, dispatched 2026-12-14) checks that 1.5.1 passes the full profile; it is no speed baseline: 1.5.2 is compared by R1.5.2l's paired runs (the user, 2026-12-14). Not done yet: read the RabbitMQ tests' times in run 48911367349's integration job (expected some 6 s of binding, 3000 keys, and 12 to 15 s a test, against a 2 s limit per call and 60 s a test).
-- 1.5.2, refactors and the bug fixes they find (plan/1.5.2.toml, the user, 2026-12-14): R1.5.2a and R1.5.2b done. R1.5.2b: unwrap_used, coverage that never varies (D552, DN128), and the bugs fixed beside it: B357-B363 (B359 by decision 553: the postman ends with _exit, schedr-exit's one unsafe block); agy reviewed it in two rounds (5 findings, 2 high; then 5, none above medium; then a look at B363's fix alone: 1 of its own, low). Next R1.5.2c (the master's splits): ask the user before starting it. R1.5.2m added: a Go library for messages and Parcels (go/, v0.1.0, decision 554: the wire a contract, no version field, changed only additively), its API designed with the user first. No library updates for 1.5.2.
+- 1.5.2, refactors and the bug fixes they find (plan/1.5.2.toml, the user, 2026-12-14): R1.5.2a to R1.5.2c and R1.5.2d0 done. R1.5.2b: unwrap_used, coverage that never varies (D552, DN128), and the bugs fixed beside it: B357-B363 (B359 by decision 553: the postman ends with _exit, schedr-exit's one unsafe block); agy reviewed it in two rounds (5 findings, 2 high; then 5, none above medium; then a look at B363's fix alone: 1 of its own, low). R1.5.2c: the master's core, dispatch, service and validate split by area, moves only (agy once, 5 findings, all fixed). The release is now 1.6.0 (decision 556: annotations, step R1.5.2n). R1.5.2m added: a Go library for messages and Parcels (go/, v0.1.0, decision 554: the wire a contract, no version field, changed only additively), its API designed with the user first. No library updates for 1.5.2.
 - B355 (2026-12-12, fixed on main in 59f1acdb and 22b3c301): crates/schedr-postman/tests/rabbitmq.rs, the two tests guarding B345 (the limit applies to each call to the broker, never to a whole binding or connecting). Settled with the user: 3000 keys, CALL_LIMIT 2 s, the first listen must succeed in one attempt taking at least that limit (else a limit on the whole would pass too), nextest ends each past 60 s (.config/nextest.toml). Not chosen: a retry of the first listen (the user thought aloud about up to 10 reconnects and chose not to); a paused-time unit test with a fake broker (offered, not taken). If it flakes again on CI, show the user the failing attempt's time before changing anything.
 - 1.5.0 released (2026-12-11) on 816f33a2. Library updates held back: jiff 0.2, croner 4, types-paramiko, uvloop; images/schedr/requirements.txt not touched. For 1.5.1 no library was old enough to update (two weeks before 2026-12-11). chaos-kind over RabbitMQ passed on CI on cce5111d (Kind 48885398904, all 8 jobs).
 - Offered, not answered (2026-12-12): a line in AI_PROJECT.md's release section that a tag nothing was published from may be moved after a failed run.
@@ -44,6 +44,7 @@ Nothing.
 
 ## Rules in force
 
+- Unattended through R1.5.2k (the user, 2026-12-15): d1 reviewed alone, d2 to d5 by one agy review and pushed together; a move's coverage compare judged per crate, lines that also vary between runs of the same code ignored and named; R1.5.2i: `Started` in the round's type alone (option A); R1.5.2j: a slowdown in its paired Stress runs stops the run for the user.
 - Bugs (the user, 2026-12-09): a behaviour bug found (B327 on) is fixed before moving on; a test flaking only under load is logged and fixed after the 1.5.0 candidate (B338, B339 and the like).
 - Each plan step is pushed by Claude once done and checked (review ended, make check, records, squash, undone gate); anything else waits for the user's word (the user, 2026-12-02).
 - Before a release, every bug found is fixed, none logged, but B306, B38, B39, B314, B315, B325 and B326 (the user, 2026-12-02, 2026-12-05 and 2026-12-07: the flaky tests B325 and B326 in B306, B314 and B315's category).

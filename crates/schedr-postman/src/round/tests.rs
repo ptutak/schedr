@@ -33,6 +33,8 @@ struct Boxes {
     reports: Vec<(String, PostmanReport)>,
     report_refused: BTreeSet<String>,
     report_slow: BTreeSet<String>,
+    /// Every deployment a report was tried at, in order, whatever came of it.
+    report_calls: Vec<String>,
     /// Refuse deliveries once this many messages were taken.
     refuse_after: Option<usize>,
     inbox: BTreeMap<String, Vec<String>>,
@@ -212,7 +214,11 @@ impl Mailbox for Fake {
     }
 
     async fn report(&self, target: &Target, report: &PostmanReport) -> Result<(), String> {
-        let slow = self.0.lock().unwrap().report_slow.contains(&target.name);
+        let slow = {
+            let mut boxes = self.0.lock().unwrap();
+            boxes.report_calls.push(target.name.clone());
+            boxes.report_slow.contains(&target.name)
+        };
         if slow {
             tokio::time::sleep(Duration::from_millis(80)).await;
             return Err("timed out".to_owned());
@@ -954,7 +960,7 @@ async fn one_outage_round_counts_one_refusal() {
 
 /// Grok's third review of M5.4d: a leave-out starts when the round ends, so a refusal slower
 /// than the wait still leaves the deployment out for its wait.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_slow_refusal_still_leaves_it_out_for_its_wait() {
     let fake = Fake::default();
     fake.with(|b| {
@@ -974,8 +980,11 @@ async fn a_slow_refusal_still_leaves_it_out_for_its_wait() {
         vec![target("eu"), target("us")],
         Metrics::default(),
     );
-    postman.round(Instant::now()).await;
-    assert_eq!(postman.left_out(Instant::now()), ["us"]);
+    // Time paused: the refusal's 300 ms are tokio's, the leave-out counted from the round's
+    // end, so 350 ms in it still holds whatever the machine's load (B366).
+    let start = Instant::now();
+    postman.round(start).await;
+    assert_eq!(postman.left_out(start + Duration::from_millis(350)), ["us"]);
 }
 
 /// agy's third review of M5.4d: an unreachable deployment is retried on its leave-out's
@@ -1341,7 +1350,7 @@ async fn the_report_names_the_peers_by_short_fingerprint_without_its_own_key() {
 
 /// agy's third review of M5.4f: each deployment's report period counts from its own call's
 /// end: one slow to refuse holds back no other's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_slow_report_holds_back_no_other_deployments() {
     let fake = Fake::default();
     fake.with(|b| {
@@ -1349,6 +1358,8 @@ async fn a_slow_report_holds_back_no_other_deployments() {
         b.outbox.insert("us".to_owned(), Vec::new());
         b.report_slow.insert("us".to_owned());
     });
+    // Time paused: a round stamps a call's end with tokio's clock, so eu's ends at once and
+    // us's 80 ms in, whatever the machine's load (B366).
     let every = Duration::from_millis(50);
     let start = Instant::now();
     let mut postman = postman(&fake, 3).with_reporting(crate::report::Reporting::new(
@@ -1363,12 +1374,15 @@ async fn a_slow_report_holds_back_no_other_deployments() {
         .collect();
     assert_eq!(first, ["eu"], "us refused, slowly");
     // Its period over since eu's call ended, though not since us's.
+    fake.0.lock().unwrap().report_calls.clear();
     postman.round(start + Duration::from_millis(60)).await;
     let again: Vec<String> = std::mem::take(&mut fake.0.lock().unwrap().reports)
         .into_iter()
         .map(|(t, _)| t)
         .collect();
     assert_eq!(again, ["eu"]);
+    // us not even tried (agy's review of R1.5.2d0: a failed call isn't among the reports).
+    assert_eq!(fake.0.lock().unwrap().report_calls, ["eu"]);
 }
 
 /// agy's review of M5.4g: nothing is in the view before the first round ends; while it is

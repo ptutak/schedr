@@ -348,11 +348,34 @@ async fn an_ended_announcing_task_is_started_again() {
             .is_closed()
     );
     // The new task is woken and takes the mark.
-    for _ in 0..100 {
+    assert!(
+        taken(&db).await,
+        "the started task never took what was marked"
+    );
+    let wake = db.announcer().wake.lock().unwrap().clone().unwrap();
+    // Its send fails (no Postgres there) and it waits for the next: a second mark is taken
+    // only once that failure has run its course (B364: the test ended before it, sometimes),
+    // by the same task (agy's review of R1.5.2d0: not one started again). The same mark, so
+    // no line is the second send's alone.
+    db.announce(Announcer::COMMAND);
+    assert!(
+        taken(&db).await,
+        "the task never came back for the next mark"
+    );
+    let now = db.announcer().wake.lock().unwrap().clone().unwrap();
+    assert!(
+        !wake.is_closed() && wake.same_channel(&now),
+        "the same task"
+    );
+}
+
+/// Whether the announcing task takes what was marked within five seconds.
+async fn taken(db: &Database) -> bool {
+    for _ in 0..500 {
         if db.announcer().pending.load(Ordering::SeqCst) == 0 {
-            return;
+            return true;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("the started task never took what was marked");
+    false
 }

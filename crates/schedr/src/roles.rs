@@ -1001,19 +1001,7 @@ pub async fn serve_master(
         );
     }
     observed.ready.ready();
-    // Ready only while leading (B165): a paused master, or one whose lease was taken over,
-    // gets no new workers from a Service, as a standby gets none.
-    tokio::spawn({
-        let (ready, mut leading) = (observed.ready.clone(), hub.leading());
-        async move {
-            loop {
-                ready.set(*leading.borrow_and_update());
-                if leading.changed().await.is_err() {
-                    break;
-                }
-            }
-        }
-    });
+    tokio::spawn(ready_while_leading(observed.ready.clone(), hub.leading()));
     spawn_sender(&hub, sending, outbox, stop.clone());
     tokio::spawn({
         let (hub, stop) = (hub.clone(), stop.clone());
@@ -2142,6 +2130,17 @@ pub fn master_host(url: &str, mode: TlsMode) -> Result<String, AppError> {
     uri.host()
         .map(str::to_owned)
         .ok_or_else(|| bad("has no host"))
+}
+
+/// Keeps a master `ready` only while it leads (B165): a paused master, or one whose lease was
+/// taken over, gets no new workers from a Service, as a standby gets none. Ends with its hub.
+async fn ready_while_leading(ready: Starting, mut leading: watch::Receiver<bool>) {
+    loop {
+        ready.set(*leading.borrow_and_update());
+        if leading.changed().await.is_err() {
+            break;
+        }
+    }
 }
 
 /// A count of stop requests (Ctrl-C or SIGTERM): the first stops a role (a worker drains), a
