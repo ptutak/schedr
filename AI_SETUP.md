@@ -1,15 +1,20 @@
+<!-- template: setup/python-rust.md -->
 # AI_SETUP: how a Python + Rust project is set up
 
 For coding agents, meant to be read whole. It says how the user likes a project laid out and
 tooled, for **Python** and **Rust**, alone or together (drop the part that doesn't apply). It is
-the same in every project: what is true of one project only (its crates, release, machine) is in
-its `AI_PROJECT.md`; how to work with the user in `AI_INSTRUCTIONS.md`; the records (status, plan,
-decisions, bugs) in the `project-docs` skill, whose `init.sh <repo>` seeds a new project.
+the same in every Python and Rust project: what is true of one project only (its crates, release,
+machine) is in its `AI_PROJECT.md`; how to work with the user in `AI_INSTRUCTIONS.md`; the records
+(status, plan, decisions, bugs) in the `project-docs` skill, whose `init.sh <repo> --setup <name>`
+seeds a new project. Each language set has its own template there (`templates/setup/`); the
+sections marked shared are word for word the same in all of them.
 
 ## Principles
+<!-- shared -->
 
 - **`make check` is the gate:** everything CI runs that a developer's machine runs reasonably fast.
-  What only CI or a separate target runs (browser tests, wheels, docs) is listed in `AI_PROJECT.md`.
+  What only CI or a separate target runs (browser tests, packages, docs) is listed in
+  `AI_PROJECT.md`.
 - **Strict from the first commit:** strict types, broad lints, warnings as errors, a coverage
   floor. A rule is loosened only with a comment saying why.
 - **Generated files are committed and checked** (schemas, API descriptions, record views): CI fails
@@ -67,6 +72,7 @@ scripts/  schema/  docs/      # docs: numbered in the site's order; output in si
 - They talk over sockets and files; neither is embedded in the other.
 
 ## Tests
+<!-- shared -->
 
 - 85 % coverage floor per language, over the whole code base, without counting integration tests.
   Public items have unit tests; private ones are covered through them.
@@ -102,6 +108,7 @@ scripts/  schema/  docs/      # docs: numbered in the site's order; output in si
   and release the next.
 
 ## Dependencies
+<!-- shared -->
 
 A new major or minor (its `x.y.0`) is at least 7 UTC calendar days old, a patch on a qualifying
 minor at least 3; a yanked `x.y.0` still dates its minor. A yanked version in the lock moves forward
@@ -109,6 +116,7 @@ to one that qualifies, else back. Actions and downloaded tools follow the same r
 dependency gets a row in `AI_PROJECT.md`, Libraries: need, choice, why, not chosen.
 
 ## Configuration, secrets, messages
+<!-- shared -->
 
 - One file and environment variables mirroring it; flags over environment over file; an unknown key
   is an error naming it and its source.
@@ -117,10 +125,11 @@ dependency gets a row in `AI_PROJECT.md`, Libraries: need, choice, why, not chos
   ``unknown time zone `Mars/Base` ``. Plain, precise English; one name per thing.
 
 ## Agent tooling
+<!-- shared -->
 
 - Claude Code writes the code. The colleagues `agy`, `codex` and `grok` and the `project-docs`
   skill live in `~/.claude/skills/`, one private git repository each, set up once per machine (clone,
   `install.sh`). Nothing is added per repository but `CLAUDE.md`.
 - A colleague works in a sibling worktree (`../<repo>-<agent>-<step>`), in a sandbox, with its own
-  Python environment and build directory, prepared before its first turn. Never `make setup`
+  language environment and build directory, prepared before its first turn. Never `make setup`
   there: git hooks are shared by all checkouts, as are clusters, ports and containers.

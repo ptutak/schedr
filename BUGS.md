@@ -53,8 +53,22 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 2 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 1 | B364: unit-test coverage still varies by a line between runs of the same code (schedr-agent, schedr) | 4 | medium | possible | tests |
+| 2 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 3 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+
+## B364: unit-test coverage still varies by a line between runs of the same code (schedr-agent, schedr)
+
+- **Rating:** severity **medium**, probability **possible**, tests (score 4): R1.5.2c's safety net: two make test runs of the same agent and binary code gave schedr-agent 13186 then 13185 covered lines of 16791, and schedr 4695 then 4696 of 6884 (target/safety/r152c-*-coverage.json); decision 552 says coverage is the same on every run, and compare fails the step on it.
+- **Found:** R1.5.2c's coverage compare, 2026-12-15; a remnant of B357's racy branches, showing
+  under load (the runs beside a worktree's tests and docs build).
+- **Three runs of the same code, 34 lines vary** (lcov per line): `schedr-agent/src/agent.rs:421-458`
+  (21 lines, covered in one run of three), `schedr-agent/src/watchers.rs:803`,
+  `schedr-db/src/commands.rs:193-237` (5), `schedr-master/src/service/turn.rs:593-601` (6),
+  `schedr-master/src/session.rs:318`.
+- **A fix:** each racy place its deterministic test, as in B357; checked by three runs under load.
+- **Left for later** by the user (2026-12-15): R1.5.2c went out with its coverage judged per crate
+  (`schedr-master` 93.04% to 93.07%; the crates that fell untouched by the step).
 
 ## B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7)
 

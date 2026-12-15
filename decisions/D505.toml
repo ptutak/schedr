@@ -26,9 +26,9 @@ counter (B), checking every write (C), a registration's results kept in `task_re
 history = "JOURNAL.md#D505"
 step = "M5.2cB"
 code = [
-    "crates/schedr-master/src/service.rs::round_results",
+    "crates/schedr-master/src/service/turn.rs::round_results",
     "crates/schedr-master/src/core/round.rs::InRound",
-    "crates/schedr-master/src/core.rs::handle_results_in",
-    "crates/schedr-master/src/dispatch.rs::take_back_found",
+    "crates/schedr-master/src/core/messages.rs::handle_results_in",
+    "crates/schedr-master/src/dispatch/loss.rs::take_back_found",
 ]
-checked = 2026-12-14
+checked = 2026-12-15

@@ -7,8 +7,10 @@ follow each other. This page lists what a round does, part by part and statement
 for profiling. Keep it up to date with the code: a change to a part's reads or writes changes
 its section here.
 
-The code is in `crates/schedr-master/src/service.rs` (the loop, the lock, delivery),
-`core.rs` and `core/round.rs` (the parts), `dispatch.rs` (prepare, expire, assign, results),
+The code is in `crates/schedr-master/src/service.rs` and `service/` (the loops, the round,
+a worker's turn and the results' queue, the stream and delivery), `core.rs` and `core/` (the
+parts: `core/round_parts.rs`, the messages in `core/messages.rs`), `dispatch.rs` and `dispatch/`
+(prepare and assign in `assign.rs`, expiry in `loss.rs`, results in `results.rs`),
 `execution.rs` (what a result changes in its run), `scheduler.rs`, and `crates/schedr-db`
 (the statements). Names below are functions, so they can be searched for.
 
@@ -26,7 +28,7 @@ The code is in `crates/schedr-master/src/service.rs` (the loop, the lock, delive
 
 ## When a round runs
 
-`run_with` (service.rs) waits for the first of:
+`run_with` (service/loops.rs) waits for the first of:
 
 - **A tick:** every `tick_interval` (1 s by default).
 - **A result or start queued** (`finished`): a worker's `Started` or `Finished` queued for
@@ -58,13 +60,13 @@ All of it runs inside `db.in_round_noting` (the probe's scope). `round_parts` do
   last trigger pass failed, the trigger loop is notified (`triggers_due`). The trigger pass itself
   is not part of the round (below).
 
-### 1. Results (`round_results`, service.rs), every round
+### 1. Results (`round_results`, service/turn.rs), every round
 
 The workers' `Started`s and `Finished`s, queued by their turns since the last round, and a
 worker's other messages queued behind them (a `Rejected`, a `Deregister`, a stream's end).
 Nothing queued: nothing done.
 
-Before the lock (`ResultsReads::read`, dispatch.rs):
+Before the lock (`ResultsReads::read`, dispatch/results.rs):
 
 1. `attempts_by_ids`: one SELECT of every queued attempt (attempts JOIN task_instances).
 2. `runs_tasks`: one SELECT of their runs joined to their instances (each run's DAG from a
@@ -78,7 +80,7 @@ Under the lock, one pass over the queue in arrival order:
    the batch (it is handled first), then that message is handled alone
    (`handle_in_round`), at most `failed_group_messages_per_turn` (10) alone a round; the rest
    go back to the queue for the next round.
-5. A batch is **one transaction** (`handle_results_in`, core.rs), with a copy of the
+5. A batch is **one transaction** (`handle_results_in`, core/messages.rs), with a copy of the
    dispatcher's memory to put back if it fails:
    - **Starts** (`started_batch`): `attempts_by_ids` again, under the lock (a registration
      may have adopted one meanwhile); `mark_started_many`, one UPDATE of `attempts` per start
@@ -113,7 +115,7 @@ Under the lock, one pass over the queue in arrival order:
 Per batch: about 2 reads before the lock, then 1 transaction with roughly 2 + 3 per run
 statements; per message nothing.
 
-### 2. Commands (`commands`, service.rs), when due
+### 2. Commands (`commands`, service/round.rs), when due
 
 The lock is taken for each command on its own (decision 483).
 
@@ -164,7 +166,7 @@ each read once a pass and again only after a write ended in this master since (`
 `store_next_looks` (an UPDATE per DAG whose next look changed). Outside a round, the probe
 skips nothing in it.
 
-### 5. Prepare (`Dispatcher::prepare`, dispatch.rs), every round
+### 5. Prepare (`Dispatcher::prepare`, dispatch/assign.rs), every round
 
 1. The stops queued by earlier parts (`CancelAttempt`) to the outgoing messages.
    Wait steps whose turn failed after they were parked (B330) are unparked, one UPDATE, so
@@ -195,7 +197,7 @@ skips nothing in it.
 
 ### 7. Assign, every round
 
-Before the lock (`AssignReads::read`, dispatch.rs), on the pool, no transaction:
+Before the lock (`AssignReads::read`, dispatch/assign.rs), on the pool, no transaction:
 
 1. `ready_instances`: one SELECT of every ready instance (`task_instances` JOIN `runs` JOIN
    `dag_versions` JOIN `parse_results`, queued, `ready_at` passed, its run running and not
@@ -249,7 +251,7 @@ Under the lock (`assign_round`):
 11. A failure: memory put back, then task by task, one transaction each; a commit whose
     answer was lost read back.
 
-### 8. Rest (`round_rest`, core.rs), slow rounds only
+### 8. Rest (`round_rest`, core/round_parts.rs), slow rounds only
 
 1. Parse jobs past their time given to the next worker (memory; `AssignParse` messages).
 2. Lost workers: a connection whose last handled or arrived message is older than
@@ -276,7 +278,7 @@ A heartbeat's sign of life and its watcher hosts are written off the turn too (d
 heartbeat interval, the hosts when they changed on the connection) and a writer of their own
 stores each worker's newest at most once a `MASTER__REGISTRY_FLUSH_INTERVAL` (1 s), quietly, a
 failed write kept for the next flush. Its usage and its triggers are still written in the turn
-(`heartbeat`, core.rs): the poke results' failures decide a `wait_for` trigger's retries.
+(`heartbeat`, core/messages.rs): the poke results' failures decide a `wait_for` trigger's retries.
 
 The writer, a task of its own with no lock, takes what is queued at most once a
 `MASTER__EXTENSION_FLUSH_INTERVAL` (1 s) and writes it in parts, each within

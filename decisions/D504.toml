@@ -29,8 +29,8 @@ step = "B255"
 code = [
     "crates/schedr-agent/src/barrier.rs::put",
     "crates/schedr-agent/src/agent.rs::run_cleanup",
-    "crates/schedr-master/src/core.rs::cleanup_may_start",
+    "crates/schedr-master/src/core/cleanup.rs::cleanup_may_start",
     "crates/schedr/src/lib.rs::barrier_passed",
     "python/schedr/runner/fork_server.py::_barrier_passed",
 ]
-checked = 2026-12-10
+checked = 2026-12-15

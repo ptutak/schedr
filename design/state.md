@@ -104,7 +104,7 @@ None.
 - `crates/schedr-master/src/progress.rs::Instances` (D74)
 - `crates/schedr-master/src/samples.rs::Sampler` (D464)
 - `crates/schedr-master/src/samples.rs::sample_webserver` (D464)
-- `crates/schedr-master/src/service.rs::alone` (D115)
+- `crates/schedr-master/src/service/turn.rs::alone` (D115)
 - `crates/schedr-model/src/dag.rs::resource_of_cleanup` (D261)
 - `crates/schedr-proto/src/version.rs::PROTOCOL_VERSION` (D456)
 - `crates/schedr-ui/src/live.rs` (D34)

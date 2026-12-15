@@ -129,7 +129,7 @@ None.
 - `crates/schedr-master/src/core.rs::MasterTimings` (D236)
 - `crates/schedr-master/src/core.rs::RoundLimits` (D493)
 - `crates/schedr-master/src/dispatch.rs::cleanup_move_wait` (D256)
-- `crates/schedr-master/src/dispatch.rs::count_strike` (D338)
+- `crates/schedr-master/src/dispatch/results.rs::count_strike` (D338)
 - `crates/schedr-ui/src/deployments.rs::graph` (D128)
 - `crates/schedr-ui/src/deployments.rs::lay_out` (D128)
 - `crates/schedr/src/cli.rs::root_path` (D488)

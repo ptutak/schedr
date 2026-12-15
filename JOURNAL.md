@@ -5365,3 +5365,35 @@ config reading variables of its own wasn't enough. The master simulation now run
 `TestRunner` of its own, reading only `SCHEDR_SIM_SEED` and `SCHEDR_SIM_CASES`; the Stress job
 sets those. DN128's outcome (a new seed each night, named in its log, replayable) is as the user
 chose; its summary corrected as a slip.
+
+### <a id="D555"></a>2026-12-15: Depot names may hold # and : ; the release becomes 1.6.0
+
+The user asked whether `#` and `:` could be added to depot names. Read in the code: a depot name
+is checked as an event name (`DepotName = EventName`, `check_depot`), whose rule exists because an
+event name becomes a bus topic and a RabbitMQ routing key (`#` a wildcard there); a depot never
+does (Parcels go on the federation's topic), and DAG IDs already allow `#` and `:`, so URLs and the
+UI carry them. Claude proposed keeping the rule (`.`-segments encode as much) or allowing them in a
+later release, noting that a deployment on 1.5.x refuses a Parcel to such a depot. The user chose
+to allow them, making the release 1.6.0 instead of 1.5.2 (a feature, the milestone's one
+exception), its step IDs kept as R1.5.2 (step R1.5.2n, before the Go library's R1.5.2m), the
+release notes saying a depot named with `#` or `:` needs every receiving deployment on 1.6.0.
+Statement changed: `parcels/addressing/depot`. Not chosen: keeping the rule; renaming the plan's
+step IDs to R1.6.0.
+
+### <a id="D556"></a>2026-12-15: Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them
+
+The same day, the user wanted `#` in a depot name to start an annotation (`depot#a:b`, an
+instruction to whoever listens). Claude proposed a field of its own instead (no syntax inside a
+name, nothing to escape, typed in Python and Go); the user chose it, dropping D555, and asked
+whether messages should carry them too: yes, the same shape, never part of routing or triggering.
+Then whether they are stored: Claude proposed keeping them with every row that holds the message
+(outbox, inbox, depot, run) for readers; the user asked why a task needs them, and chose to keep
+them only for the way out (they are for the carriers, as HTTP headers for a proxy), the receiving
+postman terminating them. Reading the code showed a Parcel's JSON refuses unknown fields
+(`ParcelWire`, `deny_unknown_fields`), so a 1.5.x postman can't read an annotated Parcel, against
+D554's "old readers ignore" for Parcels; the user chose A: annotations in the signed JSON, a
+Parcel's JSON accepting unknown fields from 1.6.0, an annotated Parcel needing the receiving
+postman on 1.6.0. Statements: `messages/sending/annotations`, `parcels/addressing/annotations`
+added; `messages/bus/wire` changed; `parcels/addressing/depot` back to its built text. Not chosen:
+annotations inside the depot name (D555's syntax); keeping them on the receiving side for tasks;
+an unsigned header (forgeable); a signed header (older receivers drop the messages).

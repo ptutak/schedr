@@ -17,12 +17,16 @@ Where each part of schedr lives, briefly; each topic's "Where in code" has the d
   - `launch.rs` / `process.rs` / `supervise.rs`: processes; `attempt.rs`: planning;
     `watch.rs` / `scan.rs`: root hashes.
 - `crates/schedr-master`:
-  - `core.rs`: the master (registration, messages, tick, `sync_code`).
+  - `core.rs`: the master's core, split by area in `core/`: `arrivals.rs`, `registration.rs`,
+    `messages.rs`, `round_parts.rs` (the tick and its parts), `code.rs` (`sync_code`), `cleanup.rs`.
   - `discovery.rs`: reported hashes, the current code per root, parse jobs (`parse_jobs.rs`).
-  - `dispatch.rs`: assignment, rejections, cancels, code wait, wait reasons.
+  - `dispatch.rs`: the dispatcher, split by area in `dispatch/`: `assign.rs` (assignment, code
+    wait, wait reasons, refusals), `results.rs` (starts, finishes, rejections), `loss.rs`,
+    `commands.rs` (cancel, retry), `triggers.rs` (placement).
   - `workers.rs`: the live registry, `Needs`, the spread choice.
   - `execution.rs` / `progress.rs`: run state; `commands.rs`: applying commands;
-    `service.rs`: the gRPC service (`Hub`); scheduling in `scheduler.rs` and friends.
+    `service.rs`: the gRPC service (`Hub`), its `service/` `loops.rs`, `round.rs`, `turn.rs` and
+    `stream.rs`; scheduling in `scheduler.rs` and friends.
 - `crates/schedr-api`: the REST `/api/v1` (axum, utoipa → `schema/openapi.json` via
   `cargo xtask`); `logs.rs`: the log proxy (`LogSource`, `HttpLogSource`).
 - `crates/schedr-tls`: `material.rs` (PEM → rustls configs, the fixed worker name),

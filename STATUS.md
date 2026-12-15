@@ -5,28 +5,27 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 
 ## Now (2026-12-15)
 
-- **Milestone:** 1.5.2, 1.5.2: refactors only, the tests as the safety net.
-- **Next step:** R1.5.2c, The master's large files split by area. Done when: `git diff --color-moved` shows only moves and module lines; the test list the same but for the
-paths the step names.
-- **Then:** R1.5.2d, R1.5.2e, R1.5.2f, R1.5.2g, R1.5.2h.
+- **Milestone:** 1.5.2, 1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations; a Go library.
+- **Next step:** R1.5.2d1, The agent split by area. Done when: as R1.5.2c: only moves and module lines, the test list the same but for the paths named
+- **Then:** R1.5.2d2, R1.5.2d3, R1.5.2d4, R1.5.2d5, R1.5.2e.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
-- **Open bugs:** 2; first: B39 (low/possible), B38 (low/possible) (`BUGS.md`).
+- **Open bugs:** 3; first: B364 (medium/possible), B39 (low/possible), B38 (low/possible) (`BUGS.md`).
 
 ## Recent
 
+- D556 (2026-12-15): Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them
+- D555 (2026-12-15): Depot names may hold # and : ; the release becomes 1.6.0
 - D554 (2026-12-14): Messages and Parcels on a bus are a contract: JSON with signed headers, no version field, changed only additively
 - D553 (2026-12-14): The postman binary ends with _exit, the one unsafe block of schedr-exit (B359)
 - DN128 (2026-12-14): The Stress workflow's clock simulator explores: a new property-test seed each run, named in its log (adds to D552)
-- DN128 (2026-12-14): The Stress workflow's clock simulator explores: a new property-test seed each run, named in its log (adds to D552)
-- D552 (2026-12-14): Unit-test coverage is the same on every run: racy branches get tests of their own, property tests a fixed seed
+- R1.5.2c (2026-12-15): The master's large files split by area
 - R1.5.2b (2026-12-14): Lints first: no unwrap outside tests, large futures caught
 - R1.5.2a (2026-12-14): The survey, and the safety net's check
-- R1.5 (2026-12-11): Release 1.5.0
 
 ## In progress
 
-- R1.5.2b pushed as 1556821a (2026-12-15); at the session's end its CI run 49429271897 was still running and a quick Stress run 49429435507 (dispatched for the simulator job's new SCHEDR_SIM_SEED; its log should print `simulator seed:`) was queued. Next session: read both (`gh run view <id>`); if green, delete the local branch backup/r152b; if not, the failure is R1.5.2b's to fix first.
+- R1.5.2c done (2026-12-15): the master's core, dispatch, service and validate split by area into child modules, and their tests, moves only (each piece checked mechanically: every line moved, each item at its old reach); agy reviewed it once (5 findings, 1 medium: doc links; all fixed; no second round, the user). Its coverage compare failed on crates it didn't touch: B364 (34 lines vary under load), left for later by the user; schedr-master's own coverage 93.04% to 93.07%. The release is now 1.6.0 (decision 556: annotations, step R1.5.2n). Next R1.5.2d.
 - 1.5.1 released (2026-12-12) on 7c3f71a3, its release run 48911367349 a success. A full Stress run on v1.5.1 (49261032626, dispatched 2026-12-14) checks that 1.5.1 passes the full profile; it is no speed baseline: 1.5.2 is compared by R1.5.2l's paired runs (the user, 2026-12-14). Not done yet: read the RabbitMQ tests' times in run 48911367349's integration job (expected some 6 s of binding, 3000 keys, and 12 to 15 s a test, against a 2 s limit per call and 60 s a test).
 - 1.5.2, refactors and the bug fixes they find (plan/1.5.2.toml, the user, 2026-12-14): R1.5.2a and R1.5.2b done. R1.5.2b: unwrap_used, coverage that never varies (D552, DN128), and the bugs fixed beside it: B357-B363 (B359 by decision 553: the postman ends with _exit, schedr-exit's one unsafe block); agy reviewed it in two rounds (5 findings, 2 high; then 5, none above medium; then a look at B363's fix alone: 1 of its own, low). Next R1.5.2c (the master's splits): ask the user before starting it. R1.5.2m added: a Go library for messages and Parcels (go/, v0.1.0, decision 554: the wire a contract, no version field, changed only additively), its API designed with the user first. No library updates for 1.5.2.
 - B355 (2026-12-12, fixed on main in 59f1acdb and 22b3c301): crates/schedr-postman/tests/rabbitmq.rs, the two tests guarding B345 (the limit applies to each call to the broker, never to a whole binding or connecting). Settled with the user: 3000 keys, CALL_LIMIT 2 s, the first listen must succeed in one attempt taking at least that limit (else a limit on the whole would pass too), nextest ends each past 60 s (.config/nextest.toml). Not chosen: a retry of the first listen (the user thought aloud about up to 10 reconnects and chose not to); a paused-time unit test with a fake broker (offered, not taken). If it flakes again on CI, show the user the failing attempt's time before changing anything.
@@ -60,4 +59,4 @@ Grok surveyed 1.5.2 and found B358's and B359's causes (2026-12-14); agy reviewe
 
 Resume this session with:
 
-a fresh session: check R1.5.2b's CI and Stress runs (in_progress), then R1.5.2c only on the user's word; nothing about the user's private products goes into this repository; thinking together is the default (AI_INSTRUCTIONS.md, Modes)
+claude --resume 2a79d4b7-dde3-4f76-b52f-59ccf5d48ed6

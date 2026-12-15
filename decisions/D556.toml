@@ -1,0 +1,25 @@
+title = "Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them"
+date = 2026-12-15
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "messages"  # a topic of design/README.md
+section = "Messages between deployments"  # the subheading of the topic's page it goes under
+summary = '''
+A message, Parcel or reply may carry annotations (`annotations=` where it is sent): at most 32,
+keys of ASCII letters, digits, `-`, `_` and `.` (64 bytes) to text values (1 KiB). Kept in the
+outbox and sent in the signed JSON, they are for programs carrying it on a bus; the receiving
+postman verifies the envelope with them and delivers without them, so no deployment routes,
+triggers or stores by them. From 1.6.0 a Parcel's JSON accepts fields it doesn't know; an annotated
+Parcel needs the receiving postman on 1.6.0. The release is 1.6.0.
+'''
+history = "JOURNAL.md#D556"  # <a id="D556"></a> starts its JOURNAL.md entry
+step = "R1.5.2n"  # the plan step that builds it; "later"; "n/a" for a rule
+code = []
+also = ["parcels"]
+changes = ["messages/bus/wire", "messages/sending/annotations", "parcels/addressing/annotations"]
+diff = [
+  "-- `messages/bus/wire` [decided R1.5.2m] (D554): A message or Parcel on a bus is a JSON payload with `schedr-*` headers and an Ed25519 signature over `signed_bytes`. That format is a contract other programs may implement (the Go library, `go/`): it has no version field and changes only additively, a new header or field old readers ignore, never the bytes signed today; test vectors from the Rust side pin it for every implementation.",
+  "+- `messages/bus/wire` [decided R1.5.2m] (D554, D556): A message or Parcel on a bus is a JSON payload with `schedr-*` headers and an Ed25519 signature over `signed_bytes`. That format is a contract other programs may implement (the Go library, `go/`): it has no version field and changes only additively, a new header or field old readers ignore, never the bytes signed today; test vectors from the Rust side pin it for every implementation. From 1.6.0 a Parcel's JSON accepts fields it doesn't know, as a message's does; up to 1.5.x it refuses them.",
+  "+- `messages/sending/annotations` [decided R1.5.2n] (D556): A message may carry annotations, given as `annotations=` where it is sent: at most 32, each a key of ASCII letters, digits, `-`, `_` and `.` (at most 64 bytes) to a text value (at most 1 KiB). They are kept in the outbox with it and travel in its signed JSON, for programs carrying it on a bus. The receiving postman terminates them: it verifies the envelope with them and delivers without them, so they decide no routing or trigger in a deployment and are neither stored nor shown there.",
+  "+- `parcels/addressing/annotations` [decided R1.5.2n] (D556): A Parcel or a reply may carry annotations, as a message may (`messages/sending/annotations`): given as `annotations=` where it is sent, kept in the outbox, sent in its signed JSON for programs carrying it on a bus, and terminated by the receiving postman, never stored, shown or used by the receiving deployment. An annotated Parcel needs the receiving postman on 1.6.0 or later.",
+]

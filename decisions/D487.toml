@@ -18,7 +18,7 @@ history = "JOURNAL.md#D487"
 step = "M5.1f2"
 code = [
     "crates/schedr-db/src/run_of.rs::park_wait",
-    "crates/schedr-master/src/dispatch.rs::wait_for_runs",
+    "crates/schedr-master/src/dispatch/assign.rs::wait_for_runs",
     "crates/schedr-db/migrations/postgres/0002_next_looks.sql",
 ]
-checked = 2026-12-10
+checked = 2026-12-15

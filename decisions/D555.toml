@@ -1,0 +1,21 @@
+title = "Depot names may hold # and : ; the release becomes 1.6.0"
+date = 2026-12-15
+by = "user"  # user, claude
+status = "dropped"  # active, superseded, dropped, untraced
+topic = "parcels"  # a topic of design/README.md
+section = "Parcels"  # the subheading of the topic's page it goes under
+summary = '''
+A depot name may hold `#` and `:` besides an event name's characters (ASCII letters, digits, `-`,
+`.`, `_`), at most 200 bytes, `.` separating segments none of which is empty: unlike an event name,
+it never names a bus topic or routing key. A depot named with `#` or `:` needs every deployment
+receiving its Parcels on 1.6.0 or later, which the release notes say. The release with it is
+1.6.0, not 1.5.2.
+'''
+history = "JOURNAL.md#D555"  # <a id="D555"></a> starts its JOURNAL.md entry
+step = "R1.5.2n"  # the plan step that builds it; "later"; "n/a" for a rule
+code = []
+changes = ["parcels/addressing/depot"]
+diff = [
+  "-- `parcels/addressing/depot` [built] (D549): `depot=` names one depot of the addressed deployment, concrete (no wildcards); a depot name is ASCII letters, digits, `-`, `.` and `_`, as an event name.",
+  "+- `parcels/addressing/depot` [decided R1.5.2n] (D549, D555): `depot=` names one depot of the addressed deployment, concrete (no wildcards); a depot name is ASCII letters, digits, `-`, `.`, `_`, `#` and `:`, at most 200 bytes, `.` separating segments none of which is empty. Unlike an event name, it never names a bus topic or routing key, so it may hold `#` and `:`.",
+]

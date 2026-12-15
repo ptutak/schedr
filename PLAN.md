@@ -10,7 +10,7 @@ approach) are in `plan/notes.md`. A step's decisions are those whose `step` name
 To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `done` with its
 `done` date and `commits` when it is committed), then `make records`.
 
-**Next:** R1.5.2c, The master's large files split by area.
+**Next:** R1.5.2d1, The agent split by area.
 
 ## M0: Foundations
 
@@ -324,17 +324,21 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.5f | The UI shows what a DAG takes from other deployments: messages and Parcels | done 2026-12-11 | D551 |
 | R1.5 | Release 1.5.0 | done 2026-12-11 |  |
 
-## 1.5.2: 1.5.2: refactors only, the tests as the safety net
+## 1.5.2: 1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations; a Go library
 
-**Done when:** 1.5.2 released with the refactors below and nothing else: the same behaviour, outputs and
-performance as 1.5.1, every test of 1.5.1 still there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
+**Done when:** 1.6.0 released with the refactors below, annotations (decision 556) and nothing else: otherwise the same behaviour, outputs and performance as 1.5.1, every test of 1.5.1 still
+there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
 
 | Step | Title | State | Decisions |
 |---|---|---|---|
 | R1.5.2a | The survey, and the safety net's check | done 2026-12-14 |  |
 | R1.5.2b | Lints first: no unwrap outside tests, large futures caught | done 2026-12-14 | D552, D553 |
-| R1.5.2c | The master's large files split by area | **next** |  |
-| R1.5.2d | The other large files split by area | planned |  |
+| R1.5.2c | The master's large files split by area | done 2026-12-15 |  |
+| R1.5.2d1 | The agent split by area | **next** |  |
+| R1.5.2d2 | Roles and config split | planned |  |
+| R1.5.2d3 | The UI, API, client and database files split by resource | planned |  |
+| R1.5.2d4 | Python's DAG builder split | planned |  |
+| R1.5.2d5 | The large test files split by feature | planned |  |
 | R1.5.2e | Settings handed over as parts, not copied field by field | planned |  |
 | R1.5.2f | Typed IDs: the types, the database and the master | planned |  |
 | R1.5.2g | Typed IDs: the agent, the API, the UI, the client, the postman | planned |  |
@@ -342,8 +346,9 @@ performance as 1.5.1, every test of 1.5.1 still there and passing. Scope, criter
 | R1.5.2i | Messages by where they are handled: a turn can't be given a result | planned |  |
 | R1.5.2j | The core's trigger handling as a component of its own | planned |  |
 | R1.5.2k | One copy of small things written several times | planned |  |
+| R1.5.2n | Messages, Parcels and replies carry annotations, making the release 1.6.0 | planned | D556 |
 | R1.5.2m | A Go library for schedr's messages and Parcels | planned | D554 |
-| R1.5.2l | Release 1.5.2 | planned |  |
+| R1.5.2l | Release 1.6.0 | planned |  |
 
 ## M6: Airflow migration tools
 

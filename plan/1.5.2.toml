@@ -1,19 +1,20 @@
-title = "1.5.2: refactors only, the tests as the safety net"
+title = "1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations; a Go library"
 order = 85
 done_when = '''
-1.5.2 released with the refactors below and nothing else: the same behaviour, outputs and
-performance as 1.5.1, every test of 1.5.1 still there and passing.
+1.6.0 released with the refactors below, annotations (decision 556) and nothing else: otherwise the same behaviour, outputs and performance as 1.5.1, every test of 1.5.1 still
+there and passing.
 '''
 notes = '''
 (the user, 2026-12-14) After a look at `core.rs`: tidying the whole code base, Rust and Python,
 the kind that reads better or makes future bugs harder to write, never one with a performance
 risk. A refactor that changes a component's shape or a hot path's data (one owner of a worker's
 state, one transaction helper: the ideas #1 and #2 of 2026-12-14) is not in it. The next release
-is 1.5.2 and holds only this: no feature, no protocol or migration change, no config key, API or
+was 1.5.2, holding only this: no feature, no protocol or migration change, no config key, API or
 CLI change. M5.6a to M5.6c were moved here from M5. One addition beside the product, which it
 leaves unchanged (the user, 2026-12-14): a Go library for making and reading schedr's messages
-and Parcels on a bus (`go/`), a module of its own with its own version, released with 1.5.2
-(R1.5.2m). The bug fixes the steps found go in too, each in a commit of its own.
+and Parcels on a bus (`go/`), a module of its own with its own version, released with 1.6.0
+(R1.5.2m). The user made it 1.6.0 on 2026-12-15 (decision 556): messages, Parcels and replies carry
+annotations (R1.5.2n), the one feature. The bug fixes the steps found go in too, each in a commit of its own.
 
 **The tests are the safety net.** They pass before a step and after it, and are changed only
 where the refactor forces it:
@@ -104,23 +105,52 @@ done_when = '''
 `git diff --color-moved` shows only moves and module lines; the test list the same but for the
 paths the step names.
 '''
+status = "done"
+done = 2026-12-15
+
+[[steps]]
+id = "R1.5.2d1"
+title = "The agent split by area"
+scope = '''
+(D5 to D10 of the survey; R1.5.2d split in five, the user, 2026-12-15) `agent.rs` (`ProcessExecutor` beside `process.rs`; session, drain and journal; the stream loop; assignments; triggers; code, parse, connections) and its tests, as R1.5.2c.
+'''
+done_when = "as R1.5.2c: only moves and module lines, the test list the same but for the paths named"
 status = "planned"
 
 [[steps]]
-id = "R1.5.2d"
-title = "The other large files split by area"
+id = "R1.5.2d2"
+title = "Roles and config split"
 scope = '''
-(D5 to D10) as R1.5.2c: `agent.rs` (`ProcessExecutor` beside `process.rs`; session, drain and
-journal; the stream loop; assignments; triggers; code, parse, connections) and its tests;
-`ui/runs.rs` (the run graph's layout to `runs/graph.rs`; the task panel); `roles.rs` (one module
-per role, the settings builders apart); `config.rs` (one section per file); `api/routes.rs`,
-`api/views.rs`, `db/attempts.rs`, `client/lib.rs` by resource; `python/schedr/_build.py`
-(`DagBuilder`'s edges, resources, services); the large test files (`schedr/tests/standalone.rs`,
-`db/tests/postgres.rs`, `stress/main.rs`, `schedr/tests/roles.rs`) by feature.
+(D5 to D10 of the survey; R1.5.2d split in five, the user, 2026-12-15) `roles.rs` (one module per role, the settings builders apart) and `config.rs` (one section per file), as R1.5.2c.
 '''
-done_when = '''
-as R1.5.2c.
+done_when = "as R1.5.2c: only moves and module lines, the test list the same but for the paths named"
+status = "planned"
+
+[[steps]]
+id = "R1.5.2d3"
+title = "The UI, API, client and database files split by resource"
+scope = '''
+(D5 to D10 of the survey; R1.5.2d split in five, the user, 2026-12-15) `ui/runs.rs` (the run graph's layout to `runs/graph.rs`; the task panel), `api/routes.rs`, `api/views.rs`, `db/attempts.rs`, `client/lib.rs` by resource, as R1.5.2c.
 '''
+done_when = "as R1.5.2c: only moves and module lines, the test list the same but for the paths named"
+status = "planned"
+
+[[steps]]
+id = "R1.5.2d4"
+title = "Python's DAG builder split"
+scope = '''
+(D5 to D10 of the survey; R1.5.2d split in five, the user, 2026-12-15) `python/schedr/_build.py` (`DagBuilder`'s edges, resources, services), as R1.5.2c: moves only, the public names where they were.
+'''
+done_when = "as R1.5.2c: only moves and module lines, the test list the same but for the paths named"
+status = "planned"
+
+[[steps]]
+id = "R1.5.2d5"
+title = "The large test files split by feature"
+scope = '''
+(D5 to D10 of the survey; R1.5.2d split in five, the user, 2026-12-15) `schedr/tests/standalone.rs`, `db/tests/postgres.rs`, `stress/main.rs`, `schedr/tests/roles.rs` by feature, as R1.5.2c's test files.
+'''
+done_when = "as R1.5.2c: only moves and module lines, the test list the same but for the paths named"
 status = "planned"
 
 [[steps]]
@@ -235,11 +265,35 @@ each written once; the tests unchanged.
 status = "planned"
 
 [[steps]]
+id = "R1.5.2n"
+title = "Messages, Parcels and replies carry annotations, making the release 1.6.0"
+scope = '''
+(the user, 2026-12-15, decision 556; decision 555, depot names with `#` and `:`, dropped for it) This
+step changes the release from 1.5.2 to 1.6.0: a feature, the one exception to the milestone's "no
+feature". A message, Parcel or reply may carry annotations (`messages/sending/annotations`,
+`parcels/addressing/annotations`): `annotations=` where each is sent (a DAG's node, a task's send,
+`schedr-ctx`, the API), checked against the limits; kept in the outbox (a new migration, one
+column); sent in the signed JSON by the postman; terminated by the receiving postman (verified with
+them, delivered without them). A Parcel's JSON accepts fields it doesn't know from now on
+(`messages/bus/wire`). The worker-master protocol gains the field if a task's send goes through it
+(the version bumped once for the release). Tests: limits refused, annotations on the bus signed and
+verified, never reaching the receiving deployment; a 1.6.0 postman reading a Parcel with a field it
+doesn't know. The guide's messages and Parcels pages; the release notes saying an annotated Parcel
+needs the receiving postman on 1.6.0. Before R1.5.2m, so the Go library carries them. The step IDs
+keep `R1.5.2` (the user).
+'''
+done_when = '''
+annotations are sent from every place a message, Parcel or reply is sent, travel signed on Kafka
+and RabbitMQ, and stop at the receiving postman; the release is 1.6.0 in the plan and the notes.
+'''
+status = "planned"
+
+[[steps]]
 id = "R1.5.2m"
 title = "A Go library for schedr's messages and Parcels"
 scope = '''
 (the user, 2026-12-14) A Go module in `go/`, its own semver from v0.1.0 (tagged `go/v0.1.0`, apart
-from schedr's own tags; as v0, its API may still change before a v1), released with 1.5.2: what a
+from schedr's own tags; as v0, its API may still change before a v1), released with 1.6.0: what a
 program other than schedr's own postman needs to make, read, check, carry and answer schedr's
 messages and Parcels on a bus, as the wire contract defines them (decision 554, `messages/bus/wire`):
 - the envelope: the JSON payload and the `schedr-*` headers, read and written byte-exact
@@ -274,19 +328,20 @@ done_when = '''
 the Go module makes, signs, verifies, reads and answers messages and Parcels that schedr's postman
 accepts and sends, proven by the shared vectors and by a Go program exchanging them with a real
 postman over Kafka and RabbitMQ (test brokers); its own tests in CI; a guide page; tagged
-`go/v0.1.0` with 1.5.2.
+`go/v0.1.0` with 1.6.0.
 '''
 status = "planned"
 
 [[steps]]
 id = "R1.5.2l"
-title = "Release 1.5.2"
+title = "Release 1.6.0"
 scope = '''
 As `AI_PROJECT.md` says (no candidate: no migration). The CHANGELOG says what changed inside and
-that nothing changed outside. Stress on CI, paired runs of 1.5.1 and the release's commit: no
+that nothing else changed outside, but annotations (decision 556: an annotated Parcel needs the
+receiving postman on 1.6.0). Stress on CI, paired runs of 1.5.1 and the release's commit: no
 slowdown. No library updates (the user, 2026-12-14: 1.5.1's are fresh).
 '''
 done_when = '''
-1.5.2 on PyPI, its images and chart on ghcr.io; the paired Stress runs show no slowdown.
+1.6.0 on PyPI, its images and chart on ghcr.io; the paired Stress runs show no slowdown.
 '''
 status = "planned"

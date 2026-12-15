@@ -22,10 +22,10 @@ trigger stuck).
 history = "JOURNAL.md#D486"
 step = "M5.1f2"
 code = [
-    "crates/schedr-master/src/service.rs::run_triggers",
+    "crates/schedr-master/src/service/loops.rs::run_triggers",
     "crates/schedr-master/src/core/triggers.rs::next_look",
     "crates/schedr-db/src/database.rs::quietly",
     "crates/schedr-db/src/commands.rs::EVENTS_CHANNEL",
     "crates/schedr-db/migrations/sqlite/0002_next_looks.sql",
 ]
-checked = 2026-12-14
+checked = 2026-12-15

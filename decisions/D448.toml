@@ -12,5 +12,5 @@ Not chosen: worker metrics only.
 '''
 history = "JOURNAL.md#D445"
 step = "M4B.0"
-code = ["crates/schedr-agent/src/metrics.rs::register", "crates/schedr-agent/src/agent.rs::publish_master_reading", "crates/schedr-master/src/dispatch.rs::end_replaced"]
-checked = 2026-12-10
+code = ["crates/schedr-agent/src/metrics.rs::register", "crates/schedr-agent/src/agent.rs::publish_master_reading", "crates/schedr-master/src/dispatch/loss.rs::end_replaced"]
+checked = 2026-12-15

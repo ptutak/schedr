@@ -166,6 +166,8 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D556 | 2026-12-15 | user | planned (R1.5.2n) | messages | Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them |
+| D555 | 2026-12-15 | user | dropped | parcels | Depot names may hold # and : ; the release becomes 1.6.0 |
 | D554 | 2026-12-14 | user | planned (R1.5.2m) | messages | Messages and Parcels on a bus are a contract: JSON with signed headers, no version field, changed only additively |
 | D553 | 2026-12-14 | user | built R1.5.2b | messages | The postman binary ends with _exit, the one unsafe block of schedr-exit (B359) |
 | D552 | 2026-12-14 | user | built R1.5.2b | development | Unit-test coverage is the same on every run: racy branches get tests of their own, property tests a fixed seed |
@@ -980,6 +982,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### messages
 
+- D556: Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them
 - D554: Messages and Parcels on a bus are a contract: JSON with signed headers, no version field, changed only additively
 - D553: The postman binary ends with _exit, the one unsafe block of schedr-exit (B359)
 - D543: schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond
