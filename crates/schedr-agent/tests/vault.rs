@@ -3,6 +3,8 @@
 //! Kubernetes auth with a fake Kubernetes API that Vault calls for its `TokenReview`. Vault
 //! runs on the host's network, so it reaches the fake API on 127.0.0.1.
 
+#![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 

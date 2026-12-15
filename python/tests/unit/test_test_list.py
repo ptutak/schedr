@@ -363,33 +363,36 @@ def test_two_tests_renamed_onto_one_name_fail_rather_than_hide_a_loss() -> None:
 # --- Coverage ----------------------------------------------------------------------------------
 
 
-def test_coverage_may_rise_or_wobble_within_the_tolerance_but_not_fall() -> None:
+def test_coverage_may_rise_but_not_fall_by_a_single_line() -> None:
     module = safety()
     before = {"rust a": (900, 1000), "rust b": (500, 1000), "python schedr": (80, 100)}
-    after = {"rust a": (899, 1000), "rust b": (600, 1000), "python schedr": (70, 100)}
-    assert module.compare_coverage(before, after, 0.1) == [
-        "coverage fell: python schedr 80.00% -> 70.00%"
-    ]
-    assert module.compare_coverage(before, after, 0.0) == [
-        "coverage fell: python schedr 80.00% -> 70.00%",
-        "coverage fell: rust a 90.00% -> 89.90%",
+    after = {"rust a": (899, 1000), "rust b": (600, 1000), "python schedr": (80, 100)}
+    assert module.compare_coverage(before, after) == [
+        "coverage fell: rust a 90.00% (900 of 1000 lines) -> 89.90% (899 of 1000)"
     ]
 
 
-def test_a_drop_of_exactly_the_tolerance_passes_whatever_the_floats_say() -> None:
+def test_coverage_is_compared_as_a_share_in_whole_numbers() -> None:
     module = safety()
-    assert module.compare_coverage({"rust a": (802, 1000)}, {"rust a": (801, 1000)}, 0.1) == []
-    assert module.compare_coverage({"rust a": (900, 1000)}, {"rust a": (899, 1000)}, 0.1) == []
-    assert module.compare_coverage({"rust a": (802, 1000)}, {"rust a": (800, 1000)}, 0.1) != []
+    # Lines added or removed: the share decides, exactly, whatever floats would round to.
+    assert module.compare_coverage({"rust a": (802, 1000)}, {"rust a": (1604, 2000)}) == []
+    assert module.compare_coverage({"rust a": (802, 1000)}, {"rust a": (902, 1100)}) == []
+    assert module.compare_coverage({"rust a": (2, 3)}, {"rust a": (666_666, 1_000_000)}) == [
+        "coverage fell: rust a 66.67% (2 of 3 lines) -> 66.67% (666666 of 1000000)"
+    ]
 
 
 def test_a_part_gone_or_emptied_fails_and_one_empty_before_counts_as_covered() -> None:
     module = safety()
-    assert module.compare_coverage({"rust a": (1, 2)}, {}, 0.1) == ["coverage gone: rust a"]
-    assert module.compare_coverage({"rust a": (1, 2)}, {"rust a": (0, 0)}, 0.1) == [
+    assert module.compare_coverage({"rust a": (1, 2)}, {}) == ["coverage gone: rust a"]
+    assert module.compare_coverage({"rust a": (1, 2)}, {"rust a": (0, 0)}) == [
         "no lines measured any more: rust a"
     ]
-    assert module.compare_coverage({"rust a": (0, 0)}, {"rust a": (0, 0)}, 0.1) == []
+    assert module.compare_coverage({"rust a": (0, 0)}, {"rust a": (0, 0)}) == []
+    assert module.compare_coverage({"rust a": (0, 0)}, {"rust a": (3, 3)}) == []
+    assert module.compare_coverage({"rust a": (0, 0)}, {"rust a": (1, 2)}) == [
+        "coverage fell: rust a 100.00% (0 of 0 lines) -> 50.00% (1 of 2)"
+    ]
     assert module.percent((0, 0)) == 100.0
 
 
@@ -411,55 +414,49 @@ def test_a_folder_named_crates_above_the_repository_is_not_a_crate() -> None:
     assert module.part_of("/home/.cargo/registry/src/index/crates/b/src/x.rs", root) is None
 
 
-def file_lines(name: str, covered: object, count: object) -> dict[str, object]:
-    """One file of llvm-cov's report."""
-    return {"filename": name, "summary": {"lines": {"covered": covered, "count": count}}}
+def lcov(files: dict[str, list[int]]) -> str:
+    """llvm-cov's lcov export: each file with its lines' counts, numbered from 1."""
+    records = []
+    for name, counts in files.items():
+        lines = [f"DA:{n},{c}" for n, c in enumerate(counts, 1)]
+        records.append("\n".join([f"SF:{name}", *lines, f"LF:{len(counts)}", "end_of_record"]))
+    return "\n".join(records) + "\n"
 
 
-def test_rust_coverage_sums_each_crates_files() -> None:
-    report = {
-        "data": [
-            {
-                "files": [
-                    file_lines("/r/crates/a/src/x.rs", 3, 4),
-                    file_lines("/r/crates/a/src/y.rs", 1, 4),
-                    file_lines("/r/crates/b/src/z.rs", 0, 2),
-                    file_lines("/elsewhere/q.rs", 9, 9),
-                ]
-            }
-        ]
-    }
+def test_rust_coverage_counts_each_crates_lines_that_ran_at_all() -> None:
+    report = lcov(
+        {
+            "/r/crates/a/src/x.rs": [3, 0, 1, 7],
+            "/r/crates/a/src/y.rs": [0, 0, 12, 0],
+            "/r/crates/b/src/z.rs": [0, 0],
+            "/elsewhere/q.rs": [9, 9],
+        }
+    )
     assert safety().rust_coverage(report, Path("/r")) == {"rust a": (4, 8), "rust b": (0, 2)}
 
 
-def test_rust_coverage_refuses_malformed_files_rather_than_dropping_them() -> None:
+def test_rust_coverage_refuses_lines_that_arent_counts() -> None:
     module = safety()
     root = Path("/r")
-    flag = {"data": [{"files": [file_lines("/r/crates/a/x.rs", True, 4)]}]}
-    with pytest.raises(module.SafetyError, match="isn't two counts"):
-        module.rust_coverage(flag, root)
-    with pytest.raises(module.SafetyError, match="without a name"):
-        module.rust_coverage({"data": [{"files": [{"summary": {}}]}]}, root)
-    with pytest.raises(module.SafetyError, match="no lines for"):
-        module.rust_coverage({"data": [{"files": [{"filename": "/r/crates/a/x.rs"}]}]}, root)
+    for bad in ("DA:1,-1", "DA:1", "DA:1,x"):
+        with pytest.raises(module.SafetyError, match="isn't a line's count"):
+            module.rust_coverage(f"SF:/r/crates/a/x.rs\n{bad}\nend_of_record\n", root)
+    with pytest.raises(module.SafetyError, match="isn't a line's count"):
+        module.rust_coverage("DA:1,1\n", root)
+    with pytest.raises(module.SafetyError, match="isn't a line's count"):
+        module.rust_coverage("SF:/r/crates/a/x.rs\nend_of_record\nDA:1,1\n", root)
 
 
-def test_rust_coverage_reads_every_export_of_the_report() -> None:
-    report = {
-        "data": [
-            {"files": [file_lines("/r/crates/a/src/x.rs", 1, 2)]},
-            {"files": [file_lines("/r/crates/a/src/y.rs", 3, 4)]},
-        ]
-    }
-    assert safety().rust_coverage(report, Path("/r")) == {"rust a": (4, 6)}
-
-
-def test_counts_must_be_whole_not_negative_and_covered_within_all() -> None:
+def test_counts_must_be_whole_not_negative_and_covered_within_all(tmp_path: Path) -> None:
     module = safety()
-    for covered, total in ((-1, 4), (5, 4), (1.0, 4), (None, 4)):
-        report = {"data": [{"files": [file_lines("/r/crates/a/x.rs", covered, total)]}]}
+    for covered, total in ((-1, 4), (5, 4), (1.0, 4), (None, 4), (True, 4)):
+        lines = {"covered_lines": covered, "num_statements": total}
         with pytest.raises(module.SafetyError, match="isn't two counts"):
-            module.rust_coverage(report, Path("/r"))
+            module.python_coverage(
+                {"files": {"python/schedr/a.py": {"summary": lines}}}, Path("/r")
+            )
+        with pytest.raises(module.SafetyError, match="isn't two counts"):
+            module.as_coverage({"rust a": [covered, total]}, tmp_path / "s.json")
 
 
 def test_python_coverage_sums_each_packages_files() -> None:
@@ -489,7 +486,7 @@ def test_python_coverage_refuses_malformed_files() -> None:
 def test_reports_without_their_data_say_what_to_run() -> None:
     module = safety()
     with pytest.raises(module.SafetyError, match="make test-rust"):
-        module.rust_coverage({})
+        module.rust_coverage("")
     with pytest.raises(module.SafetyError, match="make test-python"):
         module.python_coverage({})
 
@@ -637,7 +634,10 @@ def test_compare_reads_coverage_snapshots(
     assert module.main(["compare", str(before), str(same)]) == 0
     assert "the safety net holds" in capsys.readouterr().out
     assert module.main(["compare", str(before), str(fell)]) == 1
-    assert "coverage fell: rust xtask 90.00% -> 50.00%" in capsys.readouterr().err
+    assert (
+        "coverage fell: rust xtask 90.00% (9 of 10 lines) -> 50.00% (5 of 10)"
+        in capsys.readouterr().err
+    )
 
 
 def test_compare_refuses_partial_snapshots_even_two_alike(
@@ -691,15 +691,14 @@ def test_compare_refuses_malformed_snapshot_entries(
     assert "isn't two counts" in capsys.readouterr().err
 
 
-def test_compare_refuses_a_bad_tolerance_and_a_rename_on_coverage(
+def test_compare_refuses_a_rename_on_coverage_and_has_no_tolerance(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     module = safety()
     cover = write(tmp_path / "c.json", "coverage", full_coverage(rust__xtask=[9, 10]))
-    fell = write(tmp_path / "f.json", "coverage", full_coverage(rust__xtask=[1, 10]))
-    for tolerance in ("nan", "-1", "inf"):
-        assert module.main(["compare", str(cover), str(fell), "--tolerance", tolerance]) == 2
-        assert "--tolerance" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        module.main(["compare", str(cover), str(cover), "--tolerance", "0.1"])
+    assert "--tolerance" in capsys.readouterr().err
     rename = ["--rename", "rust xtask", "rust b"]
     assert module.main(["compare", str(cover), str(cover), *rename]) == 2
     assert "--rename is for tests" in capsys.readouterr().err
@@ -751,9 +750,7 @@ def test_coverage_reads_both_reports_without_the_floor_and_needs_every_part(
 ) -> None:
     module = safety()
     crates = sorted(CRATES)
-    rust = {
-        "data": [{"files": [file_lines(f"{ROOT}/crates/{c}/src/lib.rs", 1, 2) for c in crates]}]
-    }
+    rust = {f"{ROOT}/crates/{c}/src/lib.rs": [1, 0] for c in crates}
     python = {
         "files": {
             f"python/{p}/m.py": {"summary": {"covered_lines": 1, "num_statements": 1}}
@@ -764,15 +761,16 @@ def test_coverage_reads_both_reports_without_the_floor_and_needs_every_part(
 
     def run(command: list[str]) -> str:
         commands.append(command)
-        return json.dumps(rust if command[0] == "cargo" else python)
+        return lcov(rust) if command[0] == "cargo" else json.dumps(python)
 
     monkeypatch.setattr(module, "run", run)
     measured = module.coverage()
     assert measured["rust xtask"] == (1, 2)
     assert measured["python schedr"] == (1, 1)
+    assert "--lcov" in commands[0]
     assert "--fail-under=0" in commands[1]
     assert "--no-sync" in commands[1]
-    rust["data"][0]["files"] = rust["data"][0]["files"][1:]
+    del rust[f"{ROOT}/crates/{crates[0]}/src/lib.rs"]
     with pytest.raises(module.SafetyError, match="no coverage for"):
         module.coverage()
 

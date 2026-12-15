@@ -14,13 +14,13 @@ fails loudly on anything it can't account for: a guard that passes on missing da
   targets, each Python test folder), a test dropped from the collection or a module skipped
   whole fails it.
 - `coverage OUT`: line coverage per crate and per Python package, from the data the last
-  `make test` left (`cargo llvm-cov report`, `coverage json`); a crate or package with no data
-  fails it (a partial run).
+  `make test` left, per line (`cargo llvm-cov report --lcov`, `coverage json`); a crate or
+  package with no data fails it (a partial run).
 - `compare BEFORE AFTER [--rename OLD NEW]...`: fails when a test of BEFORE is missing from AFTER
-  or newly held back, or when a part's coverage fell by more than `--tolerance` points or went;
-  each snapshot is checked complete again (every crate and test folder, every part). `--rename OLD
-  NEW` gives names starting with OLD the prefix NEW (a module moved); a rename that renames
-  nothing, or two tests renamed onto one name, fails too.
+  or newly held back, or when a part's coverage fell at all or went (decision 552); each snapshot
+  is checked complete again (every crate and test folder, every part). `--rename OLD NEW` gives
+  names starting with OLD the prefix NEW (a module moved); a rename that renames nothing, or two
+  tests renamed onto one name, fails too.
 
 Usage:
     python3 scripts/test_list.py snapshot target/safety/before-tests.json
@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import subprocess
 import sys
@@ -45,8 +44,6 @@ ROOT = Path(__file__).resolve().parents[1]
 # As `make test-rust` counts it: unit-test files and `main.rs` aren't measured (cargo-llvm-cov
 # leaves `tests/` folders out on its own).
 LLVM_COV_IGNORE = r"(^|/)(tests|main)\.rs$"
-# Coverage may move a little run to run (code reached only under some timings).
-TOLERANCE = 0.1
 # What `make test-python` and `make test-integration` run.
 PYTHON_TEST_PATHS = ("python/tests", "examples")
 # The Python packages coverage measures (`[tool.coverage.run] source`).
@@ -56,8 +53,6 @@ HELD = ("ignored", "skip", "xfail")
 # Settings that would narrow what the tools list.
 NARROWING_ENV = ("PYTEST_ADDOPTS", "NEXTEST_PROFILE")
 PAIR = 2
-# Far below a line's share of any part (one line in a million is 0.0001 points).
-FLOAT_SLACK = 1e-9
 
 type Json = bool | int | float | str | list[Json] | dict[str, Json] | None
 # A test's name, with what holds it back (`HELD`).
@@ -178,23 +173,31 @@ def percent(lines: tuple[int, int]) -> float:
     return 100.0 if total == 0 else 100.0 * covered / total
 
 
-def compare_coverage(before: Coverage, after: Coverage, tolerance: float) -> list[str]:
-    """The parts whose coverage fell by more than `tolerance` points, or that went.
+def compare_coverage(before: Coverage, after: Coverage) -> list[str]:
+    """The parts whose coverage fell at all, or that went.
 
-    A part whose measured lines all went fails too: it would read as 100% covered.
+    Exactly, as the unit tests cover the same lines on every run (decision 552). Compared in
+    whole numbers (covered over all, cross-multiplied): no float decides it. A part whose
+    measured lines all went fails too: it would read as 100% covered.
     """
     problems = []
     for part in sorted(before):
         if part not in after:
             problems.append(f"coverage gone: {part}")
             continue
-        if before[part][1] > 0 and after[part][1] == 0:
+        (was_covered, was_all), (now_covered, now_all) = before[part], after[part]
+        if was_all > 0 and now_all == 0:
             problems.append(f"no lines measured any more: {part}")
             continue
-        was, now = percent(before[part]), percent(after[part])
-        # Within a hair of the tolerance is within it: 80.2 - 0.1 is 80.10000000000001 in floats.
-        if was - now > tolerance + FLOAT_SLACK:
-            problems.append(f"coverage fell: {part} {was:.2f}% -> {now:.2f}%")
+        # A part with no lines counts as fully covered (as `percent` reads it), on either side:
+        # one that had none may not gain lines it doesn't cover.
+        was = (1, 1) if was_all == 0 else (was_covered, was_all)
+        now = (1, 1) if now_all == 0 else (now_covered, now_all)
+        if now[0] * was[1] < was[0] * now[1]:
+            problems.append(
+                f"coverage fell: {part} {percent(before[part]):.2f}% ({was_covered} of {was_all}"
+                f" lines) -> {percent(after[part]):.2f}% ({now_covered} of {now_all})"
+            )
     return problems
 
 
@@ -226,27 +229,27 @@ def add_lines(out: Coverage, part: str | None, lines: tuple[Json, Json], name: s
     out[part] = (was[0] + covered, was[1] + total)
 
 
-def rust_coverage(report: Mapping[str, Json], root: Path = ROOT) -> Coverage:
-    """Lines per crate from `cargo llvm-cov report --json --summary-only`."""
-    data = report.get("data")
-    if not isinstance(data, list) or not data:
-        raise SafetyError("llvm-cov's report has no `data`: run `make test-rust` first")
-    files: list[Json] = []
-    for export in data:
-        listed = export.get("files") if isinstance(export, dict) else None
-        if not isinstance(listed, list):
-            raise SafetyError("llvm-cov's report has an export without `files`")
-        files.extend(listed)
+def rust_coverage(lcov: str, root: Path = ROOT) -> Coverage:
+    """Lines per crate from `cargo llvm-cov report --lcov`: a line covered when it ran at all.
+
+    Per line, not llvm-cov's summary, which judges a line by each region on it and so moves
+    with a race inside a line (one branch of a `?`): the unit tests cover the same lines on
+    every run, not always the same regions (decision 552).
+    """
     out: Coverage = {}
-    for entry in files:
-        name = entry.get("filename") if isinstance(entry, dict) else None
-        if not isinstance(entry, dict) or not isinstance(name, str):
-            raise SafetyError(f"llvm-cov's report has a file without a name: {entry!r:.200}")
-        summary = entry.get("summary")
-        lines = summary.get("lines") if isinstance(summary, dict) else None
-        if not isinstance(lines, dict):
-            raise SafetyError(f"llvm-cov's report has no lines for `{name}`")
-        add_lines(out, part_of(name, root), (lines.get("covered"), lines.get("count")), name)
+    name: str | None = None
+    for number, line in enumerate(lcov.splitlines(), 1):
+        if line.startswith("SF:"):
+            name = line[3:]
+        elif line.startswith("DA:"):
+            fields = line[3:].split(",")
+            if name is None or len(fields) < PAIR or not fields[1].isdigit():
+                raise SafetyError(f"llvm-cov's lcov line {number} isn't a line's count: {line!r}")
+            add_lines(out, part_of(name, root), (1 if int(fields[1]) > 0 else 0, 1), name)
+        elif line == "end_of_record":
+            name = None
+    if not out:
+        raise SafetyError("llvm-cov's lcov report measured no file: run `make test-rust` first")
     return out
 
 
@@ -504,17 +507,14 @@ def coverage() -> Coverage:
             "cargo",
             "llvm-cov",
             "report",
-            "--json",
-            "--summary-only",
+            "--lcov",
             "--ignore-filename-regex",
             LLVM_COV_IGNORE,
         ]
     )
     # The floor is `make test`'s to enforce, not this report's.
     python = run(["uv", "run", "--no-sync", "coverage", "json", "-q", "--fail-under=0", "-o", "-"])
-    measured = rust_coverage(load_json(rust, "llvm-cov's report")) | python_coverage(
-        load_json(python, "coverage's report")
-    )
+    measured = rust_coverage(rust) | python_coverage(load_json(python, "coverage's report"))
     return complete(measured, expected_parts())
 
 
@@ -563,10 +563,8 @@ def as_coverage(data: Mapping[str, Json], path: Path) -> Coverage:
     return out
 
 
-def compare(before: Path, after: Path, renames: Sequence[tuple[str, str]], tolerance: float) -> int:
+def compare(before: Path, after: Path, renames: Sequence[tuple[str, str]]) -> int:
     """Compares two snapshots of one kind; prints what went wrong and what was added."""
-    if not math.isfinite(tolerance) or tolerance < 0:
-        raise SafetyError(f"--tolerance must be a number of points, 0 or more, not {tolerance}")
     kind, old = read(before)
     other, new = read(after)
     if kind != other:
@@ -585,7 +583,7 @@ def compare(before: Path, after: Path, renames: Sequence[tuple[str, str]], toler
         parts = expected_parts()
         was_covered = complete(as_coverage(old, before), parts)
         now_covered = complete(as_coverage(new, after), parts)
-        problems = compare_coverage(was_covered, now_covered, tolerance)
+        problems = compare_coverage(was_covered, now_covered)
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
@@ -607,7 +605,6 @@ def main(argv: Sequence[str]) -> int:
     comparing.add_argument("before", type=Path)
     comparing.add_argument("after", type=Path)
     comparing.add_argument("--rename", nargs=2, action="append", default=[], metavar=("OLD", "NEW"))
-    comparing.add_argument("--tolerance", type=float, default=TOLERANCE)
     args = parser.parse_args(argv)
     taking: Mapping[str, tuple[str, Callable[[], Mapping[str, object]]]] = {
         "snapshot": ("tests", snapshot),
@@ -620,7 +617,7 @@ def main(argv: Sequence[str]) -> int:
             write(args.out, kind, data)
             print(f"{len(data)} {'tests' if kind == 'tests' else 'parts'} written to {args.out}")
             return 0
-        return compare(args.before, args.after, [tuple(r) for r in args.rename], args.tolerance)
+        return compare(args.before, args.after, [tuple(r) for r in args.rename])
     except SafetyError as error:
         print(f"test_list: {error}", file=sys.stderr)
         return 2

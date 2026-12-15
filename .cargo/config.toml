@@ -6,3 +6,9 @@ xtask = "run --quiet --package xtask --"
 # its policies set from 3.5 on, so cmake 3 and 4 both build it.
 [env]
 CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+# Property tests on a fixed seed, so the unit tests cover the same lines on every run (decision
+# 552); more cases than proptest's 256 for what a seed no longer varies. A variable already set
+# wins over these. The clock simulator's master scenarios have their own (`SCHEDR_SIM_SEED`, a new
+# one each night in the Stress workflow; decision note 128).
+PROPTEST_RNG_SEED = "20261214"
+PROPTEST_CASES = "512"

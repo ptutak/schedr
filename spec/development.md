@@ -6,6 +6,7 @@
 - `development/tests/write-failures` [built] (D98): Every master operation that writes has a test failing each of its database writes in turn (`fail_each_write`), checking the database against itself and the master's memory.
 - `development/tests/concurrency` [built] (D92): An integration test checks the most tasks running at once against tight limits (`most_at_once`).
 - `development/tests/xdist` [built] (D479): `make test-integration` runs the Python integration tests with pytest-xdist (6 processes, `PYTEST_WORKERS`; CI `-n auto`), tests sharing container names in one group.
+- `development/tests/deterministic-coverage` [built] (D552, DN128): The unit tests cover the same lines on every run of the same code: a branch reached only through a race or a random input has a deterministic test of its own; property tests run on a fixed seed (`PROPTEST_RNG_SEED`, 512 cases a test by default, `PROPTEST_CASES`), set in `.cargo/config.toml`'s `[env]` so every cargo run uses it, but the Stress workflow's clock simulator, given a new seed each run and named in its log (DN128); the refactors' safety net (`scripts/test_list.py`) compares coverage with no tolerance.
 
 ## records
 

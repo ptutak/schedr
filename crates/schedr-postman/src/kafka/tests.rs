@@ -9,7 +9,7 @@ use super::*;
 fn bus_on(
     cluster: &MockCluster<'_, rdkafka::producer::DefaultProducerContext>,
     group: &str,
-) -> KafkaBus {
+) -> TestBus {
     bus_with(cluster, group, &[], Duration::from_secs(10))
 }
 
@@ -19,7 +19,7 @@ fn bus_with(
     group: &str,
     more: &[(&str, &str)],
     timeout: Duration,
-) -> KafkaBus {
+) -> TestBus {
     let mut properties = BTreeMap::from([
         ("bootstrap.servers".to_owned(), cluster.bootstrap_servers()),
         ("auto.offset.reset".to_owned(), "earliest".to_owned()),
@@ -30,7 +30,7 @@ fn bus_with(
     for (key, value) in more {
         properties.insert((*key).to_owned(), (*value).to_owned());
     }
-    KafkaBus::new(&properties, "schedr-", group, timeout).unwrap()
+    TestBus::new(KafkaBus::new(&properties, "schedr-", group, timeout).unwrap())
 }
 
 fn envelope(n: u8) -> Envelope {
@@ -42,20 +42,99 @@ fn envelope(n: u8) -> Envelope {
     }
 }
 
+/// A test's bus: dropped, it waits until the bus's own threads have ended, each having closed
+/// its clients (B359: a test process exiting while librdkafka still tears a client down can
+/// crash in glibc's exit; the postman binary ends without it, decision 553, a test waits). The
+/// bus itself never waits for them (DN112).
+struct TestBus(Option<KafkaBus>);
+
+impl TestBus {
+    fn new(bus: KafkaBus) -> Self {
+        Self(Some(bus))
+    }
+
+    /// The bus, and its threads to wait for apart: for a test timing the bus's own drop.
+    fn into_parts(mut self) -> (KafkaBus, BusThreads) {
+        let mut bus = self.0.take().unwrap();
+        let threads = BusThreads(std::mem::take(&mut bus.threads));
+        (bus, threads)
+    }
+}
+
+impl std::ops::Deref for TestBus {
+    type Target = KafkaBus;
+
+    fn deref(&self) -> &KafkaBus {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl std::ops::DerefMut for TestBus {
+    fn deref_mut(&mut self) -> &mut KafkaBus {
+        self.0.as_mut().unwrap()
+    }
+}
+
+impl Drop for TestBus {
+    fn drop(&mut self) {
+        if let Some(bus) = self.0.take() {
+            let (bus, threads) = TestBus::new(bus).into_parts();
+            drop(bus);
+            // A failing test's own panic says what went wrong; a second one would abort.
+            if !std::thread::panicking() {
+                threads.ended();
+            }
+        }
+    }
+}
+
+/// A bus's own threads, after the bus.
+struct BusThreads(Vec<std::thread::JoinHandle<()>>);
+
+impl BusThreads {
+    /// Waits, up to 60 s, until each has ended.
+    fn ended(self) {
+        let start = Instant::now();
+        while !self.0.iter().all(std::thread::JoinHandle::is_finished) {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the bus's threads still run after 60 s"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// `flight` recorded as a call still running on the bus's broker thread.
+fn hold(bus: &KafkaBus, flight: &std::sync::Arc<Flight>) {
+    bus.busy.lock().unwrap().push(std::sync::Arc::clone(flight));
+}
+
 /// Reads until `count` came, up to 30 s.
 async fn read_all(bus: &KafkaBus, count: usize) -> Vec<Received> {
     let start = Instant::now();
     let mut read = Vec::new();
+    let mut failed = None;
     while read.len() < count {
         assert!(
             start.elapsed() < Duration::from_secs(30),
-            "read {} of {count}",
+            "read {} of {count}; the last read failed: {failed:?}",
             read.len()
         );
-        read.extend(bus.read(100).await.unwrap());
+        read.extend(read_on(bus, 100, &mut failed).await);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     read
+}
+
+/// One read as the postman's round makes it: a failed one (refused while a join still places
+/// the consumer, B361) waited out and read again later, its error kept in `failed` for the
+/// caller's limit to name.
+async fn read_on(bus: &KafkaBus, most: usize, failed: &mut Option<String>) -> Vec<Received> {
+    bus.read(most).await.unwrap_or_else(|e| {
+        *failed = Some(e);
+        Vec::new()
+    })
 }
 
 /// Waits up to 30 s for the broker to confirm `at` as committed: its answer comes with a read.
@@ -276,12 +355,12 @@ async fn a_name_starting_with_a_dot_is_never_subscribed() {
 fn joining_bus(
     cluster: &MockCluster<'_, rdkafka::producer::DefaultProducerContext>,
     group: &str,
-) -> KafkaBus {
+) -> TestBus {
     let properties = BTreeMap::from([
         ("bootstrap.servers".to_owned(), cluster.bootstrap_servers()),
         ("session.timeout.ms".to_owned(), "6000".to_owned()),
     ]);
-    KafkaBus::new(&properties, "schedr-", group, Duration::from_secs(10)).unwrap()
+    TestBus::new(KafkaBus::new(&properties, "schedr-", group, Duration::from_secs(10)).unwrap())
 }
 
 /// Decision note 92: a new group starts at the log's end and commits it at its first
@@ -296,14 +375,18 @@ async fn a_group_restarted_before_its_first_message_reads_what_came_meanwhile() 
         let first = joining_bus(&cluster, "g");
         first.listen(&listened, None).await.unwrap();
         let start = Instant::now();
+        let mut failed = None;
         while !first
             .joined
             .lock()
             .unwrap()
             .contains(&("schedr-orders".to_owned(), 0))
         {
-            assert!(start.elapsed() < Duration::from_secs(30), "never joined");
-            let _ = first.read(10).await.unwrap();
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "never joined; the last read failed: {failed:?}"
+            );
+            let _ = read_on(&first, 10, &mut failed).await;
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -386,7 +469,9 @@ async fn a_commit_given_up_on_is_waited_out_before_another_call() {
         ("auto.offset.reset".to_owned(), "earliest".to_owned()),
         ("session.timeout.ms".to_owned(), "6000".to_owned()),
     ]);
-    let bus = KafkaBus::new(&properties, "schedr-", "g", Duration::from_millis(300)).unwrap();
+    let bus = TestBus::new(
+        KafkaBus::new(&properties, "schedr-", "g", Duration::from_millis(300)).unwrap(),
+    );
     bus.listen(&BTreeSet::from(["orders.".to_owned()]), None)
         .await
         .unwrap();
@@ -412,13 +497,13 @@ fn bus_waiting(
     cluster: &MockCluster<'_, rdkafka::producer::DefaultProducerContext>,
     group: &str,
     timeout: Duration,
-) -> KafkaBus {
+) -> TestBus {
     let properties = BTreeMap::from([
         ("bootstrap.servers".to_owned(), cluster.bootstrap_servers()),
         ("auto.offset.reset".to_owned(), "earliest".to_owned()),
         ("session.timeout.ms".to_owned(), "6000".to_owned()),
     ]);
-    KafkaBus::new(&properties, "schedr-", group, timeout).unwrap()
+    TestBus::new(KafkaBus::new(&properties, "schedr-", group, timeout).unwrap())
 }
 
 /// Reads until the partition is assigned, up to 30 s.
@@ -471,6 +556,8 @@ async fn reading_goes_on_beside_a_commit_still_running_and_the_end_doesnt_wait()
     assert_eq!(bus.read(10).await.unwrap().len(), 0);
     let waits = bus.done(&[]).await.unwrap_err();
     assert!(waits.contains("still waits"), "{waits}");
+    // Timed: the bus's own drop, its threads waited for apart.
+    let (bus, threads) = bus.into_parts();
     let start = Instant::now();
     drop(bus);
     assert!(
@@ -479,6 +566,7 @@ async fn reading_goes_on_beside_a_commit_still_running_and_the_end_doesnt_wait()
         start.elapsed()
     );
     cluster.broker_round_trip_time(1, Duration::ZERO).unwrap();
+    threads.ended();
 }
 
 /// agy's third review of M5.4e: a join's commit refused for a rebalance is no failure of the
@@ -614,6 +702,8 @@ async fn dropping_the_bus_waits_the_timeout_at_most() {
     cluster
         .broker_round_trip_time(1, Duration::from_millis(2500))
         .unwrap();
+    // Timed: the bus's own drop, its threads waited for apart.
+    let (bus, threads) = bus.into_parts();
     let start = Instant::now();
     drop(bus);
     assert!(
@@ -622,6 +712,7 @@ async fn dropping_the_bus_waits_the_timeout_at_most() {
         start.elapsed()
     );
     cluster.broker_round_trip_time(1, Duration::ZERO).unwrap();
+    threads.ended();
 }
 
 /// agy's fourth review of M5.4e: under the consumer group protocol a rebalance refuses a commit
@@ -670,6 +761,157 @@ async fn a_batch_is_published_together_and_read_back_whole() {
     assert_eq!(answers.len(), 50);
     assert!(answers.iter().all(Result::is_ok), "{answers:?}");
     assert_eq!(read_all(&bus, 50).await.len(), 50);
+}
+
+#[tokio::test]
+async fn a_test_reads_on_past_a_read_refused_while_a_join_places_the_consumer() {
+    // B361: a read is refused while a call still places the consumer (a join on a loaded
+    // runner); the postman's round reads again later, and the tests' reading does the same.
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_on(&cluster, "placing");
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
+        .await
+        .unwrap();
+    bus.publish("schedr-orders", "k", &envelope(0))
+        .await
+        .unwrap();
+    let flight = std::sync::Arc::new(Flight::new());
+    flight
+        .moving
+        .store(true, std::sync::atomic::Ordering::Release);
+    hold(&bus, &flight);
+    assert!(bus.read(10).await.unwrap_err().contains("reading waits"));
+    let placing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        flight.placed();
+    });
+    assert_eq!(read_all(&bus, 1).await[0].envelope, envelope(0));
+    placing.join().unwrap();
+}
+
+#[tokio::test]
+async fn a_call_sent_behind_a_join_still_placing_the_consumer_doesnt_let_a_read_beside_it() {
+    // B363 (agy's second review of R1.5.2b): the bus kept only the last call sent, so a commit
+    // sent while a join still placed the consumer hid it, and a read ran beside its seeks.
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_on(&cluster, "behind");
+    let join = std::sync::Arc::new(Flight::new());
+    join.moving
+        .store(true, std::sync::atomic::Ordering::Release);
+    hold(&bus, &join);
+    let commit = bus.start_on_broker("committing", false, |_| ()).unwrap();
+    commit.await.unwrap();
+    let refused = bus.read(10).await.unwrap_err();
+    // B362: said as what it is, not as a call past its time.
+    assert_eq!(refused, "reading waits: a join still places the consumer");
+    join.placed();
+    assert!(bus.read(10).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_call_is_refused_behind_an_older_one_past_its_time_though_a_newer_one_isnt() {
+    // B363's second half: only the last call was looked at, so a fresh one hid an older one
+    // past its time and calls queued behind a silent broker.
+    let cluster = MockCluster::new(1).unwrap();
+    let bus = bus_waiting(&cluster, "g", Duration::from_millis(300));
+    let older = std::sync::Arc::new(Flight::new());
+    hold(&bus, &older);
+    std::thread::sleep(Duration::from_millis(350));
+    hold(&bus, &std::sync::Arc::new(Flight::new()));
+    let refused = bus
+        .start_on_broker("committing", false, |_| ())
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "committing waits: a call to the broker sent over 300ms ago still waits for an answer"
+    );
+    older.done.store(true, std::sync::atomic::Ordering::Release);
+    // B363 (agy's third look): two calls unanswered within their time are the most a round has.
+    hold(&bus, &std::sync::Arc::new(Flight::new()));
+    let refused = bus
+        .start_on_broker("committing", false, |_| ())
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "committing waits: 2 calls to the broker still wait for an answer"
+    );
+}
+
+#[tokio::test]
+async fn finished_calls_are_let_go_as_others_are_sent() {
+    let cluster = MockCluster::new(1).unwrap();
+    let bus = bus_on(&cluster, "pruned");
+    for _ in 0..5 {
+        bus.start_on_broker("committing", false, |_| ())
+            .unwrap()
+            .await
+            .unwrap();
+    }
+    assert_eq!(bus.busy.lock().unwrap().len(), 1, "only the last kept");
+}
+
+#[tokio::test]
+async fn an_idle_look_gives_nothing_while_a_join_behind_a_newer_call_places_the_consumer() {
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("schedr-orders", 1, 1).unwrap();
+    let bus = bus_on(&cluster, "look");
+    bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
+        .await
+        .unwrap();
+    assigned(&bus).await;
+    bus.publish("schedr-orders", "k", &envelope(0))
+        .await
+        .unwrap();
+    let join = std::sync::Arc::new(Flight::new());
+    join.moving
+        .store(true, std::sync::atomic::Ordering::Release);
+    hold(&bus, &join);
+    bus.start_on_broker("committing", false, |_| ())
+        .unwrap()
+        .await
+        .unwrap();
+    // The message fetched meanwhile, by librdkafka's own thread.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        bus.received(10).is_empty(),
+        "a look beside a join placing the consumer"
+    );
+    join.placed();
+    let start = Instant::now();
+    let mut came = Vec::new();
+    while came.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(30), "nothing came");
+        came = bus.received(10);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(came[0].envelope, envelope(0));
+}
+
+#[test]
+fn the_closing_commit_is_made_only_with_no_call_running() {
+    // agy's look at B363: the end committed beside a call still within its time, though its
+    // doc said only with none running.
+    let offsets = Offsets {
+        partitions: BTreeMap::from([(
+            ("schedr-orders".to_owned(), 0),
+            Partition {
+                open: BTreeMap::new(),
+                next: 7,
+                committed: Some(4),
+            },
+        )]),
+        ..Offsets::default()
+    };
+    let done = std::sync::Arc::new(Flight::new());
+    done.done.store(true, std::sync::atomic::Ordering::Release);
+    let running = std::sync::Arc::new(Flight::new());
+    assert!(KafkaBus::closing_commit(Some(&[std::sync::Arc::clone(&done)]), &offsets).is_some());
+    assert!(KafkaBus::closing_commit(Some(&[]), &offsets).is_some());
+    assert!(KafkaBus::closing_commit(Some(&[done, running]), &offsets).is_none());
+    // Not known what runs: nothing committed.
+    assert!(KafkaBus::closing_commit(None, &offsets).is_none());
 }
 
 #[tokio::test]
@@ -772,6 +1014,8 @@ fn a_commit_never_answered_doesnt_hold_the_runtime_or_the_bus_at_the_end() {
         assert!(slow.contains("took over"), "{slow}");
         bus
     });
+    // Timed: the bus's own drop, its threads waited for apart.
+    let (bus, threads) = bus.into_parts();
     let start = Instant::now();
     drop(bus);
     drop(runtime);
@@ -781,6 +1025,7 @@ fn a_commit_never_answered_doesnt_hold_the_runtime_or_the_bus_at_the_end() {
         start.elapsed()
     );
     cluster.broker_round_trip_time(1, Duration::ZERO).unwrap();
+    threads.ended();
 }
 
 /// B337: a read drains what the driver queued, its errors with it, not stopping at the first:
@@ -892,7 +1137,7 @@ async fn a_read_drains_the_errors_an_outage_queued() {
 async fn after_an_outage_its_clients_are_made_anew_and_read_on() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
-    let bus = bus_on(&cluster, "schedr-acme.p").stalled_after(Duration::from_secs(1));
+    let mut bus = bus_on(&cluster, "schedr-acme.p");
     bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
         .await
         .unwrap();
@@ -901,6 +1146,7 @@ async fn after_an_outage_its_clients_are_made_anew_and_read_on() {
         .unwrap();
     let first = read_all(&bus, 1).await;
     bus.done(&[first[0].handle]).await.unwrap();
+    bus.stall_from_now(Duration::from_secs(1));
     let before = held(&bus);
     cluster.broker_down(1).unwrap();
     tokio::time::sleep(Duration::from_secs(4)).await;
@@ -909,13 +1155,21 @@ async fn after_an_outage_its_clients_are_made_anew_and_read_on() {
         bus.stale.load(std::sync::atomic::Ordering::Acquire),
         "marked stale"
     );
+    assert!(
+        !renewed_since(&before, &bus),
+        "the outage seen by the old consumer"
+    );
     cluster.broker_up(1).unwrap();
     bus.publish("schedr-orders", "k", &envelope(1))
         .await
         .unwrap();
+    let _ = bus.read(100).await;
+    assert!(renewed_since(&before, &bus), "a new consumer");
+    // Renewed: reading on with a long stall, so the new consumer isn't replaced again before
+    // the mock broker assigns it (B358).
+    bus.stall_from_now(Duration::from_mins(10));
     let read = read_all(&bus, 1).await;
     assert!(read.iter().any(|r| r.envelope == envelope(1)));
-    assert!(renewed_since(&before, &bus), "a new consumer");
     assert!(!bus.stale.load(std::sync::atomic::Ordering::Acquire));
 }
 
@@ -925,7 +1179,7 @@ async fn after_an_outage_its_clients_are_made_anew_and_read_on() {
 async fn a_bus_reading_nothing_for_a_while_makes_its_clients_anew_and_reads_on() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
-    let bus = bus_on(&cluster, "schedr-acme.p").stalled_after(Duration::from_millis(300));
+    let mut bus = bus_on(&cluster, "schedr-acme.p");
     bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
         .await
         .unwrap();
@@ -934,6 +1188,7 @@ async fn a_bus_reading_nothing_for_a_while_makes_its_clients_anew_and_reads_on()
         .unwrap();
     let first = read_all(&bus, 1).await;
     bus.done(&[first[0].handle]).await.unwrap();
+    bus.stall_from_now(Duration::from_millis(300));
     let before = held(&bus);
     // Reading: not renewed, however long it reads.
     let _ = bus.read(100).await;
@@ -945,6 +1200,9 @@ async fn a_bus_reading_nothing_for_a_while_makes_its_clients_anew_and_reads_on()
         "nothing read for its interval: new clients"
     );
     closed(&bus, &before).await;
+    // Renewed: reading on with a long stall, so the new consumer isn't replaced again before
+    // the mock broker assigns it (B358).
+    bus.stall_from_now(Duration::from_mins(10));
     bus.publish("schedr-orders", "k", &envelope(1))
         .await
         .unwrap();
@@ -1010,7 +1268,7 @@ fn a_stale_bus_is_renewed_once_its_interval_since_the_last_passed() {
 async fn a_renewal_with_the_broker_away_doesnt_wait() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
-    let bus = bus_on(&cluster, "schedr-acme.p").stalled_after(Duration::from_millis(500));
+    let mut bus = bus_on(&cluster, "schedr-acme.p");
     bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
         .await
         .unwrap();
@@ -1019,6 +1277,7 @@ async fn a_renewal_with_the_broker_away_doesnt_wait() {
         .unwrap();
     let first = read_all(&bus, 1).await;
     bus.done(&[first[0].handle]).await.unwrap();
+    bus.stall_from_now(Duration::from_millis(500));
     assert!(bus.assigned().is_some(), "in its group");
     // The message read starts its quiet time again.
     let _ = bus.read(100).await;
@@ -1095,7 +1354,7 @@ async fn a_pause_ends_with_room_though_no_partition_is_assigned() {
 async fn a_renewal_doesnt_wait_for_a_partitions_start_to_be_committed() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
-    let bus = bus_on(&cluster, "schedr-acme.p").stalled_after(Duration::from_millis(100));
+    let mut bus = bus_on(&cluster, "schedr-acme.p");
     bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
         .await
         .unwrap();
@@ -1104,6 +1363,7 @@ async fn a_renewal_doesnt_wait_for_a_partitions_start_to_be_committed() {
         .unwrap();
     let first = read_all(&bus, 1).await;
     bus.done(&[first[0].handle]).await.unwrap();
+    bus.stall_from_now(Duration::from_millis(100));
     // The message read starts its quiet time again.
     let _ = bus.read(100).await;
     bus.joined.lock().unwrap().clear();
@@ -1120,7 +1380,7 @@ async fn a_renewal_doesnt_wait_for_a_partitions_start_to_be_committed() {
 async fn a_full_read_never_renews() {
     let cluster = MockCluster::new(1).unwrap();
     cluster.create_topic("schedr-orders", 1, 1).unwrap();
-    let bus = bus_on(&cluster, "schedr-acme.p").stalled_after(Duration::from_millis(100));
+    let mut bus = bus_on(&cluster, "schedr-acme.p");
     bus.listen(&BTreeSet::from(["orders.paid".to_owned()]), None)
         .await
         .unwrap();
@@ -1129,6 +1389,7 @@ async fn a_full_read_never_renews() {
         .unwrap();
     let first = read_all(&bus, 1).await;
     bus.done(&[first[0].handle]).await.unwrap();
+    bus.stall_from_now(Duration::from_millis(100));
     assert!(!bus.watch.lock().unwrap().paused, "room at the last read");
     bus.stale.store(true, std::sync::atomic::Ordering::Release);
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1254,4 +1515,27 @@ async fn a_read_gets_past_librdkafkas_own_events() {
         "every broker away, not marked stale"
     );
     cluster.broker_up(1).unwrap();
+}
+
+/// B357: every level of librdkafka's log goes through tracing and counts as an event served,
+/// whichever levels a run's broker happens to log.
+#[test]
+fn every_librdkafka_log_level_is_logged_and_counted() {
+    use rdkafka::ClientContext;
+    use rdkafka::config::RDKafkaLogLevel as Level;
+    let tracking = Tracking::default();
+    for level in [
+        Level::Emerg,
+        Level::Alert,
+        Level::Critical,
+        Level::Error,
+        Level::Warning,
+        Level::Notice,
+        Level::Info,
+        Level::Debug,
+    ] {
+        let before = SERVED.with(std::cell::Cell::get);
+        tracking.log(level, "TEST", "a line");
+        assert_eq!(SERVED.with(std::cell::Cell::get), before + 1, "{level:?}");
+    }
 }

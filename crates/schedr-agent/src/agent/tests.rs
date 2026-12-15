@@ -3722,7 +3722,9 @@ async fn a_cleanup_the_master_says_isnt_this_workers_never_runs_here() {
     assert_eq!(cleanup.tries, 0);
 }
 
-const LATE: std::time::Duration = std::time::Duration::from_secs(1);
+/// A frozen worker's answer: past a barrier's wait in these tests (1.5 s, as long as the stand-in
+/// may take to start on a loaded runner).
+const LATE: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[tokio::test]
 async fn a_try_asked_again_runs_on_the_rest_the_master_said_meanwhile() {
@@ -3793,10 +3795,21 @@ async fn a_late_go_finds_the_cleanup_gone_and_a_moved_one_never_runs_here() {
     // B255: the worker passed the gate, then froze past its lease; the master moved the
     // cleanup meanwhile. The process, waiting at its barrier, gives up on its own clock, so
     // the worker's go, late, starts nothing; asked again, the gate (dropped: moved) ends it.
-    let wait = std::time::Duration::from_millis(300);
+    // B360: the worker waits as long for the stand-in to reach the barrier, and a Python one
+    // took longer than 300 ms to start with every CPU busy: a try that never waited, failed.
+    let wait = std::time::Duration::from_millis(1_500);
     let (attempt, gate, asked) = behind_a_barrier(&[(true, LATE)], wait);
+    // Moved while the first try waits for its word (once asked, not after a fixed time: on a
+    // loaded runner that came before the try or after it).
+    let questions = Arc::clone(&asked);
     let closing = tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while questions.lock().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the first try asks");
         gate.send_replace(super::Gate::Dropped);
     });
     let (_sender, stops) = Stops::new();
@@ -3813,8 +3826,8 @@ async fn a_late_go_finds_the_cleanup_gone_and_a_moved_one_never_runs_here() {
     let cleanup = finished.cleanup.unwrap();
     assert_eq!(cleanup.status, i32::from(pb::CleanupStatus::NotNeeded));
     assert_eq!(cleanup.tries, 0);
-    // Asked once or more (a try with no word is made again while the gate is open).
-    assert!(!asked.lock().unwrap().is_empty());
+    // Asked once: the gate, dropped meanwhile, ends it before a second try.
+    assert_eq!(*asked.lock().unwrap(), [false]);
 }
 
 #[tokio::test]
@@ -6836,4 +6849,19 @@ async fn a_cleanup_try_waits_for_its_services_before_it_starts_within_its_timeou
     assert!(planned.is_ok());
     assert_eq!(left, Duration::ZERO);
     fake.stop.send_replace(true);
+}
+
+/// B357: a drain with nothing to send ends while a connection is still under way, the master
+/// never answering (reached before only when a test's shutdown came mid-connection).
+#[tokio::test]
+async fn a_drain_with_nothing_to_send_ends_while_still_connecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = offline_agent(dir.path());
+    let (requests, shutdown) = watch::channel(0);
+    requests.send(1).unwrap();
+    let connect =
+        |_limit: Option<Duration>| std::future::pending::<Result<MasterClient<Channel>, String>>();
+    tokio::time::timeout(Duration::from_secs(30), agent.run(connect, shutdown))
+        .await
+        .expect("the drain ended without the master");
 }

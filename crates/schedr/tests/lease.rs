@@ -2,6 +2,8 @@
 //! registration (B200), on Postgres: needs `SCHEDR_TEST_POSTGRES_URL` (`make
 //! test-integration` sets it). The last two came from Codex's review of the fixes, as its proofs.
 
+#![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
+
 mod support;
 
 use std::time::Duration;

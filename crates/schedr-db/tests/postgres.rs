@@ -4,6 +4,8 @@
 //! Needs `SCHEDR_TEST_POSTGRES_URL`, an administrative connection to a Postgres server (`make
 //! test-integration` starts one in Docker); each test gets a database of its own.
 
+#![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
+
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;

@@ -5,6 +5,8 @@
 //! Needs `SCHEDR_TEST_PYTHON` (a Python with `schedr` installed); `make test-integration`
 //! sets it.
 
+#![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;

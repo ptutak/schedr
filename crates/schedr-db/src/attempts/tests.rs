@@ -863,6 +863,8 @@ async fn attempts_are_read_and_ended_together() {
             involuntary_context_switches: Some(7),
         }),
         core_dumped: true,
+        // A duration stored too (B357: only a race gave this statement one before).
+        duration_ms: Some(2_500),
         ..AttemptEnd::by_master(AttemptStatus::Failed)
     };
     let recorded = db
@@ -877,6 +879,7 @@ async fn attempts_are_read_and_ended_together() {
     assert_eq!(stored.status, Some(AttemptStatus::Failed));
     let shown = &db.task_attempts(&run_id, &id("extract")).await.unwrap()[0];
     assert_eq!((shown.usage, shown.core_dumped), (end.usage, true));
+    assert_eq!(shown.duration_ms, Some(2_500));
     // Ended already: not recorded again.
     let lost = AttemptEnd::by_master(AttemptStatus::Lost);
     assert!(

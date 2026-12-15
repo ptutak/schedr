@@ -1,6 +1,8 @@
 //! Real processes under the agent's supervision (PLAN.md 1.5): exit codes and log files,
 //! timeouts, SIGTERM then SIGKILL, process groups, output floods, the clean environment.
 
+#![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;

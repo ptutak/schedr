@@ -6,7 +6,7 @@
 
 ## addressing
 
-- `parcels/addressing/parcel` [built] (D549, DN101): A Parcel is addressed data sent to one depot of one deployment, never broadcast: not a message nor an event, though it travels through the outbox, the postmen and the buses as messages do; it carries an ID, `to`, `depot`, `data`, an optional `key` (the author's own), an optional `in_reply_to`, and its sender's deadline (the time it stops repeating it, `parcels/routing/resend`), signed with the rest.
+- `parcels/addressing/parcel` [built] (D549, DN101): A Parcel is addressed data sent to one depot of the deployments named by `to`: one, or every deployment sharing that name (`parcels/routing/shared-name`), and no other: not a message nor an event, though it travels through the outbox, the postmen and the buses as messages do; it carries an ID, `to`, `depot`, `data`, an optional `key` (the author's own), an optional `in_reply_to`, and its sender's deadline (the time it stops repeating it, `parcels/routing/resend`), signed with the rest.
 - `parcels/addressing/to` [built] (D549, DN102): `to=` names one deployment as `federation/sender`: written out, a contact (`to=Contact("billing")`, from `[parcels.contacts]`; one missing is an error on the DAG when the master validates its parse, naming the key) or a value from upstream (a received Parcel's `sender`); no wildcards.
 - `parcels/addressing/depot` [built] (D549): `depot=` names one depot of the addressed deployment, concrete (no wildcards); a depot name is ASCII letters, digits, `-`, `.` and `_`, as an event name.
 - `parcels/addressing/data` [built] (DN102): A Parcel's `data` is JSON within `[events] max_size` (1 MiB) and nested at most 100 deep, as a message's; a larger or deeper one is refused when sent, naming the limit.

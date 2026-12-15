@@ -151,6 +151,24 @@ async fn standalone_serves_the_api_and_stops_when_asked() {
         .unwrap();
     assert_eq!(body, serde_json::json!({"dags": []}));
     assert!(dir.path().join("data/schedr.db").is_file());
+    // Its worker registers with its master over their mTLS link before the stop, so the test
+    // always sees that link made (B357: it was stopped first on some runs).
+    let workers = format!("http://{}/api/v1/workers", listening.http);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let list: serde_json::Value =
+                reqwest::get(&workers).await.unwrap().json().await.unwrap();
+            if list["workers"]
+                .as_array()
+                .is_some_and(|w| w.iter().any(|w| w["state"] == "active"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("its worker registers");
     stop.send(1).unwrap();
     tokio::time::timeout(Duration::from_secs(10), server)
         .await

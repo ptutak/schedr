@@ -11,6 +11,7 @@ authors = ["Piotr Tutak <p.tutak@outlook.com>"]
 
 [workspace.dependencies]
 schedr = { path = "crates/schedr" }
+schedr-exit = { path = "crates/schedr-exit" }
 schedr-fd = { path = "crates/schedr-fd" }
 schedr-extension = { path = "crates/schedr-extension" }
 schedr-model = { path = "crates/schedr-model" }
@@ -47,6 +48,8 @@ lettre = { version = "0.11.23", default-features = false, features = ["builder",
 rdkafka = { version = "0.40.0", default-features = false, features = ["tokio", "cmake-build", "ssl-vendored", "zstd", "libz-static"] }
 lapin = { version = "4.13.0", default-features = false, features = ["rustls", "default-runtime"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls", "system-proxy"] }
+# `_exit` for schedr-exit alone (decision 553); already in the tree through other crates.
+libc = "0.2.191"
 rustix = { version = "1.1.6", features = ["event", "fs", "net", "param", "process", "system", "time"] }
 rustls-webpki = { version = "0.103.16", default-features = false, features = ["std"] }
 rustls = { version = "0.23.45", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
@@ -101,6 +104,9 @@ broken_intra_doc_links = "deny"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+# A production `unwrap` panics with no word of why it held; tests may (clippy.toml), and
+# production says why in an `expect` (R1.5.2b).
+unwrap_used = "warn"
 
 # Debug builds (and test builds, which inherit them) keep only line tables: backtraces still
 # name functions and `file:line`, but debuggers see no locals; set

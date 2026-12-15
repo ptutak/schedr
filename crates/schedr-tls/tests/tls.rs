@@ -2,6 +2,8 @@
 //! endpoint with its fixed worker name, refusals (another CA, no client certificate, a wrong
 //! name) and rotation.
 
+#![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -390,58 +392,6 @@ async fn a_webservers_mailbox_port_takes_only_the_postmans_certificate() {
     assert!(
         error.contains("NotValidForName") || error.contains("BadCertificate"),
         "{error}"
-    );
-}
-
-/// Decision 520: a peer's certificate names a worker by `<id>.<worker_name>`, exactly; a
-/// wildcard names no one, nor another worker's name, nor a plain connection.
-#[test]
-fn a_certificate_names_its_own_worker_and_no_other() {
-    let ca = TestCa::new("schedr CA");
-    let peer = |names: &[&str]| schedr_tls::Peer {
-        remote_addr: None,
-        certificate: Some(
-            rustls::pki_types::CertificateDer::from_pem_slice(ca.issue(names).cert.as_bytes())
-                .unwrap()
-                .into_owned(),
-        ),
-    };
-    let pod = peer(&["schedr-worker", "w-7f9c.schedr-worker"]);
-    assert_eq!(pod.names_worker("w-7f9c", "schedr-worker"), Ok(()));
-    // DNS names ignore case and worker IDs don't: an uppercase ID is no certificate's.
-    assert!(
-        pod.names_worker("W-7F9C", "schedr-worker")
-            .unwrap_err()
-            .contains("lowercase")
-    );
-    let other = pod.names_worker("w-other", "schedr-worker").unwrap_err();
-    assert!(
-        other.contains("doesn't name `w-other.schedr-worker`"),
-        "{other}"
-    );
-    // The shared certificate names the role only.
-    assert!(
-        peer(&["schedr-worker"])
-            .names_worker("w-7f9c", "schedr-worker")
-            .is_err()
-    );
-    // A wildcard would pass the usual name check for any ID.
-    let wildcard = peer(&["schedr-worker", "*.schedr-worker"]);
-    assert!(wildcard.names_worker("w-7f9c", "schedr-worker").is_err());
-    assert!(
-        pod.names_worker("w_7f9c", "schedr-worker")
-            .unwrap_err()
-            .contains("DNS label")
-    );
-    let plain = schedr_tls::Peer {
-        remote_addr: None,
-        certificate: None,
-    };
-    assert!(
-        plain
-            .names_worker("w-7f9c", "schedr-worker")
-            .unwrap_err()
-            .contains("no certificate")
     );
 }
 

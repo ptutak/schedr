@@ -1054,3 +1054,30 @@ fn a_scripts_parcels_come_without_the_codecs_tags() {
         }])
     );
 }
+
+/// B357: each way the agent's connection fails says what happened, whichever kind of error a
+/// closed socket gives on a run (the tests reaching it by a real close see one or another).
+#[test]
+fn a_lost_connection_says_how_whatever_its_kind() {
+    let timed_out = format!(
+        "the task's agent didn't answer within {}s",
+        ANSWER_TIMEOUT.as_secs()
+    );
+    for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut] {
+        assert_eq!(lost(&io::Error::from(kind)), timed_out);
+    }
+    for kind in [
+        io::ErrorKind::UnexpectedEof,
+        io::ErrorKind::ConnectionReset,
+        io::ErrorKind::BrokenPipe,
+    ] {
+        assert_eq!(
+            lost(&io::Error::from(kind)),
+            "the task's agent closed the connection without an answer (the task may have ended)"
+        );
+    }
+    assert_eq!(
+        lost(&io::Error::other("refused")),
+        "talking to the task's agent: refused"
+    );
+}

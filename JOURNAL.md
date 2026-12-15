@@ -5294,3 +5294,74 @@ slots), give-backs a minute: today 5.7, the mean times 1.05 18.4, either one wit
 elsewhere required 0 (four workers, 20 s tasks, 90 % busy: 5.2, 5.2, 3.2, 3.2). The user chose
 Claude's option A: the median times 3 kept, the slow-equals 0 while no other worker's last
 heartbeat reports a free slot. Both ends of that are up to a heartbeat old each.
+
+### <a id="D552"></a>2026-12-14: Unit-test coverage is the same on every run: racy branches get tests of their own, property tests a fixed seed
+
+R1.5.2b's safety net found the unit tests' coverage moving on unchanged code (schedr-tls 74.97%,
+71.90%, 74.97%; B357). The user: "what matters more is that unit test coverage shouldn't variate
+at all", a tolerance in the safety net would hide it. Six runs' line coverage, diffed, found 16
+lines in 9 places, each behind a race (a closed socket's error kind, a spawned task ending before
+its test, librdkafka logging at error level) or proptest's random seed. Claude proposed for the
+property tests: A, a fixed seed in every cargo run, with more cases; B, a random seed and a test
+aimed at each branch it can reach; C, fixed in `make test`, random in a nightly job. The user
+chose A; every racy branch gets a deterministic test of its own (statement
+`development/tests/deterministic-coverage`). Not chosen: B (the next random input could move
+coverage again), C (one more job to keep, its findings read apart). A side note on the fix: the
+shell plugin's stdin write was first restructured into the wait's select, then reverted (the
+user's side agent: concurrent code changed in a release promising none) for a test whose script
+reads its payload, which keeps the line covered with the code as it was.
+
+### <a id="DN128"></a>2026-12-14: The Stress workflow's clock simulator explores: a new property-test seed each run, named in its log (decision note 128; adds to D552)
+
+
+### <a id="DN128"></a>2026-12-14: The Stress workflow's clock simulator explores: a new property-test seed each run, named in its log (decision note 128; adds to D552)
+
+A side agent's note on D552: the fixed seed in `.cargo/config.toml` reaches every cargo run,
+the clock simulator (`clock_sim`, which found B240) included, and the Stress workflow's
+simulator job set only `PROPTEST_CASES`: every night would replay the same 600 schedules. Claude
+proposed: A, the job sets `PROPTEST_RNG_SEED` from the run's ID (cargo's `[env]` doesn't override
+a variable already set), printed in its log; B, the seed in `make test-rust` alone (plain cargo
+runs vary again); C, `clock_sim` forcing a random seed in its own config (a special case, the
+seed unlogged). The user chose A. Not chosen: B (unit coverage varying outside make), C.
+
+### <a id="D553"></a>2026-12-14: The postman binary ends with _exit, the one unsafe block of schedr-exit (B359)
+
+B359: a postman Kafka unit test passed, then its process died with SIGSEGV. Grok found why: the
+bus's last job (a commit, then leaving the group) runs on a thread of its own that the drop waits
+for at most its timeout (DN112: the postman's stop never waits for the broker), so the process
+can reach glibc's `exit` while that thread is still inside `rd_kafka_destroy`, and glibc's exit
+isn't safe beside threads still in the C library. The postman binary takes the same path. Claude
+proposed: A, `main` waiting for the bus's threads, bounded (it changes DN112's "the stop never
+waits"); A', always `_exit`, which turned out to need `unsafe` (rustix hides its `exit_group`
+behind a rotating name, nix 0.32 has no safe `_exit`); E, `libc::_exit` in one documented
+`unsafe` block in a crate of its own, as `schedr-fd` and `schedr-extension` keep theirs (the
+user pointed them out); B, the drop waiting without limit; C, leaving it logged; D (Grok's),
+destroying the clients with librdkafka's `NO_CONSUMER_CLOSE`, which needs `unsafe` FFI and leaves
+a postman in its group for the session timeout. The user chose E. Not chosen: A (a slower exit,
+DN112 changed, the crash still possible past its bound), B (a broker never answering holds the
+shutdown), C, D. Tests can't end with `_exit`: the three Kafka tests dropping a bus mid-call wait,
+bounded, for the bus's threads to end (`bus_threads_ended`).
+
+### <a id="D554"></a>2026-12-14: Messages and Parcels on a bus are a contract: JSON with signed headers, no version field, changed only additively
+
+The user wants a Go library in 1.5.2 for making and reading schedr's messages and Parcels, and
+asked whether the format is versioned, protobuf or JSONB. Read in `bus.rs`: a JSON payload, the
+`schedr-*` headers, an Ed25519 signature over `signed_bytes` (federation, sender, postman,
+payload, topic, each length-prefixed, a Parcel's kind last); no version field, the format already
+grown additively (the kind added after the rest so a message's signed bytes stayed 1.4.0's).
+Claude proposed: A, no version field, the format a contract changed only additively, pinned by
+test vectors from the Rust side; B, a version header (signed, it breaks older postmen's
+verification; unsigned, it can be forged); C, a version inside the JSON (signed, but older
+readers ignore it). The user chose A. Not chosen: B, C.
+
+### 2026-12-14: DN128's mechanism corrected (agy's review of R1.5.2b)
+
+agy's review found that the clock simulator never used `PROPTEST_RNG_SEED`: its master
+scenarios had their own config (a dozen from seed 446; with `PROPTEST_CASES`, that many from a
+random seed), and D552's `PROPTEST_CASES = 512` in `.cargo/config.toml` turned every push's dozen
+into 512 random ones (the test ran past 30 minutes). Measured: proptest's `proptest!` macro
+applies the `PROPTEST_*` variables over a test's own config (`contextualize_config`), so a
+config reading variables of its own wasn't enough. The master simulation now runs through a
+`TestRunner` of its own, reading only `SCHEDR_SIM_SEED` and `SCHEDR_SIM_CASES`; the Stress job
+sets those. DN128's outcome (a new seed each night, named in its log, replayable) is as the user
+chose; its summary corrected as a slip.

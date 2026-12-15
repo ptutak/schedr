@@ -10,7 +10,10 @@ the kind that reads better or makes future bugs harder to write, never one with 
 risk. A refactor that changes a component's shape or a hot path's data (one owner of a worker's
 state, one transaction helper: the ideas #1 and #2 of 2026-12-14) is not in it. The next release
 is 1.5.2 and holds only this: no feature, no protocol or migration change, no config key, API or
-CLI change. M5.6a to M5.6c were moved here from M5.
+CLI change. M5.6a to M5.6c were moved here from M5. One addition beside the product, which it
+leaves unchanged (the user, 2026-12-14): a Go library for making and reading schedr's messages
+and Parcels on a bus (`go/`), a module of its own with its own version, released with 1.5.2
+(R1.5.2m). The bug fixes the steps found go in too, each in a commit of its own.
 
 **The tests are the safety net.** They pass before a step and after it, and are changed only
 where the refactor forces it:
@@ -74,7 +77,15 @@ later step leans on them.
 done_when = '''
 both lints on and passing, each allowance with its reason; the tests unchanged.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-14
+spec_changes = ["development/tests/deterministic-coverage", "messages/postman/exit"]
+spec_diff = [
+  "-- `development/tests/deterministic-coverage` [decided R1.5.2b] (D552, DN128): The unit tests cover the same lines on every run of the same code: a branch reached only through a race or a random input has a deterministic test of its own; property tests run on a fixed seed (`PROPTEST_RNG_SEED`, 512 cases a test by default, `PROPTEST_CASES`), set in `.cargo/config.toml`'s `[env]` so every cargo run uses it, but the Stress workflow's clock simulator, given a new seed each run and named in its log (DN128); the refactors' safety net (`scripts/test_list.py`) compares coverage with no tolerance.",
+  "+- `development/tests/deterministic-coverage` [built] (D552, DN128): The unit tests cover the same lines on every run of the same code: a branch reached only through a race or a random input has a deterministic test of its own; property tests run on a fixed seed (`PROPTEST_RNG_SEED`, 512 cases a test by default, `PROPTEST_CASES`), set in `.cargo/config.toml`'s `[env]` so every cargo run uses it, but the Stress workflow's clock simulator, given a new seed each run and named in its log (DN128); the refactors' safety net (`scripts/test_list.py`) compares coverage with no tolerance.",
+  "-- `messages/postman/exit` [decided R1.5.2b] (D553): The postman binary ends with `_exit`, its output flushed first, not glibc's `exit`: the Kafka bus's threads may still be closing librdkafka's clients, never waited for (DN112), and glibc's `exit` isn't safe beside them (B359). The one `unsafe` block is in the crate `schedr-exit`, as `schedr-fd` and `schedr-extension` keep theirs.",
+  "+- `messages/postman/exit` [built] (D553): The postman binary ends with `_exit`, its output flushed first, not glibc's `exit`: the Kafka bus's threads may still be closing librdkafka's clients, never waited for (DN112), and glibc's `exit` isn't safe beside them (B359). The one `unsafe` block is in the crate `schedr-exit`, as `schedr-fd` and `schedr-extension` keep theirs.",
+]
 
 [[steps]]
 id = "R1.5.2c"
@@ -220,6 +231,50 @@ error.
 '''
 done_when = '''
 each written once; the tests unchanged.
+'''
+status = "planned"
+
+[[steps]]
+id = "R1.5.2m"
+title = "A Go library for schedr's messages and Parcels"
+scope = '''
+(the user, 2026-12-14) A Go module in `go/`, its own semver from v0.1.0 (tagged `go/v0.1.0`, apart
+from schedr's own tags; as v0, its API may still change before a v1), released with 1.5.2: what a
+program other than schedr's own postman needs to make, read, check, carry and answer schedr's
+messages and Parcels on a bus, as the wire contract defines them (decision 554, `messages/bus/wire`):
+- the envelope: the JSON payload and the `schedr-*` headers, read and written byte-exact
+  (`messages/bus/envelope`);
+- signing: `signed_bytes` (each part length-prefixed, a Parcel's kind last), Ed25519, base64;
+  keys as Ed25519 PKCS#8 PEM, a key's ID its public bytes' SHA-256 (`messages/postman/keys`);
+- verifying as a postman does (`messages/bus/signatures`): every peer listing the key, accepted
+  as the federation one of them is named after, each other outcome told apart (unsigned, an
+  unknown key, a bad signature, another federation's);
+- a Parcel's four kinds (`parcel`, `reply`, `probe`, `receipt`) as types, their fields and
+  limits (`parcels/addressing/*`: names, data at most 1 MiB and 100 deep, deadlines), a Parcel's
+  ID as schedr computes one from its content (`parcels/addressing/id`);
+- receipts: their states, their folding when deployments share a name (`parcels/routing/
+  shared-name`, the postman's `merged`), the `not here` and `full` hints;
+- the receiving side's rules, for a program answering Parcels: every repeat and probe answered
+  with the current state, tombstones kept to the deadline and the skew margin, a deadline past
+  `[parcels] longest_wait` refused (`parcels/receipts/*`); and the sending side's: a Parcel
+  repeated until its receipt or its deadline (`parcels/routing/resend`);
+- topics and routing keys: a message's (the prefix and its name's first segment), a federation's
+  Parcel topic (`parcels/routing/topic`);
+- bus clients, optional: Kafka and RabbitMQ producing and consuming with the headers byte-exact,
+  committing only what was handled, repeats dropped by envelope ID (`messages/bus/commit`);
+- a client of a deployment's mailbox port, optional: fetching the outbox and acking it,
+  delivering to the inbox, as the postman does (`messages/postman/lease`, `acks`);
+- writing a postman's config: `[postman] id`, `federation`, `key_file`, `[[postman.peers]]`
+  (`messages/postman/config`).
+Test vectors generated from the Rust side (envelopes, signed bytes, signatures, Parcel IDs,
+folded receipts) that the Go tests check byte for byte, so the two can't drift. Its packages and
+API are designed first, with the user.
+'''
+done_when = '''
+the Go module makes, signs, verifies, reads and answers messages and Parcels that schedr's postman
+accepts and sends, proven by the shared vectors and by a Go program exchanging them with a real
+postman over Kafka and RabbitMQ (test brokers); its own tests in CI; a guide page; tagged
+`go/v0.1.0` with 1.5.2.
 '''
 status = "planned"
 

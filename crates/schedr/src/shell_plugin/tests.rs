@@ -243,6 +243,32 @@ fn a_script_leaving_a_large_payload_unread_ends_the_run_all_the_same() {
     );
 }
 
+/// The script reads the task's payload, as JSON, on its stdin (B357: no test's script read it, so
+/// whether the write ran before the script ended was left to chance).
+#[test]
+fn a_script_reads_its_payload_on_stdin() {
+    let mut raw_request = raw(None, &serde_json::json!({}));
+    raw_request.task.payload = serde_json::json!({"rows": 3});
+    let request = Request::of(raw_request).unwrap();
+    let run: ShellRun = serde_json::from_value(request.raw.run.clone()).unwrap();
+    let (ours, _worker) = std::os::unix::net::UnixStream::pair().unwrap();
+    let bridge = Arc::new(Bridge::new(
+        &request,
+        &run,
+        Channel::new(ours, &request.raw),
+        64,
+    ));
+    let env = BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
+    let command: Vec<OsString> = ["sh", "-c", r#"test "$(cat)" = '{"rows":3}' || exit 7"#]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    assert_eq!(
+        run_script(&command, &env, &request, &run, &bridge),
+        Ok(Value::Null)
+    );
+}
+
 /// M5.2i9 (agy's review): a call to a hung service holds neither the worker's requests nor the
 /// plugin's result; the service's answer reaches the script.
 #[test]

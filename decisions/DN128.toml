@@ -1,0 +1,18 @@
+title = "The Stress workflow's clock simulator explores: a new property-test seed each run, named in its log"
+date = 2026-12-14
+by = "user"  # user, claude
+on = "D552"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+The Stress workflow's clock simulator job sets `SCHEDR_SIM_SEED` from the run's ID, so each
+nightly run explores 600 new timing schedules (`SCHEDR_SIM_CASES`), and the seed in its log
+replays one that failed; every other run keeps the master simulation's own fixed seed and dozen
+scenarios. The simulation reads only these, through a `TestRunner` of its own: `proptest!`
+applies the `PROPTEST_*` variables of decision 552 over any test's config.
+'''
+history = "JOURNAL.md#DN128"
+changes = ["development/tests/deterministic-coverage"]
+diff = [
+  "-- `development/tests/deterministic-coverage` [decided R1.5.2b] (D552): The unit tests cover the same lines on every run of the same code: a branch reached only through a race or a random input has a deterministic test of its own; property tests run on a fixed seed (`PROPTEST_RNG_SEED`, 512 cases a test by default, `PROPTEST_CASES`), set in `.cargo/config.toml`'s `[env]` so every cargo run uses it; the refactors' safety net (`scripts/test_list.py`) compares coverage with no tolerance.",
+  "+- `development/tests/deterministic-coverage` [decided R1.5.2b] (D552, DN128): The unit tests cover the same lines on every run of the same code: a branch reached only through a race or a random input has a deterministic test of its own; property tests run on a fixed seed (`PROPTEST_RNG_SEED`, 512 cases a test by default, `PROPTEST_CASES`), set in `.cargo/config.toml`'s `[env]` so every cargo run uses it, but the Stress workflow's clock simulator, given a new seed each run and named in its log (DN128); the refactors' safety net (`scripts/test_list.py`) compares coverage with no tolerance.",
+]

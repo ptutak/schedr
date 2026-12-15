@@ -5,6 +5,8 @@
 //! Needs `SCHEDR_TEST_PYTHON` (a Python with `schedr` installed) and
 //! `SCHEDR_TEST_POSTGRES_URL`; `make test-integration` sets both.
 
+#![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
+
 mod support;
 
 use std::path::PathBuf;

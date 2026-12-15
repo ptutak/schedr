@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use prometheus_client::registry::Registry;
@@ -237,16 +236,19 @@ async fn serve(config: &Config) -> Result<(), AppError> {
     Ok(())
 }
 
-fn main() -> ExitCode {
+fn main() {
     let env: BTreeMap<String, String> = schedr_bin::ctx::env_from(std::env::vars_os());
-    ExitCode::from(run(
+    let code = run(
         std::env::args_os(),
         &env,
         |path| std::fs::read_to_string(path),
         std::io::stdout().is_terminal(),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
-    ))
+    );
+    // Not glibc's exit: the Kafka bus's threads may still be closing librdkafka's clients, never
+    // waited for (decision note 112), and that exit isn't safe beside them (B359, decision 553).
+    schedr_exit::exit_now(code)
 }
 
 #[cfg(test)]

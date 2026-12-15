@@ -1,0 +1,21 @@
+title = "Unit-test coverage is the same on every run: racy branches get tests of their own, property tests a fixed seed"
+date = 2026-12-14
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "development"  # a topic of design/README.md
+section = "Testing"  # the subheading of the topic's page it goes under
+summary = '''
+The unit tests cover the same lines on every run of the same code. A branch reached only through
+a race or a random input has a deterministic test of its own; property tests run on a fixed seed
+(`PROPTEST_RNG_SEED`, 512 cases by default, `PROPTEST_CASES`) set in `.cargo/config.toml`'s
+`[env]`, so every cargo run uses it (but the clock simulator's master scenarios, on
+seeds of their own, DN128); `scripts/test_list.py compare` allows no coverage tolerance.
+'''
+history = "JOURNAL.md#D552"  # <a id="D552"></a> starts its JOURNAL.md entry
+step = "R1.5.2b"  # the plan step that builds it; "later"; "n/a" for a rule
+code = [".cargo/config.toml", "scripts/test_list.py"]
+changes = ["development/tests/deterministic-coverage"]
+diff = [
+  "+- `development/tests/deterministic-coverage` [decided R1.5.2b] (D552): The unit tests cover the same lines on every run of the same code: a branch reached only through a race or a random input has a deterministic test of its own; property tests run on a fixed seed (`PROPTEST_RNG_SEED`, 512 cases a test by default, `PROPTEST_CASES`), set in `.cargo/config.toml`'s `[env]` so every cargo run uses it; the refactors' safety net (`scripts/test_list.py`) compares coverage with no tolerance.",
+]
+checked = 2026-12-14

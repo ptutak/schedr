@@ -1,5 +1,6 @@
 //! The RabbitMQ bus against a real broker (`SCHEDR_TEST_RABBITMQ`, an `amqp://user@host:port/vhost`
 //! URL, and `SCHEDR_TEST_RABBITMQ_PASSWORD_FILE`; `make test-integration` starts one).
+#![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
 #![cfg(feature = "rabbitmq")]
 
 use std::collections::BTreeSet;

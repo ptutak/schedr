@@ -93,12 +93,17 @@ cargo nextest run -p schedr-agent --test clock_sim
 ```
 
 The Stress workflow runs the master's side every night on 600 fresh scenarios, whether `main`
-changed or not:
+changed or not, from a new seed each night that its log prints (`simulator seed: ...`). The
+same seed replays a night's run:
 
 ```sh
-PROPTEST_CASES=600 cargo nextest run -p schedr-agent --test clock_sim --no-capture \
-  -E 'test(the_master_and_its_workers_keep_the_rules_whatever_the_faults)'
+SCHEDR_SIM_SEED=<the logged seed> cargo nextest run -p schedr-agent --test clock_sim \
+  --no-capture -E 'test(the_master_and_its_workers_keep_the_rules_whatever_the_faults)'
 ```
+
+`SCHEDR_SIM_CASES` sets how many scenarios a seed gives (600 unless set; it needs a seed). The
+master's side reads only these two: proptest's own `PROPTEST_*` variables, which
+`.cargo/config.toml` sets for every other property test, don't reach it.
 
 A failure prints the smallest scenario it shrank to: the seed, the drift, the faults with their
 times, the timings and whether the workers queue. Copied into a test of its own, it replays

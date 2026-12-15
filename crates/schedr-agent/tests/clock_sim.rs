@@ -22,6 +22,8 @@
 //! taken for one; a shorter stall goes unseen and leaves the worker that much late. With a
 //! stall in a scenario the rules are checked with that allowance.
 
+#![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
+
 use std::time::{Duration, SystemTime};
 
 use proptest::prelude::*;
@@ -359,19 +361,47 @@ fn without_faults_every_run_ends_and_no_rule_breaks() {
 
 /// The master's simulation: a dozen scenarios from a fixed seed by default (each runs the
 /// master's core for minutes of virtual time, the same ones on every push); with
-/// `PROPTEST_CASES` (the nightly run), that many fresh ones.
+/// `SCHEDR_SIM_SEED` (the Stress workflow's nightly run, a new seed each night, named in its
+/// log; decision note 128), `SCHEDR_SIM_CASES` scenarios (600 unless set) from that seed, so a
+/// failing night replays. Only these two: the `PROPTEST_*` variables every cargo run sets
+/// (decision 552) would turn the dozen into hundreds, so the test runs without `proptest!`,
+/// which applies them over any config.
 fn master_config() -> ProptestConfig {
-    let cases = std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|n| n.parse().ok());
+    use proptest::test_runner::{FileFailurePersistence, RngAlgorithm, RngSeed};
+    let number = |name: &str| {
+        std::env::var(name).ok().map(|value| {
+            value.trim().parse::<u64>().unwrap_or_else(|_| {
+                panic!(
+                    "{name}={value:?} isn't a whole number: give a seed as the Stress log prints it"
+                )
+            })
+        })
+    };
+    let (seed, cases) = match (number("SCHEDR_SIM_SEED"), number("SCHEDR_SIM_CASES")) {
+        (Some(seed), cases) => (
+            seed,
+            cases.map_or(600, |n| {
+                u32::try_from(n).expect("SCHEDR_SIM_CASES fits in 32 bits")
+            }),
+        ),
+        (None, None) => (446, 12),
+        (None, Some(_)) => {
+            panic!("SCHEDR_SIM_CASES needs SCHEDR_SIM_SEED: the dozen default scenarios are fixed")
+        }
+    };
+    // What decides which scenarios run and that the stored failures run first, set here: the
+    // default reads the `PROPTEST_*` variables (decision 552 sets two for every cargo run).
     ProptestConfig {
+        cases,
         max_shrink_iters: 20,
-        rng_seed: if cases.is_some() {
-            proptest::test_runner::RngSeed::Random
-        } else {
-            proptest::test_runner::RngSeed::Fixed(446)
-        },
-        ..ProptestConfig::with_cases(cases.unwrap_or(12))
+        rng_algorithm: RngAlgorithm::ChaCha,
+        rng_seed: RngSeed::Fixed(seed),
+        failure_persistence: Some(Box::new(FileFailurePersistence::SourceParallel(
+            "proptest-regressions",
+        ))),
+        source_file: Some(file!()),
+        test_name: Some("clock_sim::the_master_and_its_workers_keep_the_rules_whatever_the_faults"),
+        ..ProptestConfig::default()
     }
 }
 
@@ -471,13 +501,36 @@ fn attempts_end_after_lags_drops_and_a_takeover() {
     assert_eq!(master::simulate(&s, None), Ok(()));
 }
 
-proptest! {
-    #![proptest_config(master_config())]
-
-    #[test]
-    fn the_master_and_its_workers_keep_the_rules_whatever_the_faults(s in master::any_scenario()) {
+#[test]
+fn the_master_and_its_workers_keep_the_rules_whatever_the_faults() {
+    let mut runner = proptest::test_runner::TestRunner::new(master_config());
+    let result = runner.run(&master::any_scenario(), |s| {
         prop_assert_eq!(master::simulate(&s, None), Ok(()), "{:?}", s);
+        Ok(())
+    });
+    if let Err(e) = result {
+        panic!("{e}\n{runner}");
     }
+}
+
+#[test]
+fn the_master_simulation_ignores_proptests_own_variables() {
+    // `PROPTEST_CASES` and `PROPTEST_RNG_SEED` are set for every cargo run (decision 552); the
+    // simulation's config is its own (`SCHEDR_SIM_*` only).
+    if std::env::var_os("SCHEDR_SIM_SEED").is_some() {
+        return;
+    }
+    let runner = proptest::test_runner::TestRunner::new(master_config());
+    assert_eq!(runner.config().cases, 12);
+    assert_eq!(
+        runner.config().rng_algorithm,
+        proptest::test_runner::RngAlgorithm::ChaCha
+    );
+    assert!(runner.config().failure_persistence.is_some());
+    assert_eq!(
+        runner.config().rng_seed,
+        proptest::test_runner::RngSeed::Fixed(446)
+    );
 }
 
 /// The first of up to `cases` scenarios from a fixed seed that breaks a rule with `safeguard`

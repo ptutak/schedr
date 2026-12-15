@@ -1,6 +1,8 @@
 //! The crate's messages read as the worker's own types write them, and the other way (decision
 //! note 17): a protocol change the crate misses fails here.
 
+#![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
+
 use pretty_assertions::assert_eq;
 use schedr_extension::{PluginMessage, WorkerMessage};
 use schedr_model::runner::{AgentMessage, RunnerMessage};

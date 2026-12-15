@@ -369,6 +369,49 @@ mod tests {
 
     use super::*;
 
+    /// A server on a free port answering its first request with `answer`, as raw bytes, then
+    /// closing.
+    async fn raw_answer(answer: &'static [u8]) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut request).await;
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, answer).await;
+        });
+        format!("http://{address}/")
+    }
+
+    /// B357: an answer that doesn't read, and a call cut off while its request is sent, are
+    /// each said in their own words, whichever a test's timing would give.
+    #[tokio::test]
+    async fn an_answer_that_doesnt_read_and_a_call_cut_off_say_which() {
+        let client = reqwest::Client::new();
+        let garbled = raw_answer(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 5\r\n\r\nnot j",
+        )
+        .await;
+        let response = client.get(&garbled).send().await.unwrap();
+        let error = response.json::<serde_json::Value>().await.unwrap_err();
+        assert_eq!(
+            failed(&error),
+            "error sending request: its answer doesn't read"
+        );
+        // The server closes after the request's first bytes, its large body still being sent.
+        let closing = raw_answer(b"").await;
+        let error = client
+            .post(&closing)
+            .body(vec![b'x'; 8 << 20])
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failed(&error),
+            "error sending request: the call failed (the debug log says why)"
+        );
+    }
+
     /// A mailbox stand-in on a free port: `/inbox` answers with `inbox`, `/outbox/ack` with
     /// `ack`, each a status and a body; the token each call sent is kept.
     async fn serve(

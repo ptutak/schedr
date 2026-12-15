@@ -4331,3 +4331,31 @@ async fn the_gauges_show_the_outboxs_oldest_message_age() {
         "an hour before the clock"
     );
 }
+
+/// B357: the retention loop ends as soon as its stop completes, while it waits to lead (its
+/// end was reached only when a whole master's stop happened to come before the test's end).
+#[tokio::test]
+async fn retention_ends_with_its_stop_while_waiting_to_lead() {
+    let (hub, _db, _client) = connected().await;
+    hub.leading.send_replace(false);
+    let settings = crate::retention::RetentionSettings {
+        runs: Some(Duration::from_hours(24)),
+        ..Default::default()
+    };
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        hub.run_retention(settings, std::future::ready(())),
+    )
+    .await
+    .expect("ended with its stop");
+}
+
+/// B357: a worker's stream that fails is logged as a warning; one that ends by itself isn't.
+#[test]
+fn a_failed_worker_stream_warns_and_one_that_ended_doesnt() {
+    assert_eq!(stream_ended("w1", None), None);
+    assert_eq!(
+        stream_ended("w1", Some(&Status::unavailable("connection reset"))),
+        Some(tracing::Level::WARN)
+    );
+}

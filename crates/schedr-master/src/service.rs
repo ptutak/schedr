@@ -2491,13 +2491,21 @@ async fn read_stream(
                     return;
                 }
             }
-            Ok(None) => return,
-            Err(status) => {
-                tracing::warn!(worker_id, %status, "worker stream failed");
+            ended @ (Ok(None) | Err(_)) => {
+                stream_ended(&worker_id, ended.err().as_ref());
                 return;
             }
         }
     }
+}
+
+/// A worker's stream ended: by its own end (`None`), or failing, which is logged. The level it
+/// was logged at, if it was. Apart from the read loop so each way is tested, whichever a test's
+/// stop gives (B357).
+fn stream_ended(worker_id: &str, failure: Option<&Status>) -> Option<tracing::Level> {
+    let status = failure?;
+    tracing::warn!(worker_id, %status, "worker stream failed");
+    Some(tracing::Level::WARN)
 }
 
 #[tonic::async_trait]

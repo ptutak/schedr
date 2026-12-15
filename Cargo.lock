@@ -3946,6 +3946,7 @@ dependencies = [
  "schedr-config",
  "schedr-ctx",
  "schedr-db",
+ "schedr-exit",
  "schedr-extension",
  "schedr-fd",
  "schedr-master",
@@ -4117,6 +4118,14 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "schedr-exit"
+version = "1.5.1"
+dependencies = [
+ "libc",
+ "pretty_assertions",
 ]
 
 [[package]]

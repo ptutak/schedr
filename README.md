@@ -207,6 +207,7 @@ crates/
   schedr-client/    # a client of the REST API, for the CLI and the web UI
   schedr-ui/        # the web UI: server-rendered pages over the webservers' REST APIs
   schedr-fd/        # the one place schedr touches a raw descriptor: a task's context channel
+  schedr-exit/      # the postman's end without glibc's exit (one `unsafe` call to `_exit`)
   schedr-postman/   # carries messages and Parcels between deployments; the buses (Kafka, RabbitMQ)
   schedr-extension/ # write an extension's plugin in Rust
   schedr-ctx/       # the in-task CLI's commands, for `schedr` and the small `schedr-ctx` program

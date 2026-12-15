@@ -53,11 +53,12 @@ pub struct KafkaBus {
     /// whose start wasn't committed, to be joined again: never one put in there (a wrong
     /// removal costs a join more, which asks the broker first; B343).
     joined: std::sync::Arc<Mutex<BTreeSet<(String, i32)>>>,
-    /// The last call sent to the broker's thread (a commit, a join), perhaps still running
-    /// after the bus's timeout gave up on it: librdkafka's synchronous commit waits for its
-    /// answer whatever the caller does, so none is started beside it (Grok's second review of
-    /// M5.4e), and calls stay in order (DN112).
-    busy: Mutex<Option<std::sync::Arc<Flight>>>,
+    /// The calls sent to the broker's thread (commits, joins) not yet done, perhaps still
+    /// running after the bus's timeout gave up on them: librdkafka's synchronous commit waits
+    /// for its answer whatever the caller does, so none is started beside it (Grok's second
+    /// review of M5.4e), and calls stay in order (DN112). Every one kept, not the last only: a
+    /// commit sent behind a join still placing the consumer hid it (B363).
+    busy: Mutex<Vec<std::sync::Arc<Flight>>>,
     /// The thread of the bus's own its broker calls run on, in order (DN112, B328): never one
     /// the runtime joins, so a broker that stops answering delays commits, never the bus's
     /// reads nor the postman's stop. `None` once the bus is dropped.
@@ -66,12 +67,27 @@ pub struct KafkaBus {
     /// never done in a read (Codex's review of DN122: a thread spawned for it could fail, the
     /// clients then closing on the reader's).
     closer: std::sync::mpsc::Sender<Job>,
+    /// The broker's and the closing thread: never joined by the bus (DN112); a test waits for
+    /// them to end before its process exits (B359).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by tests only: the bus never joins them (DN112)"
+        )
+    )]
+    threads: Vec<std::thread::JoinHandle<()>>,
     /// The operator set `auto.offset.reset = earliest`: a new group starts at the log's start.
     earliest: bool,
 }
 
 /// A call run on the broker's thread.
 type Job = Box<dyn FnOnce() + Send>;
+
+/// The most broker calls not yet answered beside which another is sent: a join and the commit
+/// after it, the most a postman's round has in flight (B363: more only from calls given up on
+/// early, which would pile up behind a silent broker).
+const MOST_UNFINISHED: usize = 2;
 
 /// A call sent to the broker's thread: whether it ended, whether it may still move the
 /// consumer (a join placing it), when no read may run beside it, and when it was sent.
@@ -119,14 +135,17 @@ impl Drop for Landed {
 
 /// The broker's thread: runs each call sent, in order, until the bus is dropped and every call
 /// sent before has run. Never joined (DN112).
-fn broker_thread() -> Result<std::sync::mpsc::Sender<Job>, String> {
+fn broker_thread() -> Result<(std::sync::mpsc::Sender<Job>, std::thread::JoinHandle<()>), String> {
     job_thread("schedr-kafka-bus", "broker")
 }
 
-/// A thread of the bus's own named `name`, running the jobs sent to it in order.
-fn job_thread(name: &str, what: &str) -> Result<std::sync::mpsc::Sender<Job>, String> {
+/// A thread of the bus's own named `name`, running the jobs sent to it in order, and its handle.
+fn job_thread(
+    name: &str,
+    what: &str,
+) -> Result<(std::sync::mpsc::Sender<Job>, std::thread::JoinHandle<()>), String> {
     let (jobs, calls) = std::sync::mpsc::channel::<Job>();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name(name.to_owned())
         .spawn(move || {
             for call in calls {
@@ -134,7 +153,7 @@ fn job_thread(name: &str, what: &str) -> Result<std::sync::mpsc::Sender<Job>, St
             }
         })
         .map_err(|e| format!("its {what} thread can't be started: {e}"))?;
-    Ok(jobs)
+    Ok((jobs, thread))
 }
 
 /// How long a publish waits for room in a full producer queue before trying again.
@@ -312,6 +331,8 @@ impl KafkaBus {
         config.set("enable.auto.commit", "false");
         config.set("enable.auto.offset.store", "false");
         let (producer, consumer) = make_clients(&producing, &config)?;
+        let (broker, broker_thread) = broker_thread()?;
+        let (closer, closer_thread) = job_thread("schedr-kafka-close", "closing")?;
         let now = std::time::Instant::now();
         Ok(Self {
             prefix: prefix.to_owned(),
@@ -325,9 +346,10 @@ impl KafkaBus {
             timeout,
             offsets: Mutex::new(Offsets::default()),
             joined: std::sync::Arc::new(Mutex::new(BTreeSet::new())),
-            busy: Mutex::new(None),
-            broker: Some(broker_thread()?),
-            closer: job_thread("schedr-kafka-close", "closing")?,
+            busy: Mutex::new(Vec::new()),
+            broker: Some(broker),
+            closer,
+            threads: vec![broker_thread, closer_thread],
             earliest: properties.get("auto.offset.reset").is_some_and(|reset| {
                 matches!(reset.as_str(), "earliest" | "smallest" | "beginning")
             }),
@@ -341,6 +363,17 @@ impl KafkaBus {
         self.stall = stall;
         self.watch = Mutex::new(Watch::new(std::time::Instant::now(), stall));
         self
+    }
+
+    /// Tests: `stall` from now on, its quiet time starting now as after a message read, the
+    /// last renewal kept. Set once the test's first message is read: a short stall before it
+    /// renews the clients faster than the mock broker assigns them (B358).
+    #[cfg(test)]
+    fn stall_from_now(&mut self, stall: Duration) {
+        self.stall = stall;
+        let mut watch = self.watch.lock().unwrap();
+        watch.wait = stall;
+        watch.read = true;
     }
 
     /// The consumer: there until the bus is dropped.
@@ -532,33 +565,58 @@ impl KafkaBus {
     /// agy's reviews of M5.4e): no commit beside another, nor a join; a read only while it
     /// may still move the consumer (a join placing it), a bounded part (DN112).
     fn free(
-        busy: Option<&std::sync::Arc<Flight>>,
+        busy: &[std::sync::Arc<Flight>],
         what: &str,
         timeout: Duration,
         reading: bool,
     ) -> Result<(), String> {
+        let unfinished: Vec<&std::sync::Arc<Flight>> = busy.iter().filter(|f| !f.done()).collect();
         // Another call queues behind one still within its time (a join a read started, B343),
-        // never behind one past it: the broker may be silent, and calls would pile up (DN112).
-        let held = busy.is_some_and(|f| {
-            if reading {
-                f.moving()
-            } else {
-                !f.done() && f.sent.elapsed() >= timeout
-            }
-        });
-        if held {
-            return Err(format!(
-                "{what} waits: its last call to the broker, over {timeout:?} ago, still waits \
-                 for an answer"
-            ));
+        // never behind one past it, nor behind two (a join and the commit after it, the most a
+        // round sends): the broker may be silent, and calls would pile up (DN112, B363).
+        let why = if reading {
+            unfinished
+                .iter()
+                .any(|f| f.moving())
+                .then(|| "a join still places the consumer".to_owned())
+        } else if unfinished.iter().any(|f| f.sent.elapsed() >= timeout) {
+            Some(format!(
+                "a call to the broker sent over {timeout:?} ago still waits for an answer"
+            ))
+        } else if unfinished.len() >= MOST_UNFINISHED {
+            Some(format!(
+                "{} calls to the broker still wait for an answer",
+                unfinished.len()
+            ))
+        } else {
+            None
+        };
+        match why {
+            Some(why) => Err(format!("{what} waits: {why}")),
+            None => Ok(()),
         }
-        Ok(())
     }
 
-    /// Whether the last call sent to the broker still runs.
+    /// What the bus commits as it ends: nothing while a call it sent still runs, or when what
+    /// runs isn't known (`busy` unreadable); else what is done and not yet committed.
+    fn closing_commit(
+        busy: Option<&[std::sync::Arc<Flight>]>,
+        offsets: &Offsets,
+    ) -> Option<TopicPartitionList> {
+        if busy.is_none_or(|busy| busy.iter().any(|f| !f.done())) {
+            tracing::debug!(
+                "not committed at the end, a call to the broker still running: read again after \
+                 a restart"
+            );
+            return None;
+        }
+        Self::to_commit(offsets).ok().flatten()
+    }
+
+    /// Whether a call sent to the broker still runs.
     fn behind_a_call(&self) -> Result<bool, String> {
         let busy = self.busy.lock().map_err(|_| "poisoned".to_owned())?;
-        Ok(busy.as_ref().is_some_and(|flight| !flight.done()))
+        Ok(busy.iter().any(|flight| !flight.done()))
     }
 
     /// Runs `call` (librdkafka's, which blocks) on the broker's thread, after every call sent
@@ -590,7 +648,7 @@ impl KafkaBus {
     ) -> Result<tokio::sync::oneshot::Receiver<T>, String> {
         Ok({
             let mut busy = self.busy.lock().map_err(|_| "poisoned".to_owned())?;
-            Self::free(busy.as_ref(), what, self.timeout, false)?;
+            Self::free(&busy, what, self.timeout, false)?;
             let flight = std::sync::Arc::new(Flight::new());
             flight
                 .moving
@@ -610,7 +668,8 @@ impl KafkaBus {
                 .ok_or_else(|| "the bus is closed".to_owned())?
                 .send(job)
                 .map_err(|_| format!("{what} failed: the bus's broker thread is gone"))?;
-            *busy = Some(flight);
+            busy.retain(|sent| !sent.done());
+            busy.push(flight);
             answer
         })
     }
@@ -1025,14 +1084,8 @@ impl Drop for KafkaBus {
         let list = match self.offsets.lock() {
             Ok(mut offsets) => {
                 self.apply_events(&mut offsets);
-                let busy = self.busy.lock().ok().and_then(|mut b| b.take());
-                match Self::free(busy.as_ref(), "committing at the end", self.timeout, false) {
-                    Ok(()) => Self::to_commit(&offsets).ok().flatten(),
-                    Err(e) => {
-                        tracing::debug!(error = %e, "not committed at the end: read again after a restart");
-                        None
-                    }
-                }
+                let busy = self.busy.lock().map(|mut b| std::mem::take(&mut *b));
+                Self::closing_commit(busy.as_deref().ok(), &offsets)
             }
             Err(_) => None,
         };
@@ -1179,7 +1232,7 @@ impl Bus for KafkaBus {
     async fn read(&self, most: usize) -> Result<Vec<Received>, String> {
         {
             let busy = self.busy.lock().map_err(|_| "poisoned".to_owned())?;
-            Self::free(busy.as_ref(), "reading", self.timeout, true)?;
+            Self::free(&busy, "reading", self.timeout, true)?;
         }
         let read = self.read_now(most, true)?;
         match self.join() {
@@ -1199,7 +1252,7 @@ impl Bus for KafkaBus {
         let free = self
             .busy
             .lock()
-            .is_ok_and(|busy| Self::free(busy.as_ref(), "reading", self.timeout, true).is_ok());
+            .is_ok_and(|busy| Self::free(&busy, "reading", self.timeout, true).is_ok());
         if !free {
             return Vec::new();
         }

@@ -268,17 +268,43 @@ async fn accept_loop(
         tokio::spawn(async move {
             let _permit = permit;
             let handshake = TlsAcceptor::from(config).accept(tcp);
-            match tokio::time::timeout(handshake_timeout, handshake).await {
-                Ok(Ok(stream)) => {
-                    let _ = accepted.send((Conn::Tls(Box::new(stream)), peer)).await;
-                }
-                Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => {
-                    tracing::warn!(%peer, %error, "TLS handshake refused");
-                }
-                Ok(Err(error)) => tracing::debug!(%peer, %error, "TLS handshake ended"),
-                Err(_) => tracing::debug!(%peer, "TLS handshake timed out"),
+            let outcome = tokio::time::timeout(handshake_timeout, handshake)
+                .await
+                .ok();
+            if let Some(stream) = handshake_done(peer, outcome) {
+                let _ = accepted.send((Conn::Tls(Box::new(stream)), peer)).await;
             }
         });
+    }
+}
+
+/// A TLS handshake's outcome (`None`: timed out): the stream to hand on, or none, the failure
+/// logged. Apart from the accept loop so each way is tested, whichever a real handshake's
+/// timing gives (B357).
+fn handshake_done<S>(peer: SocketAddr, outcome: Option<io::Result<S>>) -> Option<S> {
+    match outcome {
+        Some(Ok(stream)) => Some(stream),
+        Some(Err(error)) => {
+            handshake_failed(peer, &error);
+            None
+        }
+        None => {
+            tracing::debug!(%peer, "TLS handshake timed out");
+            None
+        }
+    }
+}
+
+/// A failed TLS handshake, logged: refused (invalid data: another CA, no client certificate,
+/// a wrong name) as a warning, ended by its peer half-way as a debug line. The level it was
+/// logged at.
+fn handshake_failed(peer: SocketAddr, error: &io::Error) -> tracing::Level {
+    if error.kind() == io::ErrorKind::InvalidData {
+        tracing::warn!(%peer, %error, "TLS handshake refused");
+        tracing::Level::WARN
+    } else {
+        tracing::debug!(%peer, %error, "TLS handshake ended");
+        tracing::Level::DEBUG
     }
 }
 
@@ -317,3 +343,6 @@ impl Listener for Incoming {
         Ok(self.local)
     }
 }
+
+#[cfg(test)]
+mod tests;

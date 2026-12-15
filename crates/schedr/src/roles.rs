@@ -2542,7 +2542,8 @@ pub fn check_timeouts(config: &Config) -> Result<(), AppError> {
 }
 
 /// Binds the ops port (`[ops] bind` : `port`) and serves `ops` there until `stop`, logging
-/// the address as `schedr <role>: ops on http://<address>`.
+/// the address as `schedr <role>: ops on http://<address>`. The address bound, and the
+/// server's task, ended once it stopped (the roles leave it running; a test waits for it).
 ///
 /// # Errors
 ///
@@ -2552,18 +2553,18 @@ pub async fn start_ops(
     role: &str,
     ops: Ops,
     stop: &watch::Receiver<u32>,
-) -> Result<SocketAddr, AppError> {
+) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), AppError> {
     let address = SocketAddr::new(config.ops.bind, config.ops.port);
     let listener = listen(address).await?;
     let bound = listener.local_addr().unwrap_or(address);
     tracing::info!("schedr {role}: {}", ops_line(bound));
     let stop = stop.clone();
-    tokio::spawn(async move {
+    let serving = tokio::spawn(async move {
         if let Err(error) = serve_ops(listener, ops, stop).await {
             tracing::error!(%error, "the ops port failed");
         }
     });
-    Ok(bound)
+    Ok((bound, serving))
 }
 
 /// How a role's internal links are protected, for its startup line.

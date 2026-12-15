@@ -1,0 +1,20 @@
+title = "The postman binary ends with _exit, the one unsafe block of schedr-exit (B359)"
+date = 2026-12-14
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "messages"  # a topic of design/README.md
+section = "Messages between deployments"  # the subheading of the topic's page it goes under
+summary = '''
+The postman binary ends through `schedr_exit::exit_now`: its output flushed, then `_exit`, not
+glibc's `exit`. The Kafka bus's threads may still be closing librdkafka's clients, never waited
+for (DN112), and glibc's exit isn't safe beside them (B359). The crate `schedr-exit` holds the
+one `unsafe` block, relaxing `unsafe_code` to `deny` as `schedr-fd` and `schedr-extension` do.
+'''
+history = "JOURNAL.md#D553"  # <a id="D553"></a> starts its JOURNAL.md entry
+step = "R1.5.2b"  # the plan step that builds it; "later"; "n/a" for a rule
+code = ["crates/schedr-exit/src/lib.rs", "crates/schedr/src/postman_main.rs"]
+changes = ["messages/postman/exit"]
+diff = [
+  "+- `messages/postman/exit` [decided R1.5.2b] (D553): The postman binary ends with `_exit`, its output flushed first, not glibc's `exit`: the Kafka bus's threads may still be closing librdkafka's clients, never waited for (DN112), and glibc's `exit` isn't safe beside them (B359). The one `unsafe` block is in the crate `schedr-exit`, as `schedr-fd` and `schedr-extension` keep theirs.",
+]
+checked = 2026-12-14

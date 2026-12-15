@@ -681,9 +681,14 @@ async fn the_ops_port_is_bound_and_logged() {
         prometheus_client::registry::Registry::default(),
         Health::new(Duration::from_secs(120)),
     );
-    let bound = start_ops(&config, "master", ops, &stopped).await.unwrap();
+    let (bound, serving) = start_ops(&config, "master", ops, &stopped).await.unwrap();
     assert_ne!(bound.port(), 0);
     stop.send(1).unwrap();
+    // Its task ends with the stop: waited for, so the test always sees it end (B357).
+    tokio::time::timeout(Duration::from_secs(10), serving)
+        .await
+        .expect("the ops port stops")
+        .unwrap();
 }
 
 fn ui_config(deployments: &[(&str, &str)]) -> Config {

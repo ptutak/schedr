@@ -1,2 +1,8 @@
 # Words that look like code to clippy's doc_markdown lint but are names in prose.
 doc-valid-idents = ["OpenAPI", "PostgreSQL", "SQLite", "UUIDv7", "RabbitMQ", ".."]
+# `unwrap_used` (Cargo.toml) is for production code: a test unwraps freely.
+allow-unwrap-in-tests = true
+# Futures over 16 KiB (clippy's default, written out) fail `large_futures`, on through `pedantic`:
+# the biggest unboxed today is 15,768 bytes (R1.5.2b, 2026-12-14); grow past it and box the
+# future at its call, or say why it may stay.
+future-size-threshold = 16384

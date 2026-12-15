@@ -532,7 +532,11 @@ jobs:
           tool: cargo-nextest@0.9.149
       - name: Clock simulator, 600 scenarios
         env:
-          PROPTEST_CASES: "600"
+          SCHEDR_SIM_CASES: "600"
+          # A new seed each run (decision note 128): the simulator explores, and this log names
+          # the seed that replays a failing night (`SCHEDR_SIM_SEED=<it> cargo nextest run ...`).
+          SCHEDR_SIM_SEED: ${{ github.run_id }}
         run: >-
+          echo "simulator seed: $SCHEDR_SIM_SEED" &&
           cargo nextest run -p schedr-agent --test clock_sim --no-capture
           -E 'test(the_master_and_its_workers_keep_the_rules_whatever_the_faults)'

@@ -8,6 +8,8 @@
 //! same server, any database name passed through); `make stress` sets them. The size:
 //! `SCHEDR_STRESS_PROFILE` (`quick` or `full`, see [`load::Size`]).
 
+#![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
+
 #[path = "../support/mod.rs"]
 mod support;
 

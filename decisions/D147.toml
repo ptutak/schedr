@@ -5,13 +5,14 @@ status = "active"
 topic = "task-context"
 section = "Unsafe code"
 summary = '''
-Only `schedr-fd` relaxes `unsafe_code` from `forbid` to `deny`, permitting its single unsafe site through
-`#[expect]`; every other crate retains `forbid`. It borrows the inherited descriptor solely to duplicate it
-close-on-exec, then validates the copy as a Unix datagram socket. It never owns or closes the inherited
-descriptor.
+`schedr-fd` relaxes `unsafe_code` from `forbid` to `deny`, permitting its single unsafe site
+through `#[expect]`, as `schedr-extension` (its socket) and `schedr-exit` (D553) do for theirs;
+every other crate retains `forbid`. It borrows the inherited descriptor solely to duplicate it
+close-on-exec, then validates the copy as a Unix datagram socket. It never owns or closes the
+inherited descriptor.
 '''
 history = "archive/PROJECT.md#D147"
 step = "M4.5b"
 also = ["development"]
 code = ["crates/schedr-model/src/ctx.rs", "crates/schedr-fd/src/lib.rs::inherited_datagram", "crates/schedr-fd/Cargo.toml::unsafe_code"]
-checked = 2026-12-09
+checked = 2026-12-14

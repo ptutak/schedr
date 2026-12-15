@@ -86,6 +86,24 @@ fn a_process_whose_main_thread_ended_while_others_run_is_counted() {
     assert_eq!(group_memory(proc.path(), 100, true), Some(3000 * 1024));
 }
 
+#[test]
+fn a_process_whose_threads_cant_be_listed_is_read_through_its_own_files() {
+    // B357: its main thread ended and its `task` folder gone as it ends (a race on a real
+    // `/proc`): read as it is, its own files standing.
+    let proc = fake_proc(&[(100, 100, Some(1000), 1), (101, 100, None, 3)]);
+    std::fs::write(
+        proc.path().join("101/stat"),
+        "101 (python3 -m x)) Z 100 100 100 0 -1 4194372 0 0",
+    )
+    .unwrap();
+    let page = page_size();
+    assert_eq!(
+        group_memory(proc.path(), 100, true),
+        Some(1000 * 1024 + 3 * page)
+    );
+    assert_eq!(group_memory(proc.path(), 100, false), None);
+}
+
 /// Makes process `pid` in a fake `/proc` a zombie: its state, and its main thread's, `Z`;
 /// `running` its other threads, still running: `(tid, Pss in kB, statm resident pages)`.
 fn zombie(proc: &Path, pid: i32, running: &[(i32, u64, u64)]) {

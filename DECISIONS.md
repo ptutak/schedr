@@ -33,6 +33,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN128 | 2026-12-14 | user | adds to D552 | The Stress workflow's clock simulator explores: a new property-test seed each run, named in its log |
 | DN127 | 2026-12-11 | user | corrects D509 | A queue gives a task back for being slow only while another worker has a free slot |
 | DN126 | 2026-12-11 | user | corrects D551 | A Parcels trigger is shown as the kind Parcels; no parcels badge in the DAG list |
 | DN125 | 2026-12-10 | user | adds to D549 | A depot's readers disagreeing are a warning among the master's problems, in the Status block |
@@ -165,6 +166,9 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D554 | 2026-12-14 | user | planned (R1.5.2m) | messages | Messages and Parcels on a bus are a contract: JSON with signed headers, no version field, changed only additively |
+| D553 | 2026-12-14 | user | built R1.5.2b | messages | The postman binary ends with _exit, the one unsafe block of schedr-exit (B359) |
+| D552 | 2026-12-14 | user | built R1.5.2b | development | Unit-test coverage is the same on every run: racy branches get tests of their own, property tests a fixed seed |
 | D551 | 2026-12-11 | user | built M5.5f | ui-cli | The UI shows what a DAG takes from other deployments: messages and Parcels |
 | D550 | 2026-12-10 | user | built M5.5b | deployment | The webserver's three ports each with an address of its own: api_bind, ui_bind, mailbox_bind |
 | D549 | 2026-12-07 | user | built M5.5d | parcels | Parcels: addressed data between deployments, confirmed and resent (TCP beside events' UDP); depots, receipts, replies |
@@ -937,6 +941,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### development
 
+- D552: Unit-test coverage is the same on every run: racy branches get tests of their own, property tests a fixed seed
 - D544: The spec: what is true now as statements with ids, sources and a map of edges; a decision is a declared change of it
 - D508: Journal entries: decisions, decision notes, the user's notes, plain entries
 - D498: A release with a new migration goes through an rc first
@@ -975,6 +980,8 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### messages
 
+- D554: Messages and Parcels on a bus are a contract: JSON with signed headers, no version field, changed only additively
+- D553: The postman binary ends with _exit, the one unsafe block of schedr-exit (B359)
 - D543: schedr-postman: messages between deployments through outboxes and inboxes, a postman binary, and Kafka beyond
 
 ### observability
