@@ -2,7 +2,7 @@
 //! goes to, what waits and why, and the assignment sent.
 
 use super::*;
-use schedr_model::{AttemptId, DagId, RunId, TaskId, TaskInstanceId, WorkerId};
+use schedr_model::{AttemptId, DagId, Handed, RunId, TaskId, TaskInstanceId, WorkerId};
 
 /// An assignment picked, before its claim is stored (decision 482).
 #[derive(Debug)]
@@ -1057,14 +1057,14 @@ impl Dispatcher {
             .clone()
             .filter(|(handed, _)| wait.waited.as_ref().is_none_or(|(seen, _)| seen != handed));
         let found = match again {
-            // In a `RunOf` wait the run handed is a run's ID.
-            Some((handed, at)) => Some((RunId::new(handed), at)),
-            None => self
+            Some((Handed::Run(run), at)) => Some((run, at)),
+            // A sensor's `wait_for` is its run's DAG version's: nothing else is handed here.
+            Some((Handed::Event(_) | Handed::Parcel(_), _)) | None => self
                 .matching_run(
                     run_of,
                     waiting.planned_for,
                     wait.since,
-                    wait.waited.as_ref(),
+                    seen_run(wait.waited.as_ref()),
                     deadline,
                 )
                 .await?
@@ -1080,7 +1080,7 @@ impl Dispatcher {
                 schedr_config::masked::mask_data(output);
             }
             self.db
-                .hand_run(&waiting.instance_id, run_id.as_str(), ended)
+                .hand_item(&waiting.instance_id, &Handed::Run(run_id), ended)
                 .await?;
             self.handing.insert(waiting.instance_id.clone(), result);
             return Ok(true);
@@ -1118,7 +1118,7 @@ impl Dispatcher {
         run_of: &RunOf,
         planned_for: Timestamp,
         since: Timestamp,
-        seen: Option<&(String, Timestamp)>,
+        seen: Option<(&RunId, Timestamp)>,
         deadline: Timestamp,
     ) -> Result<Option<OtherRun>, DispatchError> {
         // A lag past the times there are matches no run: the step waits out its time.
@@ -1127,7 +1127,7 @@ impl Dispatcher {
                 .checked_sub(SignedDuration::from_millis(lag))
                 .ok()
                 .map(Matching::PlannedFor),
-            (None, Some((run, at))) => Some(Matching::EndedAfterRun(*at, run.clone())),
+            (None, Some((run, at))) => Some(Matching::EndedAfterRun(at, run.clone())),
             (None, None) => Some(Matching::EndedAfter(since)),
         };
         let task = run_of.task.as_ref();
@@ -1139,7 +1139,7 @@ impl Dispatcher {
             .into_iter()
             .next()
             // With `lag`, the one said NOT_YET to stays the newest until a newer one comes.
-            .filter(|run| seen.is_none_or(|(seen, _)| &run.run_id != seen))
+            .filter(|run| seen.is_none_or(|(seen, _)| run.run_id != seen))
             .map(|mut run| {
                 if run.ended_at.is_some_and(|at| at > deadline) {
                     "running".clone_into(&mut run.state);
@@ -2288,5 +2288,13 @@ impl Dispatcher {
                 .await?;
         }
         Ok(true)
+    }
+}
+
+/// The run a sensor last said `NOT_YET` to, and when it (or its task) ended.
+fn seen_run(waited: Option<&(Handed, Timestamp)>) -> Option<(&RunId, Timestamp)> {
+    match waited {
+        Some((Handed::Run(run), at)) => Some((run, *at)),
+        Some((Handed::Event(_) | Handed::Parcel(_), _)) | None => None,
     }
 }

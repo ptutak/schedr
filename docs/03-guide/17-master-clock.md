@@ -290,14 +290,16 @@ not wait for its lease to expire. The attempts the old process had started, and 
 new journal does not report, end `lost` only after a worker lease of master time from that
 registration. The old stream is answered no more, so its heartbeats do not keep it alive.
 The hold is stored on each attempt. A master that restarts keeps the hold and counts the
-lease afresh from when it first sees the attempt.
+lease afresh from when it first sees the attempt. While a deposed master may still answer the
+old process (the next section), no hold's lease has begun. The new incarnation going away too
+does not shorten the hold.
 
 | When | Master | Old process | New incarnation |
 |---|---|---|---|
 | The registration, after the old stream closes | Accepts it; the old stream gets no more heartbeat answers. Marks the started attempts the new journal does not report, the mark stored with each. | | Sends `Register`. |
 | Its own lease | | It begins stopping its `cleanup_anywhere` tasks. An ordinary task may still be running. | |
 | 60 s of master time after the registration | Ends the marked attempts `lost`. | | |
-| After a restart | Keeps the mark, and counts the 60 s afresh. | | |
+| After a restart | Keeps the mark, and counts the 60 s afresh, after the 20 s of a takeover. | | |
 
 Refusing the new incarnation until the old one was lost would make a fast restart wait a
 lease. Stopping every task at the lease would kill a worker's tasks on a network blip.

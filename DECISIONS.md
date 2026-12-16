@@ -170,6 +170,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D559 | 2026-12-16 | user | built R1.5.2f2 | wait-steps | What a wait was handed is stored with its kind |
 | D558 | 2026-12-16 | user | built R1.5.2f | state | Typed IDs, checked where they are read |
 | D557 | 2026-12-15 | user | planned (R1.5.2o) | parcels | Parcels and receipts: refused, a reading run's explicit refusal of its copy |
 | D556 | 2026-12-15 | user | planned (R1.5.2n) | messages | Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them |
@@ -1272,6 +1273,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### wait-steps
 
+- D559: What a wait was handed is stored with its kind
 - D489: @sensor.poke and @trigger.poke accept a plain def
 - D478: User-set deadlines count on the wall clock
 - D458: A sensor poke tolerates overruns of every: it fails after poke_overruns in a row, or one at three times every

@@ -538,6 +538,20 @@ impl Workers {
         })
     }
 
+    /// Frees what `id` holds of attempts not in `open`, those it has open in the database. Its
+    /// triggers aren't attempts: they stay.
+    pub fn keep_only(&mut self, id: &WorkerId, open: &BTreeSet<&AttemptId>) {
+        if let Some(worker) = self.workers.get_mut(id) {
+            for held in [
+                &mut worker.attempts,
+                &mut worker.wait_steps,
+                &mut worker.pokes,
+            ] {
+                held.retain(|attempt| open.contains(attempt));
+            }
+        }
+    }
+
     /// Frees the slot of `attempt`, wherever it is.
     pub fn release(&mut self, attempt: &str) {
         for worker in self.workers.values_mut() {

@@ -1,8 +1,7 @@
 //! Event-triggered DAGs' triggers and what they found (M4.11b): each new key starts a run, and the
 //! last key acted on is the bookmark a trigger starts again from.
 
-use schedr_model::DagId;
-use schedr_model::{RunEvent, RunId, TriggerInstanceId, WorkerId};
+use schedr_model::{DagId, Handed, RunEvent, RunId, TriggerInstanceId, WorkerId};
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
@@ -243,8 +242,8 @@ pub const STOPPED_RETURNED: &str = "returned";
 pub struct LetGo {
     /// Its DAG; `None` when none is known.
     pub dag_id: Option<DagId>,
-    /// The run a `wait_for` call was handed.
-    pub handed_run: Option<String>,
+    /// What a `wait_for` call was handed.
+    pub handed: Option<Handed>,
     /// Whether it was running when let go (not stopping).
     pub running: bool,
 }
@@ -698,29 +697,31 @@ impl Database {
         Ok(())
     }
 
-    /// `instance`, a `wait_for` call, was handed `run` (decision note 53): a late word about it
-    /// passes only that run.
+    /// `instance`, a `wait_for` call, was handed `item` (decision note 53): a late word about it
+    /// passes only that item.
     ///
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn trigger_run_handed_to(
+    pub async fn trigger_item_handed_to(
         &self,
         instance: &TriggerInstanceId,
-        run: &str,
+        item: &Handed,
     ) -> Result<(), DbError> {
-        const HANDED: &str = "UPDATE trigger_runs SET handed_run = $2 WHERE instance_id = $1";
+        const HANDED: &str = "UPDATE trigger_runs SET handed_run = $2, handed_kind = $3 \
+            WHERE instance_id = $1";
         in_tx!(self, |tx, backend| {
             crate::query::query(sql(backend, HANDED))
                 .bind(instance)
-                .bind(run)
+                .bind(item.item())
+                .bind(item.kind().as_str())
                 .execute(&mut *tx)
                 .await?;
         });
         Ok(())
     }
 
-    /// The DAG of `instance` (`None`: none known) and the run it was handed, if the master's
+    /// The DAG of `instance` (`None`: none known) and what it was handed, if the master's
     /// release rule let it go and the word about it comes from the process it was given
     /// (`worker_id`'s `incarnation`): taken, so a second word finds nothing (decision note 53).
     /// `None` otherwise.
@@ -735,20 +736,30 @@ impl Database {
     ) -> Result<Option<LetGo>, DbError> {
         const TAKE: &str = "UPDATE trigger_runs SET let_go_at = NULL WHERE instance_id = $1 \
             AND worker_id = $2 AND incarnation_id = $3 AND let_go_at IS NOT NULL \
-            RETURNING dag_id, handed_run, COALESCE(let_go_running, FALSE)";
-        let dag = in_tx!(self, |tx, backend| {
-            crate::query::query_as::<_, (Option<DagId>, Option<String>, bool)>(sql(backend, TAKE))
+            RETURNING dag_id, handed_kind, handed_run, COALESCE(let_go_running, FALSE)";
+        type Row = (Option<DagId>, Option<String>, Option<String>, bool);
+        let taken = in_tx!(self, |tx, backend| {
+            crate::query::query_as::<_, Row>(sql(backend, TAKE))
                 .bind(instance)
                 .bind(worker_id)
                 .bind(incarnation)
                 .fetch_optional(&mut *tx)
                 .await?
         });
-        Ok(dag.map(|(dag_id, handed_run, running)| LetGo {
-            dag_id,
-            handed_run,
-            running,
-        }))
+        taken
+            .map(|(dag_id, kind, item, running)| {
+                let handed = crate::run_of::stored_item(
+                    kind.as_deref(),
+                    item.as_deref(),
+                    "trigger_runs.handed_run",
+                )?;
+                Ok(LetGo {
+                    dag_id,
+                    handed,
+                    running,
+                })
+            })
+            .transpose()
     }
 
     /// A failure of `dag`'s trigger, `why`, counted while no call of it runs (B308: a run the

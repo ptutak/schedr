@@ -687,7 +687,8 @@ async fn a_moved_cleanup_never_sent_waits_again_without_a_move() {
 #[tokio::test]
 async fn a_lost_workers_held_cleanup_moves_once() {
     // Grok's review of decision 443: the worker lost during the hold moved the cleanup, and the
-    // hold's end moved it again; a move clears the mark whichever path made it.
+    // hold's end moved it again. The loss leaves it alone now, its old process perhaps running
+    // on (B374): the hold's end moves it, once.
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 3)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     dispatcher
@@ -703,27 +704,92 @@ async fn a_lost_workers_held_cleanup_moves_once() {
         )
         .await
         .unwrap();
-    let moved = db
-        .attempt(&AttemptId::new(&attempt))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!((moved.cleanup_moves, moved.status), (1, None));
-    assert_eq!(
+    let moves = async || {
+        let held = db.attempt(&AttemptId::new(&attempt)).await;
+        let held = held.unwrap().unwrap();
+        (held.cleanup_moves, held.status)
+    };
+    assert_eq!(moves().await, (0, None), "held");
+    // The lease is 10 s here.
+    for (at, ended, moved) in [(9, 0, 0), (10, 1, 1), (21, 0, 1)] {
+        let done = dispatcher
+            .end_replaced(&InRound::for_tests(), later(at))
+            .await
+            .unwrap();
+        assert_eq!(done, ended, "at {at} s");
+        assert_eq!(moves().await, (moved, None), "at {at} s");
+    }
+}
+
+/// agy's review of B374: the hold's end is whole or not at all. A moved cleanup's mark cleared
+/// without giving it back left it on a worker gone for good; a failed end counted the hold anew.
+#[tokio::test]
+async fn a_holds_end_failing_at_any_write_is_done_by_the_next_round() {
+    /// A dispatcher with an attempt held for a replaced incarnation, its worker gone too.
+    async fn held(dag: Dag, moving: bool) -> (Dispatcher, Database, RunId, AttemptId) {
+        let round = InRound::for_tests();
+        let (mut dispatcher, db, run_id) = with_run(dag).await;
+        let attempt = AttemptId::new(started_attempt(&mut dispatcher).await);
+        let mut holder = WorkerId::new("w1");
+        if moving {
+            dispatcher
+                .worker_lost(&round, &holder, KeptResults::Used, ts(NOW))
+                .await
+                .unwrap();
+            holder = WorkerId::new("w2");
+            dispatcher
+                .register(&holder, "i1", &[], 1, ts(NOW))
+                .await
+                .unwrap();
+            dispatcher.step(&round, ts(NOW)).await.unwrap();
+        }
         dispatcher
-            .end_replaced(&InRound::for_tests(), later(10))
+            .incarnation_replaced(&holder, &BTreeSet::new(), ts(NOW))
             .await
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        db.attempt(&AttemptId::new(&attempt))
+            .unwrap();
+        dispatcher
+            .worker_lost(&round, &holder, KeptResults::Used, later(1))
             .await
-            .unwrap()
-            .unwrap()
-            .cleanup_moves,
-        1
-    );
+            .unwrap();
+        (dispatcher, db, run_id, attempt)
+    }
+    let round = InRound::for_tests();
+    let lost = Some(AttemptStatus::Lost);
+    for (name, dag, moving, status, moves) in [
+        ("a moved cleanup", dag_with_anywhere(1, 3), true, None, 1),
+        ("a cleanup to move", dag_with_anywhere(1, 3), false, None, 1),
+        ("a task", dag_with_cleanup(1), false, lost, 0),
+    ] {
+        let (mut dispatcher, db, run_id, _) = held(dag.clone(), moving).await;
+        db.count_writes();
+        assert_eq!(dispatcher.end_replaced(&round, later(10)).await.unwrap(), 1);
+        let writes = db.writes();
+        assert!(writes > 0, "{name}");
+        assert_eq!(
+            crate::faults::half_done(&db, &run_id, &dispatcher).await,
+            Vec::<String>::new(),
+            "{name}"
+        );
+        for nth in 1..=writes {
+            let (mut dispatcher, db, run_id, attempt) = held(dag.clone(), moving).await;
+            let what = format!("{name}, write {nth} of {writes} failing");
+            db.fail_write(nth);
+            let failed = dispatcher.end_replaced(&round, later(10)).await;
+            assert!(failed.is_err(), "{what}");
+            db.count_writes();
+            let problems = crate::faults::half_done(&db, &run_id, &dispatcher).await;
+            assert_eq!(problems, Vec::<String>::new(), "{what}");
+            let done = dispatcher.end_replaced(&round, later(11)).await.unwrap();
+            assert_eq!(done, 1, "{what}");
+            let ended = db.attempt(&attempt).await.unwrap().unwrap();
+            assert_eq!(
+                (ended.status, ended.cleanup_moves),
+                (status, moves),
+                "{what}"
+            );
+            assert_eq!(ended.worker_id.is_empty(), status.is_none(), "{what}");
+        }
+    }
 }
 
 #[tokio::test]

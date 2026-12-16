@@ -955,6 +955,227 @@ async fn the_registry_follows_a_worker_through_its_states_and_keeps_it_when_lost
     );
 }
 
+/// A stream of `worker` in place, as the service puts one: its session and what it is sent.
+fn connected_session(
+    core: &mut MasterCore,
+    worker: &WorkerId,
+    stream: u64,
+) -> (
+    std::sync::Arc<crate::session::Session>,
+    tokio::sync::mpsc::Receiver<Result<pb::MasterMessage, tonic::Status>>,
+) {
+    let (sender, sent) = tokio::sync::mpsc::channel(1);
+    let session = std::sync::Arc::new(crate::session::Session::new(worker, stream, sender));
+    core.sessions_mut().install(&session).unwrap();
+    (session, sent)
+}
+
+/// B371: the loss of a silent worker is a transaction, and a heartbeat arriving during it was
+/// still answered (its session stood until after it), moving on the cutoff of a worker whose
+/// attempts were ending `lost`. Its session goes first.
+#[tokio::test]
+async fn a_worker_whose_loss_is_being_stored_is_answered_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("db.sqlite").display()
+    );
+    let db = Database::connect(&url).await.unwrap();
+    db.migrate().await.unwrap();
+    let mut core = MasterCore::new(db, Settings::default());
+    let w1 = WorkerId::new("w1");
+    core.register(&register("w1", "i1", vec![]), ts(NOW))
+        .await
+        .unwrap();
+    let (session, mut sent) = connected_session(&mut core, &w1, 1);
+    let sessions = core.sessions();
+    let mut outgoing = Vec::new();
+    // Another writer holds the database: the loss waits to be stored.
+    let mut holder = sqlx::SqlitePool::connect(&url)
+        .await
+        .unwrap()
+        .acquire()
+        .await
+        .unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    {
+        let mut rest = Box::pin(core.round_part(RoundPart::Rest, later(70), &mut outgoing));
+        let stored = tokio::time::timeout(std::time::Duration::from_millis(200), &mut rest).await;
+        assert!(stored.is_err(), "the loss is stored behind the lock");
+        assert!(
+            !sessions.is_current(&session),
+            "its heartbeats still answered"
+        );
+        let ended = sent.recv().await.unwrap();
+        assert_eq!(ended.unwrap_err().code(), tonic::Code::Unavailable);
+        sqlx::query("ROLLBACK").execute(&mut *holder).await.unwrap();
+        rest.await.unwrap();
+    }
+    assert_eq!(registry_state(&core, "w1").await.0, WorkerState::Lost);
+}
+
+/// B371: a worker heard as its session was taken out (its heartbeat may have been answered) isn't
+/// lost: disconnected, its attempts kept, it connects again.
+#[tokio::test]
+async fn a_worker_heard_as_its_session_goes_is_disconnected_not_lost() {
+    let mut core = with_dag().await;
+    let w1 = WorkerId::new("w1");
+    let attempt = AttemptId::new(started_attempt(&mut core).await);
+    let (session, mut sent) = connected_session(&mut core, &w1, 1);
+    // Found silent by the round; its heartbeat arrives before its session goes.
+    core.arrivals().arrived(&w1, later(70));
+    let mut outgoing = Vec::new();
+    core.lose_if_silent(&InRound::for_tests(), &w1, &mut outgoing, later(70))
+        .await
+        .unwrap();
+    assert!(!core.sessions().is_current(&session));
+    assert!(!core.is_live(&w1));
+    assert!(!core.dispatcher.workers().get("w1").unwrap().connected);
+    assert!(sent.recv().await.unwrap().is_err(), "told to connect again");
+    assert_eq!(
+        registry_state(&core, "w1").await.0,
+        WorkerState::Disconnected
+    );
+    let open = core.db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(open.status, None);
+    // Silent since for a lease, it is.
+    core.lose_if_silent(&InRound::for_tests(), &w1, &mut outgoing, later(140))
+        .await
+        .unwrap();
+    assert_eq!(registry_state(&core, "w1").await.0, WorkerState::Lost);
+}
+
+/// agy's review of B371: the loss stored, its commit's answer lost, the worker told meanwhile to
+/// connect again. Its attempt ended in the database kept a slot in memory for good.
+#[tokio::test]
+async fn a_worker_back_after_a_loss_stored_unanswered_holds_no_ended_attempt() {
+    for stored in [true, false] {
+        let mut core = with_dag().await;
+        let w1 = WorkerId::new("w1");
+        let attempt = AttemptId::new(started_attempt(&mut core).await);
+        if stored {
+            core.db.lose_commit_answer();
+        } else {
+            core.db.lose_commit_unstored();
+        }
+        let mut outgoing = Vec::new();
+        core.lose_if_silent(&InRound::for_tests(), &w1, &mut outgoing, later(70))
+            .await
+            .unwrap_err();
+        core.register(&register("w1", "i1", vec![]), later(71))
+            .await
+            .unwrap();
+        let open = core.db.attempt(&attempt).await.unwrap().unwrap();
+        assert_eq!(open.status.is_none(), !stored);
+        let worker = core.dispatcher.workers().get("w1").unwrap();
+        assert_eq!(worker.attempts.contains(&attempt), !stored);
+    }
+}
+
+/// agy's review of B371: a message read as its stream's session ended, its loss not stored, was
+/// recorded as a sign of life nobody had answered: the worker was lost a whole lease later.
+#[tokio::test]
+async fn a_message_after_its_session_ended_is_no_sign_of_life() {
+    let mut core = with_dag().await;
+    let w1 = WorkerId::new("w1");
+    let arrivals = core.arrivals();
+    let stream = arrivals.registered(&w1);
+    let (_session, _sent) = connected_session(&mut core, &w1, stream);
+    assert!(arrivals.arrived_on(&w1, stream, later(1)));
+    core.db.lose_commit_unstored();
+    let mut outgoing = Vec::new();
+    core.lose_if_silent(&InRound::for_tests(), &w1, &mut outgoing, later(70))
+        .await
+        .unwrap_err();
+    assert!(!arrivals.arrived_on(&w1, stream, later(70)));
+    core.lose_if_silent(&InRound::for_tests(), &w1, &mut outgoing, later(71))
+        .await
+        .unwrap();
+    assert_eq!(registry_state(&core, "w1").await.0, WorkerState::Lost);
+    // Connected again, its new stream counts.
+    let again = arrivals.registered(&w1);
+    assert!(arrivals.arrived_on(&w1, again, later(72)));
+}
+
+/// B373 (agy's review of B371): an attempt a replaced incarnation left, marked or first seen while
+/// the deposed master may still answer that incarnation, ends a lease after that, not before.
+#[tokio::test]
+async fn a_replaced_incarnations_hold_counts_from_when_a_deposed_master_is_silent() {
+    let mut first = with_dag().await;
+    let attempt = AttemptId::new(started_attempt(&mut first).await);
+    let mut second = MasterCore::new(first.db.clone(), Settings::default());
+    second.restore(later(100)).await.unwrap();
+    second
+        .register(&register("w1", "i2", vec![]), later(101))
+        .await
+        .unwrap();
+    // 20 s of takeover, then the 60 s lease.
+    second.tick(later(179)).await.unwrap();
+    let held = second.db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(held.status, None);
+    second.tick(later(180)).await.unwrap();
+    let ended = second.db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(ended.status, Some(schedr_model::AttemptStatus::Lost));
+}
+
+/// B374: the new incarnation gone within the hold (deregistered here) ended the old one's attempts
+/// at once, its process perhaps still running them.
+#[tokio::test]
+async fn a_replaced_incarnations_attempt_outlives_the_new_one_going_away() {
+    let mut core = with_dag().await;
+    let w1 = WorkerId::new("w1");
+    let attempt = AttemptId::new(started_attempt(&mut core).await);
+    core.disconnected(&w1, later(1)).await.unwrap();
+    core.register(&register("w1", "i2", vec![]), later(5))
+        .await
+        .unwrap();
+    let bye = worker_message::Message::Deregister(pb::Deregister {});
+    core.handle_in_round(&w1, bye, later(10)).await.unwrap();
+    assert_eq!(registry_state(&core, "w1").await.0, WorkerState::Offline);
+    core.tick(later(64)).await.unwrap();
+    let held = core.db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(held.status, None);
+    core.tick(later(65)).await.unwrap();
+    let ended = core.db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(ended.status, Some(schedr_model::AttemptStatus::Lost));
+}
+
+/// agy's review of B374: a round's probe taken before the old incarnation was replaced said no
+/// attempt is held, and the new one's end, in that round, ended them at once. Held is read with
+/// the attempt.
+#[tokio::test]
+async fn a_held_attempt_is_seen_behind_a_rounds_stale_probe() {
+    let mut core = with_dag().await;
+    let w1 = WorkerId::new("w1");
+    let attempt = AttemptId::new(started_attempt(&mut core).await);
+    core.disconnected(&w1, later(1)).await.unwrap();
+    let db = core.db.clone();
+    let round = db.in_round(later(5), Duration::ZERO, async {
+        assert!(db.replaced_attempts().await.unwrap().is_empty(), "probed");
+        core.register(&register("w1", "i2", vec![]), later(5))
+            .await
+            .unwrap();
+        let bye = worker_message::Message::Deregister(pb::Deregister {});
+        core.handle_in_round(&w1, bye, later(6)).await.unwrap();
+    });
+    Box::pin(round).await;
+    let held = db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(held.status, None);
+    // The master restarted too, its worker gone: the hold alone ends it.
+    let mut restarted = MasterCore::new(db.clone(), Settings::default());
+    assert_eq!(restarted.restore(later(10)).await.unwrap(), 0);
+    restarted.tick(later(10)).await.unwrap();
+    restarted.tick(later(89)).await.unwrap();
+    let held = db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(held.status, None);
+    restarted.tick(later(90)).await.unwrap();
+    let ended = db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(ended.status, Some(schedr_model::AttemptStatus::Lost));
+}
+
 #[tokio::test]
 async fn a_deregistered_worker_stays_listed_as_offline() {
     let mut core = with_dag().await;
@@ -971,7 +1192,7 @@ async fn a_deregistered_worker_stays_listed_as_offline() {
 #[tokio::test]
 async fn a_replaced_incarnations_hold_survives_a_master_restart() {
     // Decision 443: the mark is stored; a restarted master holds it a whole lease from when
-    // it first sees it, then ends it.
+    // a deposed one can't answer any more (20 s after its start, decision 444), then ends it.
     let mut first = with_dag().await;
     let attempt = started_attempt(&mut first).await;
     first
@@ -986,7 +1207,7 @@ async fn a_replaced_incarnations_hold_survives_a_master_restart() {
     let mut restarted = MasterCore::new(db.clone(), Settings::default());
     restarted.restore(later(30)).await.unwrap();
     restarted.tick(later(30)).await.unwrap();
-    restarted.tick(later(89)).await.unwrap();
+    restarted.tick(later(109)).await.unwrap();
     assert_eq!(
         db.attempt(&AttemptId::new(&attempt))
             .await
@@ -995,7 +1216,7 @@ async fn a_replaced_incarnations_hold_survives_a_master_restart() {
             .status,
         None
     );
-    restarted.tick(later(90)).await.unwrap();
+    restarted.tick(later(110)).await.unwrap();
     assert_eq!(
         db.attempt(&AttemptId::new(&attempt))
             .await

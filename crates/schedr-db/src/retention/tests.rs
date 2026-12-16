@@ -423,15 +423,16 @@ async fn a_run_something_unfinished_reads_is_kept_however_old() {
     .await;
     exec(
         &db,
-        "UPDATE task_instances SET state = 'up_for_retry', handed_run = 'handed' \
-         WHERE id = 'waiting-t'"
+        "UPDATE task_instances SET state = 'up_for_retry', handed_run = 'handed', \
+         handed_kind = 'run' WHERE id = 'waiting-t'"
             .to_owned(),
     )
     .await;
     // A trigger handed `triggered`, not passed yet.
     exec(
         &db,
-        "INSERT INTO trigger_progress (dag_id, run_of_handed_run) VALUES ('sync', 'triggered')"
+        "INSERT INTO trigger_progress (dag_id, run_of_handed_run, run_of_handed_kind) \
+         VALUES ('sync', 'triggered', 'run')"
             .to_owned(),
     )
     .await;
@@ -504,7 +505,9 @@ async fn a_named_event_a_waiting_step_was_handed_is_kept() {
     }
     exec(
         &db,
-        "UPDATE task_instances SET state = 'queued', handed_run = 'handed'".to_owned(),
+        "UPDATE task_instances SET state = 'queued', handed_run = 'handed', \
+         handed_kind = 'event'"
+            .to_owned(),
     )
     .await;
     assert_eq!(
@@ -626,6 +629,131 @@ async fn a_dag_removed_lately_keeps_what_it_needs() {
     assert_eq!(db.delete_removed_dags(cut).await.unwrap(), 0);
 }
 
+/// A condition's text for SQLite, with what it reads named as retention names it.
+fn lite(condition: &'static str) -> String {
+    crate::query::sql(crate::backend::Backend::Sqlite, condition)
+        .0
+        .clone()
+}
+
+/// agy's review of R1.5.2f2: filtered by kind alone, what sensors were handed was found by reading
+/// every task instance there is; its index holds only those handed something.
+#[tokio::test]
+async fn what_sensors_were_handed_is_found_by_its_index() {
+    let (db, _) = with_dag().await;
+    let crate::database::Pool::Sqlite(pool) = db.pool() else {
+        panic!("expected SQLite")
+    };
+    for query in [
+        format!("SELECT r.id FROM runs r WHERE {}", lite(HELD)),
+        format!(
+            "SELECT n.id FROM named_events n WHERE {}",
+            lite(crate::named_events::NOT_HANDED)
+        ),
+    ] {
+        let steps: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        let plan: Vec<String> = steps.into_iter().map(|step| step.3).collect();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("task_instances_handed")),
+            "{plan:?}"
+        );
+    }
+}
+
+/// Decision 559: one ID handed as a run holds no event, and as an event no run; a Parcel neither.
+#[tokio::test]
+async fn an_item_handed_holds_only_what_it_is() {
+    let (db, version) = with_dag().await;
+    run(&db, &version, ("w", "manual", "running"), 1, None, None).await;
+    run(&db, &version, ("x", "manual", "success"), 1, Some(1), None).await;
+    exec(
+        &db,
+        "INSERT INTO named_events (id, name, key, data, at, posted_at, posted_by) VALUES \
+         ('x', 'paid', 'k', '{}', '2026-01-01T00:00:00.000000Z', \
+         '2026-01-01T00:00:00.000000Z', 'anna')"
+            .to_owned(),
+    )
+    .await;
+    let runs = format!(
+        "SELECT COUNT(*) FROM runs r WHERE r.id = 'x' AND ({})",
+        lite(HELD)
+    );
+    let events = format!(
+        "SELECT COUNT(*) FROM named_events n WHERE NOT ({})",
+        lite(crate::named_events::NOT_HANDED)
+    );
+    for (kind, held) in [("run", (1, 0)), ("event", (0, 1)), ("parcel", (0, 0))] {
+        let sensor = format!(
+            "UPDATE task_instances SET state = 'queued', handed_run = 'x', handed_kind = '{kind}' \
+             WHERE run_id = 'w'"
+        );
+        exec(&db, sensor).await;
+        let found = (count(&db, &runs).await, count(&db, &events).await);
+        assert_eq!(found, held, "a sensor handed a {kind}");
+        let none = "UPDATE task_instances SET handed_run = NULL, handed_kind = NULL";
+        exec(&db, none.to_owned()).await;
+        let trigger = format!(
+            "INSERT INTO trigger_progress (dag_id, run_of_handed_run, run_of_handed_kind) \
+             VALUES ('sync', 'x', '{kind}')"
+        );
+        exec(&db, trigger).await;
+        let found = (count(&db, &runs).await, count(&db, &events).await);
+        assert_eq!(found, held, "a trigger handed a {kind}");
+        exec(&db, "DELETE FROM trigger_progress".to_owned()).await;
+    }
+}
+
+/// Decision 559: the database refuses an item without its kind, a kind without its item and a
+/// kind there isn't, on every pair.
+#[tokio::test]
+async fn an_item_and_its_kind_are_stored_together_or_not_at_all() {
+    let (db, version) = with_dag().await;
+    run(&db, &version, ("w", "manual", "running"), 1, None, None).await;
+    for row in [
+        "INSERT INTO trigger_progress (dag_id) VALUES ('sync')",
+        "INSERT INTO trigger_runs (instance_id, dag_id, worker_id, started_at) VALUES \
+         ('t', 'sync', 'w1', '2026-01-01T00:00:00.000000Z')",
+    ] {
+        exec(&db, row.to_owned()).await;
+    }
+    let crate::database::Pool::Sqlite(pool) = db.pool() else {
+        panic!("expected SQLite")
+    };
+    for (table, item, kind) in [
+        ("task_instances", "handed_run", "handed_kind"),
+        ("task_instances", "waited_run", "waited_kind"),
+        (
+            "trigger_progress",
+            "run_of_handed_run",
+            "run_of_handed_kind",
+        ),
+        ("trigger_runs", "handed_run", "handed_kind"),
+    ] {
+        for (values, stored) in [
+            (("'x'", "NULL"), false),
+            (("NULL", "'run'"), false),
+            (("'x'", "'thing'"), false),
+            (("'x'", "'parcel'"), true),
+            (("NULL", "NULL"), true),
+        ] {
+            let update = format!(
+                "UPDATE {table} SET {item} = {}, {kind} = {}",
+                values.0, values.1
+            );
+            let done = sqlx::query(AssertSqlSafe(update)).execute(pool).await;
+            assert_eq!(done.is_ok(), stored, "{table}.{item}: {values:?}: {done:?}");
+            if let Ok(done) = done {
+                assert!(done.rows_affected() > 0, "{table} has a row");
+            }
+        }
+    }
+}
+
 /// Grok's review of M5.4c: an event an `@trigger(wait_for=EventNamed(...))` call still works on
 /// (`trigger_progress.run_of_handed_run`) is held as one a waiting step was handed: neither the
 /// age caps nor retention take it.
@@ -645,7 +773,8 @@ async fn a_named_event_a_trigger_call_works_on_is_kept() {
     }
     exec(
         &db,
-        "INSERT INTO trigger_progress (dag_id, run_of_handed_run) VALUES ('sync', 'handed')"
+        "INSERT INTO trigger_progress (dag_id, run_of_handed_run, run_of_handed_kind) \
+         VALUES ('sync', 'handed', 'event')"
             .to_owned(),
     )
     .await;
@@ -688,7 +817,9 @@ async fn a_seen_mark_stays_while_a_copy_of_its_event_is_held() {
     }
     exec(
         &db,
-        "UPDATE task_instances SET state = 'queued', handed_run = 'handed'".to_owned(),
+        "UPDATE task_instances SET state = 'queued', handed_run = 'handed', \
+         handed_kind = 'event'"
+            .to_owned(),
     )
     .await;
     db.delete_old_events(ts("2026-01-10T00:00:00Z"), 100)

@@ -10,7 +10,8 @@ pub(super) const UNSTARTED_CLEANUPS: &str = concat!(
     "SELECT a.id{text}, a.task_instance_id{text}, t.run_id{text}, \
     t.task_id, a.try_number, a.worker_id, a.status, a.started_at IS NOT NULL, \
     t.map_index, a.task_result IS NOT NULL, a.cleanup_moves, a.cleanup_holder, \
-    a.moved_at IS NOT NULL FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
+    a.moved_at IS NOT NULL, a.replaced_at IS NOT NULL \
+    FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
     WHERE a.status IS NULL AND ",
     worker_attempt!(),
     " AND a.moved_at < $1{ts} \

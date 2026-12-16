@@ -5,7 +5,7 @@
 //! `TimedOut` at its `max_wait`, grey, the run successful. A `TriggerDagOperator`'s shape
 //! (`chained.rs`): its run's context read the same way, ended the same way.
 
-use schedr_model::RunId;
+use schedr_model::{Handed, ParcelIdentity, RunId};
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
@@ -416,18 +416,17 @@ pub fn parcel_value(parcel: &schedr_db::parcels::holds::TakenParcel) -> Json {
     })
 }
 
-/// A Parcel a sensor was handed, `federation/sender/id` when `at`, as a place in the order
-/// copies are taken in; `None` for anything else (a run's ID).
-fn after_of((seen, at): &(String, Timestamp)) -> Option<schedr_db::parcels::holds::After<'_>> {
-    let mut parts = seen.splitn(3, '/');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(federation), Some(sender), Some(id)) => Some(schedr_db::parcels::holds::After {
+/// A Parcel a sensor was handed, `at`, as a place in the order copies are taken in; `None` for
+/// anything else.
+fn after_of((seen, at): &(Handed, Timestamp)) -> Option<schedr_db::parcels::holds::After<'_>> {
+    match seen {
+        Handed::Parcel(parcel) => Some(schedr_db::parcels::holds::After {
             at: *at,
-            id,
-            federation,
-            sender,
+            id: &parcel.id,
+            federation: &parcel.federation,
+            sender: &parcel.sender,
         }),
-        _ => None,
+        Handed::Run(_) | Handed::Event(_) => None,
     }
 }
 
@@ -672,21 +671,21 @@ impl Dispatcher {
         // Its function said `NOT_YET` to the one handed: given back then (`result_update`, agy's
         // thirteenth review of M5.5d2), a later one taken here, never released here again (its
         // fourteenth: a Parcel held after a failed hand-over was given back too). A Parcel is
-        // recorded as handed by its whole identity, `federation/sender/id` (two senders may send
-        // one ID).
-        let after = match &wait.waited {
-            Some(seen) => after_of(seen),
-            None => None,
-        };
+        // recorded as handed by its whole identity (two senders may send one ID).
+        let after = wait.waited.as_ref().and_then(after_of);
         match self
             .reader_takes(waiting, reader, deadline, (after, true))
             .await?
         {
             Some(Ok(taken)) => {
                 let parcel = &taken[0];
-                let identity = format!("{}/{}/{}", parcel.federation, parcel.sender, parcel.id);
+                let handed = Handed::Parcel(ParcelIdentity {
+                    federation: parcel.federation.clone(),
+                    sender: parcel.sender.clone(),
+                    id: parcel.id.clone(),
+                });
                 self.db
-                    .hand_run(&waiting.instance_id, &identity, parcel.received_at)
+                    .hand_item(&waiting.instance_id, &handed, parcel.received_at)
                     .await?;
                 self.handing
                     .insert(waiting.instance_id.clone(), parcel_value(parcel));

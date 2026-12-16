@@ -8,6 +8,7 @@ use schedr_db::named_events::NamedEvent;
 use schedr_db::run_of::SensorWait;
 use schedr_model::task::EventNamed;
 use schedr_model::value::{DagCtxField, Reference, Value};
+use schedr_model::{EventId, Handed};
 use serde_json::{Value as Json, json};
 
 use super::{DispatchError, Dispatcher, Waits};
@@ -125,9 +126,13 @@ impl Dispatcher {
             .handed
             .clone()
             .filter(|(handed, _)| wait.waited.as_ref().is_none_or(|(seen, _)| seen != handed));
-        let again_id = again.as_ref().map(|(id, _)| id.clone());
-        let found = if let Some((id, _)) = again {
-            self.db.named_events_by_id(id.as_str()).await?
+        // A sensor's `wait_for` is its run's DAG version's: what it was handed is an event.
+        let again = again.and_then(|(handed, _)| match handed {
+            Handed::Event(id) => Some(id),
+            Handed::Run(_) | Handed::Parcel(_) => None,
+        });
+        let found = if let Some(id) = &again {
+            self.db.named_events_by_id(id).await?
         } else {
             let Some(run) = self.db.run_record(&waiting.run_id).await? else {
                 return Ok(false);
@@ -152,10 +157,14 @@ impl Dispatcher {
         };
         // A new one posted after its time ran out doesn't count, though seen late (as for the
         // node, Codex's review of part 1); a retry gets the one it was handed.
-        let found = found.filter(|found| again_id.is_some() || found.posted_at <= deadline);
+        let found = found.filter(|found| again.is_some() || found.posted_at <= deadline);
         if let Some(found) = found {
             self.db
-                .hand_run(&waiting.instance_id, &found.id, found.posted_at)
+                .hand_item(
+                    &waiting.instance_id,
+                    &Handed::Event(EventId::new(found.id.as_str())),
+                    found.posted_at,
+                )
                 .await?;
             self.handing
                 .insert(waiting.instance_id.clone(), event_value(&found));

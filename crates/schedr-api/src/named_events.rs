@@ -93,7 +93,7 @@ pub async fn post_event(
     };
     let stored = state
         .db
-        .named_events_by_id(&id)
+        .named_events_by_id(&schedr_model::EventId::new(id.as_str()))
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("no event `{id}`")))?;
     // Sent again with another `at` of its own is another event (Codex's review), compared as

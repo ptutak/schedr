@@ -680,6 +680,7 @@ impl MasterCore {
         // Every trigger fact this master doesn't have counts from here: what a deposed master
         // heard may still run until then (decision note 52).
         self.trigger_facts.set_floor(heard);
+        self.dispatcher.set_answered_until(heard);
         for worker in self.db.workers().await? {
             if worker.state.is_gone() {
                 continue;

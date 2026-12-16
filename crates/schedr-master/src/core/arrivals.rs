@@ -100,6 +100,8 @@ impl Drop for Registering {
 #[derive(Debug, Default)]
 pub(super) struct StreamRead {
     pub(super) id: u64,
+    /// Whether its session ended: what it still brings is no sign of life, as nothing answers it.
+    pub(super) closed: bool,
     /// The highest `MasterClock.sequence` a message from the worker said it had handled.
     pub(super) read: u64,
     /// The highest `MasterClock.sequence` a message from the worker said it had processed,
@@ -267,12 +269,21 @@ impl Arrivals {
             .is_some_and(|read| read.id == stream)
     }
 
+    /// `worker_id`'s stream's session ended: no message read on it counts as a sign of life any
+    /// more. What it said before stays.
+    pub fn close_stream(&self, worker_id: &WorkerId) {
+        if let Some(read) = self.inner().streams.get_mut(worker_id) {
+            read.closed = true;
+        }
+    }
+
     /// As [`Self::arrived`], for a message read on `worker_id`'s stream `stream`: only its
-    /// latest registered stream's counts. Whether it did.
+    /// latest registered stream's counts, until its session ends. Whether it did.
     #[must_use]
     pub fn arrived_on(&self, worker_id: &WorkerId, stream: u64, at: Timestamp) -> bool {
         let mut inner = self.inner();
-        if !Self::current(&inner, worker_id, stream) {
+        let open = |read: &StreamRead| read.id == stream && !read.closed;
+        if !inner.streams.get(worker_id).is_some_and(open) {
             return false;
         }
         let last = inner.last.entry(worker_id.to_owned()).or_insert(at);

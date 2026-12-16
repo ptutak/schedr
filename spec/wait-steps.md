@@ -16,6 +16,7 @@
 - `wait-steps/steps/timed-out-grey` [built] (D344): A timed-out wait step is grey, says `TimedOut` and leaves its run successful.
 - `wait-steps/steps/overruns` [built] (D458): A sensor poke's calls never overlap; a call past `every` is an overrun, the poke failing (`PokeTooSlowError`) after `[watchers] poke_overruns` (3) in a row or one call at three times `every`; a trigger poke's call past `every` is an error on its status.
 - `wait-steps/steps/plain-def` [built] (D489, DN6): `@sensor.poke` and `@trigger.poke` take a plain `def` too, run on the host's threads within the call's window; `@sensor`, `@trigger` and the `wait_for=` forms stay `async def`.
+- `wait-steps/steps/handed-kind` [built] (D559): What a waiting sensor or trigger was handed, and what a sensor last answered `NOT_YET` to, is stored with its kind (a run, an event or a Parcel) as it is handed; retries, retention and the trigger's progress read that kind and never guess it.
 
 ## master-ended
 

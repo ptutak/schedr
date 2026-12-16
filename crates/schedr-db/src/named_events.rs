@@ -3,7 +3,7 @@
 //! step waiting in a run matches one posted since its run started.
 
 use jiff::{SignedDuration, Timestamp};
-use schedr_model::{DagId, TaskInstanceId};
+use schedr_model::{DagId, EventId, TaskInstanceId};
 use uuid::Uuid;
 
 use crate::database::{Database, DbError};
@@ -123,10 +123,10 @@ impl Woken {
 /// call it is out with (Grok's review of M5.4c, as runs retention keeps one). The one rule of
 /// what retention and the inbox's caps may delete.
 pub(crate) const NOT_HANDED: &str = "n.id{text} NOT IN (SELECT t.handed_run FROM task_instances t \
-    WHERE t.handed_run IS NOT NULL AND t.state NOT IN \
+    WHERE t.handed_run IS NOT NULL AND t.handed_kind = 'event' AND t.state NOT IN \
     ('success', 'failed', 'cancelled', 'skipped', 'upstream_failed')) \
     AND n.id{text} NOT IN (SELECT g.run_of_handed_run FROM trigger_progress g \
-    WHERE g.run_of_handed_run IS NOT NULL)";
+    WHERE g.run_of_handed_kind = 'event')";
 
 /// Deletes the named events of `ids` in transaction `$tx`, with what triggers passed of them,
 /// a statement each for a chunk of IDs (agy's review of M5.4c: one each made a lowered cap a
@@ -704,7 +704,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or the row doesn't read.
-    pub async fn named_events_by_id(&self, id: &str) -> Result<Option<NamedEvent>, DbError> {
+    pub async fn named_events_by_id(&self, id: &EventId) -> Result<Option<NamedEvent>, DbError> {
         let query = format!("SELECT {COLUMNS} FROM named_events n WHERE n.id = $1{{uuid}}");
         let found: Option<Row> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql_text(backend, &query))

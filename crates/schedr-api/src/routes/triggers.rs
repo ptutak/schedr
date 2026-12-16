@@ -117,9 +117,9 @@ pub(super) async fn add_called_for(
         )
     {
         view.called_for = db
-            .trigger_run_handed(&active.dag.id)
+            .trigger_item_handed(&active.dag.id)
             .await?
-            .map(|handed| handed.run);
+            .map(|handed| handed.item.item().into_owned());
     }
     Ok(())
 }

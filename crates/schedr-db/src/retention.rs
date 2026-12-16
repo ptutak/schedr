@@ -38,13 +38,14 @@ const KEPT: &str = "(d.removed_at IS NULL OR d.removed_at >= $1{ts}) AND ( \
 /// waiting step or trigger handed it (a retry gets the same run). Codex's review of M4.14. And
 /// a run a Parcel's copy is held for until settling reads it, or whose sent Parcel's reply box
 /// holds unread replies until it closes (agy's second review of M5.5d2: gone first, a read
-/// copy came back unread, a box stayed open).
+/// copy came back unread, a box stayed open). `handed_run IS NOT NULL`, which its kind says
+/// already, is what its partial index serves (agy's review of R1.5.2f2).
 const HELD: &str = "r.id IN (SELECT a.chained_run_id FROM attempts a \
         WHERE a.status IS NULL AND a.chained_run_id IS NOT NULL) \
     OR r.id{text} IN (SELECT t.handed_run FROM task_instances t WHERE t.handed_run IS NOT NULL \
-        AND t.state NOT IN ('success', 'failed', 'cancelled', 'skipped', 'upstream_failed')) \
+        AND t.handed_kind = 'run' AND t.state NOT IN ('success', 'failed', 'cancelled', 'skipped', 'upstream_failed')) \
     OR r.id{text} IN (SELECT g.run_of_handed_run FROM trigger_progress g \
-        WHERE g.run_of_handed_run IS NOT NULL) \
+        WHERE g.run_of_handed_kind = 'run') \
     OR r.id IN (SELECT c.held_run FROM parcel_copies c \
         WHERE c.state = 'held' AND c.held_run IS NOT NULL) \
     OR r.id IN (SELECT c.box_run FROM parcel_copies c \

@@ -1553,6 +1553,70 @@ async fn a_trigger_waiting_for_runs_is_called_once_for_each_that_ends_with_it() 
     assert!(runs.iter().all(|r| r.ended_at.is_some()), "{runs:?}");
 }
 
+fn run_item(run: &str) -> schedr_model::Handed {
+    schedr_model::Handed::Run(schedr_model::RunId::new(run))
+}
+
+/// A skip applied in a round that failed before its answer was stored finds what it passed in the
+/// trigger's last error, whatever its kind.
+#[test]
+fn what_was_passed_reads_back_from_the_last_error() {
+    use crate::core::triggers::{passed, passed_item};
+    let why = "skipped by anna (command c1)";
+    let event = schedr_model::Handed::Event(schedr_model::EventId::new("e1"));
+    for (item, id) in [(run_item("r1"), "r1"), (event, "e1")] {
+        assert_eq!(passed_item(&passed(&item, why)), Some((id, why)));
+    }
+    assert_eq!(passed_item("TimeoutError: nothing: passed"), None);
+}
+
+/// Decision 559: a trigger whose `wait_for` changed to another kind passes what it was handed
+/// before, saying so, and its cursor doesn't move to it: its next call gets the first item of the
+/// new kind, older than the one passed.
+#[tokio::test]
+async fn a_trigger_changed_to_another_kind_passes_its_old_item_and_starts_from_its_own() {
+    let sync = DagId::new("sync").unwrap();
+    // Handed later than what its new code waits for, or before it was live (a changed trigger is
+    // live anew).
+    for (to_events, at) in [(true, 20), (false, 20), (true, 0), (false, 0)] {
+        let mut core = if to_events {
+            let core = with_dag_of(&event_waiting_trigger_file()).await;
+            core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
+            core
+        } else {
+            Box::pin(with_waiting_trigger(None)).await
+        };
+        core.settings.dispatch.event_lookback = Duration::ZERO;
+        let (old, why) = if to_events {
+            post(&core, "k1", later(5), later(5)).await;
+            (run_item("gone-run"), "its trigger waits for events now")
+        } else {
+            let event = schedr_model::EventId::new("gone-event");
+            (
+                schedr_model::Handed::Event(event),
+                "its trigger waits for runs now",
+            )
+        };
+        let handed = schedr_db::run_of::HandedItem {
+            item: old.clone(),
+            at: later(at),
+        };
+        core.db.hand_trigger_item(&sync, &handed).await.unwrap();
+        let first = if to_events {
+            None
+        } else {
+            Some(orders_succeeded(&core, ts("2026-10-21T00:00:00Z"), later(5)).await)
+        };
+        let call = assign_of(&core.tick(later(21)).await.unwrap()).unwrap();
+        match first {
+            Some(run) => assert_eq!(handed_run(&call), run),
+            None => assert_eq!(handed_event(&call)["key"], "k1"),
+        }
+        let record = core.db.trigger(&sync).await.unwrap().unwrap();
+        assert_eq!(record.last_error, Some(format!("passed {old}: {why}")));
+    }
+}
+
 #[tokio::test]
 async fn a_trigger_waiting_for_runs_gets_the_same_run_after_failing_until_its_retries_are_used() {
     let mut core = Box::pin(with_waiting_trigger(Some(1))).await;
@@ -1908,7 +1972,7 @@ async fn a_worker_being_stopped_cant_pass_another_dags_run() {
     .unwrap();
     let handed = core
         .db
-        .trigger_run_handed(&DagId::new("report").unwrap())
+        .trigger_item_handed(&DagId::new("report").unwrap())
         .await
         .unwrap();
     assert!(handed.is_some());
@@ -1929,7 +1993,7 @@ async fn a_worker_being_stopped_cant_pass_another_dags_run() {
         .unwrap();
     assert_eq!(
         core.db
-            .trigger_run_handed(&DagId::new("report").unwrap())
+            .trigger_item_handed(&DagId::new("report").unwrap())
             .await
             .unwrap(),
         handed,
@@ -1994,14 +2058,18 @@ async fn a_run_too_big_to_send_is_a_failed_call_that_run_retries_pass() {
         assert!(error.contains("a worker takes"), "{error}");
         let handed = core
             .db
-            .trigger_run_handed(&DagId::new("sync").unwrap())
+            .trigger_item_handed(&DagId::new("sync").unwrap())
             .await
             .unwrap();
         if passed {
             assert_eq!(handed, None, "run_retries=0: passed at once");
             assert!(error.starts_with(&format!("passed run {first}")), "{error}");
         } else {
-            assert_eq!(handed.map(|h| h.run), Some(first), "kept, for a skip");
+            assert_eq!(
+                handed.map(|h| h.item),
+                Some(run_item(&first)),
+                "kept, for a skip"
+            );
             assert_eq!(record.failures, 1);
         }
     }
@@ -2922,12 +2990,12 @@ async fn a_waiting_trigger_not_placed_keeps_its_run_and_uses_no_retry() {
     .unwrap();
     let handed = core
         .db
-        .trigger_run_handed(&DagId::new("sync").unwrap())
+        .trigger_item_handed(&DagId::new("sync").unwrap())
         .await
         .unwrap();
     assert_eq!(
-        handed.map(|h| h.run),
-        Some(first.clone()),
+        handed.map(|h| h.item),
+        Some(run_item(&first)),
         "kept, not passed"
     );
     let stored = core
@@ -2942,10 +3010,10 @@ async fn a_waiting_trigger_not_placed_keeps_its_run_and_uses_no_retry() {
     assert_ne!(again.instance_id, assign.instance_id);
     let handed = core
         .db
-        .trigger_run_handed(&DagId::new("sync").unwrap())
+        .trigger_item_handed(&DagId::new("sync").unwrap())
         .await
         .unwrap();
-    assert_eq!(handed.map(|h| h.run), Some(first));
+    assert_eq!(handed.map(|h| h.item), Some(run_item(&first)));
 }
 
 /// agy's reviews of M5.3j, the user's A: a refused trigger's wait is in the database, its
@@ -4159,6 +4227,76 @@ async fn a_stop_arriving_after_its_run_was_let_go_counts_once() {
     assert_eq!(strikes(&core).await, 1, "once");
 }
 
+/// B371's rule for the release rule too (agy's review): a running trigger let go on its worker's
+/// silence, its session standing, could still be answered, going on beside the run placed next.
+#[tokio::test]
+async fn a_trigger_let_go_on_silence_has_its_workers_session_ended_first() {
+    let (mut core, _) = Box::pin(with_trigger()).await;
+    let w1 = WorkerId::new("w1");
+    let (sender, mut sent) = tokio::sync::mpsc::channel(1);
+    let session = std::sync::Arc::new(crate::session::Session::new(&w1, 1, sender));
+    core.sessions_mut().install(&session).unwrap();
+    let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
+    let due = 1 + i64::try_from(hold.as_secs()).unwrap();
+    core.release_due(later(due - 1)).await.unwrap();
+    assert!(core.sessions().is_current(&session), "not yet");
+    core.release_due(later(due)).await.unwrap();
+    assert!(!core.sessions().is_current(&session));
+    assert!(!core.is_live(&w1));
+    assert!(sent.recv().await.unwrap().is_err(), "told to connect again");
+    assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
+}
+
+/// agy's review of B371's fix: of a worker's triggers due together, heard as its session went, only
+/// the first was kept; its session gone, the others were let go unread.
+#[tokio::test]
+async fn every_trigger_of_a_worker_heard_as_its_session_goes_is_kept() {
+    let (mut core, _) = Box::pin(with_trigger()).await;
+    let w1 = WorkerId::new("w1");
+    let hold = core.db.trigger_holds().await.unwrap().remove(0);
+    let grace = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
+    let due = 1 + i64::try_from(grace.as_secs()).unwrap();
+    core.arrivals().arrived(&w1, later(due));
+    let word = crate::core::stream_read::TriggerWord::Unsettled;
+    for which in ["the first", "the next"] {
+        let heard = core.heard_as_unanswered(&hold, word, later(due)).await;
+        assert!(heard.unwrap().is_break(), "{which} is kept");
+        assert!(!core.is_live(&w1));
+    }
+}
+
+/// agy's third review of B371's fix: heard as its session goes, in a report leaving the run out,
+/// the run is let go on that word, not on the silence it was found due on.
+#[tokio::test]
+async fn a_trigger_left_out_of_the_last_report_is_let_go_on_it() {
+    use crate::core::stream_read::{TriggerMessage, TriggerWord};
+    let (mut core, assign) = Box::pin(with_trigger()).await;
+    let w1 = WorkerId::new("w1");
+    let hold = core.db.trigger_holds().await.unwrap().remove(0);
+    let arrivals = core.arrivals();
+    let stream = arrivals.new_stream(&w1);
+    let instance = TriggerInstanceId::new(&assign.instance_id);
+    arrivals.trigger_sent(
+        (&w1, stream),
+        &instance,
+        TriggerMessage::Assign,
+        (2, later(1)),
+    );
+    let report = pb::WorkerMessage {
+        message: Some(worker_message::Message::Heartbeat(pb::Heartbeat::default())),
+        clock: Some(pb::WorkerClock {
+            handled_sequence: 2,
+            ..pb::WorkerClock::default()
+        }),
+    };
+    arrivals.message_read((&w1, stream), &report, later(66));
+    let word = core
+        .heard_as_unanswered(&hold, TriggerWord::Unsettled, later(66))
+        .await
+        .unwrap();
+    assert_eq!(word, std::ops::ControlFlow::Continue(TriggerWord::NotThere));
+}
+
 /// The user's A1 after Codex's second review of decision note 53: a `wait_for` call let go on
 /// time (told to stop, its cancel handled, its grace past) doesn't hand its run to a new call in
 /// the same pass; its stop, on its way with the call done, passes the run first, and the next
@@ -4251,12 +4389,12 @@ async fn a_late_call_done_passes_only_the_run_that_call_was_handed() {
     core.release_due(later(7 + grace)).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
     // Meanwhile the trigger moved on: it now waits on `second`.
-    let moved = schedr_db::run_of::RunOfSeen {
-        run: second.clone(),
+    let moved = schedr_db::run_of::HandedItem {
+        item: run_item(&second),
         at: later(8),
     };
     core.db
-        .hand_trigger_run(&DagId::new("sync").unwrap(), &moved)
+        .hand_trigger_item(&DagId::new("sync").unwrap(), &moved)
         .await
         .unwrap();
     core.handle_in_round(&WorkerId::new("w1"), returned(&assign), later(8 + grace))
@@ -4264,12 +4402,12 @@ async fn a_late_call_done_passes_only_the_run_that_call_was_handed() {
         .unwrap();
     let handed = core
         .db
-        .trigger_run_handed(&DagId::new("sync").unwrap())
+        .trigger_item_handed(&DagId::new("sync").unwrap())
         .await
         .unwrap();
     assert_eq!(
-        handed.map(|h| h.run),
-        Some(second),
+        handed.map(|h| h.item),
+        Some(run_item(&second)),
         "the late done passed a run its call wasn't handed"
     );
 }

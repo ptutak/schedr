@@ -1,7 +1,7 @@
 //! What a `wait_for(RunOf(...))` step reads of another DAG's runs (decision 353).
 
 use jiff::Timestamp;
-use schedr_model::{DagId, RunId, TaskId, TaskInstanceId};
+use schedr_model::{DagId, EventId, Handed, HandedKind, RunId, TaskId, TaskInstanceId};
 
 use crate::database::{Database, DbError};
 use crate::query::{db_time, in_tx, on_pool, parse_time, sql};
@@ -27,7 +27,7 @@ pub enum Matching {
     EndedAfter(Timestamp),
     /// The first to end strictly after this run, which ended at this moment (an `@sensor`'s
     /// next after the one it returned `NOT_YET` for).
-    EndedAfterRun(Timestamp, String),
+    EndedAfterRun(Timestamp, RunId),
 }
 
 /// Where an `@sensor(wait_for=RunOf(...))` stands (decision 353).
@@ -35,10 +35,11 @@ pub enum Matching {
 pub struct SensorWait {
     /// Since when it waits: its `max_wait` runs from here.
     pub since: Timestamp,
-    /// The run last handed to its function, and when it (or its task) ended.
-    pub handed: Option<(String, Timestamp)>,
-    /// The last run it returned `NOT_YET` for, and when that run (or its task) ended.
-    pub waited: Option<(String, Timestamp)>,
+    /// What was last handed to its function, and when: a run's (or its task's) end, an event's
+    /// posting, a Parcel's arrival.
+    pub handed: Option<(Handed, Timestamp)>,
+    /// What it last returned `NOT_YET` for, and when that was, as for `handed`.
+    pub waited: Option<(Handed, Timestamp)>,
 }
 
 /// Who reads a sensor's wait: a turn, only for an instance that may still run, or an
@@ -337,8 +338,8 @@ impl Database {
             .transpose()
     }
 
-    /// How far a `trigger=RunOf(...)` reading `source` has looked: the last run it started one
-    /// for. A cursor of another source (the trigger changed) counts as none.
+    /// How far a trigger waiting for runs of `source` has looked: the last run it started one
+    /// for, or passed. A cursor of another source (the trigger changed) counts as none.
     ///
     /// # Errors
     ///
@@ -348,6 +349,33 @@ impl Database {
         dag: &DagId,
         source: &str,
     ) -> Result<Option<RunOfSeen>, DbError> {
+        let seen = self.trigger_cursor(dag, source).await?;
+        Ok(seen.map(|(at, run)| RunOfSeen {
+            at,
+            run: RunId::new(run),
+        }))
+    }
+
+    /// As [`Self::run_of_seen`], for a trigger waiting for the events of `source`: when the last
+    /// one it passed was posted.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::run_of_seen`].
+    pub async fn event_seen_at(
+        &self,
+        dag: &DagId,
+        source: &str,
+    ) -> Result<Option<Timestamp>, DbError> {
+        Ok(self.trigger_cursor(dag, source).await?.map(|(at, _)| at))
+    }
+
+    /// `dag`'s trigger's cursor over `source`: the moment and the ID of the last item it passed.
+    async fn trigger_cursor(
+        &self,
+        dag: &DagId,
+        source: &str,
+    ) -> Result<Option<(Timestamp, String)>, DbError> {
         const SEEN: &str = "SELECT {ts<}run_of_seen_at{>ts}, run_of_seen_run FROM trigger_progress \
             WHERE dag_id = $1 AND run_of_source = $2 AND run_of_seen_at IS NOT NULL \
             AND run_of_seen_run IS NOT NULL";
@@ -358,13 +386,8 @@ impl Database {
                 .fetch_optional(pool)
                 .await?
         });
-        row.map(|(at, run)| {
-            Ok(RunOfSeen {
-                at: parse_time("trigger_progress.run_of_seen_at", &at)?,
-                run,
-            })
-        })
-        .transpose()
+        row.map(|(at, item)| Ok((parse_time("trigger_progress.run_of_seen_at", &at)?, item)))
+            .transpose()
     }
 
     /// Records the last run a `trigger=RunOf(...)` reading `source` started one for, on its
@@ -379,6 +402,33 @@ impl Database {
         source: &str,
         seen: &RunOfSeen,
     ) -> Result<(), DbError> {
+        self.set_trigger_cursor(dag, source, (seen.at, seen.run.as_str()))
+            .await
+    }
+
+    /// As [`Self::set_run_of_seen`], for a `trigger=EventNamed(...)`: the last event it acted
+    /// on, posted `at`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::set_run_of_seen`].
+    pub async fn set_event_seen(
+        &self,
+        dag: &DagId,
+        source: &str,
+        (at, event): (Timestamp, &EventId),
+    ) -> Result<(), DbError> {
+        self.set_trigger_cursor(dag, source, (at, event.as_str()))
+            .await
+    }
+
+    /// Moves `dag`'s trigger's cursor over `source` to the item `id` of `at`.
+    async fn set_trigger_cursor(
+        &self,
+        dag: &DagId,
+        source: &str,
+        (at, id): (Timestamp, &str),
+    ) -> Result<(), DbError> {
         const SET: &str = "INSERT INTO trigger_progress \
             (dag_id, failures, run_of_source, run_of_seen_at, run_of_seen_run) \
             VALUES ($1, 0, $2, $3{ts}, $4) ON CONFLICT (dag_id) DO UPDATE SET \
@@ -388,8 +438,8 @@ impl Database {
             crate::query::query(sql(backend, SET))
                 .bind(dag)
                 .bind(source)
-                .bind(db_time(seen.at))
-                .bind(&seen.run)
+                .bind(db_time(at))
+                .bind(id)
                 .execute(&mut *tx)
                 .await?;
         });
@@ -402,8 +452,63 @@ impl Database {
 pub struct RunOfSeen {
     /// When it (or its task) ended.
     pub at: Timestamp,
-    /// Its run ID; an event trigger's call handed an event: that event's ID.
-    pub run: String,
+    /// Its run ID.
+    pub run: RunId,
+}
+
+/// What an `@trigger(wait_for=...)`'s call was handed, and when that was: a run's (or its
+/// task's) end, an event's posting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandedItem {
+    /// When it was.
+    pub at: Timestamp,
+    /// The item.
+    pub item: Handed,
+}
+
+/// What an `@trigger(wait_for=...)` reads its items from, as its cursor is stored with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerSource {
+    /// Its `wait_for`, as JSON.
+    pub source: String,
+    /// The kind of item it gives.
+    pub kind: HandedKind,
+}
+
+/// The item of a kind column and its item's, both or neither (the database's check).
+pub(crate) fn stored_item(
+    kind: Option<&str>,
+    item: Option<&str>,
+    what: &'static str,
+) -> Result<Option<Handed>, DbError> {
+    kind.zip(item)
+        .map(|(kind, item)| {
+            Handed::stored(kind, item).map_err(|reason| DbError::InvalidData { what, reason })
+        })
+        .transpose()
+}
+
+/// Passing the item a trigger was handed: done with it, and its failures start again. The cursor
+/// moves to it, unless it is of another kind than the trigger waits for now (`$2` its source,
+/// `$3` that kind: decision 559), or an event behind the cursor: an event's never moves back, as
+/// one handed late would reopen a stretch whose passed rows are forgotten (Codex's review of
+/// B186). A run's moves as it was handed.
+macro_rules! item_passed {
+    ($rest:literal) => {
+        concat!(
+            "UPDATE trigger_progress SET \
+             run_of_source = CASE WHEN run_of_handed_kind = $3 THEN $2 ELSE run_of_source END, \
+             run_of_seen_at = CASE WHEN run_of_handed_kind <> $3 OR (run_of_handed_kind = 'event' \
+                 AND run_of_seen_at IS NOT NULL AND run_of_seen_at > run_of_handed_at) \
+                 THEN run_of_seen_at ELSE run_of_handed_at END, \
+             run_of_seen_run = CASE WHEN run_of_handed_kind <> $3 OR (run_of_handed_kind = 'event' \
+                 AND run_of_seen_at IS NOT NULL AND run_of_seen_at > run_of_handed_at) \
+                 THEN run_of_seen_run ELSE run_of_handed_run END, \
+             run_of_handed_run = NULL, run_of_handed_kind = NULL, run_of_handed_at = NULL, \
+             failures = 0, not_before = NULL",
+            $rest
+        )
+    };
 }
 
 /// Where a pass of `trigger=RunOf(...)` reads from.
@@ -449,8 +554,9 @@ impl Database {
         macro_rules! read {
             ($holder:expr) => {
                 concat!(
-                    "SELECT {ts<}t.waiting_since{>ts}, t.handed_run, {ts<}t.handed_at{>ts}, \
-                     t.waited_run, {ts<}t.waited_at{>ts} FROM task_instances t \
+                    "SELECT {ts<}t.waiting_since{>ts}, t.handed_kind, t.handed_run, \
+                     {ts<}t.handed_at{>ts}, t.waited_kind, t.waited_run, {ts<}t.waited_at{>ts} \
+                     FROM task_instances t \
                      JOIN runs r ON r.id = t.run_id \
                      WHERE t.id = $1{uuid} AND t.waiting_since IS NOT NULL AND ",
                     $holder
@@ -459,6 +565,8 @@ impl Database {
         }
         type Row = (
             String,
+            Option<String>,
+            Option<String>,
             Option<String>,
             Option<String>,
             Option<String>,
@@ -498,13 +606,23 @@ impl Database {
                 }
             })
         };
-        let pair = |run: Option<String>, at: Option<String>, what| match (run, at) {
-            (Some(run), Some(at)) => parse_time(what, &at).map(|at| Some((run, at))),
+        let pair = |item: Option<Handed>, at: Option<String>, what| match (item, at) {
+            (Some(item), Some(at)) => parse_time(what, &at).map(|at| Some((item, at))),
             _ => Ok(None),
         };
-        row.map(|(since, handed, handed_at, waited, waited_at)| {
-            let handed = pair(handed, handed_at, "task_instances.handed_at")?;
-            let waited = pair(waited, waited_at, "task_instances.waited_at")?;
+        row.map(|(since, h_kind, h_item, h_at, w_kind, w_item, w_at)| {
+            let handed = stored_item(
+                h_kind.as_deref(),
+                h_item.as_deref(),
+                "task_instances.handed_run",
+            )?;
+            let waited = stored_item(
+                w_kind.as_deref(),
+                w_item.as_deref(),
+                "task_instances.waited_run",
+            )?;
+            let handed = pair(handed, h_at, "task_instances.handed_at")?;
+            let waited = pair(waited, w_at, "task_instances.waited_at")?;
             Ok(SensorWait {
                 since: parse_time("task_instances.waiting_since", &since)?,
                 handed,
@@ -514,60 +632,59 @@ impl Database {
         .transpose()
     }
 
-    /// Records the run handed to an `@sensor(wait_for=...)`'s function as it is assigned, and
-    /// when it (or its task) ended. It waits no more: its park is dropped (decision 487), so a
+    /// Records what was handed to an `@sensor(wait_for=...)`'s function as it is assigned, and
+    /// when that was (see [`SensorWait::handed`]). It waits no more: its park is dropped (decision 487), so a
     /// round that couldn't assign it (no free slot, the round's assignments made) leaves it for
     /// the next (Grok's review of M5.1f2).
     ///
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn hand_run(
+    pub async fn hand_item(
         &self,
         instance_id: &TaskInstanceId,
-        run_id: &str,
-        ended_at: Timestamp,
+        handed: &Handed,
+        at: Timestamp,
     ) -> Result<(), DbError> {
-        const HAND: &str = "UPDATE task_instances SET handed_run = $2, handed_at = $3{ts}, \
-            look_at = NULL WHERE id = $1{uuid}";
+        const HAND: &str = "UPDATE task_instances SET handed_run = $2, handed_kind = $4, \
+            handed_at = $3{ts}, look_at = NULL WHERE id = $1{uuid}";
         // Fenced: a master that lost its lease doesn't overwrite what the leader handed.
         in_tx!(self, |tx, backend| {
             crate::query::query(sql(backend, HAND))
                 .bind(instance_id)
-                .bind(run_id)
-                .bind(db_time(ended_at))
+                .bind(handed.item())
+                .bind(db_time(at))
+                .bind(handed.kind().as_str())
                 .execute(&mut *tx)
                 .await?;
         });
         Ok(())
     }
 
-    /// Records that the function returned `NOT_YET` for the run it was handed: the next call is
+    /// Records that the function returned `NOT_YET` for what it was handed: the next call is
     /// for a later one.
     ///
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn not_yet(&self, instance_id: &TaskInstanceId) -> Result<(), DbError> {
-        const SEEN: &str = "UPDATE task_instances SET waited_run = handed_run, waited_at = handed_at \
-             WHERE id = $1{uuid}";
+        const SEEN: &str = "UPDATE task_instances SET waited_run = handed_run, \
+             waited_kind = handed_kind, waited_at = handed_at WHERE id = $1{uuid}";
         // A named event handed is kept as passed, in the same transaction: read back behind
         // the cursor, it isn't handed again (B185). Looked up by its ID as a UUID, so the
         // event's index serves it (Codex's review: a cast column scanned every event).
-        const HANDED: &str = "SELECT handed_run FROM task_instances WHERE id = $1{uuid}";
+        const HANDED: &str = "SELECT handed_run FROM task_instances WHERE id = $1{uuid} \
+            AND handed_kind = 'event'";
         const PASS: &str = "INSERT INTO sensor_passed (instance_id, item) \
             SELECT $1{uuid}, id FROM named_events WHERE id = $2{uuid} \
             ON CONFLICT (instance_id, item) DO NOTHING";
         in_tx!(self, |tx, backend| {
-            let handed: Option<Option<String>> = crate::query::query_scalar(sql(backend, HANDED))
+            let event: Option<String> = crate::query::query_scalar(sql(backend, HANDED))
                 .bind(instance_id)
                 .fetch_optional(&mut *tx)
                 .await?;
-            // A run's ID is handed too: only an event's is in `named_events`.
-            if let Some(item) = handed
-                .flatten()
-                .filter(|item| uuid::Uuid::parse_str(item).is_ok())
-            {
+            // Gone meanwhile (retention), it is not in `named_events`: nothing to keep.
+            if let Some(item) = event {
                 crate::query::query(sql(backend, PASS))
                     .bind(instance_id)
                     .bind(item)
@@ -653,97 +770,95 @@ impl Database {
 }
 
 impl Database {
-    /// Records the run an `@trigger(wait_for=...)` of `dag` was given, as it is placed: what its
+    /// Records what an `@trigger(wait_for=...)` of `dag` was given, as it is placed: what its
     /// clean end moves it past, or a skip passes (decision 353).
     ///
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn hand_trigger_run(&self, dag: &DagId, seen: &RunOfSeen) -> Result<(), DbError> {
-        // Another run than the one it failed on starts with no failures (Codex's review): those
-        // were the dropped run's.
+    pub async fn hand_trigger_item(&self, dag: &DagId, handed: &HandedItem) -> Result<(), DbError> {
+        // Another item than the one it failed on starts with no failures (Codex's review): those
+        // were the dropped one's.
         const HAND: &str = "INSERT INTO trigger_progress (dag_id, failures, run_of_handed_run, \
-            run_of_handed_at) VALUES ($1, 0, $2, $3{ts}) ON CONFLICT (dag_id) DO UPDATE SET \
-            failures = CASE WHEN COALESCE(trigger_progress.run_of_handed_run, '') = excluded.run_of_handed_run \
+            run_of_handed_kind, run_of_handed_at) VALUES ($1, 0, $2, $4, $3{ts}) ON CONFLICT (dag_id) DO UPDATE SET \
+            failures = CASE WHEN trigger_progress.run_of_handed_run = excluded.run_of_handed_run \
+                AND trigger_progress.run_of_handed_kind = excluded.run_of_handed_kind \
                 THEN trigger_progress.failures ELSE 0 END, \
-            not_before = CASE WHEN COALESCE(trigger_progress.run_of_handed_run, '') = excluded.run_of_handed_run \
+            not_before = CASE WHEN trigger_progress.run_of_handed_run = excluded.run_of_handed_run \
+                AND trigger_progress.run_of_handed_kind = excluded.run_of_handed_kind \
                 THEN trigger_progress.not_before ELSE NULL END, \
             run_of_handed_run = excluded.run_of_handed_run, \
+            run_of_handed_kind = excluded.run_of_handed_kind, \
             run_of_handed_at = excluded.run_of_handed_at";
         in_tx!(self, |tx, backend| {
             crate::query::query(sql(backend, HAND))
                 .bind(dag)
-                .bind(&seen.run)
-                .bind(db_time(seen.at))
+                .bind(handed.item.item())
+                .bind(db_time(handed.at))
+                .bind(handed.item.kind().as_str())
                 .execute(&mut *tx)
                 .await?;
         });
         Ok(())
     }
 
-    /// The run an `@trigger(wait_for=...)` of `dag` was last given and hasn't passed yet.
+    /// What an `@trigger(wait_for=...)` of `dag` was last given and hasn't passed yet.
     ///
     /// # Errors
     ///
     /// [`DbError`] if the query fails or the stored time doesn't read.
-    pub async fn trigger_run_handed(&self, dag: &DagId) -> Result<Option<RunOfSeen>, DbError> {
-        const READ: &str = "SELECT run_of_handed_run, {ts<}run_of_handed_at{>ts} FROM trigger_progress \
-            WHERE dag_id = $1 AND run_of_handed_run IS NOT NULL AND run_of_handed_at IS NOT NULL";
-        let row: Option<(String, String)> = on_pool!(self, |pool, backend| {
+    pub async fn trigger_item_handed(&self, dag: &DagId) -> Result<Option<HandedItem>, DbError> {
+        const READ: &str = "SELECT run_of_handed_kind, run_of_handed_run, \
+            {ts<}run_of_handed_at{>ts} FROM trigger_progress WHERE dag_id = $1 \
+            AND run_of_handed_run IS NOT NULL AND run_of_handed_at IS NOT NULL";
+        let row: Option<(String, String, String)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, READ))
                 .bind(dag)
                 .fetch_optional(pool)
                 .await?
         });
-        row.map(|(run, at)| {
-            Ok(RunOfSeen {
+        row.map(|(kind, item, at)| {
+            Ok(HandedItem {
                 at: parse_time("trigger_progress.run_of_handed_at", &at)?,
-                run,
+                item: Handed::stored(&kind, &item).map_err(|reason| DbError::InvalidData {
+                    what: "trigger_progress.run_of_handed_run",
+                    reason,
+                })?,
             })
         })
         .transpose()
     }
 
-    // A named event's cursor never moves back: one handed late, behind it, would reopen a stretch
-    // whose passed rows are forgotten (Codex's review of B186). A run's moves as before.
-    /// Moves an `@trigger(wait_for=...)` of `dag` reading `source` past the run it was given:
-    /// done with it, or passing it (`skipped`: why, kept as its last error). Its failures in a
-    /// row start again. With `call`, ends that call in the same statement, so the call can't
-    /// end without the run passed (Codex's review); without, only while no call runs. Gives
+    /// Moves an `@trigger(wait_for=...)` of `dag` reading `source` past what it was given: done
+    /// with it, or passing it (`skipped`: why, kept as its last error). Its failures in a row
+    /// start again; an item of another kind than `source` gives leaves the cursor (decision 559).
+    /// With `call`, ends that call in the same statement, so the call can't end without it passed (Codex's review); without, only while no call runs. Gives
     /// whether it was passed.
     ///
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn pass_trigger_run(
+    pub async fn pass_trigger_item(
         &self,
         dag: &DagId,
-        source: &str,
+        source: &TriggerSource,
         skipped: Option<&str>,
         call: Option<&str>,
     ) -> Result<bool, DbError> {
-        const PASS: &str = "UPDATE trigger_progress SET run_of_source = $2, \
-            run_of_seen_at = CASE WHEN run_of_seen_at IS NOT NULL AND run_of_seen_at > run_of_handed_at \
-            AND EXISTS (SELECT 1 FROM named_events e WHERE e.id = run_of_handed_run{uuid}) THEN run_of_seen_at ELSE run_of_handed_at END, \
-            run_of_seen_run = CASE WHEN run_of_seen_at IS NOT NULL AND run_of_seen_at > run_of_handed_at \
-            AND EXISTS (SELECT 1 FROM named_events e WHERE e.id = run_of_handed_run{uuid}) THEN run_of_seen_run ELSE run_of_handed_run END, \
-            run_of_handed_run = NULL, run_of_handed_at = NULL, failures = 0, not_before = NULL, \
-            last_error = COALESCE($3, last_error) \
-            WHERE dag_id = $1 AND run_of_handed_run IS NOT NULL AND instance_id IS NULL";
-        const END_AND_PASS: &str = "UPDATE trigger_progress SET run_of_source = $2, \
-            run_of_seen_at = CASE WHEN run_of_seen_at IS NOT NULL AND run_of_seen_at > run_of_handed_at \
-            AND EXISTS (SELECT 1 FROM named_events e WHERE e.id = run_of_handed_run{uuid}) THEN run_of_seen_at ELSE run_of_handed_at END, \
-            run_of_seen_run = CASE WHEN run_of_seen_at IS NOT NULL AND run_of_seen_at > run_of_handed_at \
-            AND EXISTS (SELECT 1 FROM named_events e WHERE e.id = run_of_handed_run{uuid}) THEN run_of_seen_run ELSE run_of_handed_run END, \
-            run_of_handed_run = NULL, run_of_handed_at = NULL, failures = 0, not_before = NULL, \
-            last_error = COALESCE($3, last_error), instance_id = NULL, worker_id = NULL, \
-            dag_version_id = NULL, code_hash = NULL \
-            WHERE dag_id = $1 AND run_of_handed_run IS NOT NULL AND instance_id = $4";
+        const PASS: &str = item_passed!(
+            ", last_error = COALESCE($4, last_error) \
+             WHERE dag_id = $1 AND run_of_handed_run IS NOT NULL AND instance_id IS NULL"
+        );
+        const END_AND_PASS: &str = item_passed!(
+            ", last_error = COALESCE($4, last_error), instance_id = NULL, worker_id = NULL, \
+             dag_version_id = NULL, code_hash = NULL \
+             WHERE dag_id = $1 AND run_of_handed_run IS NOT NULL AND instance_id = $5"
+        );
         // Kept as passed in the same transaction, under the same conditions (decision 354): a
         // named event only, the one ever read back (B186).
         const KEEP: &str = "INSERT INTO trigger_progress_passed (dag_id, item) \
             SELECT dag_id, run_of_handed_run FROM trigger_progress t WHERE dag_id = $1 \
-            AND run_of_handed_run IS NOT NULL AND ($2 IS NULL AND instance_id IS NULL \
+            AND run_of_handed_kind = 'event' AND ($2 IS NULL AND instance_id IS NULL \
             OR instance_id = $2) AND EXISTS (SELECT 1 FROM named_events e \
             WHERE e.id = t.run_of_handed_run{uuid}) ON CONFLICT (dag_id, item) DO NOTHING";
         let passed = in_tx!(self, |tx, backend| {
@@ -755,12 +870,14 @@ impl Database {
             let statement = match call {
                 Some(call) => crate::query::query(sql(backend, END_AND_PASS))
                     .bind(dag)
-                    .bind(source)
+                    .bind(&source.source)
+                    .bind(source.kind.as_str())
                     .bind(skipped)
                     .bind(call),
                 None => crate::query::query(sql(backend, PASS))
                     .bind(dag)
-                    .bind(source)
+                    .bind(&source.source)
+                    .bind(source.kind.as_str())
                     .bind(skipped),
             };
             statement.execute(&mut *tx).await?.rows_affected()
@@ -777,22 +894,18 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn pass_trigger_run_stored(
+    pub async fn pass_trigger_item_stored(
         &self,
         dag: &DagId,
-        source: &str,
+        source: &TriggerSource,
         call: &str,
     ) -> Result<bool, DbError> {
-        const PASS: &str = "UPDATE trigger_progress SET run_of_source = $2, \
-            run_of_seen_at = CASE WHEN run_of_seen_at IS NOT NULL AND run_of_seen_at > run_of_handed_at \
-            AND EXISTS (SELECT 1 FROM named_events e WHERE e.id = run_of_handed_run{uuid}) THEN run_of_seen_at ELSE run_of_handed_at END, \
-            run_of_seen_run = CASE WHEN run_of_seen_at IS NOT NULL AND run_of_seen_at > run_of_handed_at \
-            AND EXISTS (SELECT 1 FROM named_events e WHERE e.id = run_of_handed_run{uuid}) THEN run_of_seen_run ELSE run_of_handed_run END, \
-            run_of_handed_run = NULL, run_of_handed_at = NULL, failures = 0, not_before = NULL \
-            WHERE dag_id = $1 AND run_of_handed_run IS NOT NULL AND instance_id = $3";
+        const PASS: &str = item_passed!(
+            " WHERE dag_id = $1 AND run_of_handed_run IS NOT NULL AND instance_id = $4"
+        );
         const KEEP: &str = "INSERT INTO trigger_progress_passed (dag_id, item) \
             SELECT dag_id, run_of_handed_run FROM trigger_progress t WHERE dag_id = $1 \
-            AND run_of_handed_run IS NOT NULL AND instance_id = $2 \
+            AND run_of_handed_kind = 'event' AND instance_id = $2 \
             AND EXISTS (SELECT 1 FROM named_events e WHERE e.id = t.run_of_handed_run{uuid}) \
             ON CONFLICT (dag_id, item) DO NOTHING";
         let passed = in_tx!(self, |tx, backend| {
@@ -803,7 +916,8 @@ impl Database {
                 .await?;
             crate::query::query(sql(backend, PASS))
                 .bind(dag)
-                .bind(source)
+                .bind(&source.source)
+                .bind(source.kind.as_str())
                 .bind(call)
                 .execute(&mut *tx)
                 .await?

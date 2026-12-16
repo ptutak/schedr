@@ -161,6 +161,19 @@ impl Dispatcher {
         Ok(expired.len())
     }
 
+    /// A deposed master may answer the workers it had until `at` (decision 444), in master time.
+    pub const fn set_answered_until(&mut self, at: Timestamp) {
+        self.answered_until = Some(at);
+    }
+
+    /// From when, in master time, nothing answers a process replaced by `now`: no earlier than
+    /// a deposed master's last answers (B373).
+    fn unanswered_from(&self, now: Timestamp) -> Timestamp {
+        let steady = (self.steady)(now);
+        self.answered_until
+            .map_or(steady, |until| until.max(steady))
+    }
+
     /// A worker's agent restarted (a new incarnation), before its stream replaces the old
     /// one's: the attempts the old process may run and the new one doesn't report are marked,
     /// and end `lost` with a `WorkerRestarted` error summary once the old incarnation's lease
@@ -196,7 +209,7 @@ impl Dispatcher {
             }
         }
         self.db.mark_replaced(&left, now).await?;
-        let since = (self.steady)(now);
+        let since = self.unanswered_from(now);
         for attempt_id in &left {
             self.replaced_since
                 .entry(attempt_id.clone())
@@ -276,25 +289,19 @@ impl Dispatcher {
         worker_id: &WorkerId,
         reported: &BTreeSet<&str>,
     ) -> Result<usize, DispatchError> {
-        let unstarted: Vec<StoredAttempt> = self
-            .db
-            .open_attempts(Some(worker_id))
-            .await?
+        let open = self.db.open_attempts(Some(worker_id)).await?;
+        // What ended while it was away is none of its work any more: a loss stored, its commit's
+        // answer lost, was put back in memory (agy's review of B371).
+        let held = open.iter().map(|a| &a.id).collect();
+        self.workers.keep_only(worker_id, &held);
+        let unstarted: Vec<StoredAttempt> = open
             .into_iter()
             // Its current hold reported: a worker's earlier hold is another ID (decision 535).
             .filter(|a| {
-                (!a.started || a.moving) && !reported.contains(a.hold().to_string().as_str())
+                !a.held
+                    && (!a.started || a.moving)
+                    && !reported.contains(a.hold().to_string().as_str())
             })
-            .collect();
-        // Read from the database: after a master's restart the hold isn't in memory yet.
-        let held: BTreeSet<AttemptId> = if unstarted.is_empty() {
-            BTreeSet::new()
-        } else {
-            self.db.replaced_attempts().await?.into_iter().collect()
-        };
-        let unstarted: Vec<StoredAttempt> = unstarted
-            .into_iter()
-            .filter(|a| !held.contains(&a.id))
             .collect();
         let found = unstarted.len();
         self.take_backs
@@ -349,13 +356,14 @@ impl Dispatcher {
     ) -> Result<usize, DispatchError> {
         let left = self.db.replaced_attempts().await?;
         let steady = (self.steady)(now);
+        let first_seen = self.unanswered_from(now);
         self.replaced_since.retain(|id, _| left.contains(id));
         let mut ended = 0;
         for attempt_id in left {
             let since = *self
                 .replaced_since
                 .entry(attempt_id.clone())
-                .or_insert(steady);
+                .or_insert(first_seen);
             if !self.no_hold && steady.duration_since(since) < self.lease {
                 continue;
             }
@@ -366,9 +374,8 @@ impl Dispatcher {
             // waits for another worker again, no move used (Grok's review of decision 443: ended
             // `lost` with no move left, it never ran).
             if attempt.moving {
-                self.db
-                    .clear_replaced(std::slice::from_ref(&attempt.id))
-                    .await?;
+                // The mark goes with its worker, in one statement: cleared apart, a failure
+                // between left the cleanup on a worker gone for good (agy's review of B374).
                 self.take_back_cleanup(&attempt, "its worker restarted before starting it", now)
                     .await?;
                 self.replaced_since.remove(&attempt_id);
@@ -447,7 +454,10 @@ impl Dispatcher {
         // Its refusals go with it (agy's review of M5.2i13: kept, they were scanned each round
         // and named in reasons for good; back, it registers anew and all are forgotten anyway).
         self.forget_refusals_of(worker_id);
-        for attempt in self.db.open_attempts(Some(worker_id)).await? {
+        let open = self.db.open_attempts(Some(worker_id)).await?;
+        // A replaced incarnation's, its process perhaps running on though the new one is gone:
+        // `end_replaced` alone ends them, once its lease is over (B374).
+        for attempt in open.into_iter().filter(|a| !a.held) {
             if attempt.started && !attempt.moving {
                 self.end_lost(in_round, &attempt, lost_summary(worker_id), results, now)
                     .await?;
@@ -504,12 +514,12 @@ impl Dispatcher {
         results: KeptResults,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
-        // Ended or moved here, a replaced incarnation's hold on it is over, whichever path
-        // took it (Grok's review of decision 443: a lost worker's moved cleanup moved again).
+        // Ended or moved here, a replaced incarnation's hold on it is over (Grok's review of
+        // decision 443: a lost worker's moved cleanup moved again). When it began is forgotten
+        // once this is committed, by `end_replaced`: rolled back, the hold doesn't count anew.
         self.db
             .clear_replaced(std::slice::from_ref(&attempt.id))
             .await?;
-        self.replaced_since.remove(&attempt.id);
         // Its message, not the summary's JSON (agy's review of M5.3k).
         let why = ErrorSummary::message_of(&summary);
         self.note(crate::timeline::of_task(

@@ -116,6 +116,70 @@ def test_a_column_named_as_corrected_may_change_and_the_rest_of_the_row_may_not(
     }
 
 
+def handed_tables(value: object, kind: object = None, *, kinds: bool = True) -> dict[str, object]:
+    """Every table of what waits are handed, one row each: its items `value`, its kinds `kind`."""
+    tables: dict[str, tuple[list[str], list[object]]] = {}
+    for (table, kind_column), columns in upgrade().HANDED.items():
+        names, row = tables.setdefault(table, ([], []))
+        names.extend([*columns, *([kind_column] if kinds else [])])
+        row.extend([*(value for _ in columns), *([kind] if kinds else [])])
+    return {table: (names, [tuple(row)]) for table, (names, row) in tables.items()}
+
+
+def test_what_waits_were_handed_must_be_there_before_and_cleared_after() -> None:
+    """Migration 0007 (decision 559): a check on empty columns would show nothing."""
+    check = upgrade()
+    old, migrated = handed_tables("r", kinds=False), handed_tables(None)
+    assert check.handed_empty(old) == []
+    assert check.handed_not_cleared(old, migrated) == []
+    columns = [f"{t}.{c}" for (t, _), names in check.HANDED.items() for c in names]
+    assert len(columns) == 7
+    assert check.handed_empty(handed_tables(None, kinds=False)) == columns
+    assert check.handed_not_cleared(old, handed_tables("r")) == [f"{c}: 1 rows" for c in columns]
+    newer = handed_tables("r", "run")
+    assert check.handed_empty(migrated) == [], "a release that stores the kind"
+    assert check.handed_not_cleared(newer, newer) == []
+    every = [f"{t}.{k}" for t, k in check.HANDED]
+    assert check.kinds_missing(migrated, newer) == []
+    assert check.kinds_missing(migrated, migrated) == every
+    stale = [name for name in every if not name.startswith("trigger_progress.")]
+    assert check.kinds_missing(newer, newer) == stale, "the old release's rows prove nothing"
+
+
+def test_only_the_failing_triggers_own_item_counts_as_kept() -> None:
+    """Another trigger holds an item only while its call runs: gone by the migration."""
+    keeps = upgrade().keeps_item
+
+    def progress(*rows: tuple[str, object]) -> dict[str, object]:
+        return {"trigger_progress": (["dag_id", "run_of_handed_run"], list(rows))}
+
+    assert keeps(progress(("inspect_payment", None), ("upgrade_handed", "e1")))
+    assert not keeps(progress(("inspect_payment", "e1"), ("upgrade_handed", None)))
+    assert not keeps(progress(("inspect_payment", "e1")))
+
+
+def test_packed_is_posted_only_in_the_run_of_its_paid_event() -> None:
+    posted: list[tuple[str, ...]] = []
+
+    class FakeCli:
+        log = Path("/dev/null")
+        asked = 0
+
+        def runs(self, _dag: str) -> list[dict[str, str]]:
+            self.asked += 1
+            old = {"run_id": "old", "state": "running"}
+            return [old, {"run_id": "new", "state": "running"}] if self.asked > 1 else [old]
+
+        def __call__(self, *args: str) -> str:
+            posted.append(args)
+            return ""
+
+    cli = FakeCli()
+    upgrade().post_packed(cli, "order-after", {"old"})
+    assert cli.asked == 2
+    assert posted == [("events", "post", "packed", "--key", "order-after")]
+
+
 def test_json_and_bytes_compare_as_values() -> None:
     comparable = upgrade().comparable
     assert comparable({"b": 1, "a": [2]}) == comparable({"a": [2], "b": 1})

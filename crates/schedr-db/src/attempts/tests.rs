@@ -223,6 +223,7 @@ async fn an_instance_is_assigned_once_with_the_next_try_number() {
             cleanup_moves: 0,
             cleanup_holder: 0,
             moving: false,
+            held: false,
         }
     );
     assert_eq!(

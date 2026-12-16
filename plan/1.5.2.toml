@@ -220,20 +220,29 @@ One type says which (`Handed::Run(RunId)`, `Handed::Event(EventId)`, `Handed::Pa
 `SensorWait`'s `handed` and `waited`, `RunOfSeen`, `LetGo` and what is compared with them. Its
 kind is stored beside the value in a column of its own, written as the item is handed (a new
 migration on SQLite and Postgres; the last release's are never edited): `task_instances`'
-`handed_run` and `waited_run`, `trigger_progress`' handed and seen runs,
-`trigger_progress_passed`' items, `trigger_runs`' `handed_run`. The queries telling a run from an
+`handed_run` and `waited_run`, `trigger_progress`' handed run, `trigger_runs`' `handed_run`. The queries telling a run from an
 event by looking the ID up among the events (`NOT_HANDED`, the retention's kept runs, the
 passes' `EXISTS`) read the kind. Not taken: the kind read from the DAG's present `wait_for`,
 which may have changed since the item was handed; the strings kept.
-To settle at its start: what rows stored before the migration get (their kind found once, by the
-migration, or left unknown), and the spec's statements.
+Settled at its start (decision 559, the user): the migration clears what was handed before it
+(no deployment exists yet) and a check refuses an item without its kind;
+`trigger_progress_passed` holds events only and needs none, and a trigger's cursor is stored with
+its source.
 '''
 done_when = '''
 a handed item's kind is never guessed; a trigger changed from `RunOf` to `EventNamed` (and back)
 with an item handed is tested, as are retention and both backends' migration from 1.5.1's data
 (`make upgrade-check`).
 '''
-status = "planned"
+status = "done"
+done = 2026-12-16
+spec_changes = ["triggers/running/handed-other-kind", "wait-steps/steps/handed-kind"]
+spec_diff = [
+  "-- `triggers/running/handed-other-kind` [decided R1.5.2f2] (D559): A trigger whose `wait_for` changed to another kind passes over the item it was handed, saying that it no longer waits for that kind; its next call gets an item of the new kind.",
+  "+- `triggers/running/handed-other-kind` [built] (D559): A trigger whose `wait_for` changed to another kind passes over the item it was handed, saying that it no longer waits for that kind; its next call gets an item of the new kind.",
+  "-- `wait-steps/steps/handed-kind` [decided R1.5.2f2] (D559): What a waiting sensor or trigger was handed, and what a sensor last answered `NOT_YET` to, is stored with its kind (a run, an event or a Parcel) as it is handed; retries, retention and the trigger's progress read that kind and never guess it.",
+  "+- `wait-steps/steps/handed-kind` [built] (D559): What a waiting sensor or trigger was handed, and what a sensor last answered `NOT_YET` to, is stored with its kind (a run, an event or a Parcel) as it is handed; retries, retention and the trigger's progress read that kind and never guess it.",
+]
 
 [[steps]]
 id = "R1.5.2g"
@@ -290,10 +299,18 @@ scope = '''
 read-only view of the connections, never a copy per call), after R1.5.2b's lint so a grown
 future shows. Stress on CI after the push (paired runs against main): tasks per second and round
 times unchanged.
+First, in a commit of its own (the user, 2026-12-16, after B371's reviews): one record per worker
+process (worker and incarnation) of when it was last heard and whether anything may still answer
+it, with one function giving from when nothing can (its session ended, its last word read again, a
+deposed master's answers allowed for). The worker's loss, the trigger release rule and a replaced
+incarnation's hold ask it, in place of each judging by its own times (B371, B373, B374 were each a
+step missing in one of the three). Behaviour unchanged; then the move, behaviour unchanged too.
 '''
 done_when = '''
 the trigger code no longer reaches into `MasterCore`'s fields; the tests unchanged but for
 their paths; Stress on CI shows no slowdown.
+one function says since when nothing answers a worker process, its three callers keeping no time of
+their own; the clock simulator passes on 600 scenarios.
 '''
 status = "planned"
 

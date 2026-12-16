@@ -10,6 +10,7 @@ pub mod connection;
 pub mod ctx;
 pub mod dag;
 pub mod extension;
+pub mod handed;
 pub mod hold;
 pub mod ids;
 pub mod log_line;
@@ -33,8 +34,9 @@ pub mod version;
 
 pub use connection::ConnectionDef;
 pub use dag::{Dag, DagLocation, Edge, EdgeKind, Group, Params, Resource, ResourceState};
+pub use handed::{Handed, HandedKind, ParcelIdentity};
 pub use ids::{
-    AttemptId, DagId, EventName, EventPrefix, IdError, RunId, TaskId, TaskInstanceId,
+    AttemptId, DagId, EventId, EventName, EventPrefix, IdError, RunId, TaskId, TaskInstanceId,
     TriggerInstanceId, WorkerId,
 };
 pub use notify::{

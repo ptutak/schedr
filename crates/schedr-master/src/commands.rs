@@ -502,7 +502,7 @@ impl Commander {
         let passed =
             crate::core::triggers::pass_handed_run(&self.db, &current.dag, &why, None).await?;
         Ok(match passed {
-            Ok(run) => Outcome::Applied(json!({ "run_id": run })),
+            Ok(item) => Outcome::Applied(json!({ "run_id": item.item() })),
             Err(refused) => {
                 // Applied in a round that failed before its decision was stored (Codex's
                 // review): what it passed is the trigger's last error.
@@ -511,9 +511,8 @@ impl Commander {
                     .and_then(|r| r.last_error)
                     .filter(|_| pending.applying)
                     .and_then(|error| {
-                        let rest = error.strip_prefix("passed run ")?;
-                        let (run, said) = rest.split_once(": ")?;
-                        (said == why).then(|| run.to_owned())
+                        let (id, said) = crate::core::triggers::passed_item(&error)?;
+                        (said == why).then(|| id.to_owned())
                     });
                 match done {
                     Some(run) => Outcome::Applied(json!({ "run_id": run })),

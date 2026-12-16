@@ -788,7 +788,8 @@ async fn a_handed_step_is_no_longer_parked_and_a_look_cleared_during_a_pass_stay
         .await
         .unwrap();
     assert_eq!(db.ready_instances(now).await.unwrap().len(), 0);
-    db.hand_run(&extract, running.as_str(), now).await.unwrap();
+    let handed = schedr_model::Handed::Run(running.clone());
+    db.hand_item(&extract, &handed, now).await.unwrap();
     assert_eq!(
         db.ready_instances(now).await.unwrap().len(),
         1,

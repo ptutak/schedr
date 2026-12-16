@@ -109,6 +109,25 @@ async def blocks() -> str | NotYet:
 with Dag("upgrade_strikes"):
     blocks()
 ''',
+    "upgrade_handed.py": '''"""A trigger whose call fails keeps the event it was handed."""
+
+from schedr import Dag, Event, EventNamed, ReceivedEvent, task, trigger
+from schedr.types import Json
+
+
+@trigger(wait_for=EventNamed("paid"))
+async def fails(event: ReceivedEvent[Json]) -> Event[Json] | None:
+    raise RuntimeError("never done with it")
+
+
+@task
+def never() -> str:
+    return "never"
+
+
+with Dag("upgrade_handed", trigger=fails()):
+    never()
+''',
 }
 # From 1.4.0 on: messages between deployments (B327). The old release sends as `upgrade` and
 # serves its mailbox port under a token; the check sends a message and plays a postman there,
@@ -165,6 +184,7 @@ TRIGGERED_NO_WAIT = ["upgrade_strikes"]
 # Switched on: a poke trigger (its events, its progress), the named-event and run-of ones.
 # `inspect_packing`'s sensor says `NOT_YET` to a `packed` event without data: `sensor_passed`.
 UNPAUSED = ["event_triggers", "inspect_payment", "ship_paid", "tally_orders", "inspect_packing"]
+UNPAUSED += ["upgrade_handed"]
 # Tables the old release can't fill from here, with the reason; none yet.
 NOT_FILLED: dict[str, str] = {}
 # Tables a migration may take rows from or change the old columns of, with the reason.
@@ -180,7 +200,32 @@ CHANGED_COLUMNS: dict[str, dict[str, str]] = {
         "next_fire_at": "a trigger's stored next look, a cache: cleared when `db migrate` "
         "corrects its row, so the trigger loop looks again",
     },
+    "task_instances": dict.fromkeys(
+        ("handed_run", "handed_at", "waited_run", "waited_at"),
+        "what a sensor was handed, its kind not stored: migration 0007 clears it, and a "
+        "sensor waiting looks again (decision 559)",
+    ),
+    "trigger_progress": dict.fromkeys(
+        ("run_of_handed_run", "run_of_handed_at"),
+        "what a trigger was handed, its kind not stored: migration 0007 clears it, and "
+        "its next call is handed an item again (decision 559)",
+    ),
+    "trigger_runs": {
+        "handed_run": "what a trigger's call was handed, its kind not stored: migration 0007 "
+        "clears it (decision 559)",
+    },
 }
+
+# What waits were handed, stored without its kind before migration 0007 (decision 559), by the
+# column its kind is stored in since: each column must hold something in what the old release
+# filled, and nothing after the migration; each kind must be stored again by this tree's run.
+HANDED = {
+    ("task_instances", "handed_kind"): ("handed_run", "handed_at"),
+    ("task_instances", "waited_kind"): ("waited_run", "waited_at"),
+    ("trigger_progress", "run_of_handed_kind"): ("run_of_handed_run", "run_of_handed_at"),
+    ("trigger_runs", "handed_kind"): ("handed_run",),
+}
+KEPT_ROWS = "trigger_progress"
 
 # A table's column names and its rows, each value in a form that compares across reads.
 type Table = tuple[list[str], list[tuple[object, ...]]]
@@ -387,6 +432,63 @@ def lost_rows(
         if missing:
             lost[name] = f"{missing} of {len(rows)} rows gone or changed"
     return lost
+
+
+def handed_empty(tables: Mapping[str, Table]) -> list[str]:
+    """The columns of what waits were handed holding nothing, in a release before their kinds."""
+    return [
+        f"{table}.{column}"
+        for (table, kind), columns in HANDED.items()
+        if kind not in tables[table][0]
+        for column in columns
+        if not held(tables[table], column)
+    ]
+
+
+def handed_not_cleared(before: Mapping[str, Table], after: Mapping[str, Table]) -> list[str]:
+    """The columns still holding what a wait was handed before its kind was stored."""
+    return [
+        f"{table}.{column}: {rows} rows"
+        for (table, kind), columns in HANDED.items()
+        if kind not in before[table][0]
+        for column in columns
+        if (rows := held(after[table], column))
+    ]
+
+
+def kinds_missing(before: Mapping[str, Table], now: Mapping[str, Table]) -> list[str]:
+    """The kinds of what waits are handed that no row has stored since `before`.
+
+    `trigger_progress` has one row a DAG, written over: any row of it with a kind will do, its
+    call's own new row in `trigger_runs` showing it was handed something since.
+    """
+    return [
+        f"{table}.{kind}"
+        for table, kind in HANDED
+        if held(now[table], kind) <= (0 if table == KEPT_ROWS else held(before[table], kind))
+    ]
+
+
+def keeps_item(tables: Mapping[str, Table]) -> bool:
+    """Whether `upgrade_handed`'s trigger holds an item: its failed call never lets it go."""
+    table = tables[KEPT_ROWS]
+    items = column_of(table, "run_of_handed_run")
+    return any(
+        dag == "upgrade_handed" and item is not None
+        for dag, item in zip(column_of(table, "dag_id"), items, strict=True)
+    )
+
+
+def held(table: Table, column: str) -> int:
+    """How many rows hold a value in the column."""
+    return sum(value is not None for value in column_of(table, column))
+
+
+def column_of(table: Table, column: str) -> list[object]:
+    """A column's values, one a row."""
+    columns, rows = table
+    at = columns.index(column)
+    return [row[at] for row in rows]
 
 
 def released_versions() -> list[str]:
@@ -599,6 +701,30 @@ def old_examples(release: str, into: Path) -> Path:
     return into / "examples"
 
 
+def packing_runs(cli: Cli) -> set[str]:
+    """`inspect_packing`'s runs so far."""
+    return {str(r.get("run_id")) for r in cli.runs("inspect_packing")}
+
+
+def post_packed(cli: Cli, key: str, seen: set[str]) -> None:
+    """Posts `packed` for the `paid` event `key` while `inspect_packing`'s sensor waits for it.
+
+    In its run for that event: one not among those `seen` before it was posted.
+
+    It waits 3 s, from its start; posted without data, the sensor says `NOT_YET` to it.
+    """
+    wait_for(
+        lambda: any(
+            r.get("state") == "running" and str(r.get("run_id")) not in seen
+            for r in cli.runs("inspect_packing")
+        ),
+        RUN_LIMIT,
+        "inspect_packing's run",
+        cli.log,
+    )
+    cli("events", "post", "packed", "--key", key)
+
+
 def fill(
     cli: Cli,
     url: str,
@@ -617,6 +743,7 @@ def fill(
     for dag in UNPAUSED:
         cli("dags", "unpause", dag)
     started = {dag: cli.trigger(dag) for dag in [*by_hand, *TRIGGERED_NO_WAIT]}
+    seen = packing_runs(cli)
     cli("events", "post", "paid", "--key", "order-1", "--data", '{"amount": 5}')
     if postman is not None:
         cli("messages", "send", "orders.shipped", "--key", "order-1")
@@ -625,15 +752,7 @@ def fill(
             cli("parcels", "send", "--to", to, "--depot", PARCEL_DEPOT, "--key", "order-1")
         postman()
     cli("runs", "backfill", "nightly", "--from", "2026-11-01T00:00", "--to", "2026-11-02T12:00")
-    # Posted while `inspect_packing`'s sensor waits for it (3 s, from its start); without
-    # data, so the sensor says `NOT_YET` to it.
-    wait_for(
-        lambda: any(r.get("state") == "running" for r in cli.runs("inspect_packing")),
-        RUN_LIMIT,
-        "inspect_packing's run",
-        cli.log,
-    )
-    cli("events", "post", "packed", "--key", "order-1")
+    post_packed(cli, "order-1", seen)
     ended = {dag: cli.wait_for_end(dag, started[dag]) for dag in by_hand}
     started |= {dag: cli.trigger(dag) for dag in AFTER_ORDERS}
     ended |= {dag: cli.wait_for_end(dag, started[dag]) for dag in AFTER_ORDERS}
@@ -641,16 +760,20 @@ def fill(
     if failed := {dag: state for dag, state in ended.items() if state != "success"}:
         raise RuntimeError(f"the old release's runs didn't succeed: {failed}")
 
-    def filled() -> bool:
-        return not missing_tables(table_counts(url), NOT_FILLED)
+    def empty() -> list[str]:
+        if missing := missing_tables(table_counts(url), NOT_FILLED):
+            return missing
+        tables = table_rows(url)
+        # Its own item, not one another trigger holds only while its call runs.
+        kept = [] if keeps_item(tables) else ["what upgrade_handed's trigger was handed"]
+        return handed_empty(tables) or kept
 
     try:
-        wait_for(filled, FILL_LIMIT, "a row in every table", cli.log)
+        wait_for(lambda: not empty(), FILL_LIMIT, "a row in every table", cli.log)
     except RuntimeError:
-        empty = missing_tables(table_counts(url), NOT_FILLED)
         raise RuntimeError(
-            f"the old release left these tables empty: {', '.join(empty)}. Make it fill them "
-            "here, or name them in NOT_FILLED with the reason"
+            f"the old release left these empty: {', '.join(empty())}. Make it fill them here, "
+            "or name a table in NOT_FILLED with the reason"
         ) from None
     return [started[dag] for dag in ended]
 
@@ -709,6 +832,8 @@ def check(binary: Path, python: Path, database: str | None, old: str, work: Path
             parcels=has_parcels(old),
         )
     before = table_rows(url)
+    if nothing := handed_empty(before):
+        raise RuntimeError(f"nothing for the migration to clear in: {', '.join(nothing)}")
     rows = sum(len(r) for _, r in before.values())
     say(f"{old} filled all {len(before)} tables ({rows} rows)")
     # Behind (migrations since the release) or up to date (none yet); anything else, such as
@@ -721,20 +846,33 @@ def check(binary: Path, python: Path, database: str | None, old: str, work: Path
     # its old columns' values the same, and the schema up to date (the standalone below
     # doesn't migrate, so it can't make up for a migration left undone).
     run([binary, "db", "migrate", "--wait"], env=base)
-    if lost := lost_rows(before, table_rows(url), NOT_KEPT, CHANGED_COLUMNS):
+    after = table_rows(url)
+    if lost := lost_rows(before, after, NOT_KEPT, CHANGED_COLUMNS):
         raise RuntimeError(f"the migration lost data: {lost}")
+    if wrong := handed_not_cleared(before, after):
+        raise RuntimeError(f"what waits were handed isn't cleared: {'; '.join(wrong)}")
     status = run([binary, "db", "status"], env=base).strip()
     if not re.search(r": up to date", status):
         raise RuntimeError(f"this tree's `db status` after `db migrate`: {status}")
     say(f"migrated: every table kept its {rows} rows, their values the same")
     new_env = {**base, "SCHEDR_CONFIG__INTERPRETERS__PYTHON__PATH": str(python)}
     with standalone(binary, new_env, work / "new.log", migrate=False) as api:
-        read_back(Cli(binary, api, new_env, work / "new.log"), succeeded, by_hand)
+        read_back(Cli(binary, api, new_env, work / "new.log"), url, after, (succeeded, by_hand))
     say("migrated and read back")
 
 
-def read_back(cli: Cli, succeeded: list[str], by_hand: Sequence[str]) -> None:
-    """This tree's part: what the old release stored is still there and still works."""
+def read_back(
+    cli: Cli,
+    url: str,
+    migrated: Mapping[str, Table],
+    old_runs: tuple[list[str], Sequence[str]],
+) -> None:
+    """This tree's part: what the old release stored is still there and still works.
+
+    `migrated` are the tables as the migration left them; `old_runs` the old release's runs that
+    succeeded and the DAGs triggered by hand.
+    """
+    succeeded, by_hand = old_runs
     runs = {
         str(r.get("run_id")): str(r.get("state"))
         for d in [*by_hand, *AFTER_ORDERS]
@@ -750,7 +888,27 @@ def read_back(cli: Cli, succeeded: list[str], by_hand: Sequence[str]) -> None:
     run_id = cli.trigger("upgrade_check")
     if (state := cli.wait_for_end("upgrade_check", run_id)) != "success":
         raise RuntimeError(f"a new run on the migrated database ended {state}")
-    say(f"{len(succeeded)} old runs, the event and the secret read back; {run_id} ran")
+    # Sensors and trigger functions are handed items again, each kind stored (decision 559).
+    for dag in ("orders", "checked_report"):
+        if (state := cli.wait_for_end(dag, cli.trigger(dag))) != "success":
+            raise RuntimeError(f"a new run of {dag} on the migrated database ended {state}")
+    seen = packing_runs(cli)
+    cli("events", "post", "paid", "--key", "order-after", "--data", '{"amount": 5}')
+    post_packed(cli, "order-after", seen)
+
+    def missing() -> list[str]:
+        return kinds_missing(migrated, table_rows(url))
+
+    try:
+        wait_for(lambda: not missing(), RUN_LIMIT, "the kinds", cli.log)
+    except RuntimeError:
+        raise RuntimeError(
+            f"nothing handed with its kind after the migration: {', '.join(missing())}"
+        ) from None
+    say(
+        f"{len(succeeded)} old runs, the event and the secret read back; {run_id} ran, and "
+        "sensors and triggers were handed items, their kinds stored"
+    )
 
 
 def remove(work: Path) -> None:

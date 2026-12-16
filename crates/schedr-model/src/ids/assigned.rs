@@ -1,5 +1,5 @@
 //! The IDs schedr assigns as it runs, or a worker gives itself: a worker's, an attempt's, a
-//! run's, a task instance's and a trigger instance's. Each is the same string it always was,
+//! run's, a task instance's, a trigger instance's and a named event's. Each is the same string it always was,
 //! given a type so one can't be passed where another is meant: serialized, in its JSON schema,
 //! in SQL and on the wire it is that string, unchanged. They are not checked: a worker's ID or
 //! a UUID comes from where it is made, and a lookup by one never builds anything (`Borrow<str>`).
@@ -151,4 +151,8 @@ assigned_id!(
 assigned_id!(
     /// A trigger instance's ID (a UUID): one trigger's watch, across its runs.
     TriggerInstanceId
+);
+assigned_id!(
+    /// A named event's ID (a UUID).
+    EventId
 );

@@ -237,8 +237,8 @@ async fn slot_problems(
     dispatcher: &Dispatcher,
     found: &mut Vec<String>,
 ) {
-    // A moved cleanup waiting for a worker holds no slot.
-    for attempt in open.iter().filter(|a| !a.worker_id.is_empty()) {
+    // A moved cleanup waiting for a worker holds no slot, nor what a replaced incarnation left.
+    for attempt in open.iter().filter(|a| !a.worker_id.is_empty() && !a.held) {
         // A task's slot, or a wait step's watcher slot (a sensor's).
         let held = dispatcher
             .workers()
@@ -258,7 +258,8 @@ async fn slot_problems(
     let all_open = db.open_attempts(None).await.expect("the attempts read");
     for worker in db.workers().await.expect("the workers read") {
         let gone = matches!(worker.state, WorkerState::Lost | WorkerState::Offline);
-        if gone && all_open.iter().any(|a| a.worker_id == worker.id) {
+        // But what a replaced incarnation left, until its hold's end (B374).
+        if gone && all_open.iter().any(|a| a.worker_id == worker.id && !a.held) {
             found.push(format!(
                 "worker `{}` stored {:?} with an attempt still open",
                 worker.id, worker.state

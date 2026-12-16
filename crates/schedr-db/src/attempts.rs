@@ -118,6 +118,10 @@ use starts::UNSTARTED_ATTEMPTS;
 
 /// A stored attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one row, each its own column"
+)]
 pub struct StoredAttempt {
     /// Its ID.
     pub id: AttemptId,
@@ -146,6 +150,9 @@ pub struct StoredAttempt {
     pub cleanup_holder: u32,
     /// Whether its moved cleanup was assigned, and hasn't been started yet.
     pub moving: bool,
+    /// Whether a replaced incarnation left it behind (decision 443): its process may run on, so
+    /// only the hold's end (`end_replaced`) ends it.
+    pub held: bool,
 }
 
 impl StoredAttempt {
@@ -171,18 +178,21 @@ type AttemptRow = (
     i32,
     i32,
     bool,
+    bool,
 );
 
 const ATTEMPT_BY_ID: &str = "SELECT a.id{text}, a.task_instance_id{text}, t.run_id{text}, \
     t.task_id, a.try_number, a.worker_id, a.status, a.started_at IS NOT NULL, \
     t.map_index, a.task_result IS NOT NULL, a.cleanup_moves, a.cleanup_holder, \
-    a.moved_at IS NOT NULL FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
+    a.moved_at IS NOT NULL, a.replaced_at IS NOT NULL \
+    FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
     WHERE a.id = $1{uuid}";
 const OPEN_ATTEMPTS: &str = concat!(
     "SELECT a.id{text}, a.task_instance_id{text}, t.run_id{text}, \
     t.task_id, a.try_number, a.worker_id, a.status, a.started_at IS NOT NULL, \
     t.map_index, a.task_result IS NOT NULL, a.cleanup_moves, a.cleanup_holder, \
-    a.moved_at IS NOT NULL FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
+    a.moved_at IS NOT NULL, a.replaced_at IS NOT NULL \
+    FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
     WHERE a.status IS NULL AND ",
     worker_attempt!(),
     " AND ($1 IS NULL OR a.worker_id = $1) \
@@ -235,7 +245,8 @@ impl Database {
         const BY_IDS: &str = "SELECT a.id{text}, a.task_instance_id{text}, t.run_id{text}, \
             t.task_id, a.try_number, a.worker_id, a.status, a.started_at IS NOT NULL, \
             t.map_index, a.task_result IS NOT NULL, a.cleanup_moves, a.cleanup_holder, \
-            a.moved_at IS NOT NULL FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
+            a.moved_at IS NOT NULL, a.replaced_at IS NOT NULL \
+            FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
             WHERE a.id IN (SELECT value{uuid} FROM {json_each}($1{json}))";
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -273,6 +284,7 @@ fn stored_attempt(row: AttemptRow) -> Result<StoredAttempt, DbError> {
         moves,
         holder,
         moving,
+        held,
     ) = row;
     Ok(StoredAttempt {
         id: id.into(),
@@ -290,5 +302,6 @@ fn stored_attempt(row: AttemptRow) -> Result<StoredAttempt, DbError> {
         cleanup_moves: u32::try_from(moves).unwrap_or(0),
         cleanup_holder: u32::try_from(holder).unwrap_or(0),
         moving,
+        held,
     })
 }

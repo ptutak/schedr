@@ -1,16 +1,17 @@
 //! Event-triggered DAGs' triggers (M4.11b): one running per DAG, on a worker's watcher slot, from
 //! its bookmark; each new key it finds starts a run.
 
-use schedr_model::WorkerId;
 use schedr_model::{
     DagId, RunEvent, RunId, SensorMode, TaskId, TaskKind, Trigger, TriggerInstanceId,
 };
+use schedr_model::{EventId, Handed, HandedKind, WorkerId};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use schedr_db::dags::NO_FIRE;
-use schedr_db::run_of::{RunOfFrom, RunOfSeen};
+use schedr_db::run_of::{HandedItem, RunOfFrom, RunOfSeen, TriggerSource};
 use schedr_db::runs::ActiveDag;
 use schedr_db::timeline::Level;
 use schedr_db::triggers::{
@@ -132,14 +133,18 @@ pub(crate) fn waits_for(dag: &schedr_model::Dag) -> Option<(&SensorWaitFor, Opti
     Some((wait, *run_retries))
 }
 
-/// What an `@trigger(wait_for=...)`'s cursor is of: its source, as stored with it.
-fn source_of(wait: &SensorWaitFor) -> String {
-    match wait.source() {
-        Some(WaitSource::RunOf(run_of)) => serde_json::to_string(run_of),
-        Some(WaitSource::Event(event)) => serde_json::to_string(event),
-        None => Ok(String::new()),
+/// What an `@trigger(wait_for=...)`'s cursor is of: its source, as stored with it, and the kind
+/// of item it gives.
+fn source_of(wait: &SensorWaitFor) -> TriggerSource {
+    let (source, kind) = match wait.source() {
+        Some(WaitSource::RunOf(run_of)) => (serde_json::to_string(run_of), HandedKind::Run),
+        Some(WaitSource::Event(event)) => (serde_json::to_string(event), HandedKind::Event),
+        None => (Ok(String::new()), HandedKind::Run),
+    };
+    TriggerSource {
+        source: source.unwrap_or_default(),
+        kind,
     }
-    .unwrap_or_default()
 }
 
 /// The most runs one look for the next run to hand passes because they are gone.
@@ -445,12 +450,11 @@ impl MasterCore {
         // again from a little before it, by the keys the DAG has (Codex's review): a post's
         // time is taken before its commit, so one can be stored behind it.
         let source = serde_json::to_string(named).unwrap_or_default();
-        let seen = self.db.run_of_seen(id, &source).await?;
+        let seen = self.db.event_seen_at(id, &source).await?;
         let lookback = SignedDuration::try_from(self.settings.dispatch.event_lookback)
             .unwrap_or(SignedDuration::MAX);
         let since = seen
-            .as_ref()
-            .and_then(|seen| seen.at.checked_sub(lookback).ok())
+            .and_then(|at| at.checked_sub(lookback).ok())
             .map_or(live, |from| from.max(live));
         let wanted = schedr_db::named_events::Wanted {
             of: &named.of,
@@ -489,19 +493,20 @@ impl MasterCore {
         self.scheduler
             .event_runs(dag, &events, last_planned_for, now)
             .await?;
-        let mut last = seen.filter(|seen| seen.at >= live);
-        let mut moved = false;
+        // To the newest acted on, the first of those posted together; never back.
+        let seen = seen.filter(|at| *at >= live);
+        let mut last: Option<&schedr_db::named_events::NamedEvent> = None;
         for posted in &found {
-            if last.as_ref().is_none_or(|last| posted.posted_at > last.at) {
-                last = Some(RunOfSeen {
-                    at: posted.posted_at,
-                    run: posted.id.clone(),
-                });
-                moved = true;
+            let newest = last.map(|last| last.posted_at).or(seen);
+            if newest.is_none_or(|at| posted.posted_at > at) {
+                last = Some(posted);
             }
         }
-        if let Some(last) = last.filter(|_| moved) {
-            self.db.set_run_of_seen(id, &source, &last).await?;
+        if let Some(last) = last {
+            let event = EventId::new(last.id.as_str());
+            self.db
+                .set_event_seen(id, &source, (last.posted_at, &event))
+                .await?;
         }
         Ok(())
     }
@@ -656,7 +661,7 @@ impl MasterCore {
         };
         let last = RunOfSeen {
             at: *last_ended,
-            run: last_run.to_string(),
+            run: last_run.clone(),
         };
         let last_planned_for = self.db.trigger(id).await?.and_then(|r| r.last_planned_for);
         // Their runs stored together, as `EventNamed`'s (B319): a run already started for is a
@@ -908,7 +913,7 @@ impl MasterCore {
             // Not given: the slot reserved for it goes at the rebuild (nothing holds it).
             let db = self.db.clone();
             Box::pin(db.atomically(async {
-                self.db.hand_trigger_run(&dag.dag.id, run).await?;
+                self.db.hand_trigger_item(&dag.dag.id, run).await?;
                 self.refuse_call(dag, &why, now).await
             }))
             .await?;
@@ -922,7 +927,7 @@ impl MasterCore {
         let db = self.db.clone();
         let stored = Box::pin(db.atomically(async {
             if let Some(run) = &handed {
-                self.db.hand_trigger_run(&dag.dag.id, run).await?;
+                self.db.hand_trigger_item(&dag.dag.id, run).await?;
             }
             // The process it is given to: only its word settles the run (agy's tenth review).
             let process = self
@@ -940,9 +945,7 @@ impl MasterCore {
                 .await?;
             // What it was handed, for a late word about it (agy's review of decision note 53).
             if let Some(run) = &handed {
-                self.db
-                    .trigger_run_handed_to(&instance, run.run.as_str())
-                    .await?;
+                self.db.trigger_item_handed_to(&instance, &run.item).await?;
             }
             Ok::<_, CoreError>(())
         }))
@@ -972,7 +975,7 @@ impl MasterCore {
         &self,
         dag: &ActiveDag,
         wait: &SensorWaitFor,
-    ) -> Result<Option<(RunOfSeen, serde_json::Value, bool)>, CoreError> {
+    ) -> Result<Option<(HandedItem, serde_json::Value, bool)>, CoreError> {
         let id = &dag.dag.id;
         let Some(live) = self.db.live_since(id).await? else {
             return Ok(None);
@@ -986,21 +989,24 @@ impl MasterCore {
             None => return Ok(None),
         };
         let task = run_of.task.as_ref();
-        if let Some(handed) = self.db.trigger_run_handed(id).await?
-            && handed.at >= live
-        {
-            if let Some(result) = self
-                .masked_result(&RunId::new(handed.run.as_str()), task)
-                .await?
-            {
-                return Ok(Some((handed, result, false)));
+        if let Some(handed) = self.db.trigger_item_handed(id).await? {
+            let why = match &handed.item {
+                Handed::Run(run) if handed.at >= live => {
+                    if let Some(result) = self.masked_result(run, task).await? {
+                        return Ok(Some((handed, result, false)));
+                    }
+                    Some("it is gone")
+                }
+                // From before it was live: dropped with the rest of them.
+                Handed::Run(_) => None,
+                Handed::Event(_) | Handed::Parcel(_) => Some("its trigger waits for runs now"),
+            };
+            if let Some(why) = why {
+                self.pass_unhandled(id, &source, &handed.item, why).await?;
             }
-            self.db
-                .pass_trigger_run(id, &source, Some(&gone(&handed.run)), None)
-                .await?;
         }
         for _ in 0..GONE_RUNS_OF_A_LOOK {
-            let seen = self.db.run_of_seen(id, &source).await?;
+            let seen = self.db.run_of_seen(id, &source.source).await?;
             let from = match &seen {
                 Some(seen) if seen.at >= live => RunOfFrom::After(seen),
                 _ => RunOfFrom::Since(live),
@@ -1009,18 +1015,16 @@ impl MasterCore {
             let Some((run, _, ended)) = found.into_iter().next() else {
                 return Ok(None);
             };
-            let next = RunOfSeen {
-                at: ended,
-                run: run.into_string(),
-            };
-            if let Some(result) = self
-                .masked_result(&RunId::new(next.run.as_str()), task)
-                .await?
-            {
+            if let Some(result) = self.masked_result(&run, task).await? {
+                let next = HandedItem {
+                    at: ended,
+                    item: Handed::Run(run),
+                };
                 return Ok(Some((next, result, true)));
             }
-            tracing::warn!(dag = %id, run = %next.run, "a run to hand is gone; passed");
-            self.db.set_run_of_seen(id, &source, &next).await?;
+            tracing::warn!(dag = %id, %run, "a run to hand is gone; passed");
+            let next = RunOfSeen { at: ended, run };
+            self.db.set_run_of_seen(id, &source.source, &next).await?;
         }
         Ok(None)
     }
@@ -1032,29 +1036,34 @@ impl MasterCore {
         &self,
         id: &DagId,
         event: &EventNamed,
-        source: &str,
+        source: &TriggerSource,
         live: Timestamp,
-    ) -> Result<Option<(RunOfSeen, serde_json::Value, bool)>, CoreError> {
-        if let Some(handed) = self.db.trigger_run_handed(id).await?
-            && handed.at >= live
-        {
-            if let Some(found) = self.db.named_events_by_id(handed.run.as_str()).await? {
-                return Ok(Some((handed, crate::dispatch::event_value(&found), false)));
+    ) -> Result<Option<(HandedItem, serde_json::Value, bool)>, CoreError> {
+        if let Some(handed) = self.db.trigger_item_handed(id).await? {
+            let why = match &handed.item {
+                Handed::Event(event) if handed.at >= live => {
+                    if let Some(found) = self.db.named_events_by_id(event).await? {
+                        return Ok(Some((handed, crate::dispatch::event_value(&found), false)));
+                    }
+                    Some("it is gone")
+                }
+                // From before it was live: dropped with the rest of them.
+                Handed::Event(_) => None,
+                Handed::Run(_) | Handed::Parcel(_) => Some("its trigger waits for events now"),
+            };
+            if let Some(why) = why {
+                self.pass_unhandled(id, source, &handed.item, why).await?;
             }
-            self.db
-                .pass_trigger_run(id, source, Some(&gone(&handed.run)), None)
-                .await?;
         }
         // From a little before the last one passed, by what was passed (Codex's review of part
         // 1): a post's time is taken before its commit, so one can be stored behind it.
-        let seen = self.db.run_of_seen(id, source).await?;
+        let seen = self.db.event_seen_at(id, &source.source).await?;
         let lookback = SignedDuration::try_from(self.settings.dispatch.event_lookback)
             .unwrap_or(SignedDuration::MAX);
         // Never below what was forgotten (a lookback raised meanwhile; Grok's review).
         let floor = self.db.passed_floor(id).await?;
         let since = seen
-            .as_ref()
-            .and_then(|seen| seen.at.checked_sub(lookback).ok())
+            .and_then(|at| at.checked_sub(lookback).ok())
             .map_or(live, |from| from.max(live))
             .max(floor.unwrap_or(live));
         let wanted = schedr_db::named_events::Wanted {
@@ -1068,9 +1077,9 @@ impl MasterCore {
         }
         Ok(found.map(|found| {
             let value = crate::dispatch::event_value(&found);
-            let next = RunOfSeen {
+            let next = HandedItem {
                 at: found.posted_at,
-                run: found.id,
+                item: Handed::Event(EventId::new(found.id)),
             };
             (next, value, true)
         }))
@@ -1405,7 +1414,7 @@ impl MasterCore {
         // Stored: done with the item its call was given (one dropped above is handed again).
         if let Some((wait, _)) = waits_for(&dag.dag) {
             self.db
-                .pass_trigger_run_stored(&record.dag_id, &source_of(wait), instance.as_str())
+                .pass_trigger_item_stored(&record.dag_id, &source_of(wait), instance.as_str())
                 .await?;
         }
         self.metrics.trigger_event(started.is_some());
@@ -1565,6 +1574,21 @@ impl MasterCore {
         Ok(record.filter(|r| holds(r, worker_id, instance)))
     }
 
+    /// Passes what `id`'s trigger was handed and can't be called with any more, and `why`: gone,
+    /// or of another kind than it waits for now (decision 559).
+    async fn pass_unhandled(
+        &self,
+        id: &DagId,
+        source: &TriggerSource,
+        item: &Handed,
+        why: &str,
+    ) -> Result<(), CoreError> {
+        self.db
+            .pass_trigger_item(id, source, Some(&passed(item, why)), None)
+            .await?;
+        Ok(())
+    }
+
     /// A DAG as it is now, if it is.
     async fn active_dag(&self, dag_id: &DagId) -> Result<Option<ActiveDag>, CoreError> {
         Ok(self.db.active_dags_of(&[dag_id]).await?.into_iter().next())
@@ -1581,7 +1605,7 @@ impl MasterCore {
     ) -> Result<bool, CoreError> {
         let passed = self
             .db
-            .pass_trigger_run(dag_id, &source_of(wait), None, call)
+            .pass_trigger_item(dag_id, &source_of(wait), None, call)
             .await?;
         if passed
             && let Some(dag) = self.active_dag(dag_id).await?
@@ -1717,7 +1741,7 @@ impl MasterCore {
         let Some(let_go) = self.db.take_let_go(instance, (worker_id, &process)).await? else {
             return Ok(());
         };
-        let told = Told::LetGo(let_go.handed_run.as_deref());
+        let told = Told::LetGo(let_go.handed.as_ref());
         let failed = !stopped.error_kind.is_empty() && stopped.error_kind != TRIGGER_NOT_PLACED;
         // A running run's failure or return counts as its own stop's would have (B308); a clean
         // end, a refusal, or a stopping run's word as a stop it was told.
@@ -2286,11 +2310,11 @@ impl MasterCore {
         Ok(match told {
             Told::Held => true,
             Told::LetGo(None) => false,
-            Told::LetGo(Some(run)) => self
+            Told::LetGo(Some(item)) => self
                 .db
-                .trigger_run_handed(dag)
+                .trigger_item_handed(dag)
                 .await?
-                .is_some_and(|handed| handed.run == run),
+                .is_some_and(|handed| handed.item == *item),
         })
     }
 
@@ -2427,6 +2451,31 @@ impl MasterCore {
             .then(|| since.checked_add(hold_for).unwrap_or(Timestamp::MAX))
     }
 
+    /// Before `hold`, running and due only by its worker's silence, is let go: nothing may answer
+    /// that worker any more (B371, the rule of [`Self::lose_if_silent`]), or a heartbeat answered
+    /// meanwhile would let the run go on beside the one placed next. Its session goes first (an
+    /// earlier run of it may have seen to that), then its last word is read again: `Continue`
+    /// with the word to let the run go on, or, heard, `Break` with the next moment it may be.
+    pub(super) async fn heard_as_unanswered(
+        &mut self,
+        hold: &TriggerHold,
+        word: TriggerWord,
+        now: Timestamp,
+    ) -> Result<ControlFlow<Timestamp, TriggerWord>, CoreError> {
+        let by_silence = !hold.stopping
+            && word == TriggerWord::Unsettled
+            && !self.trigger_facts.never_sent.contains(&hold.instance_id);
+        if !by_silence || !self.its_process(hold) {
+            return Ok(ControlFlow::Continue(word));
+        }
+        self.disconnected(&hold.worker_id, now).await?;
+        let word = self
+            .arrivals
+            .trigger_word(&hold.worker_id, &hold.instance_id, true);
+        let moment = self.release_moment(hold, word, (self.steady)(now));
+        Ok(moment.map_or(ControlFlow::Continue(word), ControlFlow::Break))
+    }
+
     /// The release rule (decision note 52), the one place a trigger run is let go on time: a
     /// stopping run a hold after it was told to stop; a running one a hold after the later of
     /// its process's last word and its assignment, or at once if its assignment was never sent.
@@ -2470,6 +2519,13 @@ impl MasterCore {
         }
         let let_go = async {
             for (hold, word) in &due {
+                let word = match self.heard_as_unanswered(hold, *word, now).await? {
+                    ControlFlow::Continue(word) => word,
+                    ControlFlow::Break(at) => {
+                        next = Some(next.map_or(at, |n| n.min(at)));
+                        continue;
+                    }
+                };
                 // A stop that arrived while an earlier one was let go is honoured (agy's review
                 // of decision note 53); the word decided on is the one acted on.
                 let its_process = self.its_process(hold);
@@ -2480,7 +2536,7 @@ impl MasterCore {
                 {
                     continue;
                 }
-                self.let_go(hold, *word, now).await?;
+                self.let_go(hold, word, now).await?;
             }
             Ok::<_, CoreError>(())
         }
@@ -2611,38 +2667,44 @@ pub(crate) async fn pass_handed_run(
     dag: &schedr_model::Dag,
     why: &str,
     call: Option<&str>,
-) -> Result<Result<String, String>, DbError> {
+) -> Result<Result<Handed, String>, DbError> {
     let id = &dag.id;
     let Some((wait, _)) = waits_for(dag) else {
         return Ok(Err(format!(
             "DAG `{id}`: its trigger isn't called for another DAG's runs (`wait_for=`)"
         )));
     };
-    let Some(handed) = db.trigger_run_handed(id).await? else {
+    let Some(HandedItem { item, .. }) = db.trigger_item_handed(id).await? else {
         return Ok(Err(format!("DAG `{id}`: its trigger has no run to skip")));
     };
-    let why = fit_error(&format!("passed run {}: {why}", handed.run));
+    let why = fit_error(&passed(&item, why));
     if !db
-        .pass_trigger_run(id, &source_of(wait), Some(&why), call)
+        .pass_trigger_item(id, &source_of(wait), Some(&why), call)
         .await?
     {
         return Ok(Err(format!(
-            "DAG `{id}`: its trigger is being called with run {}; skip once that call has ended",
-            handed.run
+            "DAG `{id}`: its trigger is being called with {item}; skip once that call has ended"
         )));
     }
     tracing::warn!(
         dag = %id,
-        run = %handed.run,
+        %item,
         why,
-        "a trigger's run was passed"
+        "a trigger's item was passed"
     );
-    Ok(Ok(handed.run))
+    Ok(Ok(item))
 }
 
-/// Why a run handed to a trigger was passed: it is gone.
-fn gone(run: &str) -> String {
-    format!("passed run {run}: it is gone")
+/// What a trigger's last error says of an item passed: `passed run <its ID>: <why>`.
+pub(super) fn passed(item: &Handed, why: &str) -> String {
+    format!("passed {item}: {why}")
+}
+
+/// The ID of the item `error` says was passed, and why ([`passed`] read back).
+pub(crate) fn passed_item(error: &str) -> Option<(&str, &str)> {
+    let (item, why) = error.strip_prefix("passed ")?.split_once(": ")?;
+    let (_kind, id) = item.split_once(' ')?;
+    Some((id, why))
 }
 
 /// Whether this worker has this run of a trigger.
@@ -2772,7 +2834,7 @@ enum Told<'a> {
     Held,
     /// A run the release rule let go, with the run it was handed (none: nothing to pass): a call
     /// may have started since with another (agy's review of decision note 53).
-    LetGo(Option<&'a str>),
+    LetGo(Option<&'a Handed>),
 }
 
 /// What a trigger operation may change in memory, copied before its transaction

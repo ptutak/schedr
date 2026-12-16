@@ -5492,3 +5492,22 @@ What a `wait_for` was handed holds one of three kinds of ID and stays a string u
 
 Not chosen: A, `DagId` and `TaskId` left strings wherever they come from a row or a message (the
 types then say nothing about most values).
+
+### <a id="D559"></a>2026-12-16: What a wait was handed is stored with its kind
+
+R1.5.2f gave every ID its type but one: what a `wait_for` was handed is a run's ID, an event's or a
+Parcel's whole identity (`federation/sender/id`), in one string, its reader taking the kind from
+the DAG's present `wait_for` and some queries looking the ID up among the events to tell. The user
+asked for a union, and chose the kind stored beside the item as it is handed (option A of three).
+On rows stored before: no deployment of schedr's exists yet, so nothing is converted (the user:
+clear them, with an ordinary migration kept as the rule and for CI): 0007 clears what was handed,
+adds the kind columns and has the database refuse an item without its kind; a sensor or trigger
+waiting over the upgrade looks again. A trigger's cursor stays, as it is stored with its source.
+
+Found reading the code (Claude): passing an item moved the trigger's cursor to it whatever it was,
+so a trigger changed from runs to events began from the run's end. An item of another kind than
+the trigger waits for now is passed without moving the cursor.
+
+Not chosen: the kind taken from the DAG's present `wait_for` (wrong once it changed); the strings
+kept; old rows labelled by looking each up (more SQL and cases for data nobody has); 1.5.1's
+migrations edited in place (released: never edited).

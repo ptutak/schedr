@@ -143,9 +143,9 @@ async fn a_deposed_master_doesnt_record_the_run_a_sensor_was_handed() {
     let now: Timestamp = "2026-10-23T08:00:00Z".parse().unwrap();
     let instance = "01a1b600-0000-7000-8000-000000000000";
     let handed = master
-        .hand_run(
+        .hand_item(
             &TaskInstanceId::new(instance),
-            RunId::new("r1").as_str(),
+            &schedr_model::Handed::Run(RunId::new("r1")),
             now,
         )
         .await;

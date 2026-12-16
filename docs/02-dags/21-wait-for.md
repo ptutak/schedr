@@ -132,7 +132,8 @@ passed, the reason kept as its last error. Without it, the trigger keeps trying 
 <dag>` says which run it is called for. A skip is refused while a call runs: skip once it has
 ended. Only runs that
 end while the DAG is live count; a run it was given before a pause, or before its trigger
-changed, is dropped with the rest. It can't be a `@trigger.poke`, take `restart_if_idle`, or wait
+changed, is dropped with the rest. Changed to wait for events instead (or from events to runs), it
+passes what it was given before, saying so as its last error. It can't be a `@trigger.poke`, take `restart_if_idle`, or wait
 for its own DAG's runs.
 
 `schedr.testing.run_trigger(on_big_orders(least=40), run=RunResult(...))` calls it once in the

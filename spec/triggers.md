@@ -7,6 +7,7 @@
 - `triggers/running/failures` [built] (D349): A poke's error keeps the bookmark; a generator that returned stops until its code or version changes; queue limits and idle restarts apply, strikes and consecutive errors kept.
 - `triggers/running/cancel-grace` [built] (D522): `[triggers] cancel_grace` (5 s) is the time between SIGTERM and SIGKILL for every stop of a trigger; a lost worker's trigger is placed elsewhere only after it, so one never runs twice; tasks and wait steps keep `[master] cancel_grace` (30 s).
 - `triggers/running/loop` [built] (D486): The trigger pass runs in its own loop beside the round, woken by a write in this master, a posted event its triggers wait for, a stored moment (`next_fire_at`) come or unknown, a trigger's state changing, or the next tick after a failure; at most one pass every 50 ms, skipped when no trigger is on or running.
+- `triggers/running/handed-other-kind` [built] (D559): A trigger whose `wait_for` changed to another kind passes over the item it was handed, saying that it no longer waits for that kind; its next call gets an item of the new kind.
 
 ## switch
 

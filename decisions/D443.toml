@@ -7,8 +7,10 @@ section = "Identity and connection"
 summary = '''
 When a worker registers as a new incarnation, the started attempts its journal doesn't report
 end `lost` only once the old incarnation's lease is over in master time, counted from the
-registration (the old stream gets no more heartbeat answers). The hold is stored with each
-attempt, so a master restart keeps it, counting afresh. Ordinary tasks of an old process still
+registration (the old stream gets no more heartbeat answers), and after a takeover no earlier
+than when the deposed master stops answering (D444). The hold is stored with each
+attempt, so a master restart keeps it, counting afresh; the new incarnation lost or gone too, the
+hold alone still ends them. Ordinary tasks of an old process still
 alive keep the at-least-once guarantee of a lost worker. Not chosen: stopping every task at
 the lease; refusing the new incarnation until the old one is lost.
 '''

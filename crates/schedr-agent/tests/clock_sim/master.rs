@@ -2005,11 +2005,11 @@ impl Sim {
     async fn check_passed(&mut self) {
         let handed = self
             .db
-            .trigger_run_handed(&DagId::new(FOLLOW).unwrap())
+            .trigger_item_handed(&DagId::new(FOLLOW).unwrap())
             .await
             .ok()
             .flatten()
-            .map(|h| h.run);
+            .map(|h| h.item.item().into_owned());
         if let Some(was) = self.handed.take()
             && handed.as_ref() != Some(&was)
             && !self.done_with.contains_key(&was)

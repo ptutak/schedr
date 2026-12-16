@@ -1,0 +1,22 @@
+title = "What a wait was handed is stored with its kind"
+date = 2026-12-16
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "wait-steps"  # a topic of design/README.md
+section = "What a wait step is"  # the subheading of the topic's page it goes under
+summary = '''
+What a waiting sensor or trigger was handed is one of three things, a run, an event or a Parcel,
+stored with its kind (`handed_kind`, `waited_kind`, `run_of_handed_kind`) as it is handed, the
+database refusing one without the other; in code a `Handed`. Retries, retention and a trigger's
+progress read the kind. A trigger passes an item of another kind than its `wait_for` now takes
+without moving its cursor, saying it no longer waits for that kind. Migration 0007 clears the
+items handed before it.
+'''
+history = "JOURNAL.md#D559"  # <a id="D559"></a> starts its JOURNAL.md entry
+step = "R1.5.2f2"  # the plan step that builds it; "later"; "n/a" for a rule
+code = ["crates/schedr-model/src/handed.rs::Handed", "crates/schedr-db/src/run_of.rs::hand_trigger_item", "crates/schedr-db/src/run_of.rs::stored_item", "crates/schedr-master/src/core/triggers.rs::pass_unhandled", "scripts/upgrade_check.py::handed_not_cleared"]
+changes = ["triggers/running/handed-other-kind", "wait-steps/steps/handed-kind"]
+diff = [
+  "+- `triggers/running/handed-other-kind` [decided R1.5.2f2] (D559): A trigger whose `wait_for` changed to another kind passes over the item it was handed, saying that it no longer waits for that kind; its next call gets an item of the new kind.",
+  "+- `wait-steps/steps/handed-kind` [decided R1.5.2f2] (D559): What a waiting sensor or trigger was handed, and what a sensor last answered `NOT_YET` to, is stored with its kind (a run, an event or a Parcel) as it is handed; retries, retention and the trigger's progress read that kind and never guess it.",
+]

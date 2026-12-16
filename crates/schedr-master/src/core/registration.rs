@@ -70,8 +70,10 @@ impl MasterCore {
             .get_mut(worker_id)
             .is_some_and(|connection| std::mem::replace(&mut connection.live, false));
         self.dispatcher.worker_disconnected(worker_id);
-        // Its session too: a worker not live has none (M5.3i).
+        // Its session too: a worker not live has none (M5.3i), and what its stream still brings
+        // is no sign of life (agy's review of B371).
         self.sessions.remove(worker_id, None);
+        self.arrivals.close_stream(worker_id);
         was
     }
 

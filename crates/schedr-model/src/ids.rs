@@ -14,7 +14,7 @@ mod assigned;
 #[cfg(test)]
 mod tests;
 
-pub use assigned::{AttemptId, RunId, TaskInstanceId, TriggerInstanceId, WorkerId};
+pub use assigned::{AttemptId, EventId, RunId, TaskInstanceId, TriggerInstanceId, WorkerId};
 
 /// The longest allowed identifier, in bytes.
 pub const MAX_ID_LEN: usize = 250;

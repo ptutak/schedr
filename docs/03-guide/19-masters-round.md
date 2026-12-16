@@ -255,9 +255,13 @@ Under the lock (`assign_round`):
 
 1. Parse jobs past their time given to the next worker (memory; `AssignParse` messages).
 2. Lost workers: a connection whose last handled or arrived message is older than
-   `lease_timeout` (a `Register` counts only while it waits, B267). Per lost worker **one
-   transaction** (`forget`): its state, and each open attempt ended `lost` or its cleanup
-   taken back; then its parse jobs and connection jobs moved.
+   `lease_timeout` (a `Register` counts only while it waits, B267). Each is judged once nothing
+   answers it any more (`lose_if_silent`, B371): its session is taken out, in memory, then its
+   last word read again; heard meanwhile, it is only disconnected (one UPDATE) and connects
+   again. Per lost worker **one transaction** (`forget`): its state, and each open attempt ended
+   `lost` or its cleanup taken back, but one a replaced incarnation left (`replaced_attempts`,
+   a SELECT if any is open), which `end_replaced` ends (B374); then its parse jobs and
+   connection jobs moved.
 3. Announcements (`announce_runs`, `announce_events`, core/announce.rs, M5.2i8):
    `unannounced_runs`, a SELECT of up to 200 runs started (a `started_at`) and not yet announced (the
    partial index `runs_unannounced`), each DAG's version from the cache; then **one

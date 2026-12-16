@@ -299,6 +299,48 @@ impl MasterCore {
         }
     }
 
+    /// Whether `worker_id`, known here, has been silent for over the lease: since the later of its
+    /// last handled message and its last arrived one.
+    fn is_silent(&self, worker_id: &WorkerId, now: Timestamp) -> bool {
+        let Some(connection) = self.connections.get(worker_id) else {
+            return false;
+        };
+        let lease = SignedDuration::try_from(self.settings.dispatch.lease_timeout)
+            .unwrap_or(SignedDuration::MAX);
+        let heard = connection.heard;
+        let seen = self
+            .arrivals
+            .last(worker_id)
+            .map_or(heard, |a| a.max(heard));
+        (self.steady)(now).duration_since(seen) > lease
+    }
+
+    /// The rule of a worker's loss (B371): it is judged lost only once nothing answers it any
+    /// more. Its session goes first, then its last word is read again: a stream's reader notes
+    /// an arrival before it answers, and answers only a current session, so a worker answered
+    /// meanwhile (its cutoff moved on) is seen here. It is disconnected then, and connects
+    /// again; silent still, it is lost.
+    pub(super) async fn lose_if_silent(
+        &mut self,
+        in_round: &InRound,
+        worker_id: &WorkerId,
+        outgoing: &mut Vec<Outgoing>,
+        now: Timestamp,
+    ) -> Result<(), CoreError> {
+        let was_live = self.not_live(worker_id);
+        if self.is_silent(worker_id, now) {
+            return self
+                .forget(in_round, worker_id, WorkerState::Lost, now, outgoing)
+                .await;
+        }
+        if was_live {
+            self.db
+                .set_worker_state(worker_id, WorkerState::Disconnected, now)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// A round's last part: parse jobs past their time given again, lost workers forgotten.
     pub(super) async fn round_rest(
         &mut self,
@@ -308,21 +350,14 @@ impl MasterCore {
     ) -> Result<(), CoreError> {
         let expired = self.discovery.jobs_mut().expire(now);
         outgoing.extend(expired.into_iter().map(assign_parse));
-        let lease = SignedDuration::try_from(self.settings.dispatch.lease_timeout)
-            .unwrap_or(SignedDuration::MAX);
-        let steady = (self.steady)(now);
-        let lost: Vec<WorkerId> = self
+        let silent: Vec<WorkerId> = self
             .connections
-            .iter()
-            .filter(|(id, c)| {
-                // The later of its last handled message and its last arrived one.
-                let seen = self.arrivals.last(id).map_or(c.heard, |a| a.max(c.heard));
-                steady.duration_since(seen) > lease
-            })
-            .map(|(id, _)| id.clone())
+            .keys()
+            .filter(|id| self.is_silent(id, now))
+            .cloned()
             .collect();
-        for worker_id in lost {
-            self.forget(in_round, &worker_id, WorkerState::Lost, now, outgoing)
+        for worker_id in silent {
+            self.lose_if_silent(in_round, &worker_id, outgoing, now)
                 .await?;
         }
         // The runs started and the events posted since, announced (RUN_STARTED, EVENT_POSTED,

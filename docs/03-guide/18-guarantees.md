@@ -91,7 +91,8 @@ it has handled. The worker has three limits of its own, and the earliest wins fo
 At the earliest of the three limits, the worker begins stopping a `cleanup_anywhere`
 task. It sends SIGTERM, then SIGKILL after the cancel grace if needed. Its cleanup waits. The
 master holds the worker until 60 s of master time after its last message, and a round past
-that marks it lost. It heard that heartbeat no earlier than it was sent, so stopping begins
+that marks it lost: it ends the worker's stream first, so no heartbeat is answered any more,
+then looks once more for a message that arrived meanwhile, and only then stores the loss. It heard that heartbeat no earlier than it was sent, so stopping begins
 before the loss. The move wait leaves time for the process group to stop.
 
 The master-time bound keeps a message held on its way from moving the cutoff later
@@ -132,10 +133,12 @@ not extend the hold.
 | 0 s of master time | Marks the started attempts the new journal does not report. | | Sends `Register`. |
 | By its bound of its last stamp plus 60 s | | It begins stopping its `cleanup_anywhere` tasks. That stamp is at or before the mark. | |
 | 60 s of master time after the mark | Ends those attempts lost. | An ordinary task can still be running. | |
-| After a restart | Keeps the mark, and counts the 60 s from when this master first sees the attempt. | | |
+| After a restart or a takeover | Keeps the mark, and counts the 60 s from when this master first sees the attempt, but not from before a deposed master stops answering (20 s after the takeover). | | |
 
 When the assigned worker reports the attempt in its journal, the master clears the mark.
 An attempt allowed to continue is therefore not ended when the hold runs out.
+The new incarnation going away, shut down or lost itself, ends none of the marked attempts
+early: the old process may still be running them, and the hold alone ends them.
 
 ### A new leader's wait, and the lease epoch
 

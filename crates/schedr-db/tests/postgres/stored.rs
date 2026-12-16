@@ -588,7 +588,8 @@ async fn a_trigger_s_events_and_bookmark_are_stored() {
     reason = "its steps, their typed IDs spelled out"
 )]
 async fn the_runs_of_another_dag_are_found_after_a_cursor_on_postgres() {
-    use schedr_db::run_of::{Matching, RunOfFrom, RunOfSeen};
+    use schedr_db::run_of::{HandedItem, Matching, RunOfFrom, RunOfSeen, TriggerSource};
+    use schedr_model::{Handed, HandedKind};
     let (db, run_id) = with_instances().await;
     let ended = ts("2026-10-21T08:30:00Z");
     db.update_instances(
@@ -637,7 +638,7 @@ async fn the_runs_of_another_dag_are_found_after_a_cursor_on_postgres() {
         assert_eq!(since[0].0, run_id);
         let seen = RunOfSeen {
             at: since[0].2,
-            run: String::from(run_id.clone()),
+            run: run_id.clone(),
         };
         let after = db
             .succeeded_since(
@@ -651,9 +652,7 @@ async fn the_runs_of_another_dag_are_found_after_a_cursor_on_postgres() {
         assert_eq!(after, [], "strictly after");
         let earlier = RunOfSeen {
             at: since[0].2,
-            run: String::from(RunId::new(
-                "00000000-0000-0000-0000-000000000000".to_owned(),
-            )),
+            run: RunId::new("00000000-0000-0000-0000-000000000000"),
         };
         let tie = db
             .succeeded_since(
@@ -677,7 +676,7 @@ async fn the_runs_of_another_dag_are_found_after_a_cursor_on_postgres() {
     }
     let seen = RunOfSeen {
         at: ended,
-        run: String::from(run_id.clone()),
+        run: run_id.clone(),
     };
     db.set_run_of_seen(&DagId::new("sync").unwrap(), r#"{"dag":"orders"}"#, &seen)
         .await
@@ -695,40 +694,44 @@ async fn the_runs_of_another_dag_are_found_after_a_cursor_on_postgres() {
         None
     );
     // An `@trigger(wait_for=...)`'s run handed, then passed (decision 353).
-    let handed = RunOfSeen {
-        at: ended,
-        run: String::from(run_id.clone()),
+    let source = |kind| TriggerSource {
+        source: r#"{"dag":"other"}"#.to_owned(),
+        kind,
     };
-    db.hand_trigger_run(&DagId::new("sync").unwrap(), &handed)
-        .await
-        .unwrap();
+    let handed = HandedItem {
+        at: ended,
+        item: Handed::Run(run_id.clone()),
+    };
+    db.hand_trigger_item(&sync(), &handed).await.unwrap();
     assert_eq!(
-        db.trigger_run_handed(&DagId::new("sync").unwrap())
-            .await
-            .unwrap(),
+        db.trigger_item_handed(&sync()).await.unwrap(),
         Some(handed.clone())
     );
+    // Its trigger waits for events now: passed, the cursor left where it was (decision 559).
+    let events = source(HandedKind::Event);
     assert!(
-        db.pass_trigger_run(
-            &DagId::new("sync").unwrap(),
-            r#"{"dag":"other"}"#,
-            Some("skipped"),
-            None
-        )
-        .await
-        .unwrap()
-    );
-    assert_eq!(
-        db.trigger_run_handed(&DagId::new("sync").unwrap())
+        db.pass_trigger_item(&sync(), &events, Some("other kind"), None)
             .await
-            .unwrap(),
+            .unwrap()
+    );
+    assert_eq!(db.trigger_item_handed(&sync()).await.unwrap(), None);
+    assert_eq!(
+        db.event_seen_at(&sync(), &events.source).await.unwrap(),
         None
     );
-    assert_eq!(
-        db.run_of_seen(&DagId::new("sync").unwrap(), r#"{"dag":"other"}"#)
+    db.hand_trigger_item(&sync(), &handed).await.unwrap();
+    assert!(
+        db.pass_trigger_item(&sync(), &source(HandedKind::Run), Some("skipped"), None)
             .await
-            .unwrap(),
-        Some(handed)
+            .unwrap()
+    );
+    assert_eq!(db.trigger_item_handed(&sync()).await.unwrap(), None);
+    assert_eq!(
+        db.run_of_seen(&sync(), r#"{"dag":"other"}"#).await.unwrap(),
+        Some(RunOfSeen {
+            at: ended,
+            run: run_id.clone(),
+        })
     );
     db.set_paused_at(&sync(), true, ts(NOW)).await.unwrap();
     assert_eq!(
