@@ -127,11 +127,15 @@ impl Commander {
         }
     }
 
-    /// The commander applying at most `per_round` commands a round.
+    /// A commander over `db`, told by the master's `settings` (R1.5.2e): `[backfill] max_runs`
+    /// and the commands a round applies.
     #[must_use]
-    pub const fn with_commands_per_round(mut self, per_round: u32) -> Self {
-        self.per_round = per_round;
-        self
+    pub fn of(db: Database, settings: &crate::core::Settings) -> Self {
+        Self {
+            backfill_max_runs: settings.backfill_max_runs,
+            per_round: settings.rounds.commands,
+            ..Self::new(db)
+        }
     }
 
     /// Refuses a backfill whose range has more than `max_runs` fire times (`[backfill]

@@ -342,11 +342,11 @@ async fn a_lost_workers_trigger_goes_elsewhere_only_after_the_cancel_grace() {
         .unwrap();
     let secs = |d: std::time::Duration| i64::try_from(d.as_secs()).unwrap();
     let (lease, grace) = (
-        secs(core.settings.lease_timeout),
-        secs(core.settings.trigger_cancel_grace),
+        secs(core.settings.dispatch.lease_timeout),
+        secs(core.settings.dispatch.trigger_cancel_grace),
     );
     assert!(
-        grace < secs(core.settings.cancel_grace),
+        grace < secs(core.settings.dispatch.cancel_grace),
         "a trigger's own, shorter"
     );
     assert_eq!(assign.cancel_grace_ms, 5_000, "given with its trigger");
@@ -1816,10 +1816,11 @@ async fn an_unknown_call_held_from_its_first_report_whatever_reconnects_came_bet
     let secs = |d: std::time::Duration| i64::try_from(d.as_secs()).unwrap();
     let held = secs(
         core.settings
+            .dispatch
             .cancel_grace
-            .saturating_add(core.settings.lease_timeout),
+            .saturating_add(core.settings.dispatch.lease_timeout),
     );
-    let lease = secs(core.settings.lease_timeout);
+    let lease = secs(core.settings.dispatch.lease_timeout);
     let beat = |triggers: Vec<String>| {
         worker_message::Message::Heartbeat(pb::Heartbeat {
             running_triggers: triggers,
@@ -2119,7 +2120,7 @@ async fn an_event_passed_isn_t_handed_again_after_a_late_one_and_the_pruning() {
 async fn a_lookback_raised_after_the_pruning_hands_nothing_passed_again() {
     // Grok's review of B186: a wider window reached what was passed and forgotten.
     let mut core = with_dag_of(&event_waiting_trigger_file()).await;
-    core.settings.event_lookback = Duration::from_mins(30);
+    core.settings.dispatch.event_lookback = Duration::from_mins(30);
     let sync = DagId::new("sync").unwrap();
     core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
     let call = async |core: &mut MasterCore, at: i64| -> Option<serde_json::Value> {
@@ -2139,7 +2140,7 @@ async fn a_lookback_raised_after_the_pruning_hands_nothing_passed_again() {
         Some(json!("after")),
         "`early` forgotten here"
     );
-    core.settings.event_lookback = Duration::from_hours(2);
+    core.settings.dispatch.event_lookback = Duration::from_hours(2);
     assert_eq!(call(&mut core, 5).await, None, "`early` stays passed");
 }
 
@@ -3199,9 +3200,11 @@ async fn a_stopping_call_of_a_lost_worker_holds_its_dag_for_the_hold_from_its_st
     core.register(&register("w2", "i2", vec![]), later(4))
         .await
         .unwrap();
-    let hold =
-        i64::try_from((core.settings.trigger_cancel_grace + core.settings.lease_timeout).as_secs())
-            .unwrap();
+    let hold = i64::try_from(
+        (core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout)
+            .as_secs(),
+    )
+    .unwrap();
     let beat = || worker_message::Message::Heartbeat(pb::Heartbeat::default());
     let mut at = 4;
     while at < 4 + hold - 1 {
@@ -3266,7 +3269,7 @@ async fn an_older_processs_unknown_call_holds_after_the_new_one_deregisters() {
 async fn the_next_release_moment_is_published_for_the_tick() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
     let release_at = core.dispatcher.trigger_release_at();
-    let hold = core.settings.trigger_cancel_grace + core.settings.lease_timeout;
+    let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
     // On the monotonic clock: a hold after its assignment, as the pass saw it.
     let ahead = release_at
         .get()
@@ -3299,9 +3302,11 @@ async fn the_next_release_moment_is_published_for_the_tick() {
 async fn heartbeats_not_listing_a_run_dont_let_it_go_while_its_worker_lives() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
     let beat = || worker_message::Message::Heartbeat(pb::Heartbeat::default());
-    let hold =
-        i64::try_from((core.settings.trigger_cancel_grace + core.settings.lease_timeout).as_secs())
-            .unwrap();
+    let hold = i64::try_from(
+        (core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout)
+            .as_secs(),
+    )
+    .unwrap();
     let mut at = 1;
     while at < 1 + 2 * hold {
         at += 10;
@@ -3342,7 +3347,7 @@ async fn a_trigger_is_stopped_only_on_a_live_stream() {
     );
     assert!(core.stopping_triggers.contains_key(&assign.instance_id));
     // Its hold from the stop it got, not from when it was away.
-    let hold = core.settings.trigger_cancel_grace + core.settings.lease_timeout;
+    let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
     let early = later(3) + hold + Duration::from_secs(1);
     core.release_due(early).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap().len(), 1, "held");
@@ -3372,7 +3377,8 @@ async fn a_stop_rolled_back_leaves_its_time_to_none() {
         // The stop's own write failed: stopped later, its hold from then.
         core.tick(later(50)).await.unwrap();
         assert!(core.stopping_triggers.contains_key(&assign.instance_id));
-        let hold = core.settings.trigger_cancel_grace + core.settings.lease_timeout;
+        let hold =
+            core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
         core.release_due(later(4) + hold).await.unwrap();
         assert_eq!(
             core.db.trigger_holds().await.unwrap().len(),
@@ -3486,7 +3492,7 @@ async fn a_stopping_run_whose_cancel_was_handled_is_let_go_a_grace_after() {
     arrivals.processed("w1", stream, 7, (core.steady)(later(5)));
     // Still listed: let go anyway a grace after (B279).
     arrivals.trigger_report(("w1", stream), 7, std::slice::from_ref(&assign.instance_id));
-    let grace = core.settings.trigger_cancel_grace;
+    let grace = core.settings.dispatch.trigger_cancel_grace;
     core.release_due(later(5) + grace - Duration::from_millis(1))
         .await
         .unwrap();
@@ -3544,7 +3550,7 @@ async fn a_new_process_streams_word_doesnt_settle_an_older_process_run() {
     );
     arrivals.processed("w1", stream, 2, (core.steady)(later(5)));
     arrivals.trigger_report(("w1", stream), 2, &[]);
-    let grace = core.settings.trigger_cancel_grace;
+    let grace = core.settings.dispatch.trigger_cancel_grace;
     core.release_due(later(6) + grace).await.unwrap();
     assert_eq!(
         core.db.trigger_holds().await.unwrap().len(),
@@ -3573,7 +3579,7 @@ async fn a_run_whose_stop_waits_to_be_handled_is_not_let_go() {
     );
     arrivals.processed("w1", stream, 2, (core.steady)(later(4)));
     arrivals.trigger_stop_arrived(("w1", stream), &assign.instance_id);
-    let hold = core.settings.trigger_cancel_grace + core.settings.lease_timeout;
+    let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
     core.release_due(later(4) + hold + hold).await.unwrap();
     assert_eq!(
         core.db.trigger_holds().await.unwrap().len(),
@@ -3594,7 +3600,7 @@ async fn a_stop_arriving_after_its_run_was_let_go_counts_once() {
     let sync = DagId::new("sync").unwrap();
     core.db.set_paused_at(&sync, true, later(3)).await.unwrap();
     core.tick(later(3)).await.unwrap();
-    let hold = core.settings.trigger_cancel_grace + core.settings.lease_timeout;
+    let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
     core.release_due(later(3) + hold).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
     let struck = || {
@@ -3651,7 +3657,7 @@ async fn a_wait_for_call_let_go_on_time_waits_for_its_late_done_before_its_run_i
         (2, later(0)),
     );
     arrivals.processed("w1", stream, 2, (core.steady)(later(7)));
-    let grace = i64::try_from(core.settings.trigger_cancel_grace.as_secs()).unwrap();
+    let grace = i64::try_from(core.settings.dispatch.trigger_cancel_grace.as_secs()).unwrap();
     let past = 7 + grace;
     assert!(
         assign_of(&core.tick(later(past)).await.unwrap()).is_none(),
@@ -3697,7 +3703,7 @@ async fn a_late_call_done_passes_only_the_run_that_call_was_handed() {
         (2, later(0)),
     );
     arrivals.processed("w1", stream, 2, (core.steady)(later(7)));
-    let grace = i64::try_from(core.settings.trigger_cancel_grace.as_secs()).unwrap();
+    let grace = i64::try_from(core.settings.dispatch.trigger_cancel_grace.as_secs()).unwrap();
     core.release_due(later(7 + grace)).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
     // Meanwhile the trigger moved on: it now waits on `second`.
@@ -3725,7 +3731,7 @@ async fn a_late_stop_from_another_process_counts_nothing() {
     let sync = DagId::new("sync").unwrap();
     core.db.set_paused_at(&sync, true, later(3)).await.unwrap();
     core.tick(later(3)).await.unwrap();
-    let hold = core.settings.trigger_cancel_grace + core.settings.lease_timeout;
+    let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
     core.release_due(later(3) + hold).await.unwrap();
     core.disconnected("w1", later(3) + hold).await.unwrap();
     core.register(&register("w1", "i2", vec![]), later(3) + hold)
@@ -3789,7 +3795,8 @@ async fn a_running_runs_late_stop_counts_its_failure_or_return() {
         let (mut core, assign) = Box::pin(with_trigger()).await;
         // Its worker gone silent: no new call can be placed (it's the only worker).
         core.disconnected("w1", later(2)).await.unwrap();
-        let hold = core.settings.trigger_cancel_grace + core.settings.lease_timeout;
+        let hold =
+            core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
         core.release_due(later(2) + hold + hold).await.unwrap();
         assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
         core.register(&register("w1", "i1", vec![]), later(200))

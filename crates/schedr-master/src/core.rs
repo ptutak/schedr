@@ -25,12 +25,10 @@ use schedr_proto::{PROTOCOL_VERSION, check_worker_version};
 use crate::commands::{Applied, CommandError, Commander, parse_connection_job_id};
 use crate::core::round::InRound;
 use crate::discovery::{Discovery, ParseUpload};
-use crate::dispatch::{
-    DEFAULT_CANCEL_GRACE, DEFAULT_CODE_WAIT, DispatchError, Dispatcher, KeptResults, Outgoing,
-};
+use crate::dispatch::{DispatchError, Dispatcher, KeptResults, Outgoing};
 use crate::execution::ExecutionError;
 use crate::metrics::MasterMetrics;
-use crate::parse_jobs::{PARSE_JOB_TIMEOUT, ParseAssignment, ParseJobs, ParseKey};
+use crate::parse_jobs::{PARSE_JOB_TIMEOUT, ParseAssignment, ParseKey};
 use crate::quiet::{QuietSettings, Wakes};
 use crate::scheduler::{Scheduler, SchedulerError};
 
@@ -68,51 +66,26 @@ pub const DEFAULT_SCRIPT_ROOT_GRACE: Duration = Duration::from_mins(5);
 /// The master's timing, sent to every worker in `Registered` so all behave the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
+    /// The dispatcher's part (R1.5.2e): handed to it whole.
+    pub dispatch: crate::dispatch::DispatchSettings,
     /// How often workers send `Heartbeat`.
     pub heartbeat_interval: Duration,
-    /// A worker silent for this long is lost.
-    pub lease_timeout: Duration,
     /// How long a deposed leader may still believe it leads, and answer its workers'
     /// heartbeats: its lease period less the query timeout (decision 444). A worker restored
     /// at a takeover is lost only this plus its lease after the takeover.
     pub takeover_wait: Duration,
-    /// The time between SIGTERM and SIGKILL when an attempt is cancelled.
-    pub cancel_grace: Duration,
-    /// The same for a trigger (`[triggers] cancel_grace`): a lost worker's trigger is placed
-    /// elsewhere only after it.
-    pub trigger_cancel_grace: Duration,
-    /// After how many host kills in a row a wait step is switched off (0: never).
-    pub switch_off_after: u32,
     /// Queued event runs of a DAG that stop its trigger.
     pub max_queued_events: u32,
     /// The runs of a DAG's trigger kept, the newest, for their logs (B272).
     pub trigger_runs_kept: usize,
     /// Errors in a row that make a trigger `failing`.
     pub failing_after: u32,
-    /// How long a wait step without a `max_wait` waits.
-    pub sensor_max_wait: Duration,
     /// How long a worker has for a parse job.
     pub parse_job_timeout: Duration,
-    /// How long a task's code may be missing on every eligible worker.
-    pub code_wait: Duration,
-    /// How long an extension task no worker offers waits before it is `unschedulable`
-    /// (decision 529).
-    pub unoffered_wait: Duration,
-    /// How long a task whose assignment fails on its own is set aside.
-    pub set_aside: Duration,
-    /// The least an `@sensor(wait_for=...)`'s call gets once handed its run (decision 353).
-    pub handed_call_min: Duration,
-    /// How long a lost worker's cleanup waits before it moves, on top of `cancel_grace`.
-    pub cleanup_move_wait: Duration,
     /// How long no alive worker must report a script root (counted from the master's start
     /// too) before it counts as absent: DAG roots using it are then no longer withdrawn for it
     /// (decision 303).
     pub script_root_grace: Duration,
-    /// How far before the newest event an `EventNamed` trigger acted on it looks again, for one
-    /// stored late (`SCHEDR_HIDDEN__MASTER__EVENT_LOOKBACK`, decision 354).
-    pub event_lookback: Duration,
-    /// How a commit cut off is read back (see [`crate::dispatch::ReadBack`]).
-    pub read_back: crate::dispatch::ReadBack,
     /// How often to try listening for commands again after it failed to start.
     pub listen_retry: Duration,
     /// How its loop and its parse jobs are paced.
@@ -121,14 +94,9 @@ pub struct Settings {
     pub quiet: QuietSettings,
     /// The largest message a worker may send (`[grpc] max_message_size`).
     pub max_message_size: usize,
-    /// What sending Parcels needs: `[messages] sender`, `[parcels.contacts]`, `outbox_max`
-    /// (decision 549).
-    pub parcels: crate::dispatch::parcels::ParcelSettings,
     /// The most messages of one worker handled in one turn of the core's lock
     /// (`SCHEDR_HIDDEN__MASTER__MESSAGES_PER_TURN`, M4B.3).
     pub messages_per_turn: usize,
-    /// The most instances a mapped task may have (`[mapping] max_instances`).
-    pub max_instances: usize,
     /// The most fire times a backfill's range may have (`[backfill] max_runs`).
     pub backfill_max_runs: u32,
     /// The most records of one kind, and characters of each text, kept of what a worker
@@ -146,9 +114,6 @@ pub struct Settings {
     /// How far ahead of the master's clock a run's `--for` may be
     /// (`SCHEDR_HIDDEN__MASTER__FOR_FUTURE_TOLERANCE`).
     pub for_future_tolerance: Duration,
-    /// When a task whose code wasn't on its worker yet is tried again
-    /// (`SCHEDR_HIDDEN__MASTER__CODE_RETRY_DELAY`).
-    pub code_retry_delay: Duration,
     /// The most messages of a failed group handled one by one in a turn
     /// (`SCHEDR_HIDDEN__MASTER__FAILED_GROUP_MESSAGES_PER_TURN`, M4B.3).
     pub failed_group_messages_per_turn: usize,
@@ -262,33 +227,20 @@ impl Default for Settings {
     /// for missing code, messages up to 64 MiB.
     fn default() -> Self {
         Self {
+            dispatch: crate::dispatch::DispatchSettings::default(),
             heartbeat_interval: Duration::from_secs(10),
-            lease_timeout: Duration::from_secs(60),
             takeover_wait: crate::lease::DEFAULT_LEASE_PERIOD
                 .saturating_sub(schedr_db::database::DEFAULT_QUERY_TIMEOUT),
-            cancel_grace: DEFAULT_CANCEL_GRACE,
-            trigger_cancel_grace: Duration::from_secs(5),
-            switch_off_after: 3,
             max_queued_events: 1000,
             trigger_runs_kept: 20,
             failing_after: 5,
-            sensor_max_wait: Duration::from_hours(24),
             parse_job_timeout: PARSE_JOB_TIMEOUT,
-            code_wait: DEFAULT_CODE_WAIT,
-            unoffered_wait: crate::dispatch::DEFAULT_UNOFFERED_WAIT,
-            set_aside: crate::dispatch::DEFAULT_SET_ASIDE,
-            handed_call_min: crate::dispatch::DEFAULT_HANDED_CALL_MIN,
-            cleanup_move_wait: Duration::from_secs(10),
             script_root_grace: DEFAULT_SCRIPT_ROOT_GRACE,
-            event_lookback: Duration::from_mins(1),
-            read_back: crate::dispatch::ReadBack::default(),
             listen_retry: Duration::from_mins(30),
             timings: MasterTimings::default(),
             quiet: QuietSettings::default(),
             max_message_size: crate::service::DEFAULT_MAX_MESSAGE_SIZE,
-            parcels: crate::dispatch::parcels::ParcelSettings::default(),
             messages_per_turn: crate::service::MESSAGES_PER_TURN,
-            max_instances: crate::execution::DEFAULT_MAX_INSTANCES,
             backfill_max_runs: crate::scheduler::backfill::DEFAULT_MAX_RUNS,
             worker_report: ReportLimits::default(),
             retention: crate::retention::RetentionSettings::default(),
@@ -296,7 +248,6 @@ impl Default for Settings {
             with_webserver: false,
             rounds: RoundLimits::default(),
             for_future_tolerance: crate::planning::FOR_TOLERANCE.unsigned_abs(),
-            code_retry_delay: crate::dispatch::CODE_RETRY_DELAY.unsigned_abs(),
             failed_group_messages_per_turn: crate::service::ALONE_PER_TURN,
             worker_stream_buffer: crate::service::STREAM_BUFFER,
             slow_equals: crate::slow_equals::SlowEqualsSettings::default(),
@@ -553,49 +504,23 @@ impl MasterCore {
         let arrivals = Arrivals::default();
         // What changes runs or DAGs marks them, so the scheduler wakes them if quiet.
         let wakes = Wakes::default();
-        let mut discovery = Discovery::new(
-            db.clone(),
-            SchedrVersion::current(),
-            ParseJobs::new(settings.parse_job_timeout).with_retry(
-                settings.timings.parse_retry_first,
-                settings.timings.parse_retry_max,
-            ),
-        )
-        .with_max_message_size(settings.max_message_size)
-        .with_contacts(settings.parcels.contacts.keys().cloned().collect());
+        let mut discovery = Discovery::of(db.clone(), SchedrVersion::current(), &settings);
         discovery.set_wakes(wakes.clone());
-        let mut dispatcher = Dispatcher::new(db.clone(), settings.cancel_grace)
-            .with_trigger_cancel_grace(settings.trigger_cancel_grace)
-            .with_switch_off_after(settings.switch_off_after)
-            .with_sensor_max_wait(settings.sensor_max_wait)
-            .with_parcels(settings.parcels.clone())
-            .with_max_message_size(settings.max_message_size)
-            .with_code_wait(settings.code_wait)
-            .with_unoffered_wait(settings.unoffered_wait)
-            .with_set_aside(settings.set_aside, settings.read_back)
-            .with_handed_call_min(settings.handed_call_min)
-            .with_cleanup_move_wait(
-                settings
-                    .cancel_grace
-                    .saturating_add(settings.cleanup_move_wait),
-            )
-            .with_lease(settings.lease_timeout)
-            .with_event_lookback(settings.event_lookback)
-            .with_code_retry_delay(settings.code_retry_delay)
-            .with_arrivals(arrivals.clone());
+        let mut dispatcher = Dispatcher::new(
+            db.clone(),
+            &settings.dispatch,
+            settings.max_message_size,
+            arrivals.clone(),
+        );
         dispatcher.set_wakes(wakes.clone());
-        dispatcher.set_max_instances(settings.max_instances);
         dispatcher.set_rounds(settings.rounds);
-        let scheduler = Scheduler::with_quiet(db.clone(), settings.quiet, wakes)
-            .with_limits(&settings.rounds, settings.for_future_tolerance);
+        let scheduler = Scheduler::of(db.clone(), &settings, wakes);
         dispatcher.set_scheduler(scheduler.clone());
         Self {
             discovery,
             dispatcher,
             scheduler,
-            commander: Commander::new(db.clone())
-                .with_backfill_max_runs(settings.backfill_max_runs)
-                .with_commands_per_round(settings.rounds.commands),
+            commander: Commander::of(db.clone(), &settings),
             connections: BTreeMap::new(),
             extension_reports: None,
             timeline: None,

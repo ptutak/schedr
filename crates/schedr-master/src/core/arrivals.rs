@@ -121,6 +121,14 @@ pub(super) struct StreamRead {
     pub(super) stops: BTreeMap<String, usize>,
 }
 
+#[cfg(test)]
+impl Arrivals {
+    /// Whether `other` is a handle on the same arrivals, for tests.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 impl Arrivals {
     pub(super) fn inner(&self) -> std::sync::MutexGuard<'_, Arrived> {
         self.0

@@ -117,8 +117,7 @@ async fn with_run(dag: Dag) -> (Dispatcher, Database, String) {
         .await
         .unwrap()
         .unwrap();
-    let mut dispatcher =
-        Dispatcher::new(db.clone(), DEFAULT_CANCEL_GRACE).with_cleanup_move_wait(Duration::ZERO);
+    let mut dispatcher = Dispatcher::tested(db.clone()).with_cleanup_move_wait(Duration::ZERO);
     dispatcher
         .register("w1", "i1", &[], 2, ts(NOW))
         .await
@@ -1275,4 +1274,76 @@ fn service_dag() -> Dag {
     value["tasks"][0]["settings"]["services"] =
         json!([{"name": "spark", "versions": ["1.0", "1.1"]}]);
     serde_json::from_value(value).unwrap()
+}
+
+/// R1.5.2e: a dispatcher takes its part of the master's settings whole, each value as it was
+/// given (a cleanup's move counted after the cancel grace).
+#[tokio::test]
+async fn a_dispatcher_takes_its_part_of_the_settings_whole() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let secs = Duration::from_secs;
+    let signed = |s: i64| SignedDuration::from_secs(s);
+    let read_back = ReadBack {
+        window: secs(17),
+        interval: secs(2),
+    };
+    let parcels = crate::dispatch::parcels::ParcelSettings {
+        sender: Some("eu".to_owned()),
+        ..crate::dispatch::parcels::ParcelSettings::default()
+    };
+    let part = DispatchSettings {
+        lease_timeout: secs(61),
+        cancel_grace: secs(31),
+        trigger_cancel_grace: secs(6),
+        switch_off_after: 4,
+        sensor_max_wait: secs(25),
+        code_wait: secs(11),
+        unoffered_wait: secs(12),
+        set_aside: secs(13),
+        handed_call_min: secs(14),
+        cleanup_move_wait: secs(15),
+        event_lookback: secs(16),
+        read_back,
+        parcels: parcels.clone(),
+        max_instances: 7,
+        code_retry_delay: secs(18),
+    };
+    let arrivals = Arrivals::default();
+    let dispatcher = Dispatcher::new(db, &part, 1234, arrivals.clone());
+    assert_eq!(dispatcher.lease, signed(61));
+    assert_eq!(dispatcher.cancel_grace, secs(31));
+    assert_eq!(dispatcher.trigger_cancel_grace, secs(6));
+    assert_eq!(dispatcher.switch_off_after, 4);
+    assert_eq!(dispatcher.sensor_max_wait, secs(25));
+    assert_eq!(dispatcher.code_wait, signed(11));
+    assert_eq!(dispatcher.unoffered_wait, signed(12));
+    assert_eq!(dispatcher.set_aside_for, signed(13));
+    assert_eq!(dispatcher.handed_call_min, secs(14));
+    assert_eq!(dispatcher.cleanup_move_wait, signed(31 + 15));
+    assert_eq!(dispatcher.event_lookback, signed(16));
+    assert_eq!(dispatcher.read_back, read_back);
+    assert_eq!(dispatcher.parcels, parcels);
+    assert_eq!(dispatcher.code_retry_delay, signed(18));
+    assert_eq!(dispatcher.max_message_size, 1234);
+    assert_eq!(dispatcher.execution.max_instances(), 7);
+    assert!(
+        dispatcher.arrivals.same(&arrivals),
+        "the core's arrivals, shared"
+    );
+}
+
+/// A dispatcher by itself in a test has what [`Dispatcher::new`] gave one before R1.5.2e: the
+/// lease `DEFAULT_LEASE`, a trigger's grace the cancel grace, a cleanup's move 40 s.
+#[tokio::test]
+async fn a_tested_dispatcher_has_what_one_by_itself_had() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let dispatcher = Dispatcher::tested(db);
+    assert_eq!(dispatcher.lease, DEFAULT_LEASE);
+    assert_eq!(dispatcher.cancel_grace, DEFAULT_CANCEL_GRACE);
+    assert_eq!(dispatcher.trigger_cancel_grace, DEFAULT_CANCEL_GRACE);
+    assert_eq!(dispatcher.cleanup_move_wait, SignedDuration::from_secs(40));
+    assert_eq!(
+        dispatcher.max_message_size,
+        crate::service::DEFAULT_MAX_MESSAGE_SIZE
+    );
 }

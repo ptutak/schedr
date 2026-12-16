@@ -99,6 +99,12 @@ impl ParseJobs {
         self.steady = steady;
     }
 
+    /// Its timeout and first and longest retry delays, for tests.
+    #[cfg(test)]
+    pub(crate) const fn timings(&self) -> (Duration, Duration, Duration) {
+        (self.timeout, self.retry_first, self.retry_max)
+    }
+
     /// These jobs, a failed one tried again after `first`, doubling up to `max`.
     #[must_use]
     pub const fn with_retry(mut self, first: Duration, max: Duration) -> Self {

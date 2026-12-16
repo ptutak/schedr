@@ -146,18 +146,19 @@ impl Discovery {
         self.notifications = notifications;
     }
 
-    /// Discovery refusing a `Parcel(to=Contact(...))` none of `contacts` names (decision 549).
+    /// Discovery over `db` for a master of version `master`, told by the master's `settings`
+    /// (R1.5.2e): its parse jobs' timeout and retries, the message limit, the Parcels' contacts.
     #[must_use]
-    pub fn with_contacts(mut self, contacts: BTreeSet<String>) -> Self {
-        self.contacts = contacts;
-        self
-    }
-
-    /// Discovery refusing tasks whose output can't fit `bytes`, the master's message limit.
-    #[must_use]
-    pub const fn with_max_message_size(mut self, bytes: usize) -> Self {
-        self.max_message_size = bytes;
-        self
+    pub fn of(db: Database, master: SchedrVersion, settings: &crate::core::Settings) -> Self {
+        let jobs = ParseJobs::new(settings.parse_job_timeout).with_retry(
+            settings.timings.parse_retry_first,
+            settings.timings.parse_retry_max,
+        );
+        Self {
+            max_message_size: settings.max_message_size,
+            contacts: settings.dispatch.parcels.contacts.keys().cloned().collect(),
+            ..Self::new(db, master, jobs)
+        }
     }
 
     /// Discovery over a database, checking DAG JSON for a master of version `master`.

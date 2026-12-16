@@ -183,20 +183,19 @@ impl Scheduler {
         }
     }
 
-    /// The scheduler with the master's bounds (decision 493).
+    /// A scheduler storing runs in `db`, told by the master's `settings` (R1.5.2e): which DAGs
+    /// are quiet and its bounds; woken by `wakes` (shared with what changes runs).
     #[must_use]
-    pub fn with_limits(
-        mut self,
-        rounds: &crate::core::RoundLimits,
-        for_tolerance: std::time::Duration,
-    ) -> Self {
-        self.scheduled_per_round = rounds.scheduled_runs;
-        self.plan_limits = crate::planning::PlanLimits {
-            runs_per_pass: rounds.planning_pass_runs,
-            for_tolerance: jiff::SignedDuration::try_from(for_tolerance)
-                .unwrap_or(jiff::SignedDuration::MAX),
-        };
-        self
+    pub fn of(db: Database, settings: &crate::core::Settings, wakes: Wakes) -> Self {
+        Self {
+            scheduled_per_round: settings.rounds.scheduled_runs,
+            plan_limits: crate::planning::PlanLimits {
+                runs_per_pass: settings.rounds.planning_pass_runs,
+                for_tolerance: jiff::SignedDuration::try_from(settings.for_future_tolerance)
+                    .unwrap_or(jiff::SignedDuration::MAX),
+            },
+            ..Self::with_quiet(db, settings.quiet, wakes)
+        }
     }
 
     /// `error` skips `dag_id` in `pass`: logged when it is new for that DAG.

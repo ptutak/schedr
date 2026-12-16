@@ -32,20 +32,13 @@ pub async fn serve_api(
     let (ui_process, ui_host) = (node.process_id.clone(), node.host.clone());
     let state = ApiState::new(db, None)
         .with_auth(auth)
-        .with_event_timings(timings.events)
-        .with_refresh(timings.refresh)
+        .with_settings(timings.api.clone())
         .with_node(node)
         .with_usage(schedr_agent::memory::this_node)
         .with_logs(std::sync::Arc::new(
             HttpLogSource::new(tls.clone())
                 .with_timeouts(timings.worker_connect, timings.worker_request),
         ))
-        .with_connection_test_timeout(timings.connection_test)
-        .with_heartbeat_interval(timings.heartbeat)
-        .with_max_event_size(timings.max_event_size)
-        .with_limits(timings.limits, timings.cache)
-        .with_messages(timings.messages.clone())
-        .with_parcels(timings.parcels.clone())
         .with_metrics(observed.metrics);
     observed.ready.ready();
     let mailbox_routes = schedr_api::messages::mailbox_router(state.clone());

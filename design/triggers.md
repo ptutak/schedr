@@ -113,7 +113,7 @@ None.
 - `crates/schedr-master/src/core/triggers.rs::start_trigger` (D348)
 - `crates/schedr-master/src/core/triggers.rs::stop_trigger` (D522)
 - `crates/schedr-master/src/core/triggers.rs::trigger_failed` (D349)
-- `crates/schedr-master/src/dispatch.rs::with_trigger_cancel_grace` (D522)
+- `crates/schedr-master/src/dispatch.rs::DispatchSettings` (D522)
 - `crates/schedr-master/src/dispatch/assign.rs::wait_for_runs` (D487)
 - `crates/schedr-master/src/dispatch/results.rs::count_strike` (D338)
 - `crates/schedr-master/src/planning.rs::first_waiting` (D502)

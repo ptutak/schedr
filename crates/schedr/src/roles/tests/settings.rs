@@ -10,12 +10,12 @@ fn the_master_settings_come_from_the_config() {
     config.timings.lease_timeout = Duration::from_secs(90);
     config.grpc.max_message_size = 16 << 20;
     let settings = master_settings(&config);
-    assert_eq!(settings.lease_timeout, Duration::from_secs(90));
+    assert_eq!(settings.dispatch.lease_timeout, Duration::from_secs(90));
     assert_eq!(settings.max_message_size, 16 << 20);
     assert_eq!(settings.heartbeat_interval, Duration::from_secs(10));
     assert_eq!(settings.parse_job_timeout, Duration::from_mins(10));
     // Decision 529's wait, a hidden timing (agy's review of M5.3d: never checked).
-    assert_eq!(settings.unoffered_wait, Duration::from_mins(10));
+    assert_eq!(settings.dispatch.unoffered_wait, Duration::from_mins(10));
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn the_fixed_timings_defaults_are_each_crates_own() {
         schedr_api::auth::AuthTimings::default()
     );
     let api = ApiTimings::of(&config);
-    assert_eq!(api.events, schedr_api::events::EventTimings::default());
+    assert_eq!(api.api.events, schedr_api::events::EventTimings::default());
     assert_eq!(api.requests_grace, REQUESTS_GRACE);
     assert_eq!(api.accept_retry, schedr_tls::incoming::ACCEPT_RETRY);
     assert_eq!(config.timings.schema_retry, SCHEMA_RETRY);
@@ -277,7 +277,7 @@ fn a_hidden_timing_reaches_what_uses_it() {
         Duration::from_secs(1007)
     );
     assert_eq!(
-        ApiTimings::of(&config).events.keep_alive,
+        ApiTimings::of(&config).api.events.keep_alive,
         Duration::from_secs(1008)
     );
 }
@@ -371,13 +371,13 @@ fn the_hidden_settings_defaults_are_the_constants_they_replaced() {
     assert_eq!(
         (
             master.for_future_tolerance,
-            master.code_retry_delay,
+            master.dispatch.code_retry_delay,
             master.failed_group_messages_per_turn,
             master.worker_stream_buffer,
         ),
         (
             defaults.for_future_tolerance,
-            defaults.code_retry_delay,
+            defaults.dispatch.code_retry_delay,
             defaults.failed_group_messages_per_turn,
             defaults.worker_stream_buffer,
         )
@@ -387,11 +387,14 @@ fn the_hidden_settings_defaults_are_the_constants_they_replaced() {
         schedr_master::samples::SampleSettings::default()
     );
     let api = ApiTimings::of(&config);
-    assert_eq!(api.limits, schedr_api::state::ApiLimits::default());
-    assert_eq!(api.cache, schedr_api::series::cache::CacheLimits::default());
+    assert_eq!(api.api.limits, schedr_api::state::ApiLimits::default());
+    assert_eq!(
+        api.api.cache,
+        schedr_api::series::cache::CacheLimits::default()
+    );
     assert_eq!(api.command_wait, schedr_client::WAIT_TIMEOUT);
     assert_eq!(
-        (api.events.backlog, api.events.changes_rows),
+        (api.api.events.backlog, api.api.events.changes_rows),
         (
             schedr_api::events::EventTimings::default().backlog,
             schedr_db::changes::POLL_ROWS
@@ -525,7 +528,10 @@ fn the_hidden_settings_reach_the_roles() {
     assert_eq!(master.trigger_runs_kept, 54);
     let secs = Duration::from_secs;
     assert_eq!(
-        (master.for_future_tolerance, master.code_retry_delay),
+        (
+            master.for_future_tolerance,
+            master.dispatch.code_retry_delay
+        ),
         (secs(24), secs(25))
     );
     assert_eq!(
@@ -535,7 +541,7 @@ fn the_hidden_settings_reach_the_roles() {
     let api = ApiTimings::of(&config);
     let signed = |s: i64| jiff::SignedDuration::from_secs(s);
     assert_eq!(
-        api.cache,
+        api.api.cache,
         schedr_api::series::cache::CacheLimits {
             final_after: signed(28 * 60),
             keys: 29,
@@ -543,7 +549,7 @@ fn the_hidden_settings_reach_the_roles() {
         }
     );
     assert_eq!(
-        api.limits,
+        api.api.limits,
         schedr_api::state::ApiLimits {
             memory_peaks_window: signed(31 * 3600),
             memory_peaks_runs: 32,
@@ -552,7 +558,10 @@ fn the_hidden_settings_reach_the_roles() {
             sampled_within: signed(3 * 49),
         }
     );
-    assert_eq!((api.events.backlog, api.events.changes_rows), (34, 36));
+    assert_eq!(
+        (api.api.events.backlog, api.api.events.changes_rows),
+        (34, 36)
+    );
     assert_eq!(
         auth_timings(&config.timings, &config.limits).remembered_max,
         35

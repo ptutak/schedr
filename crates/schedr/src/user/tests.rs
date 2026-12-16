@@ -8,7 +8,7 @@ use schedr_api::{ApiState, router};
 use schedr_db::Database;
 use schedr_db::dags::{DagChange, NewParse};
 use schedr_master::commands::Commander;
-use schedr_master::dispatch::{DEFAULT_CANCEL_GRACE, Dispatcher};
+use schedr_master::dispatch::Dispatcher;
 use schedr_master::scheduler::Scheduler;
 use schedr_model::DagId;
 use serde_json::json;
@@ -149,7 +149,7 @@ async fn world_configured(
         state = state.with_logs(logs);
     }
     let state = configure(state);
-    let mut dispatcher = Dispatcher::new(db.clone(), DEFAULT_CANCEL_GRACE);
+    let mut dispatcher = Dispatcher::tested(db.clone());
     dispatcher
         .register("w1", "i1", &[], 2, ts(NOW))
         .await

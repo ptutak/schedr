@@ -170,9 +170,10 @@ impl MasterCore {
     pub(crate) fn unknown_hold(&self) -> jiff::SignedDuration {
         let grace = self
             .settings
+            .dispatch
             .cancel_grace
-            .max(self.settings.trigger_cancel_grace);
-        jiff::SignedDuration::try_from(grace.saturating_add(self.settings.lease_timeout))
+            .max(self.settings.dispatch.trigger_cancel_grace);
+        jiff::SignedDuration::try_from(grace.saturating_add(self.settings.dispatch.lease_timeout))
             .unwrap_or(jiff::SignedDuration::MAX)
     }
 
@@ -183,12 +184,12 @@ impl MasterCore {
         if dag_id.is_empty() {
             return self.unknown_hold();
         }
-        let grace = self.settings.trigger_cancel_grace;
+        let grace = self.settings.dispatch.trigger_cancel_grace;
         // The simulator's mutation only (decision 446): never in a master.
         let lease = if self.dispatcher.no_trigger_lease() {
             Duration::ZERO
         } else {
-            self.settings.lease_timeout
+            self.settings.dispatch.lease_timeout
         };
         jiff::SignedDuration::try_from(grace.saturating_add(lease))
             .unwrap_or(jiff::SignedDuration::MAX)
@@ -200,10 +201,11 @@ impl MasterCore {
     fn grace_of(&self, dag_id: &str) -> jiff::SignedDuration {
         let grace = if dag_id.is_empty() {
             self.settings
+                .dispatch
                 .cancel_grace
-                .max(self.settings.trigger_cancel_grace)
+                .max(self.settings.dispatch.trigger_cancel_grace)
         } else {
-            self.settings.trigger_cancel_grace
+            self.settings.dispatch.trigger_cancel_grace
         };
         jiff::SignedDuration::try_from(grace).unwrap_or(jiff::SignedDuration::MAX)
     }
@@ -443,8 +445,8 @@ impl MasterCore {
         // time is taken before its commit, so one can be stored behind it.
         let source = serde_json::to_string(named).unwrap_or_default();
         let seen = self.db.run_of_seen(id, &source).await?;
-        let lookback =
-            SignedDuration::try_from(self.settings.event_lookback).unwrap_or(SignedDuration::MAX);
+        let lookback = SignedDuration::try_from(self.settings.dispatch.event_lookback)
+            .unwrap_or(SignedDuration::MAX);
         let since = seen
             .as_ref()
             .and_then(|seen| seen.at.checked_sub(lookback).ok())
@@ -1037,8 +1039,8 @@ impl MasterCore {
         // From a little before the last one passed, by what was passed (Codex's review of part
         // 1): a post's time is taken before its commit, so one can be stored behind it.
         let seen = self.db.run_of_seen(id, source).await?;
-        let lookback =
-            SignedDuration::try_from(self.settings.event_lookback).unwrap_or(SignedDuration::MAX);
+        let lookback = SignedDuration::try_from(self.settings.dispatch.event_lookback)
+            .unwrap_or(SignedDuration::MAX);
         // Never below what was forgotten (a lookback raised meanwhile; Grok's review).
         let floor = self.db.passed_floor(id).await?;
         let since = seen
@@ -1603,7 +1605,7 @@ impl MasterCore {
             .filter(|code| !code.is_empty())
             .or(code)
             .unwrap_or_default();
-        let limit = self.settings.switch_off_after;
+        let limit = self.settings.dispatch.switch_off_after;
         if self
             .db
             .strike_wait_step((dag_id, task.id.as_str()), limit, code, now)

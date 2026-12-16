@@ -87,6 +87,27 @@ impl RetentionSettings {
         }
     }
 
+    /// All of it from the configuration (R1.5.2e): `[retention]`, `[messages]`' ages,
+    /// `[parcels]`' depot per sender and returns, and the hidden interval and batch.
+    #[must_use]
+    pub fn of(config: &schedr_config::Config) -> Self {
+        Self {
+            outbox: Some(config.messages.outbox_max_age),
+            inbox: Some(config.messages.inbox_max_age),
+            // 0 is refused when the configuration loads.
+            parcel_cap: Some(
+                std::num::NonZeroU64::new(config.parcels.depot_per_sender)
+                    .unwrap_or(std::num::NonZeroU64::MIN),
+            ),
+            parcel_returns: config.parcels.max_returns,
+            ..Self::from_config(
+                &config.retention,
+                config.timings.retention_interval,
+                config.limits.retention_batch,
+            )
+        }
+    }
+
     /// These settings, deleting messages sent longer than `age` ago that no postman took
     /// (`[messages] outbox_max_age`).
     #[must_use]

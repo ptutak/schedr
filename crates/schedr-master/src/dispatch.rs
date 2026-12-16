@@ -84,16 +84,12 @@ pub use triggers::TriggerReleaseAt;
 mod tests;
 
 /// The worker lease, by default: how long a replaced incarnation's attempts are held
-/// (decision 443); the master uses its own ([`Dispatcher::with_lease`]).
+/// (decision 443); the master uses its own ([`DispatchSettings::lease_timeout`]).
 pub const DEFAULT_LEASE: SignedDuration = SignedDuration::from_secs(10);
 
 /// How long a task whose assignment failed on its own is left out of the rounds before it is
 /// tried again, unless set otherwise (see [`Dispatcher::assign_into`]).
 pub const DEFAULT_SET_ASIDE: Duration = Duration::from_mins(1);
-
-/// How long a lost worker's cleanup waits before it moves, by default: the default cancel
-/// grace and some slack (decision 256).
-const DEFAULT_CLEANUP_MOVE_WAIT: Duration = Duration::from_secs(40);
 
 /// The acknowledgement of `attempt_id`'s `Finished`, for `worker_id`: its result is stored.
 #[must_use]
@@ -282,6 +278,74 @@ enum Unpark {
     All,
 }
 
+/// What the dispatcher is told at the master's start (R1.5.2e): its part of the master's
+/// [`crate::core::Settings`], handed to [`Dispatcher::new`] whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchSettings {
+    /// A worker silent for this long is lost.
+    pub lease_timeout: Duration,
+    /// The time between SIGTERM and SIGKILL when an attempt is cancelled.
+    pub cancel_grace: Duration,
+    /// The same for a trigger (`[triggers] cancel_grace`): a lost worker's trigger is placed
+    /// elsewhere only after it.
+    pub trigger_cancel_grace: Duration,
+    /// After how many host kills in a row a wait step is switched off (0: never).
+    pub switch_off_after: u32,
+    /// How long a wait step without a `max_wait` waits.
+    pub sensor_max_wait: Duration,
+    /// How long a task's code may be missing on every eligible worker.
+    pub code_wait: Duration,
+    /// How long an extension task no worker offers waits before it is `unschedulable`
+    /// (decision 529).
+    pub unoffered_wait: Duration,
+    /// How long a task whose assignment fails on its own is set aside.
+    pub set_aside: Duration,
+    /// The least an `@sensor(wait_for=...)`'s call gets once handed its run (decision 353).
+    pub handed_call_min: Duration,
+    /// How long a lost worker's cleanup waits before it moves, on top of `cancel_grace`.
+    pub cleanup_move_wait: Duration,
+    /// How far before the newest event an `EventNamed` trigger acted on it looks again, for one
+    /// stored late (`SCHEDR_HIDDEN__MASTER__EVENT_LOOKBACK`, decision 354).
+    pub event_lookback: Duration,
+    /// How a commit cut off is read back (see [`crate::dispatch::ReadBack`]).
+    pub read_back: crate::dispatch::ReadBack,
+    /// What sending Parcels needs: `[messages] sender`, `[parcels.contacts]`, `outbox_max`
+    /// (decision 549).
+    pub parcels: crate::dispatch::parcels::ParcelSettings,
+    /// The most instances a mapped task may have (`[mapping] max_instances`).
+    pub max_instances: usize,
+    /// When a task whose code wasn't on its worker yet is tried again
+    /// (`SCHEDR_HIDDEN__MASTER__CODE_RETRY_DELAY`).
+    pub code_retry_delay: Duration,
+}
+
+/// `duration` as a signed one, saturating.
+fn signed(duration: Duration) -> SignedDuration {
+    SignedDuration::try_from(duration).unwrap_or(SignedDuration::MAX)
+}
+
+impl Default for DispatchSettings {
+    fn default() -> Self {
+        Self {
+            lease_timeout: Duration::from_secs(60),
+            cancel_grace: DEFAULT_CANCEL_GRACE,
+            trigger_cancel_grace: Duration::from_secs(5),
+            switch_off_after: 3,
+            sensor_max_wait: Duration::from_hours(24),
+            code_wait: DEFAULT_CODE_WAIT,
+            unoffered_wait: DEFAULT_UNOFFERED_WAIT,
+            set_aside: DEFAULT_SET_ASIDE,
+            handed_call_min: DEFAULT_HANDED_CALL_MIN,
+            cleanup_move_wait: Duration::from_secs(10),
+            event_lookback: Duration::from_mins(1),
+            read_back: ReadBack::default(),
+            parcels: parcels::ParcelSettings::default(),
+            max_instances: crate::execution::DEFAULT_MAX_INSTANCES,
+            code_retry_delay: CODE_RETRY_DELAY.unsigned_abs(),
+        }
+    }
+}
+
 /// Tasks given to workers and their reports handled.
 #[derive(Debug)]
 pub struct Dispatcher {
@@ -457,10 +521,38 @@ pub enum Witness {
     Ended,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl Dispatcher {
-    /// A dispatcher over `db` with no workers.
+    /// A dispatcher by itself, for tests: what [`Dispatcher::new`] gave one before it took its
+    /// part (R1.5.2e), the worker lease [`DEFAULT_LEASE`] and a trigger's grace the cancel
+    /// grace, the rest [`DispatchSettings`]' defaults.
     #[must_use]
-    pub fn new(db: Database, cancel_grace: Duration) -> Self {
+    pub fn tested(db: Database) -> Self {
+        let settings = DispatchSettings {
+            lease_timeout: DEFAULT_LEASE.unsigned_abs(),
+            trigger_cancel_grace: DEFAULT_CANCEL_GRACE,
+            ..DispatchSettings::default()
+        };
+        Self::new(
+            db,
+            &settings,
+            crate::service::DEFAULT_MAX_MESSAGE_SIZE,
+            Arrivals::default(),
+        )
+    }
+}
+
+impl Dispatcher {
+    /// A dispatcher over `db` with no workers, told `settings` (its part of the master's,
+    /// R1.5.2e), the largest message a worker may send, and what arrives from the workers
+    /// (`arrivals`, shared with the core).
+    #[must_use]
+    pub fn new(
+        db: Database,
+        settings: &DispatchSettings,
+        max_message_size: usize,
+        arrivals: Arrivals,
+    ) -> Self {
         // The lines of committed writes (M5.3k): `Database::note` holds each with its
         // transaction, so a rolled-back write leaves none, whatever memory is put back.
         let timeline = crate::timeline::Pending::default();
@@ -470,18 +562,19 @@ impl Dispatcher {
                 committed.note(line, TIMELINE_PENDING);
             }
         }));
-        let execution = Execution::new(db.clone());
+        let mut execution = Execution::new(db.clone());
+        execution.set_max_instances(settings.max_instances);
         Self {
             execution,
             scheduler: crate::scheduler::Scheduler::new(db.clone()),
             db,
             workers: Workers::new(),
             away: BTreeSet::new(),
-            cancel_grace,
-            trigger_cancel_grace: cancel_grace,
-            switch_off_after: 3,
-            sensor_max_wait: Duration::from_hours(24),
-            parcels: parcels::ParcelSettings::default(),
+            cancel_grace: settings.cancel_grace,
+            trigger_cancel_grace: settings.trigger_cancel_grace,
+            switch_off_after: settings.switch_off_after,
+            sensor_max_wait: settings.sensor_max_wait,
+            parcels: settings.parcels.clone(),
             rejections: BTreeMap::new(),
             withdrawn: BTreeSet::new(),
             code_missing: BTreeMap::new(),
@@ -491,26 +584,29 @@ impl Dispatcher {
             refusals_dirty: false,
             wants: BTreeMap::new(),
             refusals_pruned: None,
-            code_wait: SignedDuration::ZERO,
-            unoffered_wait: SignedDuration::try_from(DEFAULT_UNOFFERED_WAIT)
-                .unwrap_or(SignedDuration::MAX),
+            code_wait: signed(settings.code_wait),
+            unoffered_wait: signed(settings.unoffered_wait),
             unoffered_since: BTreeMap::new(),
             current_code: BTreeMap::new(),
             connections: BTreeMap::new(),
             metrics: MasterMetrics::default(),
             witnesses: Vec::new(),
-            arrivals: Arrivals::default(),
+            arrivals,
             adopted_unrecorded: BTreeSet::new(),
             set_aside: BTreeMap::new(),
             handing: BTreeMap::new(),
             unpark: Unpark::All,
             trigger_wake: std::sync::Arc::default(),
             trigger_release_at: TriggerReleaseAt::default(),
-            handed_call_min: DEFAULT_HANDED_CALL_MIN,
-            max_message_size: crate::service::DEFAULT_MAX_MESSAGE_SIZE,
-            cleanup_move_wait: SignedDuration::try_from(DEFAULT_CLEANUP_MOVE_WAIT)
-                .unwrap_or(SignedDuration::MAX),
-            lease: DEFAULT_LEASE,
+            handed_call_min: settings.handed_call_min,
+            max_message_size,
+            // The cancel grace first: a lost worker's cleanup moves only after it.
+            cleanup_move_wait: signed(
+                settings
+                    .cancel_grace
+                    .saturating_add(settings.cleanup_move_wait),
+            ),
+            lease: signed(settings.lease_timeout),
             trust_unknown: false,
             steady: crate::clock::as_given,
             wall: None,
@@ -519,10 +615,9 @@ impl Dispatcher {
             take_backs: Vec::new(),
             no_hold: false,
             weakened: Vec::new(),
-            event_lookback: SignedDuration::from_mins(1),
-            set_aside_for: SignedDuration::try_from(DEFAULT_SET_ASIDE)
-                .unwrap_or(SignedDuration::MAX),
-            read_back: ReadBack::default(),
+            event_lookback: signed(settings.event_lookback),
+            set_aside_for: signed(settings.set_aside),
+            read_back: settings.read_back,
             stops: Vec::new(),
             resolved: mapping::Resolved::new(),
             round_reads: None,
@@ -532,16 +627,8 @@ impl Dispatcher {
             active: Active::new(),
             current_versions: BTreeMap::new(),
             rounds: crate::core::RoundLimits::default(),
-            code_retry_delay: CODE_RETRY_DELAY,
+            code_retry_delay: signed(settings.code_retry_delay),
         }
-        .with_code_wait(DEFAULT_CODE_WAIT)
-    }
-
-    /// How long a wait step without a `max_wait` waits.
-    #[must_use]
-    pub const fn with_sensor_max_wait(mut self, max_wait: Duration) -> Self {
-        self.sensor_max_wait = max_wait;
-        self
     }
 
     /// What sending Parcels needs: the sender name, the contacts, the outbox's limit.
@@ -657,21 +744,6 @@ impl Dispatcher {
         self
     }
 
-    /// The dispatcher reading back `lookback` behind an event sensor's cursor (B185).
-    #[must_use]
-    pub fn with_event_lookback(mut self, lookback: Duration) -> Self {
-        self.event_lookback = SignedDuration::try_from(lookback).unwrap_or(SignedDuration::MAX);
-        self
-    }
-
-    /// The dispatcher holding a replaced incarnation's attempts for `lease`, the worker lease
-    /// (decision 443): the old process may run them that long.
-    #[must_use]
-    pub fn with_lease(mut self, lease: Duration) -> Self {
-        self.lease = SignedDuration::try_from(lease).unwrap_or(SignedDuration::MAX);
-        self
-    }
-
     /// Switches `safeguard` off (the clock simulator's mutation tests, decision 446).
     #[doc(hidden)]
     pub fn weaken(&mut self, safeguard: Weakened) {
@@ -712,14 +784,6 @@ impl Dispatcher {
         self.read_back
     }
 
-    /// The dispatcher giving an `@sensor(wait_for=...)`'s call at least `least` once it is handed
-    /// its run (see [`DEFAULT_HANDED_CALL_MIN`]).
-    #[must_use]
-    pub const fn with_handed_call_min(mut self, least: Duration) -> Self {
-        self.handed_call_min = least;
-        self
-    }
-
     /// The largest message a worker takes (`[grpc] max_message_size`).
     #[must_use]
     pub const fn with_max_message_size(mut self, bytes: usize) -> Self {
@@ -735,11 +799,6 @@ impl Dispatcher {
         self.execution.set_notifications(notifications);
     }
 
-    /// The most instances a mapped task may have (`[mapping] max_instances`).
-    pub const fn set_max_instances(&mut self, max_instances: usize) {
-        self.execution.set_max_instances(max_instances);
-    }
-
     /// What the next assign part reads, read before the core lock (M5.2cA).
     pub fn give_reads(&mut self, reads: AssignReads) {
         self.assign_reads = Some(reads);
@@ -751,33 +810,10 @@ impl Dispatcher {
         self.execution.set_rounds(rounds);
     }
 
-    /// When a task whose code wasn't on its worker yet is tried again (see
-    /// [`CODE_RETRY_DELAY`]).
-    #[must_use]
-    pub fn with_code_retry_delay(mut self, delay: Duration) -> Self {
-        self.code_retry_delay = SignedDuration::try_from(delay).unwrap_or(SignedDuration::MAX);
-        self
-    }
-
-    /// The dispatcher with a trigger's grace (`[triggers] cancel_grace`), sent with each
-    /// trigger it gives; a task's by default.
-    #[must_use]
-    pub fn with_trigger_cancel_grace(mut self, grace: Duration) -> Self {
-        self.trigger_cancel_grace = grace;
-        self
-    }
-
     /// The dispatcher with another code wait (see [`DEFAULT_CODE_WAIT`]).
     #[must_use]
     pub fn with_code_wait(mut self, code_wait: Duration) -> Self {
         self.code_wait = SignedDuration::try_from(code_wait).unwrap_or(SignedDuration::MAX);
-        self
-    }
-
-    /// The dispatcher with another unoffered wait (see [`DEFAULT_UNOFFERED_WAIT`]).
-    #[must_use]
-    pub fn with_unoffered_wait(mut self, wait: Duration) -> Self {
-        self.unoffered_wait = SignedDuration::try_from(wait).unwrap_or(SignedDuration::MAX);
         self
     }
 

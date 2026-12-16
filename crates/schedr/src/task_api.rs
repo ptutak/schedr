@@ -26,13 +26,13 @@ impl RouterTaskApi {
     #[must_use]
     pub fn new(db: Database, api: &crate::roles::ApiTimings, max_answer: usize) -> Self {
         let state = ApiState::new(db, None)
-            .with_max_event_size(api.max_event_size)
+            .with_max_event_size(api.api.max_event_size)
             .with_limits(
-                api.limits,
+                api.api.limits,
                 schedr_api::series::cache::CacheLimits::default(),
             )
-            .with_messages(api.messages.clone())
-            .with_parcels(api.parcels.clone());
+            .with_messages(api.api.messages.clone())
+            .with_parcels(api.api.parcels.clone());
         Self {
             router: router(state),
             max_answer,

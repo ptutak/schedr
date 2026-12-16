@@ -180,7 +180,8 @@ core); the same for `Discovery`, `Commander`, `Scheduler`, `RetentionSettings` a
 done_when = '''
 each listed builder takes its part; the tests unchanged but for how they build one.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-16
 
 [[steps]]
 id = "R1.5.2f"

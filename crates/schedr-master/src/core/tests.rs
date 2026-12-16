@@ -370,7 +370,8 @@ mod faults {
             Self { core, run_id }
         }
         async fn run(&mut self) {
-            let lease = SignedDuration::try_from(self.core.settings.lease_timeout).unwrap();
+            let lease =
+                SignedDuration::try_from(self.core.settings.dispatch.lease_timeout).unwrap();
             let after = ts(NOW)
                 .checked_add(lease)
                 .unwrap()
@@ -380,7 +381,8 @@ mod faults {
         }
         /// The next tick after the lease again: a worker its failure left behind is forgotten.
         async fn recover(&mut self) {
-            let lease = SignedDuration::try_from(self.core.settings.lease_timeout).unwrap();
+            let lease =
+                SignedDuration::try_from(self.core.settings.dispatch.lease_timeout).unwrap();
             let later = ts(NOW)
                 .checked_add(lease * 2)
                 .unwrap()
@@ -996,7 +998,7 @@ async fn with_waiting_trigger(run_retries: Option<u32>) -> MasterCore {
 async fn held_for_the_larger_grace(trigger_grace: Option<Duration>) {
     let mut core = Box::pin(with_waiting_trigger(None)).await;
     if let Some(grace) = trigger_grace {
-        core.settings.trigger_cancel_grace = grace;
+        core.settings.dispatch.trigger_cancel_grace = grace;
     }
     let first = orders_succeeded(&core, ts("2026-10-21T00:00:00Z"), later(2)).await;
     let mut back = register("w2", "i2", vec![]);
@@ -1004,9 +1006,10 @@ async fn held_for_the_larger_grace(trigger_grace: Option<Duration>) {
     core.register(&back, later(3)).await.unwrap();
     let held = core
         .settings
+        .dispatch
         .cancel_grace
-        .max(core.settings.trigger_cancel_grace)
-        .saturating_add(core.settings.lease_timeout)
+        .max(core.settings.dispatch.trigger_cancel_grace)
+        .saturating_add(core.settings.dispatch.lease_timeout)
         .as_secs();
     let held = i64::try_from(held).unwrap();
     // Alive, never stopping it, still reporting it: held until the bound, then not.

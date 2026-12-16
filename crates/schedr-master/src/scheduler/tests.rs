@@ -773,3 +773,35 @@ async fn an_unpause_whose_mark_is_missed_is_found_by_its_cleared_fire_time() {
     .unwrap();
     assert_eq!(db.next_fires().await.unwrap(), stored);
 }
+
+/// R1.5.2e: a scheduler told by the master's settings, its bounds and how far ahead a run's
+/// `--for` may be.
+#[tokio::test]
+async fn a_scheduler_takes_its_share_of_the_settings() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let mut settings = crate::core::Settings {
+        for_future_tolerance: std::time::Duration::from_secs(90),
+        ..crate::core::Settings::default()
+    };
+    settings.rounds.scheduled_runs = 11;
+    settings.rounds.planning_pass_runs = 12;
+    settings.quiet.enabled = false;
+    let wakes = Wakes::default();
+    let scheduler = Scheduler::of(db, &settings, wakes.clone());
+    assert!(
+        !scheduler.quiet.lock().unwrap().enabled(),
+        "every DAG every round"
+    );
+    let etl = DagId::new("etl").unwrap();
+    wakes.wake(&etl, crate::quiet::WakeReason::Command);
+    assert!(
+        scheduler.wakes().take().contains_key(&etl),
+        "woken through what changes runs"
+    );
+    assert_eq!(scheduler.scheduled_per_round, 11);
+    assert_eq!(scheduler.plan_limits.runs_per_pass, 12);
+    assert_eq!(
+        scheduler.plan_limits.for_tolerance,
+        jiff::SignedDuration::from_secs(90)
+    );
+}

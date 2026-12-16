@@ -363,3 +363,30 @@ async fn a_pass_promotes_the_room_its_settling_freed() {
     let done = pass(&db, &settings, now, || true, &metrics).await.unwrap();
     assert_eq!((done.parcels_settled, done.parcels_promoted), (1, 1));
 }
+
+/// R1.5.2e: the retention job's settings from the configuration, all of them in one place:
+/// `[retention]`, the outbox's and inbox's ages, the Parcels' depot and returns, the hidden
+/// interval and batch.
+#[test]
+fn retention_settings_come_whole_from_the_configuration() {
+    let mut config = schedr_config::Config::default();
+    config.messages.outbox_max_age = Duration::from_secs(60);
+    config.messages.inbox_max_age = Duration::from_secs(120);
+    config.parcels.depot_per_sender = 5;
+    config.parcels.max_returns = 2;
+    config.timings.retention_interval = Duration::from_secs(30);
+    config.limits.retention_batch = 77;
+    let settings = RetentionSettings::of(&config);
+    assert_eq!(settings.outbox, Some(Duration::from_secs(60)));
+    assert_eq!(settings.inbox, Some(Duration::from_secs(120)));
+    assert_eq!(settings.parcel_cap, std::num::NonZeroU64::new(5));
+    assert_eq!(settings.parcel_returns, 2);
+    assert_eq!(
+        (settings.interval, settings.batch),
+        (Duration::from_secs(30), 77)
+    );
+    assert_eq!(
+        settings.runs,
+        RetentionSettings::from_config(&config.retention, Duration::ZERO, 1).runs
+    );
+}

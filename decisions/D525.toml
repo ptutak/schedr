@@ -20,4 +20,4 @@ history = "JOURNAL.md#D525"
 step = "M5.3g"
 also = ["workers"]
 code = ["crates/schedr-master/src/core/registration.rs::replaces", "crates/schedr-master/src/core/registration.rs::stale", "crates/schedr-agent/src/agent/session.rs::open_session"]
-checked = 2026-12-15
+checked = 2026-12-16

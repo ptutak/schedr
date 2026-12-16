@@ -140,6 +140,30 @@ impl Default for Messages {
     }
 }
 
+/// What the webserver is told at its start (R1.5.2e): its timings and limits, and what it
+/// serves of `[messages]` and `[parcels]`, handed to [`ApiState::with_settings`] whole.
+#[derive(Debug, Clone)]
+pub struct ApiSettings {
+    /// How the database's changes are followed.
+    pub events: crate::events::EventTimings,
+    /// `refresh_interval`: how often refresh events go out while change notifications are off.
+    pub refresh: std::time::Duration,
+    /// `connection_test_timeout`.
+    pub connection_test: std::time::Duration,
+    /// The workers' heartbeat interval: the slack before a poke trigger counts as stuck.
+    pub heartbeat: std::time::Duration,
+    /// `[events] max_size`.
+    pub max_event_size: usize,
+    /// How far its reads reach and what they allow (decision 493).
+    pub limits: ApiLimits,
+    /// Its Metrics cache's (decision 493).
+    pub cache: crate::series::cache::CacheLimits,
+    /// This deployment's messages: its sender name and its outbox's (decision 543).
+    pub messages: Messages,
+    /// This deployment's Parcels' settings (decision 549).
+    pub parcels: Parcels,
+}
+
 impl ApiState {
     /// State over `db` for this build of schedr, with the system clock, reading logs from
     /// workers over plain HTTP (see [`Self::with_logs`]).
@@ -175,6 +199,26 @@ impl ApiState {
         }
     }
 
+    /// This state with what the webserver is told at its start, whole (R1.5.2e).
+    #[must_use]
+    pub fn with_settings(self, settings: ApiSettings) -> Self {
+        Self {
+            feed: self
+                .feed
+                .clone()
+                .with_timings(settings.events)
+                .with_refresh(settings.refresh),
+            connection_test_timeout: settings.connection_test,
+            heartbeat_interval: settings.heartbeat,
+            max_event_size: settings.max_event_size,
+            limits: settings.limits,
+            series: Arc::new(crate::series::cache::SeriesCache::new(settings.cache)),
+            messages: settings.messages,
+            parcels: settings.parcels,
+            ..self
+        }
+    }
+
     /// This state with this deployment's messages' settings.
     #[must_use]
     pub fn with_messages(self, messages: Messages) -> Self {
@@ -202,15 +246,6 @@ impl ApiState {
     pub fn with_connection_test_timeout(self, timeout: std::time::Duration) -> Self {
         Self {
             connection_test_timeout: timeout,
-            ..self
-        }
-    }
-
-    /// This state, judging a poke trigger stuck with `interval`, the workers' heartbeat.
-    #[must_use]
-    pub fn with_heartbeat_interval(self, interval: std::time::Duration) -> Self {
-        Self {
-            heartbeat_interval: interval,
             ..self
         }
     }
@@ -251,15 +286,6 @@ impl ApiState {
     pub fn with_refresh(self, interval: std::time::Duration) -> Self {
         Self {
             feed: self.feed.clone().with_refresh(interval),
-            ..self
-        }
-    }
-
-    /// This state following the database's changes as `timings` say.
-    #[must_use]
-    pub fn with_event_timings(self, timings: crate::events::EventTimings) -> Self {
-        Self {
-            feed: self.feed.clone().with_timings(timings),
             ..self
         }
     }

@@ -294,6 +294,12 @@ impl Execution {
         self.notifications = notifications;
     }
 
+    /// The most instances a mapped task may have, for tests.
+    #[cfg(test)]
+    pub(crate) const fn max_instances(&self) -> usize {
+        self.max_instances
+    }
+
     /// The most instances a mapped task may have (`[mapping] max_instances`).
     pub const fn set_max_instances(&mut self, max_instances: usize) {
         self.max_instances = max_instances;

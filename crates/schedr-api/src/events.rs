@@ -107,6 +107,12 @@ impl Feed {
         }
     }
 
+    /// How often `refresh` goes out while changes can't be followed, for tests.
+    #[cfg(test)]
+    pub(crate) const fn refresh(&self) -> Duration {
+        self.refresh
+    }
+
     /// How often a stream gets a comment.
     #[must_use]
     pub const fn keep_alive(&self) -> Duration {

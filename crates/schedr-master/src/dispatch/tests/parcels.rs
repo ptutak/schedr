@@ -995,7 +995,7 @@ async fn a_wait_parked_by_a_failed_turn_is_looked_at_after_a_restart() {
         if parked().await {
             left_parked += 1;
         }
-        let mut restarted = Dispatcher::new(db.clone(), DEFAULT_CANCEL_GRACE);
+        let mut restarted = Dispatcher::tested(db.clone());
         restarted
             .step(&InRound::for_tests(), later(4))
             .await

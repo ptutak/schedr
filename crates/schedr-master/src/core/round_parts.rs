@@ -306,8 +306,8 @@ impl MasterCore {
     ) -> Result<(), CoreError> {
         let expired = self.discovery.jobs_mut().expire(now);
         outgoing.extend(expired.into_iter().map(assign_parse));
-        let lease =
-            SignedDuration::try_from(self.settings.lease_timeout).unwrap_or(SignedDuration::MAX);
+        let lease = SignedDuration::try_from(self.settings.dispatch.lease_timeout)
+            .unwrap_or(SignedDuration::MAX);
         let steady = (self.steady)(now);
         let lost: Vec<String> = self
             .connections

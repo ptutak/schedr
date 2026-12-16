@@ -178,19 +178,7 @@ pub(super) fn parcel_settings(config: &Config) -> schedr_master::dispatch::parce
 /// The retention job's settings: `[retention]`, the outbox's and inbox's ages, and the Parcels'
 /// cap its passes promote waiting copies under (decision note 106).
 pub(super) fn retention_settings(config: &Config) -> schedr_master::retention::RetentionSettings {
-    schedr_master::retention::RetentionSettings::from_config(
-        &config.retention,
-        config.timings.retention_interval,
-        config.limits.retention_batch,
-    )
-    .with_outbox(config.messages.outbox_max_age)
-    .with_inbox(config.messages.inbox_max_age)
-    // 0 is refused when the configuration loads.
-    .with_parcel_cap(
-        std::num::NonZeroU64::new(config.parcels.depot_per_sender)
-            .unwrap_or(std::num::NonZeroU64::MIN),
-    )
-    .with_parcel_returns(config.parcels.max_returns)
+    schedr_master::retention::RetentionSettings::of(config)
 }
 
 /// The master's timing, from the configuration.
@@ -198,26 +186,15 @@ pub(super) fn retention_settings(config: &Config) -> schedr_master::retention::R
 pub fn master_settings(config: &Config) -> Settings {
     Settings {
         heartbeat_interval: config.timings.heartbeat_interval,
-        lease_timeout: config.timings.lease_timeout,
         takeover_wait: config
             .timings
             .lease_period
             .saturating_sub(config.timings.query_timeout),
-        cancel_grace: config.master.cancel_grace,
-        trigger_cancel_grace: config.triggers.cancel_grace,
-        switch_off_after: config.watchers.switch_off_after,
         max_queued_events: config.triggers.max_queued_events,
         trigger_runs_kept: config.limits.trigger_runs_kept,
         failing_after: config.triggers.failing_after,
-        sensor_max_wait: config.sensors.default_max_wait,
         parse_job_timeout: config.master.parse_job_timeout,
-        code_wait: config.master.code_wait,
-        unoffered_wait: config.timings.unoffered_wait,
-        set_aside: config.timings.set_aside,
-        handed_call_min: config.timings.handed_call_min,
-        cleanup_move_wait: config.timings.cleanup_move_wait,
         script_root_grace: config.timings.script_root_grace,
-        event_lookback: config.timings.event_lookback,
         timings: schedr_master::core::MasterTimings {
             slow_tick_log: config.timings.slow_tick_log,
             round_gap: config.timings.round_gap,
@@ -231,18 +208,12 @@ pub fn master_settings(config: &Config) -> Settings {
             trigger_restart_backoff: config.timings.trigger_restart_backoff,
             trigger_restart_backoff_max: config.timings.trigger_restart_backoff_max,
         },
-        read_back: schedr_master::dispatch::ReadBack {
-            window: config.timings.read_back_window,
-            interval: config.timings.read_back_interval,
-        },
         listen_retry: config.timings.listen_retry,
         quiet: schedr_master::quiet::QuietSettings {
             enabled: config.master.quiet_dags,
         },
         // At most 1 GiB (checked when the configuration is read).
         max_message_size: usize::try_from(config.grpc.max_message_size).unwrap_or(usize::MAX),
-        parcels: parcel_settings(config),
-        max_instances: usize::try_from(config.mapping.max_instances).unwrap_or(usize::MAX),
         messages_per_turn: config.limits.messages_per_turn,
         backfill_max_runs: config.backfill.max_runs,
         worker_report: schedr_master::core::ReportLimits {
@@ -273,7 +244,6 @@ pub fn master_settings(config: &Config) -> Settings {
             run_of_runs: u32::try_from(config.limits.run_of_runs_per_pass).unwrap_or(u32::MAX),
         },
         for_future_tolerance: config.timings.for_future_tolerance,
-        code_retry_delay: config.timings.code_retry_delay,
         failed_group_messages_per_turn: config.limits.failed_group_messages_per_turn,
         worker_stream_buffer: config.limits.worker_stream_buffer,
         slow_equals: schedr_master::slow_equals::SlowEqualsSettings {
@@ -292,6 +262,26 @@ pub fn master_settings(config: &Config) -> Settings {
         },
         timeline: timeline_settings(config),
         registry_flush_interval: config.timings.registry_flush_interval,
+        dispatch: schedr_master::dispatch::DispatchSettings {
+            lease_timeout: config.timings.lease_timeout,
+            cancel_grace: config.master.cancel_grace,
+            trigger_cancel_grace: config.triggers.cancel_grace,
+            switch_off_after: config.watchers.switch_off_after,
+            sensor_max_wait: config.sensors.default_max_wait,
+            code_wait: config.master.code_wait,
+            unoffered_wait: config.timings.unoffered_wait,
+            set_aside: config.timings.set_aside,
+            handed_call_min: config.timings.handed_call_min,
+            cleanup_move_wait: config.timings.cleanup_move_wait,
+            event_lookback: config.timings.event_lookback,
+            read_back: schedr_master::dispatch::ReadBack {
+                window: config.timings.read_back_window,
+                interval: config.timings.read_back_interval,
+            },
+            parcels: parcel_settings(config),
+            max_instances: usize::try_from(config.mapping.max_instances).unwrap_or(usize::MAX),
+            code_retry_delay: config.timings.code_retry_delay,
+        },
     }
 }
 
@@ -703,34 +693,18 @@ pub const fn auth_timings(
 /// How long the webserver waits and refreshes, and what it serves of `[messages]`.
 #[derive(Debug, Clone)]
 pub struct ApiTimings {
-    /// How the database's changes are followed.
-    pub events: schedr_api::events::EventTimings,
+    /// What the webserver itself is told (R1.5.2e).
+    pub api: schedr_api::state::ApiSettings,
     /// How long open requests get once a stop is asked for (`requests_grace`).
     pub requests_grace: Duration,
     /// How long its listener waits after a failed accept (`accept_retry`).
     pub accept_retry: Duration,
-    /// `refresh_interval`.
-    pub refresh: Duration,
     /// `worker_connect_timeout`.
     pub worker_connect: Duration,
     /// `worker_request_timeout`.
     pub worker_request: Duration,
-    /// `connection_test_timeout`.
-    pub connection_test: Duration,
-    /// The workers' heartbeat interval: the slack before a poke trigger counts as stuck.
-    pub heartbeat: Duration,
-    /// `[events] max_size`.
-    pub max_event_size: usize,
-    /// How far its reads reach and what they allow (decision 493).
-    pub limits: schedr_api::state::ApiLimits,
-    /// Its Metrics cache's (decision 493).
-    pub cache: schedr_api::series::cache::CacheLimits,
     /// How long its own UI waits for a command's decision (`CLIENT__COMMAND_WAIT`).
     pub command_wait: Duration,
-    /// This deployment's messages: its sender name and its outbox's (decision 543).
-    pub messages: schedr_api::state::Messages,
-    /// This deployment's Parcels' settings (decision 549).
-    pub parcels: schedr_api::state::Parcels,
 }
 
 impl ApiTimings {
@@ -743,76 +717,78 @@ impl ApiTimings {
         Self {
             requests_grace: config.timings.requests_grace,
             accept_retry: config.timings.accept_retry,
-            events: schedr_api::events::EventTimings {
-                recheck: config.timings.events_recheck,
-                keep_alive: config.timings.events_keep_alive,
-                retry: config.timings.events_retry,
-                changes_poll: config.timings.changes_poll_interval,
-                changes_rows: config.limits.changes_poll_rows,
-                backlog: config.limits.webserver_events_backlog,
-            },
-            refresh: config.timings.refresh_interval,
             worker_connect: config.timings.worker_connect_timeout,
             worker_request: config.webserver.worker_request_timeout,
-            connection_test: config.webserver.connection_test_timeout,
-            heartbeat: config.timings.heartbeat_interval,
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "a size in bytes, a few MiB, on a 64-bit host"
-            )]
-            max_event_size: config.events.max_size as usize,
-            limits: schedr_api::state::ApiLimits {
-                memory_peaks_window: signed(config.timings.memory_peaks_window),
-                memory_peaks_runs: u32::try_from(config.limits.memory_peaks_runs)
-                    .unwrap_or(u32::MAX),
-                event_future_tolerance: signed(config.timings.event_future_tolerance),
-                masters_heard_within: signed(
-                    config
-                        .timings
-                        .node_heartbeat
-                        .saturating_mul(schedr_master::samples::MASTERS_HEARD_BEATS),
-                ),
-                sampled_within: signed(
-                    config
-                        .timings
-                        .sample_interval
-                        .saturating_mul(schedr_api::routes::SAMPLED_INTERVALS),
-                ),
-            },
-            cache: schedr_api::series::cache::CacheLimits {
-                final_after: signed(config.timings.metrics_final_after),
-                keys: config.limits.metrics_cache_keys,
-                buckets: config.limits.metrics_cache_buckets,
-            },
             command_wait: config.timings.client_command_wait,
-            messages: schedr_api::state::Messages {
-                sender: config.messages.sender.clone(),
-                outbox_max: config.messages.outbox_max,
-                // 0 is refused when the configuration loads.
-                inbox_per_sender: std::num::NonZeroU64::new(config.messages.inbox_per_sender)
-                    .unwrap_or(std::num::NonZeroU64::MIN),
-                batch: config.limits.mailbox_batch,
-                retry: schedr_db::messages::Retry {
-                    first: signed(config.timings.mailbox_retry_first),
-                    most: signed(config.timings.mailbox_retry_most),
+            api: schedr_api::state::ApiSettings {
+                events: schedr_api::events::EventTimings {
+                    recheck: config.timings.events_recheck,
+                    keep_alive: config.timings.events_keep_alive,
+                    retry: config.timings.events_retry,
+                    changes_poll: config.timings.changes_poll_interval,
+                    changes_rows: config.limits.changes_poll_rows,
+                    backlog: config.limits.webserver_events_backlog,
                 },
-                body: config.limits.mailbox_body,
-                postman_lease: signed(config.timings.postman_lease),
-                outbox_max_age: signed(config.messages.outbox_max_age),
-            },
-            parcels: schedr_api::state::Parcels {
-                max_returns: config.parcels.max_returns,
-                outbox_max: config.parcels.outbox_max,
-                longest_wait: jiff::SignedDuration::try_from(config.parcels.longest_wait)
-                    .unwrap_or(jiff::SignedDuration::MAX),
-                // 0 is refused when the configuration loads.
-                depot_per_sender: std::num::NonZeroU64::new(config.parcels.depot_per_sender)
-                    .unwrap_or(std::num::NonZeroU64::MIN),
-                repeat: schedr_db::messages::Retry {
-                    first: signed(config.timings.parcel_repeat_first),
-                    most: signed(config.timings.parcel_repeat_most),
+                refresh: config.timings.refresh_interval,
+                connection_test: config.webserver.connection_test_timeout,
+                heartbeat: config.timings.heartbeat_interval,
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "a size in bytes, a few MiB, on a 64-bit host"
+                )]
+                max_event_size: config.events.max_size as usize,
+                limits: schedr_api::state::ApiLimits {
+                    memory_peaks_window: signed(config.timings.memory_peaks_window),
+                    memory_peaks_runs: u32::try_from(config.limits.memory_peaks_runs)
+                        .unwrap_or(u32::MAX),
+                    event_future_tolerance: signed(config.timings.event_future_tolerance),
+                    masters_heard_within: signed(
+                        config
+                            .timings
+                            .node_heartbeat
+                            .saturating_mul(schedr_master::samples::MASTERS_HEARD_BEATS),
+                    ),
+                    sampled_within: signed(
+                        config
+                            .timings
+                            .sample_interval
+                            .saturating_mul(schedr_api::routes::SAMPLED_INTERVALS),
+                    ),
                 },
-                skew: signed(config.timings.parcel_skew),
+                cache: schedr_api::series::cache::CacheLimits {
+                    final_after: signed(config.timings.metrics_final_after),
+                    keys: config.limits.metrics_cache_keys,
+                    buckets: config.limits.metrics_cache_buckets,
+                },
+                messages: schedr_api::state::Messages {
+                    sender: config.messages.sender.clone(),
+                    outbox_max: config.messages.outbox_max,
+                    // 0 is refused when the configuration loads.
+                    inbox_per_sender: std::num::NonZeroU64::new(config.messages.inbox_per_sender)
+                        .unwrap_or(std::num::NonZeroU64::MIN),
+                    batch: config.limits.mailbox_batch,
+                    retry: schedr_db::messages::Retry {
+                        first: signed(config.timings.mailbox_retry_first),
+                        most: signed(config.timings.mailbox_retry_most),
+                    },
+                    body: config.limits.mailbox_body,
+                    postman_lease: signed(config.timings.postman_lease),
+                    outbox_max_age: signed(config.messages.outbox_max_age),
+                },
+                parcels: schedr_api::state::Parcels {
+                    max_returns: config.parcels.max_returns,
+                    outbox_max: config.parcels.outbox_max,
+                    longest_wait: jiff::SignedDuration::try_from(config.parcels.longest_wait)
+                        .unwrap_or(jiff::SignedDuration::MAX),
+                    // 0 is refused when the configuration loads.
+                    depot_per_sender: std::num::NonZeroU64::new(config.parcels.depot_per_sender)
+                        .unwrap_or(std::num::NonZeroU64::MIN),
+                    repeat: schedr_db::messages::Retry {
+                        first: signed(config.timings.parcel_repeat_first),
+                        most: signed(config.timings.parcel_repeat_most),
+                    },
+                    skew: signed(config.timings.parcel_skew),
+                },
             },
         }
     }

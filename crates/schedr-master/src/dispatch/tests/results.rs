@@ -821,7 +821,7 @@ async fn the_counts_are_read_back_after_a_restart() {
         .len(),
         2
     );
-    let mut restarted = Dispatcher::new(db.clone(), DEFAULT_CANCEL_GRACE);
+    let mut restarted = Dispatcher::tested(db.clone());
     restarted
         .register("w2", "i1", &[], 10, ts(NOW))
         .await

@@ -144,7 +144,10 @@ async fn a_restarted_master_takes_back_a_lost_workers_unstarted_attempt_only_aft
     // the start timeout from first sight, short of a long cancel grace (120 s here). Since
     // B240 the loss ends it as a started one, its cleanup moving: stored, kept by a restart.
     let settings = Settings {
-        cancel_grace: Duration::from_secs(120),
+        dispatch: crate::dispatch::DispatchSettings {
+            cancel_grace: Duration::from_secs(120),
+            ..crate::dispatch::DispatchSettings::default()
+        },
         ..Settings::default()
     };
     let db = Database::connect("sqlite::memory:").await.unwrap();

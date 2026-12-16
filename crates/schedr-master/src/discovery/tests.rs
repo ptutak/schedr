@@ -1381,3 +1381,29 @@ fn warnings() -> (
     let guard = tracing::subscriber::set_default(subscriber);
     (buffer.0, (guard, extra))
 }
+
+/// R1.5.2e: discovery told by the master's settings, the message limit and the Parcels'
+/// contacts.
+#[tokio::test]
+async fn discovery_takes_its_share_of_the_settings() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let mut settings = crate::core::Settings {
+        max_message_size: 4321,
+        parse_job_timeout: std::time::Duration::from_secs(91),
+        ..crate::core::Settings::default()
+    };
+    settings.timings.parse_retry_first = std::time::Duration::from_secs(92);
+    settings.timings.parse_retry_max = std::time::Duration::from_secs(93);
+    settings.dispatch.parcels.contacts.insert(
+        "eu".to_owned(),
+        schedr_model::parcels::Address::new("acme-eu/billing").unwrap(),
+    );
+    let mut discovery = Discovery::of(db, SchedrVersion::current(), &settings);
+    assert_eq!(discovery.max_message_size, 4321);
+    let secs = std::time::Duration::from_secs;
+    assert_eq!(
+        discovery.jobs_mut().timings(),
+        (secs(91), secs(92), secs(93))
+    );
+    assert_eq!(discovery.contacts, BTreeSet::from(["eu".to_owned()]));
+}

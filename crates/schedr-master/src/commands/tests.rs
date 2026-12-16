@@ -7,7 +7,6 @@ use sqlx::AssertSqlSafe;
 
 use super::*;
 use crate::core::round::InRound;
-use crate::dispatch::DEFAULT_CANCEL_GRACE;
 
 mod backfill;
 
@@ -78,7 +77,7 @@ async fn world_of(dag: Dag) -> World {
         window: Duration::from_millis(100),
         interval: Duration::from_millis(10),
     };
-    let mut dispatcher = Dispatcher::new(db.clone(), DEFAULT_CANCEL_GRACE)
+    let mut dispatcher = Dispatcher::tested(db.clone())
         .with_set_aside(crate::dispatch::DEFAULT_SET_ASIDE, read_back);
     dispatcher
         .register("w1", "i1", &[], 2, ts(NOW))
@@ -1543,4 +1542,18 @@ async fn an_event_run_again_keeps_its_origin_and_a_key_of_several_names_needs_on
         .await
         .unwrap();
     assert!(runs[0].0.contains("prod-us"), "{runs:?}");
+}
+
+/// R1.5.2e: a commander told by the master's settings, `[backfill] max_runs` and the commands
+/// a round applies.
+#[tokio::test]
+async fn a_commander_takes_its_share_of_the_settings() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let mut settings = crate::core::Settings {
+        backfill_max_runs: 7,
+        ..crate::core::Settings::default()
+    };
+    settings.rounds.commands = 9;
+    let commander = Commander::of(db, &settings);
+    assert_eq!((commander.backfill_max_runs, commander.per_round), (7, 9));
 }

@@ -608,12 +608,15 @@ fn ts(ms: u64) -> Timestamp {
 fn settings(t: Timings) -> Settings {
     Settings {
         heartbeat_interval: Duration::from_millis(HEARTBEAT),
-        lease_timeout: Duration::from_millis(t.lease),
         takeover_wait: Duration::from_millis(t.takeover_wait),
-        cancel_grace: Duration::from_millis(t.cancel_grace),
-        trigger_cancel_grace: Duration::from_millis(t.cancel_grace),
-        cleanup_move_wait: Duration::from_millis(t.move_wait),
-        set_aside: Duration::from_secs(2),
+        dispatch: schedr_master::dispatch::DispatchSettings {
+            lease_timeout: Duration::from_millis(t.lease),
+            cancel_grace: Duration::from_millis(t.cancel_grace),
+            trigger_cancel_grace: Duration::from_millis(t.cancel_grace),
+            cleanup_move_wait: Duration::from_millis(t.move_wait),
+            set_aside: Duration::from_secs(2),
+            ..schedr_master::dispatch::DispatchSettings::default()
+        },
         ..Settings::default()
     }
 }

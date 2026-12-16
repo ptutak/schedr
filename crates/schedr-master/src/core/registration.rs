@@ -355,8 +355,8 @@ impl MasterCore {
         let registered = pb::Registered {
             timing: Some(pb::Timing {
                 heartbeat_interval_ms: millis(self.settings.heartbeat_interval),
-                lease_timeout_ms: millis(self.settings.lease_timeout),
-                cancel_grace_ms: millis(self.settings.cancel_grace),
+                lease_timeout_ms: millis(self.settings.dispatch.lease_timeout),
+                cancel_grace_ms: millis(self.settings.dispatch.cancel_grace),
             }),
             decisions,
             max_message_size: u64::try_from(self.settings.max_message_size).unwrap_or(u64::MAX),

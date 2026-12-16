@@ -847,6 +847,7 @@ impl MasterCore {
             return false;
         };
         self.settings
+            .dispatch
             .read_back
             .stored(|| async {
                 self.db.attempt(&id).await.is_ok_and(|attempt| {
@@ -871,6 +872,7 @@ impl MasterCore {
             Err(DispatchError::Db(DbError::CommitUnknown))
                 if self
                     .settings
+                    .dispatch
                     .read_back
                     .stored(|| async {
                         self.db
