@@ -324,7 +324,7 @@ None.
 - `crates/schedr-exit/src/lib.rs` (D553)
 - `crates/schedr-model/src/messages.rs` (D543)
 - `crates/schedr/src/postman_main.rs` (D553)
-- `crates/schedr/src/roles.rs::serve_mailbox` (D543)
+- `crates/schedr/src/roles/webserver.rs::serve_mailbox` (D543)
 - `python/schedr/event_triggers.py::ReceivedEvent` (D543)
 - `python/schedr/named_events.py` (D543)
 

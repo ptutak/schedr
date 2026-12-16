@@ -12,5 +12,5 @@ wait.
 history = "archive/PROJECT.md#D96"
 step = "M4.4"
 also = ["assignment"]
-code = ["crates/schedr-ui/src/pages.rs", "crates/schedr-db/src/attempts.rs::active_counts", "crates/schedr-api/src/views.rs::LimitView"]
-checked = 2026-12-09
+code = ["crates/schedr-ui/src/pages.rs", "crates/schedr-db/src/attempts/starts.rs::active_counts", "crates/schedr-api/src/views/dags.rs::LimitView"]
+checked = 2026-12-16

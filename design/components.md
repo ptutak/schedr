@@ -62,9 +62,9 @@ None.
 - `crates/schedr-master/src/service/stream.rs::NOT_LEADING` (D297)
 - `crates/schedr-ui/src/lib.rs::router` (D21)
 - `crates/schedr/src/ops.rs::readyz` (D297)
-- `crates/schedr/src/roles.rs::once_reached` (D496)
-- `crates/schedr/src/roles.rs::wait_for_schema` (D496)
-- `crates/schedr/src/roles.rs::warn_without_dag_roots` (D476)
+- `crates/schedr/src/roles/database.rs::once_reached` (D496)
+- `crates/schedr/src/roles/database.rs::wait_for_schema` (D496)
+- `crates/schedr/src/roles/settings.rs::warn_without_dag_roots` (D476)
 
 ## Open
 

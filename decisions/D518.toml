@@ -33,9 +33,9 @@ code = [
   "crates/schedr-extension/src/protocol.rs::ServiceMessage",
   "crates/schedr-extension/src/protocol.rs::CallMessage",
   "crates/schedr-agent/src/agent/executor.rs::service_link",
-  "crates/schedr/src/roles.rs::service_specs",
-  "crates/schedr/src/roles.rs::services_memory",
+  "crates/schedr/src/roles/worker.rs::service_specs",
+  "crates/schedr/src/roles/settings.rs::services_memory",
   "python/schedr_extension/_service.py",
   "crates/schedr/src/shell_plugin.rs",
 ]
-checked = 2026-12-15
+checked = 2026-12-16

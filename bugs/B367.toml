@@ -1,0 +1,14 @@
+title = "the Kafka unit test a_read_gets_past_librdkafkas_own_events fails under load: it gives librdkafka 500 ms to fetch each message"
+severity = "low"  # critical, high, medium, low
+probability = "possible"  # likely, possible, rare
+kind = "tests"  # security, data, correctness, reliability, performance, usability, tests
+summary = "crates/schedr-postman/src/kafka/tests.rs:1480 publishes a message, sleeps 500 ms for librdkafka's own thread to fetch it, then reads once and asserts it came; on a loaded machine the fetch takes longer and the read gets nothing ('message 3, fetched, not read: 0 read')"
+found = 2026-12-16
+suspected = false
+details = '''
+- **Found:** R1.5.2d2-d5's safety net, `make test` on main at 2175ec2f beside a workspace build
+  (2026-12-16); a load-only flake, outside the steps' code.
+- **A fix:** read until the message comes, within a bound (B344's point is that a read gets past
+  librdkafka's own events, not that a fetch takes under 500 ms), as the other Kafka tests'
+  `read_all` does.
+'''

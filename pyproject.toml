@@ -148,6 +148,9 @@ convention = "google"
 # Example DAGs are user code: docstrings on their tasks are up to the author.
 "examples/**" = ["D103"]
 "examples/**/test_*.py" = ["PLR2004", "D"]
+# Split by area (R1.5.2d4): what moved out is re-exported as `X as X`, so mypy sees it
+# exported, and callers keep `_build.<name>`.
+"python/schedr/_build.py" = ["PLC0414"]
 
 # --- mypy ---------------------------------------------------------------
 [tool.mypy]

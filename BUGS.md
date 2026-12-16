@@ -53,8 +53,27 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 2 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 1 | B368: the integration test every_roles_ops_port_answers_and_counts_a_run fails under load: its master loses its lease when a statement passes the 2 s query limit | 2 | low | possible | tests |
+| 2 | B367: the Kafka unit test a_read_gets_past_librdkafkas_own_events fails under load: it gives librdkafka 500 ms to fetch each message | 2 | low | possible | tests |
+| 3 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 4 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+
+## B368: the integration test every_roles_ops_port_answers_and_counts_a_run fails under load: its master loses its lease when a statement passes the 2 s query limit
+
+- **Rating:** severity **low**, probability **possible**, tests (score 2): crates/schedr/tests/roles/operations.rs runs every role on Postgres with `SCHEDR_HIDDEN__DATABASE__QUERY_TIMEOUT` short; under `make check`'s parallel integration tests a lease renewal took over 2 s, the master stopped ('another master took the lease over') and the test read exit code 1 for 0.
+- **Found:** `make check` for R1.5.2d2-d5 on main (2026-12-16), the integration tests alone on
+  the machine; the moves don't touch the roles or the lease.
+- **A fix:** the test's query limit long enough for a loaded database (it checks the ops ports
+  and a run's count, not the lease), or its lease timings scaled with it.
+
+## B367: the Kafka unit test a_read_gets_past_librdkafkas_own_events fails under load: it gives librdkafka 500 ms to fetch each message
+
+- **Rating:** severity **low**, probability **possible**, tests (score 2): crates/schedr-postman/src/kafka/tests.rs:1480 publishes a message, sleeps 500 ms for librdkafka's own thread to fetch it, then reads once and asserts it came; on a loaded machine the fetch takes longer and the read gets nothing ('message 3, fetched, not read: 0 read').
+- **Found:** R1.5.2d2-d5's safety net, `make test` on main at 2175ec2f beside a workspace build
+  (2026-12-16); a load-only flake, outside the steps' code.
+- **A fix:** read until the message comes, within a bound (B344's point is that a read gets past
+  librdkafka's own events, not that a fetch takes under 500 ms), as the other Kafka tests'
+  `read_all` does.
 
 ## B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7)
 

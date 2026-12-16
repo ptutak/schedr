@@ -10,7 +10,7 @@ approach) are in `plan/notes.md`. A step's decisions are those whose `step` name
 To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `done` with its
 `done` date and `commits` when it is committed), then `make records`.
 
-**Next:** R1.5.2d2, Roles and config split.
+**Next:** R1.5.2e, Settings handed over as parts, not copied field by field.
 
 ## M0: Foundations
 
@@ -336,11 +336,11 @@ there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
 | R1.5.2c | The master's large files split by area | done 2026-12-15 |  |
 | R1.5.2d0 | B364: the racy covered lines get deterministic tests | done 2026-12-15 |  |
 | R1.5.2d1 | The agent split by area | done 2026-12-15 |  |
-| R1.5.2d2 | Roles and config split | **next** |  |
-| R1.5.2d3 | The UI, API, client and database files split by resource | planned |  |
-| R1.5.2d4 | Python's DAG builder split | planned |  |
-| R1.5.2d5 | The large test files split by feature | planned |  |
-| R1.5.2e | Settings handed over as parts, not copied field by field | planned |  |
+| R1.5.2d2 | Roles and config split | done 2026-12-16 |  |
+| R1.5.2d3 | The UI, API, client and database files split by resource | done 2026-12-16 |  |
+| R1.5.2d4 | Python's DAG builder split | done 2026-12-16 |  |
+| R1.5.2d5 | The large test files split by feature | done 2026-12-16 |  |
+| R1.5.2e | Settings handed over as parts, not copied field by field | **next** |  |
 | R1.5.2f | Typed IDs: the types, the database and the master | planned |  |
 | R1.5.2g | Typed IDs: the agent, the API, the UI, the client, the postman | planned |  |
 | R1.5.2h | Enums for unclear bool parameters | planned |  |

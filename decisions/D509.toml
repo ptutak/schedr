@@ -35,6 +35,6 @@ code = [
     "crates/schedr-agent/src/agent/assign.rs::check_queue",
     "crates/schedr-master/src/workers.rs::free_for",
     "crates/schedr-master/src/slow_equals.rs::SlowEquals",
-    "crates/schedr/src/roles.rs::queue_depth",
+    "crates/schedr/src/roles/settings.rs::queue_depth",
 ]
-checked = 2026-12-15
+checked = 2026-12-16

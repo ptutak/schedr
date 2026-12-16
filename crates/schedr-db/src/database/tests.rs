@@ -328,7 +328,7 @@ fn errors_from_sqlx_are_wrapped_with_context() {
 
 #[test]
 fn a_failed_start_is_a_database_error_unless_the_fence_refused_it() {
-    // The fence's refusal (SR001) is read on Postgres: tests/postgres.rs.
+    // The fence's refusal (SR001) is read on Postgres: tests/postgres/fencing.rs.
     assert!(matches!(
         DbError::from_begin(sqlx::Error::PoolTimedOut),
         DbError::Sqlx(sqlx::Error::PoolTimedOut)

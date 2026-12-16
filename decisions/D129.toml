@@ -15,5 +15,5 @@ history = "archive/PROJECT.md#D129"
 step = "M4.4b"
 unverified = ["offline workers are grey"]
 also = ["ui-cli", "workers"]
-code = ["crates/schedr-api/src/routes.rs", "crates/schedr-db/src/nodes.rs::NodeProblem", "crates/schedr-api/src/views.rs::ProblemView"]
-checked = 2026-12-09
+code = ["crates/schedr-api/src/routes.rs", "crates/schedr-db/src/nodes.rs::NodeProblem", "crates/schedr-api/src/views/deployment.rs::ProblemView"]
+checked = 2026-12-16

@@ -66,10 +66,10 @@ None.
 
 - `crates/schedr-agent/src/render.rs` (D138)
 - `crates/schedr-api/src/routes.rs` (D72)
-- `crates/schedr-api/src/routes.rs::create_backfill` (D363)
-- `crates/schedr-api/src/routes.rs::get_backfill` (D363)
+- `crates/schedr-api/src/routes/backfills.rs::create_backfill` (D363)
+- `crates/schedr-api/src/routes/backfills.rs::get_backfill` (D363)
 - `crates/schedr-api/src/views.rs` (D72, D309)
-- `crates/schedr-api/src/views.rs::kind_label` (D403)
+- `crates/schedr-api/src/views/runs.rs::kind_label` (D403)
 - `crates/schedr-db/migrations/postgres/0001_initial.sql` (D72)
 - `crates/schedr-db/src/attempts.rs` (D277)
 - `crates/schedr-db/src/backfills.rs::covered_times` (D400)

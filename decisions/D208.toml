@@ -11,5 +11,5 @@ connections, from the database); its Check all sends `POST /api/v1/connections/c
 history = "archive/PROJECT.md#D208"
 step = "M4.7e"
 also = ["ui-cli"]
-code = ["crates/schedr-ui/src/connections.rs::list", "crates/schedr-api/src/routes.rs::list_connections"]
-checked = 2026-12-09
+code = ["crates/schedr-ui/src/connections.rs::list", "crates/schedr-api/src/routes/connections.rs::list_connections"]
+checked = 2026-12-16

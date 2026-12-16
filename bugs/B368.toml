@@ -1,0 +1,13 @@
+title = "the integration test every_roles_ops_port_answers_and_counts_a_run fails under load: its master loses its lease when a statement passes the 2 s query limit"
+severity = "low"  # critical, high, medium, low
+probability = "possible"  # likely, possible, rare
+kind = "tests"  # security, data, correctness, reliability, performance, usability, tests
+summary = "crates/schedr/tests/roles/operations.rs runs every role on Postgres with `SCHEDR_HIDDEN__DATABASE__QUERY_TIMEOUT` short; under `make check`'s parallel integration tests a lease renewal took over 2 s, the master stopped ('another master took the lease over') and the test read exit code 1 for 0"
+found = 2026-12-16
+suspected = false
+details = '''
+- **Found:** `make check` for R1.5.2d2-d5 on main (2026-12-16), the integration tests alone on
+  the machine; the moves don't touch the roles or the lease.
+- **A fix:** the test's query limit long enough for a loaded database (it checks the ops ports
+  and a run's count, not the lease), or its lease timings scaled with it.
+'''

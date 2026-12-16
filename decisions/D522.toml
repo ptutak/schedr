@@ -19,8 +19,8 @@ wait the task grace (Claude's first suggestion, then the user's choice of the ma
 history = "JOURNAL.md#D522"
 step = "M5.2k"
 code = [
-  "crates/schedr-config/src/config.rs::TriggersSection",
+  "crates/schedr-config/src/config/watchers.rs::TriggersSection",
   "crates/schedr-master/src/dispatch.rs::with_trigger_cancel_grace",
   "crates/schedr-master/src/core/triggers.rs::stop_trigger",
 ]
-checked = 2026-12-15
+checked = 2026-12-16

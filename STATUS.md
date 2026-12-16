@@ -6,11 +6,11 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 ## Now (2026-12-15)
 
 - **Milestone:** 1.5.2, 1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations; a Go library.
-- **Next step:** R1.5.2d2, Roles and config split. Done when: as R1.5.2c: only moves and module lines, the test list the same but for the paths named
-- **Then:** R1.5.2d3, R1.5.2d4, R1.5.2d5, R1.5.2e, R1.5.2f.
+- **Next step:** R1.5.2e, Settings handed over as parts, not copied field by field. Done when: each listed builder takes its part; the tests unchanged but for how they build one.
+- **Then:** R1.5.2f, R1.5.2g, R1.5.2h, R1.5.2i, R1.5.2j.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
-- **Open bugs:** 2; first: B39 (low/possible), B38 (low/possible) (`BUGS.md`).
+- **Open bugs:** 4; first: B368 (low/possible), B367 (low/possible), B39 (low/possible), B38 (low/possible) (`BUGS.md`).
 
 ## Recent
 
@@ -19,13 +19,13 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 - D557 (2026-12-15): Parcels and receipts: refused, a reading run's explicit refusal of its copy
 - D556 (2026-12-15): Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them
 - D555 (2026-12-15): Depot names may hold # and : ; the release becomes 1.6.0
-- R1.5.2d1 (2026-12-15): The agent split by area
-- R1.5.2d0 (2026-12-15): B364: the racy covered lines get deterministic tests
-- R1.5.2c (2026-12-15): The master's large files split by area
+- R1.5.2d5 (2026-12-16): The large test files split by feature
+- R1.5.2d4 (2026-12-16): Python's DAG builder split
+- R1.5.2d3 (2026-12-16): The UI, API, client and database files split by resource
 
 ## In progress
 
-- R1.5.2d1 done (2026-12-15): agent.rs split by area into agent/ (executor, session, shutdown, journaling, stream, assign, triggers, code) and its tests by the same areas, moves only; the safety net held (6972 tests, 165 renamed; coverage the same per crate); agy reviewed it once (4 findings, all low: a re-export's reach, two methods in the wrong area, five doc links; all fixed). Next R1.5.2d2 to d5, one agy review for the four, pushed together.
+- R1.5.2d2 to d5 done (2026-12-16), one agy review for the four (the user): moves only, each checked mechanically (every line moved, every multi-line attribute on its item, openapi.json and the schema files the same, the Stress workflow finding its 40 scenarios); the safety net held (6972 tests, 296 renamed by their new module path; coverage the same per crate). roles.rs by role, config.rs by section, the UI's runs.rs, the API's routes.rs and views.rs, the database's attempts.rs and the client by resource, _build.py's helpers into _build_types, _build_values and _build_services, the four big test files by feature. agy found 7, all low (items beside what doesn't use them, cycles between the new modules, a star import narrowed, annotations unreadable at run time): all fixed. Small decisions the user may overrule: config's tests kept whole (most read several sections); the run graph's layout in runs/layout.rs, not graph.rs (the crate's own graph module is imported there); DagBuilder's methods stay in its class (a split needs mixins declaring its attributes: not a move); ruff's PLC0414 ignored for _build.py alone (its re-exports are `X as X` for mypy). B367 logged (a Kafka unit test fails under load). Next R1.5.2e.
 - R1.5.2d0 done (2026-12-15): B364's racy covered lines get deterministic tests, checked by three make test runs under load on frozen code (a worktree of its own, nothing edited meanwhile): the first check left B364's 34 lines steady and found 24 more in five places, the second one line (the gauges' read limit), each given a test that reaches it every run; the third left two lines of a draining agent's free slots varying, not logged (the user: we move on); B365 (stress 15b's floor per backend: SQLite 0.75) and B366 (the postman's timing tests on tokio's paused clock) fixed with it. agy reviewed it in two rounds (4 findings, 3 medium; then 3, 1 medium; all fixed). R1.5.2o (Parcels and receipts: refused, decision 557, decision note 129) planned before the Go library (R1.5.2m).
 - 1.5.1 released (2026-12-12) on 7c3f71a3, its release run 48911367349 a success. A full Stress run on v1.5.1 (49261032626, dispatched 2026-12-14) checks that 1.5.1 passes the full profile; it is no speed baseline: 1.5.2 is compared by R1.5.2l's paired runs (the user, 2026-12-14). Not done yet: read the RabbitMQ tests' times in run 48911367349's integration job (expected some 6 s of binding, 3000 keys, and 12 to 15 s a test, against a 2 s limit per call and 60 s a test).
 - 1.5.2, refactors and the bug fixes they find (plan/1.5.2.toml, the user, 2026-12-14): R1.5.2a to R1.5.2c and R1.5.2d0 done. R1.5.2b: unwrap_used, coverage that never varies (D552, DN128), and the bugs fixed beside it: B357-B363 (B359 by decision 553: the postman ends with _exit, schedr-exit's one unsafe block); agy reviewed it in two rounds (5 findings, 2 high; then 5, none above medium; then a look at B363's fix alone: 1 of its own, low). R1.5.2c: the master's core, dispatch, service and validate split by area, moves only (agy once, 5 findings, all fixed). The release is now 1.6.0 (decision 556: annotations, step R1.5.2n). R1.5.2m added: a Go library for messages and Parcels (go/, v0.1.0, decision 554: the wire a contract, no version field, changed only additively), its API designed with the user first. No library updates for 1.5.2.

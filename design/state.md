@@ -73,7 +73,7 @@ None.
 
 ## Where in code
 
-- `crates/schedr-config/src/config.rs::prepared_statements` (D503)
+- `crates/schedr-config/src/config/database.rs::prepared_statements` (D503)
 - `crates/schedr-db/migrations/postgres/0001_initial.sql::reason` (D78)
 - `crates/schedr-db/migrations/sqlite/0001_initial.sql::reason` (D78)
 - `crates/schedr-db/src/attempts.rs` (D77, D88)
@@ -108,9 +108,9 @@ None.
 - `crates/schedr-model/src/dag.rs::resource_of_cleanup` (D261)
 - `crates/schedr-proto/src/version.rs::PROTOCOL_VERSION` (D456)
 - `crates/schedr-ui/src/live.rs` (D34)
-- `crates/schedr/src/roles.rs::apply_change_notifications` (D38)
-- `crates/schedr/src/roles.rs::once_reached` (D496)
-- `crates/schedr/src/roles.rs::wait_for_schema` (D496)
+- `crates/schedr/src/roles/database.rs::once_reached` (D496)
+- `crates/schedr/src/roles/database.rs::wait_for_schema` (D496)
+- `crates/schedr/src/roles/lease.rs::apply_change_notifications` (D38)
 - `scripts/release.py` (D456)
 
 ## Open

@@ -5,98 +5,167 @@ edges to it. Arguments are turned into DAG JSON values here, recording a data de
 every upstream output they reference.
 """
 
-import contextlib
 import dataclasses
 import logging
 import sys
-import sysconfig
-import types
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from types import FrameType
-from typing import Any, Protocol, cast, get_args, get_origin, is_typeddict
+from typing import Any, Protocol
 
+from schedr._build_services import (
+    _LIBRARY_PATHS as _LIBRARY_PATHS,
+)
+from schedr._build_services import (
+    _code_names as _code_names,
+)
+from schedr._build_services import (
+    _library_code as _library_code,
+)
+from schedr._build_services import (
+    _referred as _referred,
+)
+from schedr._build_services import (
+    log_found as log_found,
+)
+from schedr._build_services import (
+    service_uses as service_uses,
+)
+from schedr._build_services import (
+    services_of as services_of,
+)
+from schedr._build_types import (
+    _DAG_CTX_TYPES as _DAG_CTX_TYPES,
+)
+from schedr._build_types import (
+    _RENDERABLE as _RENDERABLE,
+)
+from schedr._build_types import (
+    _container_misfit as _container_misfit,
+)
+from schedr._build_types import (
+    _dag_ctx_type as _dag_ctx_type,
+)
+from schedr._build_types import (
+    _element_annotation as _element_annotation,
+)
+from schedr._build_types import (
+    _element_type as _element_type,
+)
+from schedr._build_types import (
+    _first_misfit as _first_misfit,
+)
+from schedr._build_types import (
+    _is_date_like as _is_date_like,
+)
+from schedr._build_types import (
+    _mapped_type as _mapped_type,
+)
+from schedr._build_types import (
+    _misfit as _misfit,
+)
+from schedr._build_types import (
+    _place_misfit as _place_misfit,
+)
+from schedr._build_types import (
+    _record_keys as _record_keys,
+)
+from schedr._build_types import (
+    _reference_misfit as _reference_misfit,
+)
+from schedr._build_types import (
+    check_fits as check_fits,
+)
+from schedr._build_types import (
+    check_literals as check_literals,
+)
+from schedr._build_types import (
+    check_template_references as check_template_references,
+)
+from schedr._build_types import (
+    is_renderable as is_renderable,
+)
+from schedr._build_types import (
+    may_have_field as may_have_field,
+)
+from schedr._build_types import (
+    params_type as params_type,
+)
+from schedr._build_types import (
+    reference_label as reference_label,
+)
+from schedr._build_types import (
+    reference_type as reference_type,
+)
+from schedr._build_types import (
+    typed_references as typed_references,
+)
+from schedr._build_types import (
+    typed_templates as typed_templates,
+)
+from schedr._build_values import (
+    _check_key as _check_key,
+)
+from schedr._build_values import (
+    _hides_tstring as _hides_tstring,
+)
+from schedr._build_values import (
+    is_reference as is_reference,
+)
+from schedr._build_values import (
+    note_upstream as note_upstream,
+)
+from schedr._build_values import (
+    templates_in as templates_in,
+)
+from schedr._build_values import (
+    to_template as to_template,
+)
+from schedr._build_values import (
+    to_value as to_value,
+)
 from schedr._model import (
     CleanupScript,
     CommandLine,
-    DagCtxField,
-    DagCtxRef,
     DagDepot,
     DagReplies,
-    DictType,
     Edge,
     EdgeKind,
     Expand,
     FirstOfKind,
     IdError,
-    ListType,
-    ListValue,
-    LiteralType,
-    LiteralValue,
-    MapValue,
-    ModelType,
     OutcomeRef,
     OutputRef,
-    ParamRef,
     ParcelKind,
     PythonKind,
     ReaderRef,
     Reference,
-    RefValue,
     Resource,
     ScalarType,
     SecretDecl,
-    SecretRef,
     SensorKind,
-    ServiceUse,
     Task,
     TaskCleanup,
     TaskKind,
     TaskParcels,
     TaskSettings,
-    Template,
-    TemplateRef,
-    TemplateValue,
     TriggerDagKind,
     TypeDesc,
-    UnionType,
-    Value,
     WaitForEventKind,
     WaitForKind,
     WaitForParcelsKind,
     validate_task_id,
 )
 from schedr._serialization import (
-    CodecError,
-    TypeModelError,
-    assignment_problem,
-    decode,
-    describe,
-    encode_any,
-    escaped,
     follow_path,
     is_assignable,
-    schemas,
     type_name,
 )
-from schedr._templates import check_in_text, is_tstring
-from schedr._templates import to_template as tstring_to_template
 from schedr.outcomes import DEFAULT, TIMED_OUT_NAME, DagHint, OutcomeSpec, RunIf
-from schedr_codec.annotations import (
-    MAPPING_ORIGINS,
-    SEQUENCE_ORIGINS,
-    is_union,
-    label,
-    shaped_members,
-    tuple_items,
-    type_hints,
-    unwrap,
-)
-from schedr_codec.models import is_model
-from schedr_extension._typed import ServiceProxy, extension_of, proxy_of, versions_of
+from schedr_extension._typed import ServiceProxy
 
 _log = logging.getLogger(__name__)
 
@@ -145,18 +214,6 @@ class HasReference(Protocol):
     def _schedr_reference(self) -> Reference:
         """The reference in DAG JSON."""
         ...
-
-
-def is_reference(value: object) -> bool:
-    """Whether ``value`` stands for run-time data.
-
-    Args:
-        value: Any object.
-
-    Returns:
-        True for outputs and ``dag_ctx`` references.
-    """
-    return callable(getattr(value, "_schedr_reference", None))
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,139 +417,7 @@ class TaskOptions:
         )
 
 
-def services_of(function: Callable[..., object]) -> list[ServiceProxy]:
-    """The service proxies ``function`` refers to (decision 536).
-
-    By name in its globals or its closure, through a module it names
-    (``my_extension.service``, ``my_extension.api.service``), in its nested functions, the
-    functions it calls (a module's too: ``helpers.submit()``), what it wraps, and a proxy's
-    method bound to a name (``add = counter.add``).
-
-    Args:
-        function: A task's, sensor's or trigger's function.
-
-    Returns:
-        The proxies, each once.
-    """
-    found: dict[int, ServiceProxy] = {}
-    seen: set[tuple[int, frozenset[str]]] = set()
-    # A function, or a module with the names its referrer reads from it.
-    pending: list[tuple[object, frozenset[str]]] = [(function, frozenset())]
-
-    def take(value: object, names: frozenset[str]) -> None:
-        proxy = value if isinstance(value, ServiceProxy) else proxy_of(value)
-        if proxy is not None:
-            found[id(proxy)] = proxy
-        elif isinstance(value, types.ModuleType):
-            # An installed interface's module too: only the names read from it are looked at.
-            pending.append((value, names))
-        elif callable(value) and not _library_code(value):
-            pending.append((value, frozenset()))
-
-    while pending:
-        current, names = pending.pop()
-        if (id(current), names) in seen:
-            continue
-        seen.add((id(current), names))
-        if isinstance(current, types.ModuleType):
-            # `my_ext.api.counter`, `helpers.submit()`: what it holds by those names (agy's
-            # review: a submodule and a function of the DAG's were missed).
-            for name in names:
-                take(getattr(current, name, None), names)
-            continue
-        wrapped = getattr(current, "__wrapped__", None)
-        if wrapped is not None:
-            pending.append((wrapped, frozenset()))
-        values, referred = _referred(current)
-        for value in values:
-            take(value, frozenset(referred))
-    return list(found.values())
-
-
-_LIBRARY_PATHS = tuple(
-    {
-        Path(path).resolve()
-        for key in ("stdlib", "platstdlib", "purelib", "platlib")
-        if (path := sysconfig.get_paths().get(key))
-    }
-)
 """Where the standard library and installed packages are: code a DAG's proxies aren't in."""
-
-
-def _library_code(function: object) -> bool:
-    """Whether ``function`` is the standard library's, an installed package's or schedr's.
-
-    Such code isn't followed for services: its references can't be a DAG's proxies, and a large
-    library would be walked on every parse. A DAG root's own code is followed, wherever it is.
-    """
-    module = sys.modules.get(getattr(function, "__module__", None) or "")
-    name = getattr(module, "__name__", "")
-    if name.split(".")[0] in {"schedr", "schedr_extension", "schedr_codec", "builtins"}:
-        return True
-    file = getattr(module, "__file__", None)
-    if not isinstance(file, str):
-        return module is not None and name != "__main__"
-    # By path, not by text: `<stdlib>_dags/` isn't in the standard library (agy's review).
-    resolved = Path(file).resolve()
-    return any(resolved.is_relative_to(path) for path in _LIBRARY_PATHS)
-
-
-def log_found(who: str, found: Sequence[ServiceProxy]) -> None:
-    """Says which services ``who``'s code was found to call (what is found is logged)."""
-    if found:
-        names = ", ".join(sorted({extension_of(proxy) for proxy in found}))
-        _log.info("%s calls the service of %s", who, names)
-
-
-def _referred(function: object) -> tuple[list[object], set[str]]:
-    """What ``function`` refers to: its closure's values and the globals it names, and the names.
-
-    Nothing for what isn't a Python function.
-    """
-    code = getattr(function, "__code__", None)
-    if not isinstance(code, types.CodeType):
-        return [], set()
-    globals_ = cast("dict[str, object]", getattr(function, "__globals__", {}))
-    closure = cast("tuple[types.CellType, ...]", getattr(function, "__closure__", None) or ())
-    values: list[object] = []
-    for cell in closure:
-        with contextlib.suppress(ValueError):  # an empty cell
-            values.append(cell.cell_contents)
-    names = set(_code_names(code))
-    values.extend(globals_[name] for name in names if name in globals_)
-    return values, names
-
-
-def _code_names(code: types.CodeType) -> list[str]:
-    """The global and attribute names ``code`` and the code nested in it use."""
-    names = list(code.co_names)
-    for constant in code.co_consts:
-        if isinstance(constant, types.CodeType):
-            names.extend(_code_names(constant))
-    return names
-
-
-def service_uses(proxies: Sequence[ServiceProxy], where: str) -> tuple[ServiceUse, ...]:
-    """Each service in ``proxies`` once, at the versions every proxy of it allows.
-
-    Raises:
-        TypeError: For a service with no version in common.
-    """
-    by_name: dict[str, list[str]] = {}
-    for proxy in proxies:
-        versions = list(versions_of(proxy))
-        if extension_of(proxy) in by_name:
-            common = [v for v in by_name[extension_of(proxy)] if v in versions]
-            if not common:
-                raise TypeError(
-                    f"{where} calls the {extension_of(proxy)} service at "
-                    f"{', '.join(by_name[extension_of(proxy)])} and at {', '.join(versions)}: no "
-                    "version in common"
-                )
-            by_name[extension_of(proxy)] = common
-        else:
-            by_name[extension_of(proxy)] = versions
-    return tuple(ServiceUse(name, tuple(versions)) for name, versions in sorted(by_name.items()))
 
 
 _SIZE_UNITS = {"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30}
@@ -1418,424 +1343,6 @@ def require_active(what: str) -> DagBuilder:
     return builder
 
 
-def note_upstream(reference: Reference, upstream: list[Upstream]) -> None:
-    """Records the upstream task of an output or outcome reference, with its condition.
-
-    Args:
-        reference: The reference.
-        upstream: Receives ``(task, on)``.
-    """
-    if isinstance(reference, OutputRef):
-        upstream.append((reference.task, tuple(reference.on)))
-    elif isinstance(reference, OutcomeRef):
-        upstream.append((reference.task, ()))
-
-
-def _hides_tstring(value: object) -> bool:
-    """Whether a container that isn't searched (a set, a dataclass, ...) holds a t-string."""
-    if isinstance(value, set | frozenset):
-        return any(is_tstring(v) or _hides_tstring(v) for v in value)
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return any(
-            is_tstring(getattr(value, f.name)) or _hides_tstring(getattr(value, f.name))
-            for f in dataclasses.fields(value)
-        )
-    return False
-
-
-def typed_references(value: Value, expected: TypeDesc) -> list[tuple[Reference, TypeDesc]]:
-    """The references inside a value, each with the type expected there.
-
-    Args:
-        value: A DAG JSON value.
-        expected: The type it is passed as.
-
-    Returns:
-        The references at any depth, in order, with the type of the place each one fills (an
-        element's type from its container's; ``Any`` where that can't be told).
-    """
-    match value:
-        case RefValue(reference=reference):
-            return [(reference, expected)]
-        case ListValue(items=items):
-            return [
-                found
-                for index, item in enumerate(items)
-                for found in typed_references(item, _element_type(expected, index, "a list"))
-            ]
-        case MapValue(entries=entries):
-            return [
-                found
-                for key in sorted(entries)
-                for found in typed_references(entries[key], _element_type(expected, key, "a dict"))
-            ]
-    return []
-
-
-def typed_templates(value: Value, expected: TypeDesc, where: str) -> list[tuple[str, TypeDesc]]:
-    """The t-strings inside a value, each with where it is and the type expected there (B109).
-
-    Args:
-        value: A DAG JSON value.
-        expected: The type it is passed as.
-        where: The argument's name, for messages.
-
-    Returns:
-        Each t-string's place (``where[0]['k']``) and type, at any depth.
-    """
-    match value:
-        case TemplateValue():
-            return [(where, expected)]
-        case ListValue(items=items):
-            return [
-                found
-                for index, item in enumerate(items)
-                for found in typed_templates(
-                    item, _element_type(expected, index, "a list"), f"{where}[{index}]"
-                )
-            ]
-        case MapValue(entries=entries):
-            return [
-                found
-                for key in sorted(entries)
-                for found in typed_templates(
-                    entries[key], _element_type(expected, key, "a dict"), f"{where}[{key!r}]"
-                )
-            ]
-    return []
-
-
-def _element_type(container: TypeDesc, step: str | int, written: str) -> TypeDesc:
-    """The type of one element of a container type (of each form a union allows).
-
-    Raises:
-        TypeError: When the type has no such element: the container written (``written``)
-            can't be a value of it, e.g. a list where a model is expected.
-    """
-    variants = container.variants if isinstance(container, UnionType) else (container,)
-    found = [t for v in variants if (t := follow_path(v, (step,))) is not None]
-    if not found:
-        raise TypeError(f"expects `{type_name(container)}`, but gets {written}")
-    return found[0] if len(found) == 1 else UnionType(tuple(found))
-
-
-def check_literals(value: Value, annotation: object, where: str) -> None:
-    """Checks the literals inside a list or dict that also holds references (B27).
-
-    A container of literals only is encoded against the parameter's type when it is
-    converted; one mixing in references keeps its literals as they are, so each is checked
-    here against its element's annotation, as stored data is when a task decodes it.
-
-    Args:
-        value: The converted argument.
-        annotation: The parameter's annotation.
-        where: The argument, for messages.
-
-    Raises:
-        TypeError: For a literal that isn't a value of its element's type.
-    """
-    match value:
-        case ListValue(items=items):
-            children: list[tuple[str | int, Value]] = list(enumerate(items))
-        case MapValue(entries=entries):
-            children = sorted(entries.items())
-        case _:
-            return
-    for step, child in children:
-        element = _element_annotation(annotation, step)
-        if isinstance(child, LiteralValue):
-            if element is not Any:
-                try:
-                    decode(child.value, element)
-                except CodecError as e:
-                    raise TypeError(f"{where}[{step!r}]: {e.reason}") from None
-        else:
-            check_literals(child, element, f"{where}[{step!r}]")
-
-
-def check_fits(builder: DagBuilder | None, value: Value, annotation: object, where: str) -> None:
-    """Checks that a list or dict holding references fits its parameter's type as a whole.
-
-    The checks of each element (references, literals, t-strings) take a union's element types
-    together; this one asks that the whole value fit one member (B111), with a model's,
-    dataclass's or ``TypedDict``'s required keys present and no unknown ones (B112), as the
-    task builds it.
-
-    Args:
-        builder: The DAG being defined (for upstream output types); ``None`` for a
-            connection's values, outside any DAG.
-        value: The converted argument.
-        annotation: The parameter's annotation.
-        where: The argument, for messages.
-
-    Raises:
-        TypeError: When it fits no form of the type.
-    """
-    if isinstance(value, ListValue | MapValue):
-        problem = _misfit(builder, value, annotation, where)
-        if problem is not None:
-            raise TypeError(f"{where}: {problem}")
-
-
-def _misfit(builder: DagBuilder | None, value: Value, annotation: object, where: str) -> str | None:  # noqa: PLR0911
-    """Why ``value`` isn't a value of ``annotation`` (see :func:`check_fits`), else ``None``."""
-    annotation = unwrap(annotation)
-    if annotation is Any or annotation is object:
-        return None
-    match value:
-        case LiteralValue(value=literal):
-            try:
-                decode(literal, annotation)
-            except CodecError as e:
-                return e.reason
-            return None
-        case RefValue(reference=reference):
-            return _reference_misfit(builder, reference, annotation, where)
-        case TemplateValue():
-            return _place_misfit(ScalarType("str"), annotation, "a t-string")
-        case ListValue() | MapValue():
-            if not is_union(annotation):
-                return _container_misfit(builder, value, annotation, where)
-            shape = list if isinstance(value, ListValue) else dict
-            members = shaped_members(annotation, shape)
-            problems = [_container_misfit(builder, value, m, where) for m in members]
-            if any(problem is None for problem in problems):
-                return None
-            first = f": {problems[0]}" if problems else ""
-            return f"a {shape.__name__} that fits no form of `{label(annotation)}`{first}"
-    return None
-
-
-def _reference_misfit(
-    builder: DagBuilder | None, reference: Reference, annotation: object, where: str
-) -> str | None:
-    """Why a reference's data can't fill a place of type ``annotation``, else ``None``."""
-    produced = reference_type(builder, reference, where)
-    return _place_misfit(produced, annotation, f"`{reference_label(reference)}`")
-
-
-def _place_misfit(produced: TypeDesc, annotation: object, what: str) -> str | None:
-    """Why ``what``, of type ``produced``, can't fill a place of type ``annotation``."""
-    try:
-        expected = describe(annotation, "input")
-    except TypeModelError:
-        return None  # described, and refused, where the parameter is
-    problem = assignment_problem(produced, expected)
-    if problem is None:
-        return None
-    reason = f": {problem}" if problem else ""
-    return f"expects `{type_name(expected)}`, but {what} is `{type_name(produced)}`{reason}"
-
-
-def _container_misfit(  # noqa: PLR0911
-    builder: DagBuilder | None, value: ListValue | MapValue, annotation: object, where: str
-) -> str | None:
-    """Why a written list or dict isn't a value of ``annotation`` (no union), else ``None``."""
-    annotation = unwrap(annotation)
-    if annotation is Any or annotation is object:
-        return None
-    origin, args = get_origin(annotation), get_args(annotation)
-    if isinstance(value, ListValue):
-        if origin is tuple:
-            types_ = tuple_items(args)
-            if len(types_) != len(value.items):
-                return f"expects a tuple of {len(types_)}, but gets {len(value.items)} values"
-            pairs = list(zip(value.items, types_, strict=True))
-        elif origin in SEQUENCE_ORIGINS or annotation in SEQUENCE_ORIGINS:
-            item = args[0] if args else Any
-            pairs = [(v, item) for v in value.items]
-        else:
-            return f"expects `{label(annotation)}`, but gets a list"
-        return _first_misfit(builder, pairs, where)
-    if origin in MAPPING_ORIGINS or annotation in MAPPING_ORIGINS:
-        item = args[1] if len(args) == 2 else Any  # noqa: PLR2004
-        return _first_misfit(builder, [(v, item) for v in value.entries.values()], where)
-    keys = _record_keys(annotation)
-    if keys is None:
-        return f"expects `{label(annotation)}`, but gets a dict"
-    hints, required = keys
-    name = label(annotation)
-    if unknown := sorted(set(value.entries) - set(hints)):
-        return f"`{name}` has no field {', '.join(f'`{k}`' for k in unknown)}"
-    if missing := sorted(required - set(value.entries)):
-        return f"`{name}` needs {', '.join(f'`{k}`' for k in missing)}"
-    return _first_misfit(builder, [(v, hints[k]) for k, v in value.entries.items()], where)
-
-
-def _first_misfit(
-    builder: DagBuilder | None, pairs: Sequence[tuple[Value, object]], where: str
-) -> str | None:
-    """The first element that doesn't fit its type."""
-    for child, element in pairs:
-        problem = _misfit(builder, child, element, where)
-        if problem is not None:
-            return problem
-    return None
-
-
-def _record_keys(annotation: object) -> tuple[dict[str, object], set[str]] | None:
-    """A model's, dataclass's or ``TypedDict``'s fields and the required ones, else ``None``."""
-    if not isinstance(annotation, type):
-        return None
-    if is_model(annotation):
-        fields = getattr(annotation, "model_fields", {})
-        hints = {name: f.annotation for name, f in fields.items()}
-        return hints, {name for name, f in fields.items() if f.is_required()}
-    if dataclasses.is_dataclass(annotation):
-        hints = type_hints(annotation, f"`{annotation.__name__}`")
-        required = {
-            f.name
-            for f in dataclasses.fields(annotation)
-            if f.init
-            and f.default is dataclasses.MISSING
-            and f.default_factory is dataclasses.MISSING
-        }
-        init = {f.name for f in dataclasses.fields(annotation) if f.init}
-        return {k: v for k, v in hints.items() if k in init}, required
-    if is_typeddict(annotation):
-        hints = type_hints(annotation, f"`{annotation.__name__}`")
-        return hints, set(getattr(annotation, "__required_keys__", ()))
-    return None
-
-
-def _element_annotation(annotation: object, step: str | int) -> object:  # noqa: PLR0911
-    """The annotation of one element of a container annotation (``Any`` when unclear)."""
-    annotation = unwrap(annotation)
-    if is_union(annotation):
-        # The one member a list or dict can be (B121), else unclear.
-        members = shaped_members(annotation, list if isinstance(step, int) else dict)
-        annotation = members[0] if len(members) == 1 else Any
-    if annotation is Any:
-        return Any
-    origin, args = get_origin(annotation), get_args(annotation)
-    if isinstance(step, int):
-        if origin in SEQUENCE_ORIGINS:
-            return args[0] if args else Any
-        if origin is tuple:
-            items = tuple_items(args)
-            return items[step] if step < len(items) else Any
-        return Any
-    if origin in MAPPING_ORIGINS:
-        return args[1] if len(args) == 2 else Any  # noqa: PLR2004
-    if is_model(annotation):
-        field = getattr(annotation, "model_fields", {}).get(step)
-        return field.annotation if field is not None else Any
-    if isinstance(annotation, type) and (
-        dataclasses.is_dataclass(annotation) or is_typeddict(annotation)
-    ):
-        return type_hints(annotation, f"`{annotation.__name__}`").get(step, Any)
-    return Any
-
-
-def templates_in(value: Value) -> list[Template]:
-    """Every template inside a value, at any depth.
-
-    Args:
-        value: A DAG JSON value.
-
-    Returns:
-        The templates, in order.
-    """
-    if isinstance(value, TemplateValue):
-        return [value.template]
-    if isinstance(value, ListValue):
-        return [t for item in value.items for t in templates_in(item)]
-    if isinstance(value, MapValue):
-        return [t for key in sorted(value.entries) for t in templates_in(value.entries[key])]
-    return []
-
-
-def to_value(value: object, where: str, upstream: list[Upstream]) -> Value:  # noqa: PLR0911
-    """Converts an argument to a DAG JSON value.
-
-    Args:
-        value: The argument as written in the DAG file.
-        where: The argument's name, for messages.
-        upstream: Receives the upstream tasks whose outputs ``value`` references.
-
-    Returns:
-        The value, keeping references visible inside lists and dicts.
-
-    Raises:
-        TypeError: For a value that can't be stored (e.g. ``set``, ``Decimal``, NaN), or a
-            dict with non-string keys.
-    """
-    if is_reference(value):
-        reference: Reference = value._schedr_reference()  # type: ignore[attr-defined]
-        note_upstream(reference, upstream)
-        return RefValue(reference)
-    if is_tstring(value):
-        template = tstring_to_template(value, where)  # type: ignore[arg-type]
-        for ref in template.references():
-            note_upstream(ref, upstream)
-        return TemplateValue(template)
-    if isinstance(value, Mapping):
-        items: dict[str, Value] = {}
-        for key, item in value.items():
-            _check_key(key, where)
-            items[key] = to_value(item, f"{where}[{key!r}]", upstream)
-        if all(isinstance(v, LiteralValue) for v in items.values()):
-            # Escaped like an encoded dict: one beside a reference isn't encoded again (B122).
-            return LiteralValue(escaped({k: v.value for k, v in items.items()}))  # type: ignore[union-attr]
-        return MapValue(items)
-    if isinstance(value, list | tuple):
-        elements = [to_value(item, f"{where}[{i}]", upstream) for i, item in enumerate(value)]
-        if all(isinstance(e, LiteralValue) for e in elements):
-            plain = [e.value for e in elements]  # type: ignore[union-attr]
-            return LiteralValue({"$tuple": plain} if isinstance(value, tuple) else plain)
-        return ListValue(elements)
-    if _hides_tstring(value):
-        raise TypeError(
-            f"{where}: a t-string inside a {type(value).__name__} isn't filled in (only lists, "
-            "tuples and dict values are searched); convert it, e.g. a set to a list"
-        )
-    try:
-        return LiteralValue(encode_any(value))
-    except CodecError as e:
-        raise TypeError(f"{where}: {e.reason}") from None
-
-
-def _check_key(key: object, where: str) -> None:
-    """Refuses a dict key that can't be stored (a t-string, not a ``str``, holding NUL)."""
-    if is_tstring(key):
-        raise TypeError(f"{where}: a t-string can't be a dictionary key")
-    if not isinstance(key, str):
-        raise TypeError(f"{where}: dictionary keys must be str, got {type(key).__name__}")
-    if "\0" in key:
-        raise TypeError(f"{where}: a key containing NUL (\\0) can't be stored: {key!r:.80}")
-
-
-def to_template(value: object, where: str, upstream: list[Upstream]) -> Template:
-    """Converts one command-line argument or environment value to a template.
-
-    Args:
-        value: A string, a t-string, or a reference (rendered at run time).
-        where: The argument's name, for messages.
-        upstream: Receives the IDs of the upstream tasks it references.
-
-    Returns:
-        The template.
-
-    Raises:
-        TypeError: For anything but a string, a t-string or a reference.
-    """
-    if isinstance(value, str):
-        return Template([value])
-    if is_reference(value):
-        reference: Reference = value._schedr_reference()  # type: ignore[attr-defined]
-        check_in_text(reference, where)
-        note_upstream(reference, upstream)
-        return Template([TemplateRef(reference)])
-    if is_tstring(value):
-        template = tstring_to_template(value, where)  # type: ignore[arg-type]
-        for ref in template.references():
-            note_upstream(ref, upstream)
-        return template
-    raise TypeError(
-        f"{where}: expected a string, a t-string or a reference, got {type(value).__name__}"
-    )
-
-
 def task_ids_of(operand: object, what: str, *, upstream: bool = True) -> list[str]:
     """The task IDs a ``>>`` operand stands for.
 
@@ -1971,171 +1478,17 @@ def order(upstream: object, downstream: object, what: str) -> None:
                 builder.add_edge(up, down, EdgeKind.ORDER, on)
 
 
-_DAG_CTX_TYPES: dict[DagCtxField, TypeDesc] = {
-    DagCtxField.RUN_ID: ScalarType("str"),
-    DagCtxField.RUN_KIND: ScalarType("str"),
-    DagCtxField.PLANNED_FOR: ScalarType("datetime"),
-    DagCtxField.SINCE: ScalarType("datetime"),
-    DagCtxField.DAG_ID: ScalarType("str"),
-    DagCtxField.EVENT_KEY: ScalarType("str"),
-    DagCtxField.EVENT_AT: ScalarType("datetime"),
-    DagCtxField.EVENT_NAME: UnionType((ScalarType("str"), ScalarType("none"))),
-    DagCtxField.EVENT_FEDERATION: UnionType((ScalarType("str"), ScalarType("none"))),
-    DagCtxField.EVENT_SENDER: UnionType((ScalarType("str"), ScalarType("none"))),
-    DagCtxField.EVENT_LOCAL: ScalarType("bool"),
-    DagCtxField.EVENT_VERIFIED: ScalarType("bool"),
-    DagCtxField.EVENT_OWN: ScalarType("bool"),
-}
-
-
-def _dag_ctx_type(builder: DagBuilder, field: DagCtxField, where: str) -> TypeDesc:
-    if field is not DagCtxField.EVENT_DATA:
-        return _DAG_CTX_TYPES[field]
-    if builder.event_data is None:
-        raise ValueError(
-            f"{where}: `dag_ctx.event` is known only where an event trigger starts the runs"
-        )
-    return builder.event_data
-
-
-def may_have_field(desc: TypeDesc, name: str) -> bool:
-    """Whether data of a type may have a field or key ``name``.
-
-    It may when its type declares one, or is a dict or ``Any`` whose keys aren't known.
-
-    Args:
-        desc: The type.
-        name: The field or key.
-
-    Returns:
-        True if it may.
-    """
-    if isinstance(desc, ScalarType):
-        return desc.name == "any"
-    if isinstance(desc, DictType):
-        return True
-    if isinstance(desc, UnionType):
-        return any(may_have_field(v, name) for v in desc.variants)
-    if isinstance(desc, ModelType):
-        return schemas.part(desc, name) is not None
-    fields = getattr(desc, "fields", None)
-    return fields is not None and any(f.name == name for f in fields)
-
-
-def reference_label(reference: Reference) -> str:
-    """A reference as written in the DAG file, for messages.
-
-    Args:
-        reference: The reference.
-
-    Returns:
-        E.g. ``extract.rows[0]`` or ``dag_ctx.run.planned_for``.
-    """
-    if isinstance(reference, SecretRef):
-        return reference.label()
-    if isinstance(reference, ParamRef):
-        return "dag_ctx.params" + "".join(
-            f"[{p}]" if isinstance(p, int) else f".{p}" for p in reference.path
-        )
-    if isinstance(reference, DagCtxRef):
-        name = reference.field.value
-        return "dag_ctx.dag_id" if name == "dag_id" else f"dag_ctx.run.{name.removeprefix('run_')}"
-    if isinstance(reference, OutcomeRef):
-        return f"{reference.task}.outcome"
-    assert isinstance(reference, OutputRef)
-    on = f".on({', '.join(reference.on)})" if reference.on else ""
-    path = "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in reference.path)
-    return f"{reference.task}{on}{path}"
-
-
-_RENDERABLE = frozenset({"any", "str", "int", "float", "bool", "datetime", "date", "timedelta"})
-
-
-def reference_type(builder: DagBuilder | None, reference: Reference, where: str) -> TypeDesc:
-    """The type of the data a reference stands for.
-
-    Args:
-        builder: The DAG being defined (for upstream output types); ``None`` outside a DAG (a
-            connection's values), where only secrets are known (decision 180).
-        reference: The reference.
-        where: Where it is used, for messages.
-
-    Returns:
-        Its type.
+def _wait_ms(max_wait: timedelta | None, task_id: str) -> int | None:
+    """A step's ``max_wait`` in milliseconds, as the DAG JSON holds it.
 
     Raises:
-        TypeError: If the path doesn't exist in the upstream output's type.
-        ValueError: If the upstream task belongs to another DAG.
+        TypeError: If it isn't more than zero.
     """
-    if isinstance(reference, SecretRef):
-        # A key's value is text; a whole secret is its keys' values by key.
-        text = ScalarType("str")
-        return text if reference.key is not None else DictType(text)
-    if builder is None:
-        raise TypeError(
-            f"{where}: `{reference_label(reference)}` isn't known outside a DAG; a connection "
-            "takes secrets and plain values (a run's values go to the task's own arguments)"
-        )
-    if isinstance(reference, DagCtxRef):
-        return _dag_ctx_type(builder, reference.field, where)
-    if isinstance(reference, ParamRef):
-        return params_type(builder, reference.path, where)
-    if reference.task not in builder.tasks:
-        raise ValueError(f"task `{reference.task}` is not part of DAG `{builder.dag_id}`")
-    if isinstance(reference, OutcomeRef):
-        # The outcome's name, decoded into the task's enum by the receiving parameter (an
-        # Outcome enum is described as `str`).
-        return ScalarType("str")
-    assert isinstance(reference, OutputRef)
-    produced = builder.tasks[reference.task].output_type
-    by_outcome = builder.outcome_types.get(reference.task, {})
-    if reference.on and by_outcome:
-        narrowed = [by_outcome[name] for name in reference.on]
-        produced = narrowed[0] if len(narrowed) == 1 else UnionType(tuple(narrowed))
-    if reference.task in builder.mapped:
-        return _mapped_type(reference, produced, where)
-    if by_outcome and reference.path and not reference.on:
-        raise TypeError(
-            f"{where}: `{reference_label(reference)}`: the output of `{reference.task}` is one of "
-            f"its outcomes ({', '.join(by_outcome)}); narrow it first, e.g. "
-            f"`{reference.task}.on({next(iter(by_outcome))}).{reference.path[0]}`"
-        )
-    found = follow_path(produced, tuple(reference.path))
-    if found is None:
-        raise TypeError(
-            f"{where}: `{reference_label(reference)}` doesn't exist: the output of "
-            f"`{reference.task}` is `{type_name(produced)}`"
-        )
-    return found
-
-
-def params_type(builder: DagBuilder, path: Sequence[str | int], where: str) -> TypeDesc:
-    """The type of the run's parameters at ``path`` (``dag_ctx.params.region``).
-
-    Args:
-        builder: The DAG being defined.
-        path: Field names and indexes into the parameters.
-        where: Where it is used, for messages.
-
-    Returns:
-        Its type.
-
-    Raises:
-        TypeError: If the DAG declares no params, or they have no such part.
-    """
-    label = reference_label(ParamRef(tuple(path)))
-    if builder.params_type is None:
-        raise TypeError(
-            f"{where}: `{label}`: DAG `{builder.dag_id}` declares no params; declare them with "
-            "`Dag(..., params=SomeDataclass)`"
-        )
-    found = follow_path(builder.params_type, tuple(path))
-    if found is None:
-        raise TypeError(
-            f"{where}: `{label}` doesn't exist: the DAG's params are "
-            f"`{type_name(builder.params_type)}`"
-        )
-    return found
+    if max_wait is None:
+        return None
+    if max_wait <= timedelta(0):
+        raise TypeError(f"`{task_id}`: `max_wait` must be more than zero")
+    return round(max_wait / timedelta(milliseconds=1))
 
 
 def _check_mapped_none(reference: OutputRef, expected: TypeDesc, where: str) -> None:
@@ -2152,95 +1505,3 @@ def _check_mapped_none(reference: OutputRef, expected: TypeDesc, where: str) -> 
         f"`{reference_label(reference)}` has None for them; allow None "
         f"(`{type_name(element)} | None`{' in the list' if not reference.path else ''})"
     )
-
-
-def _mapped_type(reference: OutputRef, element: TypeDesc, where: str) -> TypeDesc:
-    """The type a reference to a mapped task's output stands for.
-
-    The list of its instances' outputs (each ``element``), or a part of one by index
-    (``results[0].rows``); a field of every element (``results.rows``) is refused.
-    """
-    path = tuple(reference.path)
-    if path and isinstance(path[0], str):
-        raise TypeError(
-            f"{where}: `{reference_label(reference)}`: `{reference.task}` is mapped, so its "
-            "output is a list (one element per instance); index it (`"
-            f"{reference.task}[0].{path[0]}`), or gather the field in a task"
-        )
-    found = follow_path(ListType(element), path)
-    if found is None:
-        raise TypeError(
-            f"{where}: `{reference_label(reference)}` doesn't exist: the output of "
-            f"`{reference.task}` is `list[{type_name(element)}]`"
-        )
-    return found
-
-
-def is_renderable(desc: TypeDesc) -> bool:
-    """Whether values of a type can be rendered into a command line or a template.
-
-    Args:
-        desc: The type.
-
-    Returns:
-        True for strings, numbers, booleans, dates, times, durations and ``Any`` (and unions
-        of them), and a model's field holding text, a number or a boolean (a model's date is
-        its text: a format spec such as ``%Y`` doesn't apply to it); ``None``, lists, dicts
-        and classes can't be rendered.
-    """
-    if isinstance(desc, UnionType):
-        return all(is_renderable(v) for v in desc.variants)
-    if isinstance(desc, ModelType):
-        # A model's field as Pydantic writes it: text, a number or a boolean.
-        return schemas.is_scalar(desc)
-    if isinstance(desc, LiteralType):
-        # Its value as stored, a JSON scalar the agent renders as any other (B153).
-        return all(isinstance(v, str | int | float) for v in desc.values)
-    return isinstance(desc, ScalarType) and desc.name in _RENDERABLE
-
-
-def _is_date_like(desc: TypeDesc) -> bool:
-    if isinstance(desc, UnionType):
-        return all(_is_date_like(v) for v in desc.variants)
-    return isinstance(desc, ScalarType) and desc.name in ("datetime", "date", "any")
-
-
-def check_template_references(builder: DagBuilder | None, template: Template, where: str) -> None:
-    """Checks that every reference in a template exists and can be rendered.
-
-    Args:
-        builder: The DAG being defined (``None`` outside one, see :func:`reference_type`).
-        template: The template.
-        where: Where it is used, for messages.
-
-    Raises:
-        TypeError: For a missing path, a type that can't be rendered (e.g. ``None`` or a
-            list), or a strftime spec on something that isn't a date or a time.
-    """
-    for part in template.parts:
-        if not isinstance(part, TemplateRef):
-            continue
-        desc = reference_type(builder, part.reference, where)
-        if not is_renderable(desc):
-            raise TypeError(
-                f"{where}: a value of type `{type_name(desc)}` can't be rendered into text; "
-                "pass a part of it (e.g. a field), or convert it in a task"
-            )
-        if part.format and "%" in part.format and not _is_date_like(desc):
-            raise TypeError(
-                f"{where}: `:{part.format}` formats dates and times, but "
-                f"`{reference_label(part.reference)}` is `{type_name(desc)}`"
-            )
-
-
-def _wait_ms(max_wait: timedelta | None, task_id: str) -> int | None:
-    """A step's ``max_wait`` in milliseconds, as the DAG JSON holds it.
-
-    Raises:
-        TypeError: If it isn't more than zero.
-    """
-    if max_wait is None:
-        return None
-    if max_wait <= timedelta(0):
-        raise TypeError(f"`{task_id}`: `max_wait` must be more than zero")
-    return round(max_wait / timedelta(milliseconds=1))

@@ -34,9 +34,9 @@ code = [
   "crates/schedr-tls/src/ephemeral.rs::Ephemeral",
   "crates/schedr-master/src/service.rs::WorkerIdentity",
   "crates/schedr-master/src/discovery.rs::may_upload",
-  "crates/schedr/src/roles.rs::worker_identity",
+  "crates/schedr/src/roles/access.rs::worker_identity",
   "crates/schedr/src/private_files.rs",
   "crates/schedr/src/standalone.rs::links_tls",
   "charts/schedr/templates/worker.yaml",
 ]
-checked = 2026-12-15
+checked = 2026-12-16

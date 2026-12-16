@@ -135,7 +135,8 @@ scope = '''
 (D5 to D10 of the survey; R1.5.2d split in five, the user, 2026-12-15) `roles.rs` (one module per role, the settings builders apart) and `config.rs` (one section per file), as R1.5.2c.
 '''
 done_when = "as R1.5.2c: only moves and module lines, the test list the same but for the paths named"
-status = "planned"
+status = "done"
+done = 2026-12-16
 
 [[steps]]
 id = "R1.5.2d3"
@@ -144,7 +145,8 @@ scope = '''
 (D5 to D10 of the survey; R1.5.2d split in five, the user, 2026-12-15) `ui/runs.rs` (the run graph's layout to `runs/graph.rs`; the task panel), `api/routes.rs`, `api/views.rs`, `db/attempts.rs`, `client/lib.rs` by resource, as R1.5.2c.
 '''
 done_when = "as R1.5.2c: only moves and module lines, the test list the same but for the paths named"
-status = "planned"
+status = "done"
+done = 2026-12-16
 
 [[steps]]
 id = "R1.5.2d4"
@@ -153,7 +155,8 @@ scope = '''
 (D5 to D10 of the survey; R1.5.2d split in five, the user, 2026-12-15) `python/schedr/_build.py` (`DagBuilder`'s edges, resources, services), as R1.5.2c: moves only, the public names where they were.
 '''
 done_when = "as R1.5.2c: only moves and module lines, the test list the same but for the paths named"
-status = "planned"
+status = "done"
+done = 2026-12-16
 
 [[steps]]
 id = "R1.5.2d5"
@@ -162,7 +165,8 @@ scope = '''
 (D5 to D10 of the survey; R1.5.2d split in five, the user, 2026-12-15) `schedr/tests/standalone.rs`, `db/tests/postgres.rs`, `stress/main.rs`, `schedr/tests/roles.rs` by feature, as R1.5.2c's test files.
 '''
 done_when = "as R1.5.2c: only moves and module lines, the test list the same but for the paths named"
-status = "planned"
+status = "done"
+done = 2026-12-16
 
 [[steps]]
 id = "R1.5.2e"

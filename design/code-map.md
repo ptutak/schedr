@@ -8,7 +8,8 @@ Where each part of schedr lives, briefly; each topic's "Where in code" has the d
   `version.rs` with `SchedrVersion`).
 - `crates/schedr-db`: sqlx, SQLite and Postgres, with dialect placeholders `{uuid}`, `{ts}`,
   `{json}` and `{text}`; INTEGER columns are read as i32. `workers.rs` (registry, `drained`),
-  `dags.rs` (parses, `root_hashes`), `attempts.rs`, `instances.rs` (`cancel_requested_at`),
+  `dags.rs` (parses, `root_hashes`), `attempts.rs` (its parts in `attempts/` by an attempt's
+  life: assign, starts, ends, cleanups, outputs), `instances.rs` (`cancel_requested_at`),
   `reads.rs` (API reads, `run_code_hashes`).
 - `crates/schedr-agent`: the worker agent.
   - `agent.rs`: the loop (sessions, offline waits, assignments, `Finished`, drain wiring).
@@ -33,13 +34,19 @@ Where each part of schedr lives, briefly; each topic's "Where in code" has the d
     `service.rs`: the gRPC service (`Hub`), its `service/` `loops.rs`, `round.rs`, `turn.rs` and
     `stream.rs`; scheduling in `scheduler.rs` and friends.
 - `crates/schedr-api`: the REST `/api/v1` (axum, utoipa → `schema/openapi.json` via
-  `cargo xtask`); `logs.rs`: the log proxy (`LogSource`, `HttpLogSource`).
+  `cargo xtask`); `routes.rs` and `views.rs`, each by resource in `routes/` and `views/`;
+  `logs.rs`: the log proxy (`LogSource`, `HttpLogSource`).
 - `crates/schedr-tls`: `material.rs` (PEM → rustls configs, the fixed worker name),
   `reload.rs` (`Tls`, polling the files), `incoming.rs` (the listener doing handshakes, for
   tonic and axum), `connect.rs` (the worker's channel), `testing.rs` (feature `testing`).
 - `crates/schedr`: the binary.
-  - `roles.rs`: master / webserver / worker roles (`role_tls`, `WorkerLinks`, `log_endpoint`), `stop_on_signal` (a count of stop requests:
-    the first drains a worker, a second interrupts), `agent_settings`, `lock_journal`.
+  - `roles.rs`: what every role shares (`until`, `served`, `Observed`, `start_ops`), `stop_on_signal`
+    (a count of stop requests: the first drains a worker, a second interrupts). Its parts in
+    `roles/`: `master.rs`, `webserver.rs` (the API, the mailbox port), `ui.rs`, `worker.rs`
+    (`WorkerLinks`, `lock_journal`), `settings.rs` (`agent_settings`, `master_settings`,
+    `log_endpoint`, the timings), `access.rs` (`role_tls`, a worker's identity, auth),
+    `database.rs` (reaching it, its schema), `lease.rs` (taken, led under, held to migrate); the
+    tests in `roles/tests/` by the same areas.
   - `standalone.rs` (drains its worker before stopping master and API), `cli.rs`, `app.rs`,
     `user.rs` (server commands), `local.rs` (`dags check` / `dags test`), `client.rs`,
     `interpreter.rs`, `times.rs`.

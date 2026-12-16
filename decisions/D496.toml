@@ -20,5 +20,5 @@ master down minutes after its database came back); giving up after a bound.
 history = "JOURNAL.md#D496"  # <a id="D496"></a> starts its JOURNAL.md entry
 step = "M5.1q"
 also = ["components"]
-code = ["crates/schedr-db/src/database.rs::is_transient", "crates/schedr-db/src/backend.rs::database_place", "crates/schedr/src/roles.rs::once_reached", "crates/schedr/src/roles.rs::wait_for_schema"]
-checked = 2026-12-15
+code = ["crates/schedr-db/src/database.rs::is_transient", "crates/schedr-db/src/backend.rs::database_place", "crates/schedr/src/roles/database.rs::once_reached", "crates/schedr/src/roles/database.rs::wait_for_schema"]
+checked = 2026-12-16

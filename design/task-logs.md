@@ -43,7 +43,7 @@ None.
 ## Where in code
 
 - `crates/schedr-api/src/logs.rs::masked_lines` (D131)
-- `crates/schedr-api/src/routes.rs::shown` (D131)
+- `crates/schedr-api/src/routes/runs.rs::shown` (D131)
 - `crates/schedr-api/src/views.rs` (D131)
 - `crates/schedr-config/src/masked.rs::mask_data` (D131)
 - `crates/schedr-ui/src/assets.rs::LIVE` (D175)
