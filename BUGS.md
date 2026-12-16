@@ -53,10 +53,19 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B368: the integration test every_roles_ops_port_answers_and_counts_a_run fails under load: its master loses its lease when a statement passes the 2 s query limit | 2 | low | possible | tests |
-| 2 | B367: the Kafka unit test a_read_gets_past_librdkafkas_own_events fails under load: it gives librdkafka 500 ms to fetch each message | 2 | low | possible | tests |
-| 3 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 4 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 1 | B369: stress 15b's round_p99_ratio limit (1.5) sits inside SQLite's spread: 1.707 on a quiet runner | 2 | low | possible | tests |
+| 2 | B368: the integration test every_roles_ops_port_answers_and_counts_a_run fails under load: its master loses its lease when a statement passes the 2 s query limit | 2 | low | possible | tests |
+| 3 | B367: the Kafka unit test a_read_gets_past_librdkafkas_own_events fails under load: it gives librdkafka 500 ms to fetch each message | 2 | low | possible | tests |
+| 4 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 5 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+
+## B369: stress 15b's round_p99_ratio limit (1.5) sits inside SQLite's spread: 1.707 on a quiet runner
+
+- **Rating:** severity **low**, probability **possible**, tests (score 2): The nightly Stress run 49655110265 on 2fe7f14c failed stress_15b_change_signals_sqlite on round_p99_ratio = 1.707 over its limit 1.5, the runner not stalled (io_full_stall 0.656 s, under NOISY_STALL_MS); B365 set 15b's tasks-per-second floor per backend, this is the round time's ratio.
+- **Found:** the scheduled Stress run of 2026-12-15 on R1.5.2d0's commit; the other failure
+  of that run, scenario 14's round ratios, is the known quick-profile flake (status.toml).
+- **A fix:** as B365: the limit per backend from CI's measured spread of 15b's round_p99_ratio
+  (the Stress runs' artifacts), SQLite's above Postgres's.
 
 ## B368: the integration test every_roles_ops_port_answers_and_counts_a_run fails under load: its master loses its lease when a statement passes the 2 s query limit
 

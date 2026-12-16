@@ -10,7 +10,7 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 - **Then:** R1.5.2f, R1.5.2g, R1.5.2h, R1.5.2i, R1.5.2j.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
-- **Open bugs:** 4; first: B368 (low/possible), B367 (low/possible), B39 (low/possible), B38 (low/possible) (`BUGS.md`).
+- **Open bugs:** 5; first: B369 (low/possible), B368 (low/possible), B367 (low/possible), B39 (low/possible), B38 (low/possible) (`BUGS.md`).
 
 ## Recent
 
