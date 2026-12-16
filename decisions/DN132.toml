@@ -1,0 +1,16 @@
+title = "Annotation keys named as event names are"
+date = 2026-12-16
+by = "user"  # user, claude
+on = "D556"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+An annotation's key is named as an event name is: ASCII letters, digits, `-`, `_` and `.` between
+non-empty parts, at most 200 characters, the convention depots follow, in place of its own rule
+(the same characters, any dots, 64 bytes).
+'''
+history = "JOURNAL.md#DN132"
+changes = ["messages/sending/annotations"]
+diff = [
+  "-- `messages/sending/annotations` [decided R1.5.2n] (D556): A message may carry annotations, given as `annotations=` where it is sent: at most 32, each a key of ASCII letters, digits, `-`, `_` and `.` (at most 64 bytes) to a text value (at most 1 KiB). They are kept in the outbox with it and travel in its signed JSON, for programs carrying it on a bus. The receiving postman terminates them: it verifies the envelope with them and delivers without them, so they decide no routing or trigger in a deployment and are neither stored nor shown there.",
+  "+- `messages/sending/annotations` [decided R1.5.2n] (D556, DN132): A message may carry annotations, given as `annotations=` where it is sent: at most 32, each a key named as an event name is (ASCII letters, digits, `-`, `_` and `.` between non-empty parts, at most 200 characters, the convention depots follow) to a text value (at most 1 KiB). They are kept in the outbox with it and travel in its signed JSON, for programs carrying it on a bus. The receiving postman terminates them: it verifies the envelope with them and delivers without them, so they decide no routing or trigger in a deployment and are neither stored nor shown there.",
+]

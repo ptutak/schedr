@@ -521,7 +521,22 @@ impl Cluster {
 
     /// Migrates the database and starts the master, the webserver and the worker.
     pub fn up(&mut self) {
-        let (code, err) = self.schedr(&["db", "migrate"]);
+        // The migration holds the lease while it runs and ends when a renewal fails: on the
+        // roles' short query limit a loaded database's renewal ended it (B368). Its own limits
+        // are a production's; a finished migration gives the lease back, so the master waits
+        // for nothing.
+        let output = self
+            .command(&["db", "migrate"])
+            .env("SCHEDR_HIDDEN__DATABASE__QUERY_TIMEOUT", "10s")
+            .env("SCHEDR_HIDDEN__MASTER__LEASE_PERIOD", "30s")
+            // A deposed holder's lead under the worker lease, as every configuration's.
+            .env("SCHEDR_HIDDEN__MASTER__LEASE_TIMEOUT", "60s")
+            .output()
+            .unwrap();
+        let (code, err) = (
+            output.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        );
         assert_eq!(code, 0, "{err}");
         for role in ["master", "webserver", "worker"] {
             self.start(role);

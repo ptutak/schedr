@@ -5422,9 +5422,56 @@ node's `Refused` red, the step failed unless routed (a refusal is an answer, as 
 
 ### <a id="DN129"></a>2026-12-15: A refused copy is neither read nor returned when its run settles: held and settled-by say unless refused (decision note 129; adds to D557)
 
-### <a id="DN129"></a>2026-12-15: A refused copy is neither read nor returned when its run settles: held and settled-by say unless refused (decision note 129; adds to D557)
-
 Re-reading the statements linked to D557's showed `parcels/depots/held` and
 `parcels/depots/settled-by` still saying a settled copy is read, or else returns unread, with no
 word of a refused one, though `parcels/depots/refused` says a refusal outranks both. The user
 asked for "unless refused" in both.
+
+### <a id="DN130"></a>2026-12-16: A refused or expired receipt implies delivered; a receipt word not known kept as a hint (decision note 130; adds to D557)
+
+A note from the user's other work proposed letting another program implementing the wire refuse a
+Parcel at the door: a `refused` receipt with no `delivered` before it, ending any wait, whatever it
+waits for, as `Refused` (option 2, accepted at first, then taken back). Stepped back: an address
+may be served by several deployments (`parcels/routing/shared-name`, `parcels/receipts/first-wins`),
+so a refusal at the door is one responder's answer, as a hint is; ending the wait on it would say
+`Refused` while another deployment stored the Parcel. Chosen: `refused` and `expired` imply
+`delivered`, so a receiver refusing a Parcel takes it and refuses it, D557's state folding as
+decided, each deployment's answer counted by first-wins; a `wait_for=Delivered` node ends
+`Delivered`, a `wait_for=Read` one `Refused`. And a receipt word this deployment doesn't know is
+kept as a hint with its word (the receipts table's word list becomes a format check in the
+migration adding `refused`), so receipt words added after 1.6.0 are additive for real; a 1.5.x
+deployment drops an unknown word alone and keeps the rest of the batch (`receipts`, checked in
+`crates/schedr-api/src/parcels.rs`).
+
+Not chosen: a refusal at the door ending any wait (wrong with a shared name); a separate
+door-refusal state (D557's state, tombstone and current-state answer already cover it); a door
+refusal as a `not_here` hint only (about 2,000 repeats to its deadline, the DAG branching only on
+the timeout); an unknown word stored as a `not_here` hint carrying it in its reason (a false
+`not_here` merged with the real ones), or only logged and counted (nothing on the run).
+
+### <a id="DN131"></a>2026-12-16: Every Parcel topic item accepts fields it doesn't know; an unknown kind dropped and counted; test vectors for both (decision note 131; adds to D554)
+
+The same note pointed out that `messages/bus/wire` makes the wire additive, yet `ParcelWire` refuses
+unknown fields for every kind (`deny_unknown_fields` on the whole enum,
+`crates/schedr-postman/src/bus.rs`), and the statement promised only the Parcel's JSON would accept
+them. Chosen (the user): every kind accepts fields it doesn't know, the signature checked over the
+payload's bytes before parsing, so unknown fields stay signed; an item of a kind a postman doesn't
+know is dropped, logged at debug and counted by why (it already was dropped and counted, as a bad
+payload, without a reason label: checked in `crates/schedr-postman/src/round/parcels.rs`). The Go
+library publishes the wire as a contract: what is strict when it ships stays strict for every
+implementation after. The shared test vectors pin each case.
+
+Not chosen: the Parcel kind alone accepting unknown fields (replies, probes and receipts could then
+never gain a field); an unknown kind an error (a peer on a newer version would flood the logs).
+
+### <a id="DN132"></a>2026-12-16: Annotation keys named as event names are (decision note 132; corrects D556)
+
+The user: annotation keys go with the naming convention Parcels already have, no characters of
+their own. D556 gave them a rule of their own (ASCII letters, digits, `-`, `_` and `.`, any dots,
+64 bytes); depots follow the event-name rule (`check_depot`, `EventName::new`: the same characters,
+`.` between non-empty parts, 200 characters). Chosen (the user, "make it event-name"): keys follow
+the event-name rule, checked by the same function, the 64-byte cap dropped (a message's size limit
+bounds the whole).
+
+Not chosen: the sender-name rule (no `.`, so `trace.id` refused); the 64-byte cap kept beside the
+event-name rule (one convention, one check).

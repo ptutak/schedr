@@ -296,7 +296,7 @@ them, delivered without them). A Parcel's JSON accepts fields it doesn't know fr
 verified, never reaching the receiving deployment; a 1.6.0 postman reading a Parcel with a field it
 doesn't know. The guide's messages and Parcels pages; the release notes saying an annotated Parcel
 needs the receiving postman on 1.6.0. Before R1.5.2m, so the Go library carries them. The step IDs
-keep `R1.5.2` (the user).
+keep `R1.5.2` (the user). Every item on a Parcel topic (a Parcel, a reply, a probe, a receipt) accepts fields it doesn't know, not the Parcel alone; an item of a kind a postman doesn't know is dropped, logged and counted by why, never an error (the user, 2026-12-16).
 '''
 done_when = '''
 annotations are sent from every place a message, Parcel or reply is sent, travel signed on Kafka
@@ -308,7 +308,7 @@ status = "planned"
 id = "R1.5.2o"
 title = "Parcels and receipts: refused"
 scope = '''
-(the user, 2026-12-15, before the Go library so it learns the receipt with the rest; a second feature of 1.6.0) A reading run refuses its copy explicitly, `parcel.refuse(reason)` in a task: that DAG's copy done, never returned or retried, a `refused` receipt naming the DAG with its reason (printable, at most `REASON_MOST` characters). The receiving deployment never refuses at the door: those stay hints (`parcels/receipts/hints`). A Parcel is `refused` once no counted copy was read, none is open and one refused (`ReadBy.ALL`; some read and some refused is `partly_read_final`), or every counted copy is refused or expired with one refused (`ReadBy.AT_LEAST_ONE`); forward only, kept in the tombstones. `Parcel(..., wait_for=Read)` ends `Refused`, grey with the run successful as `TimedOut`, routable with `.on(Refused)`, carrying the reason. A 1.5.x deployment drops a `refused` receipt it doesn't know (its sender times out as before): additive, as decision 554 asks. Its decision and statements agreed before it is built.
+(the user, 2026-12-15, before the Go library so it learns the receipt with the rest; a second feature of 1.6.0) A reading run refuses its copy explicitly, `parcel.refuse(reason)` in a task: that DAG's copy done, never returned or retried, a `refused` receipt naming the DAG with its reason (printable, at most `REASON_MOST` characters). The receiving deployment never refuses at the door: those stay hints (`parcels/receipts/hints`). A Parcel is `refused` once no counted copy was read, none is open and one refused (`ReadBy.ALL`; some read and some refused is `partly_read_final`), or every counted copy is refused or expired with one refused (`ReadBy.AT_LEAST_ONE`); forward only, kept in the tombstones. `Parcel(..., wait_for=Read)` ends `Refused`, grey with the run successful as `TimedOut`, routable with `.on(Refused)`, carrying the reason. A 1.5.x deployment drops a `refused` receipt it doesn't know (its sender times out as before): additive, as decision 554 asks. Its decision and statements agreed before it is built. A `refused` or `expired` with no `delivered` before it implies `delivered`: a receiver refuses a Parcel by taking it and refusing it (a refusal at the door, option 2, taken back: an address's other deployments may store it, `parcels/receipts/first-wins`); a receipt word this deployment doesn't know is kept as a hint with its word, the receipts table's word list a format check in the migration adding `refused` (the user, 2026-12-16).
 '''
 done_when = "a task's refusal reaches the sending run as Refused with its reason, on both buses, ReadBy.ALL and AT_LEAST_ONE; a repeat after it answered refused; the guide's Parcels pages say so"
 status = "planned"
@@ -347,7 +347,7 @@ messages and Parcels on a bus, as the wire contract defines them (decision 554, 
   (`messages/postman/config`).
 Test vectors generated from the Rust side (envelopes, signed bytes, signatures, Parcel IDs,
 folded receipts) that the Go tests check byte for byte, so the two can't drift. Its packages and
-API are designed first, with the user.
+API are designed first, with the user. The receiver refuses a Parcel by taking it and refusing it (`delivered`, then `refused` with its reason); the shared test vectors pin a `refused` with no `delivered` before it, each kind carrying a field it doesn't know, an item of an unknown kind, and a receipt word unknown (the user, 2026-12-16).
 '''
 done_when = '''
 the Go module makes, signs, verifies, reads and answers messages and Parcels that schedr's postman

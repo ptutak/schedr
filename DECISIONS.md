@@ -33,6 +33,9 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN132 | 2026-12-16 | user | corrects D556 | Annotation keys named as event names are |
+| DN131 | 2026-12-16 | user | adds to D554 | Every Parcel topic item accepts fields it doesn't know; an unknown kind dropped and counted; test vectors for both |
+| DN130 | 2026-12-16 | user | adds to D557 | A refused or expired receipt implies delivered; a receipt word not known kept as a hint |
 | DN129 | 2026-12-15 | user | adds to D557 | A refused copy is neither read nor returned when its run settles: held and settled-by say unless refused |
 | DN128 | 2026-12-14 | user | adds to D552 | The Stress workflow's clock simulator explores: a new property-test seed each run, named in its log |
 | DN127 | 2026-12-11 | user | corrects D509 | A queue gives a task back for being slow only while another worker has a free slot |

@@ -1,0 +1,17 @@
+title = "Every Parcel topic item accepts fields it doesn't know; an unknown kind dropped and counted; test vectors for both"
+date = 2026-12-16
+by = "user"  # user, claude
+on = "D554"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+From 1.6.0 every item on a Parcel topic (a Parcel, a reply, a probe, a receipt) accepts fields it
+doesn't know, the signature still over its exact bytes. An item of a kind a postman doesn't know is
+dropped, logged and counted by why, never an error. The wire's test vectors pin both, a `refused`
+with no `delivered` before it, and a receipt word not known.
+'''
+history = "JOURNAL.md#DN131"
+changes = ["messages/bus/wire"]
+diff = [
+  "-- `messages/bus/wire` [decided R1.5.2m] (D554, D556): A message or Parcel on a bus is a JSON payload with `schedr-*` headers and an Ed25519 signature over `signed_bytes`. That format is a contract other programs may implement (the Go library, `go/`): it has no version field and changes only additively, a new header or field old readers ignore, never the bytes signed today; test vectors from the Rust side pin it for every implementation. From 1.6.0 a Parcel's JSON accepts fields it doesn't know, as a message's does; up to 1.5.x it refuses them.",
+  "+- `messages/bus/wire` [decided R1.5.2m] (D554, D556, DN131): A message or Parcel on a bus is a JSON payload with `schedr-*` headers and an Ed25519 signature over `signed_bytes`. That format is a contract other programs may implement (the Go library, `go/`): it has no version field and changes only additively, a new header or field old readers ignore, never the bytes signed today; test vectors from the Rust side pin it for every implementation. From 1.6.0 every item on a Parcel topic (a Parcel, a reply, a probe, a receipt) accepts fields it doesn't know, as a message does, the signature still over its exact bytes; up to 1.5.x it refuses them. An item of a kind a postman doesn't know is dropped, logged and counted by why, never an error. The test vectors pin a `refused` with no `delivered` before it, each kind carrying a field it doesn't know, an item of an unknown kind, and a receipt word not known.",
+]

@@ -1494,17 +1494,25 @@ async fn a_read_gets_past_librdkafkas_own_events() {
         bus.publish("schedr-orders", "k", &envelope(n))
             .await
             .unwrap();
-        // Fetched by librdkafka's own thread meanwhile, statistics queued beside it.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let read = bus.read(100).await.unwrap();
-        assert!(
-            read.iter().any(|r| r.envelope == envelope(n)),
-            "message {n}, fetched, not read: {} read",
-            read.len()
-        );
-        bus.done(&read.iter().map(|r| r.handle).collect::<Vec<_>>())
-            .await
-            .unwrap();
+        // Fetched by librdkafka's own thread when it gets to it, statistics queued in front of
+        // nearly every fetch: a read stopping at the first event (B344) never reaches it, read
+        // as often as it is (B367: a loaded machine's fetch took over the 500 ms once given).
+        let start = Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let read = bus.read(100).await.unwrap();
+            bus.done(&read.iter().map(|r| r.handle).collect::<Vec<_>>())
+                .await
+                .unwrap();
+            if read.iter().any(|r| r.envelope == envelope(n)) {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "message {n}, published, never read: {} read last",
+                read.len()
+            );
+        }
     }
     // An outage: the one read after it sees the error, behind the statistics, and marks stale.
     cluster.broker_down(1).unwrap();

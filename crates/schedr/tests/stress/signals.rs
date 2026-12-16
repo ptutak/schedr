@@ -97,7 +97,10 @@ pub(super) fn change_signals(scenario: &'static str, backend: Backend) {
     // announcing made expensive would cost far more. The tasks a second's ratio over CI's
     // Stress runs of 2026-11-26 to 12-15 (15, 15b, 15c: 17 runs each): 0.93 to 1.09 on
     // Postgres, its plain tasks and its Python tasks alike, so 0.9 there; 0.80 to 1.15 on
-    // SQLite (B365: 0.9 failed on that noise), so 0.75 there, under every run measured.
+    // SQLite (B365: 0.9 failed on that noise), so 0.75 there, under every run measured. The
+    // round p99's ratio over CI's Stress runs of 2026-12-01 to 12-15 (18 runs each): 0.83 to
+    // 1.21 for 15 and 0.83 to 1.41 for 15c, under 1.5; 0.60 to 1.66 for 15b on SQLite, and
+    // 1.707 once (B369), so two buckets there (2.0), above every run measured.
     report.at_most(
         "round_mean_ratio",
         mean(true, &round_mean) / mean(false, &round_mean).max(1e-6),
@@ -106,7 +109,10 @@ pub(super) fn change_signals(scenario: &'static str, backend: Backend) {
     report.at_most(
         "round_p99_ratio",
         mean(true, &round_p99) / mean(false, &round_p99).max(1e-6),
-        1.5,
+        match backend {
+            Backend::Postgres | Backend::PostgresPython => 1.5,
+            Backend::Sqlite => 2.0,
+        },
     );
     report.at_least(
         "tasks_per_s_ratio",

@@ -11,15 +11,15 @@ from strings to the types.
 - **Then:** R1.5.2g, R1.5.2h, R1.5.2i, R1.5.2j, R1.5.2k.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
-- **Open bugs:** 5; first: B369 (low/possible), B368 (low/possible), B367 (low/possible), B39 (low/possible), B38 (low/possible) (`BUGS.md`).
+- **Open bugs:** 3; first: B369 (low/possible), B39 (low/possible), B38 (low/possible) (`BUGS.md`).
 
 ## Recent
 
-- DN129 (2026-12-15): A refused copy is neither read nor returned when its run settles: held and settled-by say unless refused (adds to D557)
+- DN132 (2026-12-16): Annotation keys named as event names are (corrects D556)
+- DN131 (2026-12-16): Every Parcel topic item accepts fields it doesn't know; an unknown kind dropped and counted; test vectors for both (adds to D554)
+- DN130 (2026-12-16): A refused or expired receipt implies delivered; a receipt word not known kept as a hint (adds to D557)
 - DN129 (2026-12-15): A refused copy is neither read nor returned when its run settles: held and settled-by say unless refused (adds to D557)
 - D557 (2026-12-15): Parcels and receipts: refused, a reading run's explicit refusal of its copy
-- D556 (2026-12-15): Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them
-- D555 (2026-12-15): Depot names may hold # and : ; the release becomes 1.6.0
 - R1.5.2e (2026-12-16): Settings handed over as parts, not copied field by field
 - R1.5.2d5 (2026-12-16): The large test files split by feature
 - R1.5.2d4 (2026-12-16): Python's DAG builder split
