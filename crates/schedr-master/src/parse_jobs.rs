@@ -8,6 +8,7 @@
 //! finished within the job timeout, goes to another worker that reported the same hash (see
 //! archive/PROJECT.md, DAG ID conflicts: no duplicate parsing).
 
+use schedr_model::WorkerId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -48,7 +49,7 @@ pub struct ParseAssignment {
     /// The job's ID.
     pub job_id: String,
     /// The worker that parses it.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// What it parses.
     pub key: ParseKey,
 }
@@ -56,14 +57,14 @@ pub struct ParseAssignment {
 #[derive(Debug, Clone)]
 struct Job {
     id: String,
-    worker: Option<(String, Timestamp)>,
-    candidates: BTreeSet<String>,
+    worker: Option<(WorkerId, Timestamp)>,
+    candidates: BTreeSet<WorkerId>,
     /// When it was created (for its duration).
     created: Instant,
     /// A retry: not handed out before this time.
     not_before: Option<Timestamp>,
     /// A retry: the worker whose parse failed, the last one to get it if others can.
-    failed_on: Option<String>,
+    failed_on: Option<WorkerId>,
     /// How many times the parse was retried (for the delay).
     retries: u32,
 }
@@ -123,7 +124,7 @@ impl ParseJobs {
     pub fn request(
         &mut self,
         key: ParseKey,
-        worker_id: &str,
+        worker_id: &WorkerId,
         now: Timestamp,
     ) -> Option<ParseAssignment> {
         let now = (self.steady)(now);
@@ -138,7 +139,7 @@ impl ParseJobs {
         }
         // A retry goes to another candidate than the worker that failed, if there is one: the
         // round's expiry hands it out.
-        if job.failed_on.as_deref() == Some(worker_id) && job.candidates.len() > 1 {
+        if job.failed_on.as_ref() == Some(worker_id) && job.candidates.len() > 1 {
             return None;
         }
         job.worker = Some((worker_id.to_owned(), now));
@@ -173,8 +174,8 @@ impl ParseJobs {
     pub fn retry(
         &mut self,
         key: ParseKey,
-        candidates: BTreeSet<String>,
-        failed_on: Option<&str>,
+        candidates: BTreeSet<WorkerId>,
+        failed_on: Option<&WorkerId>,
         now: Timestamp,
     ) {
         let now = (self.steady)(now);
@@ -193,7 +194,7 @@ impl ParseJobs {
         let mut job = new_job(&self.metrics);
         job.candidates = candidates;
         job.not_before = Some(now.saturating_add(delay).unwrap_or(Timestamp::MAX));
-        job.failed_on = failed_on.map(str::to_owned);
+        job.failed_on = failed_on.cloned();
         job.retries = retries;
         self.jobs.insert(key, job);
     }
@@ -201,7 +202,7 @@ impl ParseJobs {
     /// A worker reports other code than `key` now: it can't parse `key` any more.
     /// If the job was its, it is handed out again at the next round ([`Self::expire`]); the
     /// agent drops a job for code it no longer has, without an answer.
-    pub fn moved_away(&mut self, key: &ParseKey, worker_id: &str, now: Timestamp) {
+    pub fn moved_away(&mut self, key: &ParseKey, worker_id: &WorkerId, now: Timestamp) {
         let now = (self.steady)(now);
         let Some(job) = self.jobs.get_mut(key) else {
             return;
@@ -221,7 +222,7 @@ impl ParseJobs {
     /// A worker opened a new stream: the agent drops a result its old one can't carry, so
     /// none of its jobs is its any more (B235: they waited for the timeout). Returns their
     /// keys, for [`Self::hand_out`] once its reports on the new stream are in.
-    pub fn release(&mut self, worker_id: &str) -> Vec<ParseKey> {
+    pub fn release(&mut self, worker_id: &WorkerId) -> Vec<ParseKey> {
         let mut released = Vec::new();
         for (key, job) in &mut self.jobs {
             if job.worker.as_ref().is_some_and(|(w, _)| w == worker_id) {
@@ -264,7 +265,7 @@ impl ParseJobs {
     /// Whether `worker_id` is concerned in `key`'s job: it holds it, or reported the key (a
     /// candidate).
     #[must_use]
-    pub fn concerns(&self, key: &ParseKey, worker_id: &str) -> bool {
+    pub fn concerns(&self, key: &ParseKey, worker_id: &WorkerId) -> bool {
         self.jobs.get(key).is_some_and(|job| {
             job.candidates.contains(worker_id)
                 || job
@@ -276,7 +277,7 @@ impl ParseJobs {
 
     /// A worker is gone: it is no longer a candidate, and its jobs go to other candidates
     /// (or wait for one).
-    pub fn worker_lost(&mut self, worker_id: &str, now: Timestamp) -> Vec<ParseAssignment> {
+    pub fn worker_lost(&mut self, worker_id: &WorkerId, now: Timestamp) -> Vec<ParseAssignment> {
         let now = (self.steady)(now);
         let mut assignments = Vec::new();
         for (key, job) in &mut self.jobs {
@@ -314,9 +315,9 @@ impl ParseJobs {
             }
             // The candidates after its worker in turn; a retry passes over the worker whose
             // parse failed while another can take it.
-            let in_turn: Vec<&String> = job
+            let in_turn: Vec<&WorkerId> = job
                 .candidates
-                .range::<String, _>((
+                .range::<WorkerId, _>((
                     std::ops::Bound::Excluded(worker),
                     std::ops::Bound::Unbounded,
                 ))
@@ -345,7 +346,7 @@ impl ParseJobs {
     }
 }
 
-fn assign(key: &ParseKey, job: &mut Job, worker: String, now: Timestamp) -> ParseAssignment {
+fn assign(key: &ParseKey, job: &mut Job, worker: WorkerId, now: Timestamp) -> ParseAssignment {
     job.worker = Some((worker.clone(), now));
     ParseAssignment {
         job_id: job.id.clone(),
@@ -355,7 +356,7 @@ fn assign(key: &ParseKey, job: &mut Job, worker: String, now: Timestamp) -> Pars
 }
 
 /// The candidate a job goes to: one other than the worker whose parse failed, if there is one.
-fn next_candidate(job: &Job) -> Option<String> {
+fn next_candidate(job: &Job) -> Option<WorkerId> {
     job.candidates
         .iter()
         .find(|c| job.failed_on.as_ref() != Some(*c))

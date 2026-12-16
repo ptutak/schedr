@@ -1,5 +1,5 @@
 use pretty_assertions::assert_eq;
-use schedr_model::{DagId, RunState};
+use schedr_model::{AttemptId, DagId, RunId, RunState, TaskInstanceId, WorkerId};
 use serde_json::json;
 
 use super::*;
@@ -39,7 +39,7 @@ fn dag() -> Dag {
 }
 
 /// A database with a running run of `sync`: `extract` queued, `load` scheduled.
-async fn with_run() -> (Database, String) {
+async fn with_run() -> (Database, RunId) {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     db.migrate().await.unwrap();
     let parse_id = db
@@ -47,7 +47,7 @@ async fn with_run() -> (Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &[],
         })
@@ -93,7 +93,7 @@ async fn with_run() -> (Database, String) {
 }
 
 async fn instance_state(db: &Database, run_id: &str, task: &str) -> (TaskInstanceState, u32) {
-    let run = db.run_tasks(run_id).await.unwrap().unwrap();
+    let run = db.run_tasks(&RunId::new(run_id)).await.unwrap().unwrap();
     let instance = run
         .instances
         .iter()
@@ -191,19 +191,19 @@ async fn an_instance_is_assigned_once_with_the_next_try_number() {
         .instance_id
         .clone();
     let (attempt_id, try_number) = db
-        .assign_attempt(&instance_id, "w1", ts(NOW))
+        .assign_attempt(&instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(try_number, 1);
     assert_eq!(
-        db.assign_attempt(&instance_id, "w2", ts(NOW))
+        db.assign_attempt(&instance_id, &WorkerId::new("w2"), ts(NOW))
             .await
             .unwrap(),
         None
     );
     assert_eq!(
-        instance_state(&db, &run_id, "extract").await,
+        instance_state(&db, run_id.as_str(), "extract").await,
         (TaskInstanceState::Running, 1)
     );
     let attempt = db.attempt(&attempt_id).await.unwrap().unwrap();
@@ -215,7 +215,7 @@ async fn an_instance_is_assigned_once_with_the_next_try_number() {
             run_id,
             task_id: id("extract"),
             try_number: 1,
-            worker_id: "w1".to_owned(),
+            worker_id: WorkerId::new("w1".to_owned()),
             status: None,
             started: false,
             map_index: -1,
@@ -226,7 +226,7 @@ async fn an_instance_is_assigned_once_with_the_next_try_number() {
         }
     );
     assert_eq!(
-        db.attempt("0190a3e5-0000-7000-8000-000000000000")
+        db.attempt(&AttemptId::new("0190a3e5-0000-7000-8000-000000000000"))
             .await
             .unwrap(),
         None
@@ -253,30 +253,30 @@ async fn a_batch_claims_the_queued_instances_with_their_attempts_and_skips_the_o
         "0190a3e5-0000-7000-8000-000000000002",
     );
     let claims = [
-        (extract.as_str(), "w1", first),
-        (load.as_str(), "w2", second),
+        (&extract, &WorkerId::new("w1"), &AttemptId::new(first)),
+        (&load, &WorkerId::new("w2"), &AttemptId::new(second)),
     ];
     let tries = db.claim_attempts(&claims, ts(NOW)).await.unwrap();
     assert_eq!(tries, BTreeMap::from([(extract.clone(), 1)]));
     assert_eq!(
-        instance_state(&db, &run_id, "extract").await,
+        instance_state(&db, run_id.as_str(), "extract").await,
         (TaskInstanceState::Running, 1)
     );
     assert_eq!(
-        instance_state(&db, &run_id, "load").await,
+        instance_state(&db, run_id.as_str(), "load").await,
         (TaskInstanceState::Scheduled, 0)
     );
-    let attempt = db.attempt(first).await.unwrap().unwrap();
+    let attempt = db.attempt(&AttemptId::new(first)).await.unwrap().unwrap();
     assert_eq!(
         (attempt.instance_id.as_str(), attempt.worker_id.as_str()),
         (extract.as_str(), "w1")
     );
     assert_eq!((attempt.try_number, attempt.started), (1, false));
-    assert_eq!(db.attempt(second).await.unwrap(), None);
+    assert_eq!(db.attempt(&AttemptId::new(second)).await.unwrap(), None);
     let again = [(
-        extract.as_str(),
-        "w2",
-        "0190a3e5-0000-7000-8000-000000000003",
+        &extract,
+        &WorkerId::new("w2"),
+        &AttemptId::new("0190a3e5-0000-7000-8000-000000000003"),
     )];
     assert!(db.claim_attempts(&again, ts(NOW)).await.unwrap().is_empty());
 }
@@ -296,7 +296,7 @@ async fn first_starts_read_each_instances_earliest_start_at_once() {
         .id
         .clone();
     let (attempt_id, _) = db
-        .assign_attempt(&extract, "w1", ts(NOW))
+        .assign_attempt(&extract, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -326,7 +326,7 @@ async fn a_rejected_assignment_is_taken_back_without_a_try() {
         .instance_id
         .clone();
     let (attempt_id, _) = db
-        .assign_attempt(&instance_id, "w1", ts(NOW))
+        .assign_attempt(&instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -341,7 +341,7 @@ async fn a_rejected_assignment_is_taken_back_without_a_try() {
     .await
     .unwrap();
     assert_eq!(
-        instance_state(&db, &run_id, "extract").await,
+        instance_state(&db, run_id.as_str(), "extract").await,
         (TaskInstanceState::Queued, 0)
     );
     assert_eq!(db.attempt(&attempt_id).await.unwrap(), None);
@@ -356,7 +356,7 @@ async fn unschedulable_instances_are_queued_again_when_asked() {
         .instance_id
         .clone();
     let (attempt_id, _) = db
-        .assign_attempt(&instance_id, "w1", ts(NOW))
+        .assign_attempt(&instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -370,12 +370,12 @@ async fn unschedulable_instances_are_queued_again_when_asked() {
     .await
     .unwrap();
     assert_eq!(
-        instance_state(&db, &run_id, "extract").await.0,
+        instance_state(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
     assert_eq!(db.requeue_unschedulable(ts(NOW)).await.unwrap(), 1);
     assert_eq!(
-        instance_state(&db, &run_id, "extract").await.0,
+        instance_state(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Queued
     );
 }
@@ -388,7 +388,7 @@ async fn only_the_unschedulable_instances_named_are_queued_again() {
         .instance_id
         .clone();
     let (attempt_id, _) = db
-        .assign_attempt(&instance_id, "w1", ts(NOW))
+        .assign_attempt(&instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -404,13 +404,13 @@ async fn only_the_unschedulable_instances_named_are_queued_again() {
     assert_eq!(db.requeue_unschedulable_of(&[], ts(NOW)).await.unwrap(), 0);
     let other = "01920000-0000-7000-8000-000000000000".to_owned();
     assert_eq!(
-        db.requeue_unschedulable_of(&[other], ts(NOW))
+        db.requeue_unschedulable_of(&[TaskInstanceId::new(other)], ts(NOW))
             .await
             .unwrap(),
         0
     );
     assert_eq!(
-        instance_state(&db, &run_id, "extract").await.0,
+        instance_state(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
     let named = [instance_id];
@@ -419,7 +419,7 @@ async fn only_the_unschedulable_instances_named_are_queued_again() {
         1
     );
     assert_eq!(
-        instance_state(&db, &run_id, "extract").await.0,
+        instance_state(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Queued
     );
     // Queued already: not touched again.
@@ -430,7 +430,7 @@ async fn only_the_unschedulable_instances_named_are_queued_again() {
     // B286: of these, those still there and not final.
     let both = [
         named[0].clone(),
-        "01920000-0000-7000-8000-000000000000".to_owned(),
+        TaskInstanceId::new("01920000-0000-7000-8000-000000000000".to_owned()),
     ];
     assert_eq!(
         db.not_final(&both).await.unwrap(),
@@ -444,7 +444,7 @@ async fn a_workers_tasks_and_wait_steps_running_are_counted_apart() {
     let (db, _run_id) = with_run().await;
     db.register_worker(
         &crate::workers::WorkerRegistration {
-            id: "w1",
+            id: &WorkerId::new("w1"),
             incarnation: "0190a0a0-0000-7000-8000-000000000001",
             protocol_version: "2.2",
             schedr_version: "1.0.0",
@@ -469,7 +469,7 @@ async fn a_workers_tasks_and_wait_steps_running_are_counted_apart() {
     .await
     .unwrap();
     for ready in db.ready_instances(ts(NOW)).await.unwrap() {
-        db.assign_attempt(&ready.instance_id, "w1", ts(NOW))
+        db.assign_attempt(&ready.instance_id, &WorkerId::new("w1"), ts(NOW))
             .await
             .unwrap()
             .unwrap();
@@ -480,18 +480,31 @@ async fn a_workers_tasks_and_wait_steps_running_are_counted_apart() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "its steps, their typed IDs spelled out"
+)]
 async fn attempts_start_and_end_once() {
     let (db, run_id) = with_run().await;
     let instance_id = db.ready_instances(ts(NOW)).await.unwrap()[0]
         .instance_id
         .clone();
     let (attempt_id, _) = db
-        .assign_attempt(&instance_id, "w1", ts(NOW))
+        .assign_attempt(&instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(db.open_attempts(Some("w1")).await.unwrap().len(), 1);
-    assert_eq!(db.open_attempts(Some("w2")).await.unwrap(), []);
+    assert_eq!(
+        db.open_attempts(Some(&WorkerId::new("w1")))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        db.open_attempts(Some(&WorkerId::new("w2"))).await.unwrap(),
+        []
+    );
     assert_eq!(db.open_attempts(None).await.unwrap().len(), 1);
     assert_eq!(
         db.unstarted_attempts(ts("2026-10-21T08:00:10Z"), &[], 100)
@@ -502,14 +515,14 @@ async fn attempts_start_and_end_once() {
     );
     assert_eq!(db.unstarted_attempts(ts(NOW), &[], 100).await.unwrap(), []);
     // Not those of workers that may come back (F14's review).
-    let away = ["w1".to_owned()];
+    let away = [WorkerId::new("w1")];
     assert_eq!(
         db.unstarted_attempts(ts("2026-10-21T08:00:10Z"), &away, 100)
             .await
             .unwrap(),
         []
     );
-    let others = ["w2".to_owned(), "w3".to_owned()];
+    let others = [WorkerId::new("w2"), WorkerId::new("w3")];
     assert_eq!(
         db.unstarted_attempts(ts("2026-10-21T08:00:10Z"), &others, 100)
             .await
@@ -587,7 +600,7 @@ async fn an_adopted_attempt_counts_as_started_keeping_an_earlier_start() {
         .instance_id
         .clone();
     let (attempt_id, _) = db
-        .assign_attempt(&instance_id, "w1", ts(NOW))
+        .assign_attempt(&instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -756,7 +769,7 @@ async fn stored_values_that_dont_read_are_errors() {
         .instance_id
         .clone();
     let (attempt_id, _) = db
-        .assign_attempt(&instance_id, "w1", ts(NOW))
+        .assign_attempt(&instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -838,12 +851,15 @@ async fn attempts_are_read_and_ended_together() {
     let (db, run_id) = with_run().await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (first, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
     let found = db
-        .attempts_by_ids(&[first.as_str(), "01a00000-0000-7000-8000-000000000000"])
+        .attempts_by_ids(&[
+            &first,
+            &AttemptId::new("01a00000-0000-7000-8000-000000000000"),
+        ])
         .await
         .unwrap();
     assert_eq!(
@@ -867,10 +883,7 @@ async fn attempts_are_read_and_ended_together() {
         duration_ms: Some(2_500),
         ..AttemptEnd::by_master(AttemptStatus::Failed)
     };
-    let recorded = db
-        .end_attempts(&[(first.as_str(), &end)], ts(NOW))
-        .await
-        .unwrap();
+    let recorded = db.end_attempts(&[(&first, &end)], ts(NOW)).await.unwrap();
     assert_eq!(
         recorded.into_iter().collect::<Vec<_>>(),
         std::slice::from_ref(&first)
@@ -883,7 +896,7 @@ async fn attempts_are_read_and_ended_together() {
     // Ended already: not recorded again.
     let lost = AttemptEnd::by_master(AttemptStatus::Lost);
     assert!(
-        db.end_attempts(&[(first.as_str(), &lost)], ts(NOW))
+        db.end_attempts(&[(&first, &lost)], ts(NOW))
             .await
             .unwrap()
             .is_empty()
@@ -902,7 +915,7 @@ async fn an_attempts_reports_keep_the_first_and_latest_statuses_and_links_by_lab
         .instance_id
         .clone();
     let (attempt, _) = db
-        .assign_attempt(&instance_id, "w1", ts(NOW))
+        .assign_attempt(&instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -998,13 +1011,13 @@ async fn a_flush_of_reports_keeps_only_its_workers_attempts_and_trims_as_one_by_
         .instance_id
         .clone();
     let (attempt, _) = db
-        .assign_attempt(&instance_id, "w1", ts(NOW))
+        .assign_attempt(&instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
     let status = |worker: &str, n: i64| ReportedStatus {
-        attempt_id: attempt.clone(),
-        worker_id: worker.to_owned(),
+        attempt_id: attempt.as_str().to_owned(),
+        worker_id: WorkerId::new(worker.to_owned()),
         extension: "dummy".to_owned(),
         version: "1.0".to_owned(),
         status: AttemptStatus {
@@ -1015,8 +1028,8 @@ async fn a_flush_of_reports_keeps_only_its_workers_attempts_and_trims_as_one_by_
         },
     };
     let link = |worker: &str, label: &str| ReportedLink {
-        attempt_id: attempt.clone(),
-        worker_id: worker.to_owned(),
+        attempt_id: attempt.as_str().to_owned(),
+        worker_id: WorkerId::new(worker.to_owned()),
         link: AttemptLink {
             label: label.to_owned(),
             url: "https://x".to_owned(),
@@ -1066,7 +1079,7 @@ async fn a_flush_of_reports_keeps_only_its_workers_attempts_and_trims_as_one_by_
     assert_eq!(of("1.1").await.unwrap(), []);
     // Ended meanwhile: its worker's last reports, sent before its end, still kept.
     let failed = AttemptEnd::by_master(schedr_model::AttemptStatus::Failed);
-    db.end_attempts(&[(attempt.as_str(), &failed)], ts(NOW))
+    db.end_attempts(&[(&attempt, &failed)], ts(NOW))
         .await
         .unwrap();
     assert_eq!(

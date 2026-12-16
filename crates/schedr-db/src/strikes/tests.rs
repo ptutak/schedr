@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::{DagId, TaskId};
 
 use super::*;
 
@@ -15,7 +16,11 @@ fn now() -> Timestamp {
 const SENSOR: (&str, &str) = ("etl", "polls");
 
 async fn strike(db: &Database, limit: u32) -> bool {
-    db.strike_wait_step(SENSOR, limit, "code-1", now())
+    let sensor = (
+        DagId::new(SENSOR.0).unwrap(),
+        TaskId::new(SENSOR.1).unwrap(),
+    );
+    db.strike_wait_step((&sensor.0, &sensor.1), limit, "code-1", now())
         .await
         .unwrap()
 }
@@ -38,8 +43,22 @@ async fn it_is_switched_off_at_its_limit_on_the_code_it_ran() {
 async fn a_success_starts_the_count_again() {
     let db = migrated().await;
     assert!(!strike(&db, 2).await);
-    assert!(db.clear_wait_step(SENSOR.0, SENSOR.1).await.unwrap());
-    assert!(!db.clear_wait_step(SENSOR.0, SENSOR.1).await.unwrap());
+    assert!(
+        db.clear_wait_step(
+            &DagId::new(SENSOR.0).unwrap(),
+            &TaskId::new(SENSOR.1).unwrap()
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        !db.clear_wait_step(
+            &DagId::new(SENSOR.0).unwrap(),
+            &TaskId::new(SENSOR.1).unwrap()
+        )
+        .await
+        .unwrap()
+    );
     assert!(!strike(&db, 2).await);
 }
 
@@ -47,17 +66,35 @@ async fn a_success_starts_the_count_again() {
 async fn new_code_gets_one_chance_and_a_success_gives_the_full_count_back() {
     let db = migrated().await;
     assert!(strike(&db, 1).await);
-    db.wait_step_on_new_code(SENSOR.0, SENSOR.1).await.unwrap();
+    db.wait_step_on_new_code(
+        &DagId::new(SENSOR.0).unwrap(),
+        &TaskId::new(SENSOR.1).unwrap(),
+    )
+    .await
+    .unwrap();
     let on = db
-        .wait_step_strikes(SENSOR.0, SENSOR.1)
+        .wait_step_strikes(
+            &DagId::new(SENSOR.0).unwrap(),
+            &TaskId::new(SENSOR.1).unwrap(),
+        )
         .await
         .unwrap()
         .unwrap();
     assert_eq!((on.off_at, on.one_chance), (None, true));
     // Far from its limit, off at once.
     assert!(strike(&db, 3).await);
-    db.wait_step_on_new_code(SENSOR.0, SENSOR.1).await.unwrap();
-    db.clear_wait_step(SENSOR.0, SENSOR.1).await.unwrap();
+    db.wait_step_on_new_code(
+        &DagId::new(SENSOR.0).unwrap(),
+        &TaskId::new(SENSOR.1).unwrap(),
+    )
+    .await
+    .unwrap();
+    db.clear_wait_step(
+        &DagId::new(SENSOR.0).unwrap(),
+        &TaskId::new(SENSOR.1).unwrap(),
+    )
+    .await
+    .unwrap();
     assert!(!strike(&db, 3).await);
 }
 

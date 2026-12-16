@@ -5,6 +5,7 @@ use super::{
     BTreeMap, BTreeSet, Dag, Declarations, ParsedFile, TaskKind, event_key_problem,
     not_for_the_master, reader_reference_problems,
 };
+use schedr_model::DagId;
 
 /// What is wrong with a DAG's Parcels (decision 549), as its parse is checked (agy's review of
 /// M5.5d2: Python checks these at definition; a parse is refused on them too): a trigger
@@ -397,7 +398,7 @@ pub(super) fn depots_declared(files: &[ParsedFile]) -> Declarations {
     let mut declared = Declarations::new();
     for dag in files.iter().flat_map(|f| &f.dags) {
         for depot in &dag.depots {
-            add_declaration(&mut declared, dag.id.as_str(), depot);
+            add_declaration(&mut declared, &dag.id, depot);
         }
     }
     declared
@@ -406,7 +407,7 @@ pub(super) fn depots_declared(files: &[ParsedFile]) -> Declarations {
 /// Adds `depot`'s read rule, as `dag` declares it, to `declared`.
 pub(super) fn add_declaration(
     declared: &mut Declarations,
-    dag: &str,
+    dag: &DagId,
     depot: &schedr_model::parcels::DagDepot,
 ) {
     let place = format!(

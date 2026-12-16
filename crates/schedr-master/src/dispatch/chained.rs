@@ -9,7 +9,7 @@ use schedr_db::attempts::{AttemptEnd, ChainedAttempt, ReadyInstance};
 use schedr_model::runner::ErrorSummary;
 use schedr_model::task::TaskKind;
 use schedr_model::value::{DagCtxField, Reference, Value};
-use schedr_model::{AttemptStatus, DagId, RunEvent, RunState};
+use schedr_model::{AttemptStatus, DagId, RunEvent, RunId, RunState};
 use serde_json::{Value as Json, json};
 
 use super::{DispatchError, Dispatcher, Outgoing};
@@ -57,7 +57,7 @@ impl Dispatcher {
         outgoing: &mut Vec<Outgoing>,
     ) -> Result<(), DispatchError> {
         for ready in queued {
-            let child = uuid::Uuid::now_v7().to_string();
+            let child = RunId::new(uuid::Uuid::now_v7().to_string());
             self.db
                 .start_chained_attempt(&ready.instance_id, &child, now)
                 .await?;

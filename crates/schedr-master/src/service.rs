@@ -303,7 +303,7 @@ impl Hub {
             return Ok(());
         };
         (check.0)(extensions, worker_id).map_err(|why| {
-            tracing::warn!(worker_id, %why, "a call refused: its certificate isn't this worker's");
+            tracing::warn!(%worker_id, %why, "a call refused: its certificate isn't this worker's");
             Status::permission_denied(format!("worker `{worker_id}`: {why}"))
         })
     }
@@ -470,18 +470,19 @@ impl Master for Hub {
     ) -> Result<Response<Self::FetchInputsStream>, Status> {
         let extensions = request.extensions().clone();
         let attempt_id = request.into_inner().attempt_id;
+        let hold = HoldId::parse(&attempt_id);
         // Only the attempt's own worker gets its inputs (decision 520): read without the lock.
         if self.worker_identity.is_some() {
             let attempt = self
                 .db
-                .attempt(HoldId::parse(&attempt_id).attempt())
+                .attempt(hold.attempt())
                 .await
                 .map_err(|e| Status::internal(e.to_string()))?
                 .ok_or_else(|| Status::not_found(format!("no open attempt `{attempt_id}`")))?;
-            self.identified(&extensions, &attempt.worker_id)?;
+            self.identified(&extensions, attempt.worker_id.as_str())?;
         }
         // Read without the master's lock: a busy master doesn't hold a task's start up (B11).
-        let inputs = crate::dispatch::attempt_inputs(&self.db, &attempt_id)
+        let inputs = crate::dispatch::attempt_inputs(&self.db, &hold)
             .await
             .map_err(|e| Status::internal(e.to_string()))?
             .ok_or_else(|| Status::not_found(format!("no open attempt `{attempt_id}`")))?;

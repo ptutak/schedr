@@ -6,7 +6,7 @@
 //! counts every worker's lease from then (master downtime doesn't count against workers).
 
 use jiff::Timestamp;
-use schedr_model::WorkerState;
+use schedr_model::{WorkerId, WorkerState};
 
 use crate::database::{Database, DbError};
 use crate::query::{
@@ -20,7 +20,7 @@ mod tests;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerRegistration<'a> {
     /// Its ID.
-    pub id: &'a str,
+    pub id: &'a WorkerId,
     /// The incarnation of its agent process.
     pub incarnation: &'a str,
     /// Its protocol version (`major.minor`).
@@ -41,7 +41,7 @@ pub struct WorkerRegistration<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerRecord {
     /// Its ID.
-    pub id: String,
+    pub id: WorkerId,
     /// The incarnation it last registered with.
     pub incarnation: String,
     /// Its state.
@@ -170,7 +170,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn worker_seen(&self, worker_id: &str, now: Timestamp) -> Result<(), DbError> {
+    pub async fn worker_seen(&self, worker_id: &WorkerId, now: Timestamp) -> Result<(), DbError> {
         // Never back in time: a write handed over before a registration (decision note 64)
         // lands after it at worst (agy's review).
         const SEEN: &str = "UPDATE workers SET last_heartbeat_at = $1{ts} WHERE worker_id = $2 \
@@ -192,7 +192,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn set_worker_warnings(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         warnings: &[WorkerWarning],
     ) -> Result<(), DbError> {
         const SET: &str = "UPDATE workers SET warnings = $1{json} WHERE worker_id = $2";
@@ -213,7 +213,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn set_worker_hosts(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         hosts: &[WatcherHostRecord],
     ) -> Result<(), DbError> {
         const SET: &str = "UPDATE workers SET watcher_hosts = $1{json} WHERE worker_id = $2";
@@ -234,7 +234,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn set_worker_state(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         state: WorkerState,
         now: Timestamp,
     ) -> Result<(), DbError> {
@@ -259,7 +259,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn set_worker_drained(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         drained: bool,
     ) -> Result<bool, DbError> {
         const DRAINED: &str = "UPDATE workers SET drained = $1 WHERE worker_id = $2";
@@ -280,7 +280,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if a statement fails.
-    pub async fn resume_worker(&self, worker_id: &str) -> Result<Option<bool>, DbError> {
+    pub async fn resume_worker(&self, worker_id: &WorkerId) -> Result<Option<bool>, DbError> {
         const RESUME: &str = "UPDATE workers SET drained = $1 WHERE worker_id = $2 AND drained";
         const KNOWN: &str = "SELECT 1 FROM workers WHERE worker_id = $1";
         let (resumed, known) = in_tx!(self, |tx, backend| {
@@ -304,7 +304,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the query fails.
-    pub async fn worker_drained(&self, worker_id: &str) -> Result<bool, DbError> {
+    pub async fn worker_drained(&self, worker_id: &WorkerId) -> Result<bool, DbError> {
         const DRAINED: &str = "SELECT drained FROM workers WHERE worker_id = $1";
         let drained: Option<bool> = on_pool!(self, |pool, backend| {
             crate::query::query_scalar(sql(backend, DRAINED))
@@ -323,7 +323,7 @@ impl Database {
     /// [`DbError`] if the query fails or the state doesn't read.
     pub async fn worker_log_endpoint(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
     ) -> Result<Option<(WorkerState, String)>, DbError> {
         const ENDPOINT: &str = "SELECT state, log_endpoint FROM workers WHERE worker_id = $1";
         let row: Option<(String, String)> = on_pool!(self, |pool, backend| {
@@ -371,7 +371,7 @@ impl Database {
             .map(|row| {
                 let mut record = worker_record(row)?;
                 record.running_wait_steps = waiting
-                    .get(&record.id)
+                    .get(record.id.as_str())
                     .map_or(0, |n| u32::try_from(*n).unwrap_or(0));
                 Ok(record)
             })
@@ -399,7 +399,7 @@ fn worker_record(row: WorkerRow) -> Result<WorkerRecord, DbError> {
         watcher_hosts,
     ) = row;
     Ok(WorkerRecord {
-        id,
+        id: id.into(),
         incarnation,
         state: from_name("workers.state", state)?,
         protocol_version,

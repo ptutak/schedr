@@ -15,6 +15,7 @@
 //! under the core's lock, before the session is published), and a send to a session just
 //! taken out goes to a sender nobody reads, which fails harmlessly or is never read.
 
+use schedr_model::WorkerId;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -32,7 +33,7 @@ pub type Sender = mpsc::Sender<Result<pb::MasterMessage, Status>>;
 /// the numbers leave in order.
 #[derive(Debug)]
 pub struct Session {
-    worker_id: String,
+    worker_id: WorkerId,
     /// Arrivals' number of the stream (`Arrivals::registered`).
     id: u64,
     sender: Sender,
@@ -51,7 +52,7 @@ pub struct Session {
 impl Session {
     /// `worker_id`'s stream numbered `id`, its messages on `sender`.
     #[must_use]
-    pub fn new(worker_id: &str, id: u64, sender: Sender) -> Self {
+    pub fn new(worker_id: &WorkerId, id: u64, sender: Sender) -> Self {
         Self {
             worker_id: worker_id.to_owned(),
             id,
@@ -65,7 +66,7 @@ impl Session {
 
     /// Its worker.
     #[must_use]
-    pub fn worker_id(&self) -> &str {
+    pub fn worker_id(&self) -> &WorkerId {
         &self.worker_id
     }
 
@@ -164,14 +165,14 @@ impl Session {
 /// The workers' sessions, read without a lock. Cheap to clone.
 #[derive(Debug, Clone, Default)]
 pub struct Sessions {
-    table: Arc<ArcSwap<BTreeMap<String, Arc<Session>>>>,
+    table: Arc<ArcSwap<BTreeMap<WorkerId, Arc<Session>>>>,
     closing: Arc<AtomicBool>,
 }
 
 impl Sessions {
     /// `worker_id`'s current session, if it has one (a stuck one is gone).
     #[must_use]
-    pub fn current(&self, worker_id: &str) -> Option<Arc<Session>> {
+    pub fn current(&self, worker_id: &WorkerId) -> Option<Arc<Session>> {
         self.table
             .load()
             .get(worker_id)
@@ -192,13 +193,13 @@ impl Sessions {
 
     /// Whether `worker_id` has a session.
     #[must_use]
-    pub fn has(&self, worker_id: &str) -> bool {
+    pub fn has(&self, worker_id: &WorkerId) -> bool {
         self.current(worker_id).is_some()
     }
 
     /// The latest heartbeat heard on `worker_id`'s current session (0: none yet, or none).
     #[must_use]
-    pub fn heard_on(&self, worker_id: &str) -> u64 {
+    pub fn heard_on(&self, worker_id: &WorkerId) -> u64 {
         self.current(worker_id).map_or(0, |session| session.heard())
     }
 
@@ -255,7 +256,7 @@ impl SessionWriter {
 
     /// Takes `worker_id`'s session out as replaced by a newer connection (decision 525): it
     /// ends, for its worker too if it still hears it, and its serving and reading stop.
-    pub fn replace_out(&mut self, worker_id: &str) -> Option<Arc<Session>> {
+    pub fn replace_out(&mut self, worker_id: &WorkerId) -> Option<Arc<Session>> {
         self.take_out(
             worker_id,
             None,
@@ -266,7 +267,7 @@ impl SessionWriter {
     /// Takes `worker_id`'s session out, if it is `id`'s (any with `None`): the one taken out,
     /// ended (agy's review of M5.3i: a session taken out without its end left its stream open
     /// and its reader going), so its worker connects again.
-    pub fn remove(&mut self, worker_id: &str, id: Option<u64>) -> Option<Arc<Session>> {
+    pub fn remove(&mut self, worker_id: &WorkerId, id: Option<u64>) -> Option<Arc<Session>> {
         self.take_out(
             worker_id,
             id,
@@ -277,7 +278,7 @@ impl SessionWriter {
     /// The one way a session leaves the map: taken out if it is `id`'s, and ended with `status`.
     fn take_out(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         id: Option<u64>,
         status: Status,
     ) -> Option<Arc<Session>> {
@@ -298,7 +299,7 @@ impl SessionWriter {
     /// A changed copy of the map published, unless the master closes: what `change` returned.
     fn publish<T>(
         &mut self,
-        mut change: impl FnMut(&mut BTreeMap<String, Arc<Session>>) -> T,
+        mut change: impl FnMut(&mut BTreeMap<WorkerId, Arc<Session>>) -> T,
     ) -> Result<T, Closing> {
         loop {
             let current = self.sessions.table.load_full();

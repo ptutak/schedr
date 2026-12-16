@@ -1,5 +1,5 @@
 use pretty_assertions::assert_eq;
-use schedr_model::Dag;
+use schedr_model::{AttemptId, Dag, RunId, WorkerId};
 use serde_json::json;
 use sqlx::AssertSqlSafe;
 
@@ -47,7 +47,7 @@ async fn with_dag() -> (Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-10-01T00:00:00Z"),
             files: &[],
         })
@@ -65,7 +65,7 @@ async fn with_dag() -> (Database, String) {
     (db, version)
 }
 
-async fn add_run(db: &Database, version: &str, planned_for: &str, state: RunState) -> String {
+async fn add_run(db: &Database, version: &str, planned_for: &str, state: RunState) -> RunId {
     let dag_id = sync();
     db.insert_run(&NewRun {
         params: &crate::runs::NO_PARAMS,
@@ -118,7 +118,7 @@ async fn a_dags_runs_are_listed_newest_first_and_can_be_filtered() {
     assert_eq!(db.dag_runs(&sync(), None, 1).await.unwrap().len(), 1);
     assert_eq!(db.run_record(&newer).await.unwrap().unwrap(), runs[0]);
     assert_eq!(
-        db.run_record("0190a3e5-0000-7000-8000-000000000000")
+        db.run_record(&RunId::new("0190a3e5-0000-7000-8000-000000000000"))
             .await
             .unwrap(),
         None
@@ -136,7 +136,7 @@ async fn add_other_dag(db: &Database) -> String {
                 root: "etl",
                 content_hash: "h2",
                 schedr_version: "1.0.0",
-                worker_id: "w1",
+                worker_id: &WorkerId::new("w1"),
                 parsed_at: ts("2026-10-01T00:00:00Z"),
                 files: &[],
             })
@@ -211,7 +211,7 @@ async fn all_runs_are_paged_saying_what_follows() {
             limit: 2,
             ascending: true,
             after: after.map(ts),
-            after_run: after_run.map(str::to_owned),
+            after_run: (after_run.map(str::to_owned)).map(RunId::new),
             ..RunFilter::default()
         };
     for part in [None, Some("YN")] {
@@ -229,7 +229,7 @@ async fn all_runs_are_paged_saying_what_follows() {
         );
     }
     // At the cursor's moment, past its run by ID (a round triggers its runs together).
-    let same = oldest(Some("2026-10-14T03:00:00Z"), Some(&made[2]), None);
+    let same = oldest(Some("2026-10-14T03:00:00Z"), Some(made[2].as_str()), None);
     assert_eq!(ids(db.runs(&same).await.unwrap())[0], made[1]);
 
     // A DAG's own list, newest planned first.
@@ -350,13 +350,13 @@ async fn runs_triggered_together_are_paged_by_id_none_skipped() {
         };
         created.push(db.insert_run(&run).await.unwrap().unwrap());
     }
-    let page = |before: Option<&str>, before_run: Option<&String>| RunFilter {
+    let page = |before: Option<&str>, before_run: Option<&RunId>| RunFilter {
         before: before.map(ts),
         before_run: before_run.cloned(),
         limit: 2,
         ..RunFilter::default()
     };
-    let first: Vec<String> = db
+    let first: Vec<RunId> = db
         .runs(&page(None, None))
         .await
         .unwrap()
@@ -374,7 +374,7 @@ async fn runs_triggered_together_are_paged_by_id_none_skipped() {
     assert_eq!(db.runs(&page(Some(together), None)).await.unwrap(), []);
     // Oldest first the same way, by the cursor's run (agy's review: a cursor without it
     // passed every test).
-    let back = |after: Option<&str>, after_run: Option<&String>| RunFilter {
+    let back = |after: Option<&str>, after_run: Option<&RunId>| RunFilter {
         ascending: true,
         after: after.map(ts),
         after_run: after_run.cloned(),
@@ -399,7 +399,7 @@ async fn a_runs_dag_and_a_tasks_output_are_read() {
     let stored = db.run_dag_json(&run_id).await.unwrap().unwrap();
     assert_eq!(stored, serde_json::to_value(dag()).unwrap());
     let unknown = "0190a3e5-0000-7000-8000-000000000000";
-    assert_eq!(db.run_dag_json(unknown).await.unwrap(), None);
+    assert_eq!(db.run_dag_json(&RunId::new(unknown)).await.unwrap(), None);
 
     let now = ts("2026-10-15T03:00:01Z");
     db.create_instances(&run_id, &[(extract(), -1, TaskInstanceState::Queued)], now)
@@ -418,7 +418,12 @@ async fn a_runs_dag_and_a_tasks_output_are_read() {
     );
     let missing = TaskId::new("load").unwrap();
     assert_eq!(db.run_task_output(&run_id, &missing).await.unwrap(), None);
-    assert_eq!(db.run_task_output(unknown, &extract()).await.unwrap(), None);
+    assert_eq!(
+        db.run_task_output(&RunId::new(unknown), &extract())
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -431,7 +436,7 @@ async fn a_runs_instances_and_attempts_are_shown() {
         .unwrap();
     let ready = db.ready_instances(now).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", now)
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), now)
         .await
         .unwrap()
         .unwrap();
@@ -466,7 +471,7 @@ async fn a_runs_instances_and_attempts_are_shown() {
     assert_eq!(
         (
             attempt.try_number,
-            attempt.worker_id.as_deref(),
+            attempt.worker_id.as_ref().map(WorkerId::as_str),
             attempt.status
         ),
         (1, Some("w1"), Some(AttemptStatus::Failed))
@@ -490,7 +495,7 @@ async fn an_attempts_cleanup_and_handles_are_shown() {
         .unwrap();
     let ready = db.ready_instances(now).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", now)
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), now)
         .await
         .unwrap()
         .unwrap();
@@ -604,7 +609,7 @@ async fn states_are_counted_for_the_masters_gauges() {
         .unwrap();
     db.register_worker(
         &crate::workers::WorkerRegistration {
-            id: "w1",
+            id: &WorkerId::new("w1"),
             incarnation: "0190a0a0-0000-7000-8000-000000000001",
             protocol_version: "1.0",
             schedr_version: "1.0.0",
@@ -631,7 +636,7 @@ async fn states_are_counted_for_the_masters_gauges() {
 }
 
 /// An attempt of `extract`, assigned to `w1`, in a running run; returns the run and attempt.
-async fn assigned(db: &Database, version: &str) -> (String, String) {
+async fn assigned(db: &Database, version: &str) -> (RunId, AttemptId) {
     let run_id = add_run(db, version, "2026-10-15T03:00:00Z", RunState::Running).await;
     let now = ts("2026-10-15T03:00:01Z");
     db.create_instances(&run_id, &[(extract(), -1, TaskInstanceState::Queued)], now)
@@ -639,7 +644,7 @@ async fn assigned(db: &Database, version: &str) -> (String, String) {
         .unwrap();
     let ready = db.ready_instances(now).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", now)
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), now)
         .await
         .unwrap()
         .unwrap();
@@ -722,14 +727,26 @@ async fn the_rest_is_owed_by_the_worker_the_cleanup_first_moved_from() {
     let (_, attempt_id) = assigned(&db, &version).await;
     let now = ts("2026-10-15T03:00:02Z");
     db.move_cleanup(&attempt_id, b"lost", now).await.unwrap();
-    assert!(db.assign_cleanup(&attempt_id, "w2", now).await.unwrap());
+    assert!(
+        db.assign_cleanup(&attempt_id, &WorkerId::new("w2"), now)
+            .await
+            .unwrap()
+    );
     db.move_cleanup(&attempt_id, b"lost", now).await.unwrap();
     assert_eq!(
-        db.rest_owed_by(&attempt_id).await.unwrap().as_deref(),
+        db.rest_owed_by(&attempt_id)
+            .await
+            .unwrap()
+            .as_ref()
+            .map(WorkerId::as_str),
         Some("w1")
     );
     assert_eq!(
-        db.cleanup_moved_from(&attempt_id).await.unwrap().as_deref(),
+        db.cleanup_moved_from(&attempt_id)
+            .await
+            .unwrap()
+            .as_ref()
+            .map(WorkerId::as_str),
         Some("w2")
     );
 }
@@ -779,9 +796,9 @@ async fn migration_0003_marks_the_cleanups_and_wait_steps_of_unfinished_runs() {
         .await
         .unwrap()
     };
-    assert_eq!(marked(running).await, (1, 1));
+    assert_eq!(marked(String::from(running)).await, (1, 1));
     assert_eq!(
-        marked(done).await,
+        marked(String::from(done)).await,
         (0, 0),
         "a finished run's left as it was"
     );

@@ -1,6 +1,7 @@
 //! Extensions' checks: their tasks and services, and the storages a worker offers.
 
 use super::{BTreeMap, BTreeSet, Dag, Reference, SecretDecl, Task, TaskId, TaskKind, Value};
+use crate::workers::ExtensionRef;
 
 /// A worker's secret storages, as its `Register` says: their names, and whether one is the
 /// default (`None` from an older worker: not checked).
@@ -144,12 +145,14 @@ pub fn storage_problems(dag: &Dag, worker: &WorkerStorages) -> Vec<String> {
 
 /// The extension tasks of `dag` no connected worker offers at their version (decision 510).
 #[must_use]
-pub fn extension_warnings(dag: &Dag, offered: &BTreeSet<(String, String)>) -> Vec<String> {
+pub fn extension_warnings(dag: &Dag, offered: &BTreeSet<ExtensionRef>) -> Vec<String> {
     dag.tasks
         .iter()
         .filter_map(|task| match &task.kind {
             TaskKind::Extension { name, version, .. }
-                if !offered.contains(&(name.clone(), version.clone())) =>
+                if !offered
+                    .iter()
+                    .any(|offer| offer.name == *name && offer.version == *version) =>
             {
                 Some(format!(
                     "DAG `{}`: task `{}`: no connected worker offers extension `{name}` \

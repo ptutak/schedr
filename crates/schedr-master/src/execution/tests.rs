@@ -1,7 +1,7 @@
 use pretty_assertions::assert_eq;
 use schedr_db::dags::{DagChange, NewParse};
 use schedr_db::runs::NewRun;
-use schedr_model::{Dag, DagId, RunKind};
+use schedr_model::{Dag, DagId, RunId, RunKind, WorkerId};
 use serde_json::{Value as Json, json};
 
 use super::*;
@@ -54,7 +54,7 @@ fn chain() -> Dag {
 const NOW: &str = "2026-10-21T08:00:00Z";
 
 /// Execution over a database with `dag` stored and one run of it in `state`.
-async fn with_run(dag: Dag, state: RunState) -> (Execution, Database, String) {
+async fn with_run(dag: Dag, state: RunState) -> (Execution, Database, RunId) {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     db.migrate().await.unwrap();
     let parse_id = db
@@ -62,7 +62,7 @@ async fn with_run(dag: Dag, state: RunState) -> (Execution, Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &[],
         })
@@ -98,7 +98,7 @@ async fn with_run(dag: Dag, state: RunState) -> (Execution, Database, String) {
 }
 
 async fn states(db: &Database, run_id: &str) -> Vec<(String, TaskInstanceState)> {
-    db.run_tasks(run_id)
+    db.run_tasks(&RunId::new(run_id))
         .await
         .unwrap()
         .unwrap()
@@ -124,7 +124,7 @@ async fn start(db: &Database, run_id: &str, task: &str) {
         reason: None,
         map_sizes: None,
     };
-    db.update_instances(run_id, &[running], ts(NOW))
+    db.update_instances(&RunId::new(run_id), &[running], ts(NOW))
         .await
         .unwrap();
 }
@@ -140,7 +140,11 @@ fn ended(status: AttemptStatus) -> AttemptResult {
 }
 
 async fn run_state(db: &Database, run_id: &str) -> RunState {
-    db.run_tasks(run_id).await.unwrap().unwrap().state
+    db.run_tasks(&RunId::new(run_id))
+        .await
+        .unwrap()
+        .unwrap()
+        .state
 }
 
 #[tokio::test]
@@ -154,7 +158,7 @@ async fn a_new_run_gets_its_instances_once() {
         std::slice::from_ref(&run_id)
     );
     assert_eq!(
-        states(&db, &run_id).await,
+        states(&db, run_id.as_str()).await,
         expected(&[
             ("extract", S::Queued),
             ("load", S::Scheduled),
@@ -180,7 +184,7 @@ async fn a_run_of_empty_tasks_finishes_when_prepared() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    assert_eq!(run_state(&db, &run_id).await, RunState::Success);
+    assert_eq!(run_state(&db, run_id.as_str()).await, RunState::Success);
     // Its DAG woken, as any finished run's: a queued run may take its place.
     let woken: Vec<(String, crate::quiet::WakeReason)> = wakes
         .take()
@@ -199,7 +203,7 @@ fn sorted(mut rows: Vec<(String, TaskInstanceState)>) -> Vec<(String, TaskInstan
 }
 
 /// A second run of the stored DAG's version, planned an hour after the first.
-async fn second_run(db: &Database) -> String {
+async fn second_run(db: &Database) -> RunId {
     let version_id = db.active_dags().await.unwrap()[0].version_id.clone();
     db.insert_run(&NewRun {
         params: &schedr_db::runs::NO_PARAMS,
@@ -234,7 +238,7 @@ async fn runs_finished_together_each_move_forward_as_alone() {
         output: Some(json!({"rows": n})),
         ..ended(AttemptStatus::Success)
     };
-    start(&db, &second, "extract").await;
+    start(&db, second.as_str(), "extract").await;
     execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -246,16 +250,16 @@ async fn runs_finished_together_each_move_forward_as_alone() {
         )
         .await
         .unwrap();
-    start(&db, &first, "extract").await;
-    start(&db, &second, "load").await;
+    start(&db, first.as_str(), "extract").await;
+    start(&db, second.as_str(), "load").await;
     let (extract, load) = (id("extract"), id("load"));
     let (one, two) = (rows(3), rows(5));
     let recorded = execution
         .runs_finished(
             &InRound::for_tests(),
             vec![
-                (first.as_str(), vec![(&extract, -1, &one)], None),
-                (second.as_str(), vec![(&load, -1, &two)], None),
+                (&first, vec![(&extract, -1, &one)], None),
+                (&second, vec![(&load, -1, &two)], None),
             ],
             ts(NOW),
         )
@@ -277,7 +281,7 @@ async fn runs_finished_together_each_move_forward_as_alone() {
         ]
     );
     assert_eq!(
-        sorted(states(&db, &first).await),
+        sorted(states(&db, first.as_str()).await),
         sorted(expected(&[
             ("start", S::Success),
             ("extract", S::Success),
@@ -285,15 +289,15 @@ async fn runs_finished_together_each_move_forward_as_alone() {
         ]))
     );
     assert_eq!(
-        sorted(states(&db, &second).await),
+        sorted(states(&db, second.as_str()).await),
         sorted(expected(&[
             ("start", S::Success),
             ("extract", S::Success),
             ("load", S::Success)
         ]))
     );
-    assert_eq!(run_state(&db, &first).await, RunState::Running);
-    assert_eq!(run_state(&db, &second).await, RunState::Success);
+    assert_eq!(run_state(&db, first.as_str()).await, RunState::Running);
+    assert_eq!(run_state(&db, second.as_str()).await, RunState::Success);
     for (run_id, task, value) in [(&first, &extract, 3), (&second, &load, 5)] {
         assert_eq!(
             db.outputs_of(run_id, &[task]).await.unwrap().get(task),
@@ -309,7 +313,7 @@ async fn successes_move_the_run_forward_and_finish_it() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     let result = AttemptResult {
         output: Some(json!({"rows": 3})),
         ..ended(AttemptStatus::Success)
@@ -344,11 +348,11 @@ async fn successes_move_the_run_forward_and_finish_it() {
         Some((SUCCESS.to_owned(), json!({"rows": 3})))
     );
     assert_eq!(
-        states(&db, &run_id).await[1],
+        states(&db, run_id.as_str()).await[1],
         ("load".to_owned(), S::Queued)
     );
 
-    start(&db, &run_id, "load").await;
+    start(&db, run_id.as_str(), "load").await;
     let recorded = execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -361,7 +365,7 @@ async fn successes_move_the_run_forward_and_finish_it() {
         .await
         .unwrap();
     assert_eq!(recorded.run_result, Some(RunState::Success));
-    assert_eq!(run_state(&db, &run_id).await, RunState::Success);
+    assert_eq!(run_state(&db, run_id.as_str()).await, RunState::Success);
 }
 
 #[tokio::test]
@@ -371,7 +375,7 @@ async fn a_failure_with_retries_left_waits_then_queues_again() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     let recorded = execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -399,11 +403,11 @@ async fn a_failure_with_retries_left_waits_then_queues_again() {
         1
     );
     assert_eq!(
-        states(&db, &run_id).await[0],
+        states(&db, run_id.as_str()).await[0],
         ("extract".to_owned(), S::Queued)
     );
 
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     let recorded = execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -418,7 +422,7 @@ async fn a_failure_with_retries_left_waits_then_queues_again() {
     assert_eq!(recorded.state, Some(S::Failed));
     assert_eq!(recorded.run_result, Some(RunState::Failed));
     assert_eq!(
-        states(&db, &run_id).await,
+        states(&db, run_id.as_str()).await,
         expected(&[
             ("extract", S::Failed),
             ("load", S::UpstreamFailed),
@@ -436,7 +440,7 @@ async fn an_interrupted_attempt_runs_again_without_a_retry() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     let recorded = execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -460,7 +464,7 @@ async fn a_repeated_result_is_ignored() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     let success = ended(AttemptStatus::Success);
     execution
         .attempt_finished(
@@ -518,7 +522,7 @@ async fn unknown_runs_and_tasks_are_errors() {
     );
     let missing = "0190a3e5-0000-7000-8000-000000000000";
     let error = execution
-        .cancel_run(&InRound::for_tests(), missing, ts(NOW))
+        .cancel_run(&InRound::for_tests(), &RunId::new(missing), ts(NOW))
         .await
         .unwrap_err();
     assert_eq!(error.to_string(), format!("no run `{missing}`"));
@@ -538,7 +542,7 @@ async fn cancelling_a_queued_run_ends_it_at_once() {
             run_result: Some(RunState::Cancelled)
         }
     );
-    assert_eq!(run_state(&db, &run_id).await, RunState::Cancelled);
+    assert_eq!(run_state(&db, run_id.as_str()).await, RunState::Cancelled);
     let again = execution
         .cancel_run(&InRound::for_tests(), &run_id, ts(NOW))
         .await
@@ -559,7 +563,7 @@ async fn cancelling_a_running_run_stops_the_rest_and_its_attempts_decide_the_res
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     let cancelled = execution
         .cancel_run(&InRound::for_tests(), &run_id, ts(NOW))
         .await
@@ -572,7 +576,7 @@ async fn cancelling_a_running_run_stops_the_rest_and_its_attempts_decide_the_res
         }
     );
     assert_eq!(
-        states(&db, &run_id).await,
+        states(&db, run_id.as_str()).await,
         expected(&[
             ("extract", S::Running),
             ("load", S::Cancelled),
@@ -608,7 +612,7 @@ async fn a_cancelled_attempt_ends_the_run_cancelled() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     execution
         .cancel_run(&InRound::for_tests(), &run_id, ts(NOW))
         .await
@@ -639,7 +643,7 @@ async fn cancelling_when_nothing_runs_finishes_the_run() {
         .await
         .unwrap();
     assert_eq!(cancelled.run_result, Some(RunState::Cancelled));
-    assert_eq!(run_state(&db, &run_id).await, RunState::Cancelled);
+    assert_eq!(run_state(&db, run_id.as_str()).await, RunState::Cancelled);
 }
 
 #[tokio::test]
@@ -675,7 +679,7 @@ async fn a_task_that_hasnt_started_is_cancelled_with_its_downstream() {
         TaskCancel::Cancelled(Some(RunState::Cancelled))
     );
     assert_eq!(
-        states(&db, &run_id).await,
+        states(&db, run_id.as_str()).await,
         expected(&[
             ("extract", S::Cancelled),
             ("load", S::Cancelled),
@@ -715,7 +719,7 @@ async fn a_running_task_is_stopped_and_ends_cancelled_whatever_ends_it() {
             .unwrap(),
         TaskCancel::AlreadyFinished(S::Success)
     );
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     assert_eq!(
         execution
             .cancel_task(
@@ -744,7 +748,7 @@ async fn a_running_task_is_stopped_and_ends_cancelled_whatever_ends_it() {
     assert_eq!(recorded.state, Some(S::Cancelled));
     assert_eq!(recorded.run_result, Some(RunState::Cancelled));
     assert_eq!(
-        states(&db, &run_id).await,
+        states(&db, run_id.as_str()).await,
         expected(&[
             ("extract", S::Cancelled),
             ("load", S::Cancelled),
@@ -760,7 +764,7 @@ async fn a_failure_of_a_task_being_cancelled_isnt_retried() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     execution
         .cancel_task(
             &InRound::for_tests(),
@@ -869,7 +873,7 @@ async fn a_round_creates_at_most_so_many_instances_a_run_whole() {
     assert_eq!(next.len(), 1);
     assert_ne!(prepared, next);
     for run in [&first, &second] {
-        assert_eq!(states(&db, run).await.len(), width);
+        assert_eq!(states(&db, run.as_str()).await.len(), width);
     }
 }
 
@@ -926,7 +930,7 @@ async fn a_reported_outcome_is_stored_and_routes_the_run() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "fetch").await;
+    start(&db, run_id.as_str(), "fetch").await;
     let result = AttemptResult {
         output: Some(json!({"reason": "down"})),
         outcome: Some("Unavailable".to_owned()),
@@ -944,7 +948,7 @@ async fn a_reported_outcome_is_stored_and_routes_the_run() {
         .await
         .unwrap();
     assert_eq!(
-        states(&db, &run_id).await,
+        states(&db, run_id.as_str()).await,
         expected(&[
             ("fetch", S::Success),
             ("load", S::Skipped),
@@ -988,7 +992,7 @@ async fn a_branchs_stored_choice_routes_the_run() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "pick").await;
+    start(&db, run_id.as_str(), "pick").await;
     let result = AttemptResult {
         output: Some(json!(["b"])),
         ..ended(AttemptStatus::Success)
@@ -1005,7 +1009,7 @@ async fn a_branchs_stored_choice_routes_the_run() {
         .await
         .unwrap();
     assert_eq!(
-        states(&db, &run_id).await,
+        states(&db, run_id.as_str()).await,
         expected(&[("a", S::Skipped), ("b", S::Queued), ("pick", S::Success)])
     );
 }
@@ -1048,7 +1052,7 @@ async fn start_instance(db: &Database, run_id: &str, task: &str, map_index: i32)
         map_index,
         ..update(&id(task), map_index, S::Running)
     };
-    db.update_instances(run_id, &[running], ts(NOW))
+    db.update_instances(&RunId::new(run_id), &[running], ts(NOW))
         .await
         .unwrap();
 }
@@ -1061,7 +1065,7 @@ fn with_output(output: Json) -> AttemptResult {
 }
 
 async fn rows(db: &Database, run_id: &str) -> Vec<(String, i32, TaskInstanceState)> {
-    db.run_tasks(run_id)
+    db.run_tasks(&RunId::new(run_id))
         .await
         .unwrap()
         .unwrap()
@@ -1079,7 +1083,7 @@ async fn a_mapped_task_expands_over_an_output_and_its_instances_get_their_elemen
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start_instance(&db, &run_id, "files", -1).await;
+    start_instance(&db, run_id.as_str(), "files", -1).await;
     execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -1094,7 +1098,7 @@ async fn a_mapped_task_expands_over_an_output_and_its_instances_get_their_elemen
     // `load` expanded over the list, `check` over `load`'s instances at once (a lane).
     let s = |t: &str, i: i32, state| (t.to_owned(), i, state);
     assert_eq!(
-        rows(&db, &run_id).await,
+        rows(&db, run_id.as_str()).await,
         [
             s("check", -1, S::Running),
             s("check", 0, S::Scheduled),
@@ -1120,7 +1124,7 @@ async fn a_mapped_task_expands_over_an_output_and_its_instances_get_their_elemen
     assert!(inputs.get("files").is_none(), "{inputs}");
 
     // `load[1]` succeeds: `check[1]` is queued with that output as its element.
-    start_instance(&db, &run_id, "load", 1).await;
+    start_instance(&db, run_id.as_str(), "load", 1).await;
     execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -1142,7 +1146,7 @@ async fn a_mapped_task_expands_over_an_output_and_its_instances_get_their_elemen
     assert!(inputs.get("load").is_none(), "{inputs}");
 
     // `load[0]` fails: the step fails, `check[1]` (queued) is cancelled, `total` doesn't run.
-    start_instance(&db, &run_id, "load", 0).await;
+    start_instance(&db, run_id.as_str(), "load", 0).await;
     let failed = execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -1156,7 +1160,7 @@ async fn a_mapped_task_expands_over_an_output_and_its_instances_get_their_elemen
         .unwrap();
     assert_eq!(failed.run_result, Some(RunState::Failed));
     assert_eq!(
-        rows(&db, &run_id).await,
+        rows(&db, run_id.as_str()).await,
         [
             s("check", -1, S::UpstreamFailed),
             s("check", 0, S::UpstreamFailed),
@@ -1190,7 +1194,7 @@ async fn a_mapped_task_that_cant_expand_fails_with_its_reason() {
             .prepare_runs(&InRound::for_tests(), ts(NOW))
             .await
             .unwrap();
-        start_instance(&db, &run_id, "files", -1).await;
+        start_instance(&db, run_id.as_str(), "files", -1).await;
         execution
             .attempt_finished(
                 &InRound::for_tests(),
@@ -1223,7 +1227,7 @@ async fn cancelling_a_run_cancels_its_instances_and_stops_the_running_ones() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start_instance(&db, &run_id, "files", -1).await;
+    start_instance(&db, run_id.as_str(), "files", -1).await;
     execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -1235,7 +1239,7 @@ async fn cancelling_a_run_cancels_its_instances_and_stops_the_running_ones() {
         )
         .await
         .unwrap();
-    start_instance(&db, &run_id, "load", 0).await;
+    start_instance(&db, run_id.as_str(), "load", 0).await;
     let cancelled = execution
         .cancel_run(&InRound::for_tests(), &run_id, ts(NOW))
         .await
@@ -1255,7 +1259,7 @@ async fn cancelling_a_run_cancels_its_instances_and_stops_the_running_ones() {
         .await
         .unwrap();
     assert_eq!(ended.run_result, Some(RunState::Cancelled));
-    let states: Vec<(String, i32, TaskInstanceState)> = rows(&db, &run_id).await;
+    let states: Vec<(String, i32, TaskInstanceState)> = rows(&db, run_id.as_str()).await;
     assert!(states.iter().all(|(_, _, s)| s.is_final()), "{states:?}");
 }
 
@@ -1266,7 +1270,7 @@ async fn one_instance_is_cancelled_and_the_mapped_task_ends_cancelled_after_the_
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start_instance(&db, &run_id, "files", -1).await;
+    start_instance(&db, run_id.as_str(), "files", -1).await;
     let files = with_output(json!(["a", "b"]));
     execution
         .attempt_finished(
@@ -1279,7 +1283,7 @@ async fn one_instance_is_cancelled_and_the_mapped_task_ends_cancelled_after_the_
         )
         .await
         .unwrap();
-    start_instance(&db, &run_id, "load", 0).await;
+    start_instance(&db, run_id.as_str(), "load", 0).await;
     // A running instance is stopped; one that hasn't started is cancelled at once.
     let running = (&id("load"), Some(0));
     assert_eq!(
@@ -1347,8 +1351,8 @@ async fn an_expansion_is_stored_whole_or_not_at_all() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start_instance(&db, &run_id, "files", -1).await;
-    let before = rows(&db, &run_id).await;
+    start_instance(&db, run_id.as_str(), "files", -1).await;
+    let before = rows(&db, run_id.as_str()).await;
     // The instances are created, then the whole task's row is marked: that second write fails.
     sqlite(
         &db,
@@ -1369,7 +1373,7 @@ async fn an_expansion_is_stored_whole_or_not_at_all() {
         )
         .await
         .unwrap_err();
-    assert_eq!(rows(&db, &run_id).await, before);
+    assert_eq!(rows(&db, run_id.as_str()).await, before);
     // Once the write works, the result arrives again and expands `load` as usual.
     sqlite(&db, "DROP TRIGGER refuse_mark").await;
     execution
@@ -1383,7 +1387,7 @@ async fn an_expansion_is_stored_whole_or_not_at_all() {
         )
         .await
         .unwrap();
-    let load: Vec<_> = rows(&db, &run_id)
+    let load: Vec<_> = rows(&db, run_id.as_str())
         .await
         .into_iter()
         .filter(|(task, _, _)| task == "load")
@@ -1399,7 +1403,7 @@ async fn instances_that_exist_are_never_expanded_again() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start_instance(&db, &run_id, "files", -1).await;
+    start_instance(&db, run_id.as_str(), "files", -1).await;
     let files = with_output(json!(["a.csv", "b.csv"]));
     execution
         .attempt_finished(
@@ -1412,7 +1416,7 @@ async fn instances_that_exist_are_never_expanded_again() {
         )
         .await
         .unwrap();
-    start_instance(&db, &run_id, "load", 0).await;
+    start_instance(&db, run_id.as_str(), "load", 0).await;
     // A database left with the instances but the whole task's row unmarked (as before
     // expansions were stored in one transaction): its instances keep their states.
     let unmarked = InstanceUpdate {
@@ -1426,7 +1430,7 @@ async fn instances_that_exist_are_never_expanded_again() {
         .settle(&InRound::for_tests(), &run_id, ts(NOW))
         .await
         .unwrap();
-    let load: Vec<_> = rows(&db, &run_id)
+    let load: Vec<_> = rows(&db, run_id.as_str())
         .await
         .into_iter()
         .filter(|(task, _, _)| task == "load")
@@ -1442,7 +1446,7 @@ async fn a_result_after_its_mapped_task_failed_is_ignored() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start_instance(&db, &run_id, "files", -1).await;
+    start_instance(&db, run_id.as_str(), "files", -1).await;
     let files = with_output(json!(["a.csv", "b.csv"]));
     execution
         .attempt_finished(
@@ -1455,8 +1459,8 @@ async fn a_result_after_its_mapped_task_failed_is_ignored() {
         )
         .await
         .unwrap();
-    start_instance(&db, &run_id, "load", 0).await;
-    start_instance(&db, &run_id, "load", 1).await;
+    start_instance(&db, run_id.as_str(), "load", 0).await;
+    start_instance(&db, run_id.as_str(), "load", 1).await;
     // Instance 0 fails: the step fails at once and instance 1 is stopped (decision 75a).
     let failed = execution
         .attempt_finished(
@@ -1487,7 +1491,7 @@ async fn a_result_after_its_mapped_task_failed_is_ignored() {
         db.instance_output(&run_id, &id("load"), 1).await.unwrap(),
         None
     );
-    let load: Vec<_> = rows(&db, &run_id)
+    let load: Vec<_> = rows(&db, run_id.as_str())
         .await
         .into_iter()
         .filter(|(task, _, _)| task == "load")
@@ -1529,7 +1533,7 @@ async fn an_expansion_over_an_instance_that_just_finished_sees_its_output() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start_instance(&db, &run_id, "files", -1).await;
+    start_instance(&db, run_id.as_str(), "files", -1).await;
     execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -1542,7 +1546,7 @@ async fn an_expansion_over_an_instance_that_just_finished_sees_its_output() {
         .await
         .unwrap();
     for index in [0, 1] {
-        start_instance(&db, &run_id, "load", index).await;
+        start_instance(&db, run_id.as_str(), "load", index).await;
         let output = json!([10 * (index + 1), 20 * (index + 1)]);
         execution
             .attempt_finished(
@@ -1556,12 +1560,12 @@ async fn an_expansion_over_an_instance_that_just_finished_sees_its_output() {
             .await
             .unwrap();
     }
-    assert_eq!(run_state(&db, &run_id).await, RunState::Running);
+    assert_eq!(run_state(&db, run_id.as_str()).await, RunState::Running);
     assert_eq!(
         db.map_sizes(&run_id, &id("pick")).await.unwrap(),
         Some(vec![2]),
         "{:?}",
-        rows(&db, &run_id).await
+        rows(&db, run_id.as_str()).await
     );
 }
 
@@ -1583,7 +1587,7 @@ async fn an_expansion_narrowed_to_an_outcome_sees_the_outcome_just_reported() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start_instance(&db, &run_id, "files", -1).await;
+    start_instance(&db, run_id.as_str(), "files", -1).await;
     let result = AttemptResult {
         outcome: Some("EMPTY".to_owned()),
         ..with_output(json!(["a.csv", "b.csv"]))
@@ -1625,7 +1629,7 @@ async fn finish(execution: &Execution, run_id: &str, name: &str, result: &Attemp
     execution
         .attempt_finished(
             &InRound::for_tests(),
-            run_id,
+            &RunId::new(run_id),
             &id(name),
             -1,
             result,
@@ -1642,20 +1646,20 @@ async fn a_task_in_its_cleanup_is_cleaning_up_until_it_finishes() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     execution
         .cleaning_up(&InRound::for_tests(), &run_id, &id("extract"), -1, ts(NOW))
         .await
         .unwrap();
     assert!(
-        states(&db, &run_id)
+        states(&db, run_id.as_str())
             .await
             .contains(&("extract".to_owned(), S::CleaningUp))
     );
     let result = cleaned(AttemptStatus::Success, CleanupResult::Ok);
-    finish(&execution, &run_id, "extract", &result).await;
+    finish(&execution, run_id.as_str(), "extract", &result).await;
     assert!(
-        states(&db, &run_id)
+        states(&db, run_id.as_str())
             .await
             .contains(&("extract".to_owned(), S::Success))
     );
@@ -1668,12 +1672,18 @@ async fn a_failed_cleanup_fails_the_run_though_every_task_succeeded() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     let failed = cleaned(AttemptStatus::Success, CleanupResult::Failed);
-    finish(&execution, &run_id, "extract", &failed).await;
-    start(&db, &run_id, "load").await;
-    finish(&execution, &run_id, "load", &ended(AttemptStatus::Success)).await;
-    assert_eq!(run_state(&db, &run_id).await, RunState::Failed);
+    finish(&execution, run_id.as_str(), "extract", &failed).await;
+    start(&db, run_id.as_str(), "load").await;
+    finish(
+        &execution,
+        run_id.as_str(),
+        "load",
+        &ended(AttemptStatus::Success),
+    )
+    .await;
+    assert_eq!(run_state(&db, run_id.as_str()).await, RunState::Failed);
 }
 
 #[tokio::test]
@@ -1683,9 +1693,9 @@ async fn a_failed_cleanup_stays_after_a_retry_whose_cleanup_worked() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     let first = cleaned(AttemptStatus::Failed, CleanupResult::Failed);
-    finish(&execution, &run_id, "extract", &first).await;
+    finish(&execution, run_id.as_str(), "extract", &first).await;
     let stored = db.run_tasks(&run_id).await.unwrap().unwrap();
     let instance = stored.instances.iter().find(|i| i.task_id == id("extract"));
     assert_eq!(
@@ -1747,7 +1757,7 @@ async fn state_of(db: &Database, run_id: &str, task: &str) -> S {
 
 async fn first_output(db: &Database, run_id: &str) -> Json {
     let wanted = id("first");
-    db.outputs_of(run_id, &[&wanted])
+    db.outputs_of(&RunId::new(run_id), &[&wanted])
         .await
         .unwrap()
         .remove(&wanted)
@@ -1762,7 +1772,7 @@ async fn a_first_of_ends_with_the_first_task_taken_and_the_others_run_on() {
         .await
         .unwrap();
     for name in ["a", "b", "c"] {
-        start(&db, &run_id, name).await;
+        start(&db, run_id.as_str(), name).await;
     }
     // On an outcome its edge isn't taken on: it doesn't count.
     let other = succeeded_with(json!("other"), "Other");
@@ -1777,17 +1787,17 @@ async fn a_first_of_ends_with_the_first_task_taken_and_the_others_run_on() {
         )
         .await
         .unwrap();
-    assert_eq!(state_of(&db, &run_id, "first").await, S::Scheduled);
+    assert_eq!(state_of(&db, run_id.as_str(), "first").await, S::Scheduled);
 
     let won = succeeded_with(json!("b's"), "Rows");
     execution
         .attempt_finished(&InRound::for_tests(), &run_id, &id("b"), -1, &won, ts(NOW))
         .await
         .unwrap();
-    assert_eq!(state_of(&db, &run_id, "first").await, S::Success);
-    assert_eq!(state_of(&db, &run_id, "after").await, S::Queued);
+    assert_eq!(state_of(&db, run_id.as_str(), "first").await, S::Success);
+    assert_eq!(state_of(&db, run_id.as_str(), "after").await, S::Queued);
     assert_eq!(
-        first_output(&db, &run_id).await,
+        first_output(&db, run_id.as_str()).await,
         json!({"$value": "b's", "winner": "b"})
     );
     let run = db.run_tasks(&run_id).await.unwrap().unwrap();
@@ -1802,13 +1812,13 @@ async fn a_first_of_ends_with_the_first_task_taken_and_the_others_run_on() {
         "it reads as its winner did"
     );
     assert_eq!(
-        state_of(&db, &run_id, "c").await,
+        state_of(&db, run_id.as_str(), "c").await,
         S::Running,
         "nothing is cancelled"
     );
 
     // A loser failing later fails the run, not the node or what followed it.
-    start(&db, &run_id, "after").await;
+    start(&db, run_id.as_str(), "after").await;
     execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -1820,7 +1830,7 @@ async fn a_first_of_ends_with_the_first_task_taken_and_the_others_run_on() {
         )
         .await
         .unwrap();
-    assert_eq!(run_state(&db, &run_id).await, RunState::Running);
+    assert_eq!(run_state(&db, run_id.as_str()).await, RunState::Running);
     execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -1832,9 +1842,9 @@ async fn a_first_of_ends_with_the_first_task_taken_and_the_others_run_on() {
         )
         .await
         .unwrap();
-    assert_eq!(state_of(&db, &run_id, "first").await, S::Success);
-    assert_eq!(state_of(&db, &run_id, "after").await, S::Success);
-    assert_eq!(run_state(&db, &run_id).await, RunState::Failed);
+    assert_eq!(state_of(&db, run_id.as_str(), "first").await, S::Success);
+    assert_eq!(state_of(&db, run_id.as_str(), "after").await, S::Success);
+    assert_eq!(run_state(&db, run_id.as_str()).await, RunState::Failed);
 }
 
 #[tokio::test]
@@ -1845,7 +1855,7 @@ async fn at_least_ends_with_its_count_in_the_order_they_ended() {
         .await
         .unwrap();
     for name in ["a", "b", "c"] {
-        start(&db, &run_id, name).await;
+        start(&db, run_id.as_str(), name).await;
     }
     let result = |value: &str| succeeded_with(json!(value), "SUCCESS");
     execution
@@ -1859,7 +1869,7 @@ async fn at_least_ends_with_its_count_in_the_order_they_ended() {
         )
         .await
         .unwrap();
-    assert_eq!(state_of(&db, &run_id, "first").await, S::Scheduled);
+    assert_eq!(state_of(&db, run_id.as_str(), "first").await, S::Scheduled);
     execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -1871,9 +1881,9 @@ async fn at_least_ends_with_its_count_in_the_order_they_ended() {
         )
         .await
         .unwrap();
-    assert_eq!(state_of(&db, &run_id, "first").await, S::Success);
+    assert_eq!(state_of(&db, run_id.as_str(), "first").await, S::Success);
     assert_eq!(
-        first_output(&db, &run_id).await,
+        first_output(&db, run_id.as_str()).await,
         json!({"$value": ["c's", "b's"], "winner": ["c", "b"]})
     );
 }
@@ -1886,7 +1896,7 @@ async fn a_first_of_none_can_make_ends_as_what_stopped_them() {
         .await
         .unwrap();
     for name in ["a", "b", "c"] {
-        start(&db, &run_id, name).await;
+        start(&db, run_id.as_str(), name).await;
     }
     let failed = ended(AttemptStatus::Failed);
     for name in ["a", "b"] {
@@ -1902,7 +1912,7 @@ async fn a_first_of_none_can_make_ends_as_what_stopped_them() {
             .await
             .unwrap();
         assert_eq!(
-            state_of(&db, &run_id, "first").await,
+            state_of(&db, run_id.as_str(), "first").await,
             S::Scheduled,
             "c still can"
         );
@@ -1918,8 +1928,14 @@ async fn a_first_of_none_can_make_ends_as_what_stopped_them() {
         )
         .await
         .unwrap();
-    assert_eq!(state_of(&db, &run_id, "first").await, S::UpstreamFailed);
-    assert_eq!(state_of(&db, &run_id, "after").await, S::UpstreamFailed);
+    assert_eq!(
+        state_of(&db, run_id.as_str(), "first").await,
+        S::UpstreamFailed
+    );
+    assert_eq!(
+        state_of(&db, run_id.as_str(), "after").await,
+        S::UpstreamFailed
+    );
 }
 
 #[tokio::test]
@@ -1941,7 +1957,7 @@ async fn a_first_of_held_back_chooses_by_when_they_ended_not_by_its_edges() {
         .await
         .unwrap();
     for name in ["a", "b", "c", "gate"] {
-        start(&db, &run_id, name).await;
+        start(&db, run_id.as_str(), name).await;
     }
     for (name, at) in [
         ("c", "2026-10-21T08:00:01Z"),
@@ -1962,7 +1978,7 @@ async fn a_first_of_held_back_chooses_by_when_they_ended_not_by_its_edges() {
             .unwrap();
     }
     assert_eq!(
-        state_of(&db, &run_id, "first").await,
+        state_of(&db, run_id.as_str(), "first").await,
         S::Scheduled,
         "held back"
     );
@@ -1978,7 +1994,7 @@ async fn a_first_of_held_back_chooses_by_when_they_ended_not_by_its_edges() {
         .await
         .unwrap();
     assert_eq!(
-        first_output(&db, &run_id).await,
+        first_output(&db, run_id.as_str()).await,
         json!({"$value": "c", "winner": "c"})
     );
 }
@@ -2012,7 +2028,13 @@ async fn finish_together(execution: &Execution, run_id: &str, names: &[&str]) {
         .map(|(id, r)| (id, -1, r))
         .collect();
     execution
-        .attempts_finished(&InRound::for_tests(), run_id, &batch, None, ts(NOW))
+        .attempts_finished(
+            &InRound::for_tests(),
+            &RunId::new(run_id),
+            &batch,
+            None,
+            ts(NOW),
+        )
         .await
         .unwrap();
 }
@@ -2027,11 +2049,11 @@ async fn a_first_of_ended_by_one_batch_chooses_the_first_in_it_not_by_its_edges(
         .await
         .unwrap();
     for name in ["a", "b", "c"] {
-        start(&db, &run_id, name).await;
+        start(&db, run_id.as_str(), name).await;
     }
-    finish_together(&execution, &run_id, &["c", "a", "b"]).await;
+    finish_together(&execution, run_id.as_str(), &["c", "a", "b"]).await;
     assert_eq!(
-        first_output(&db, &run_id).await,
+        first_output(&db, run_id.as_str()).await,
         json!({"$value": "c", "winner": "c"})
     );
 }
@@ -2045,11 +2067,11 @@ async fn at_least_ended_by_one_batch_keeps_the_order_in_it() {
         .await
         .unwrap();
     for name in ["a", "b", "c"] {
-        start(&db, &run_id, name).await;
+        start(&db, run_id.as_str(), name).await;
     }
-    finish_together(&execution, &run_id, &["c", "a", "b"]).await;
+    finish_together(&execution, run_id.as_str(), &["c", "a", "b"]).await;
     assert_eq!(
-        first_output(&db, &run_id).await,
+        first_output(&db, run_id.as_str()).await,
         json!({"$value": ["c", "a"], "winner": ["c", "a"]})
     );
 }
@@ -2068,11 +2090,11 @@ async fn a_first_of_held_back_after_one_batch_chooses_the_first_in_it_not_by_nam
         .await
         .unwrap();
     for name in ["a", "b", "c", "gate"] {
-        start(&db, &run_id, name).await;
+        start(&db, run_id.as_str(), name).await;
     }
-    finish_together(&execution, &run_id, &["c", "b", "a"]).await;
+    finish_together(&execution, run_id.as_str(), &["c", "b", "a"]).await;
     assert_eq!(
-        state_of(&db, &run_id, "first").await,
+        state_of(&db, run_id.as_str(), "first").await,
         S::Scheduled,
         "held back"
     );
@@ -2088,7 +2110,7 @@ async fn a_first_of_held_back_after_one_batch_chooses_the_first_in_it_not_by_nam
         .await
         .unwrap();
     assert_eq!(
-        first_output(&db, &run_id).await,
+        first_output(&db, run_id.as_str()).await,
         json!({"$value": "c", "winner": "c"})
     );
 }
@@ -2111,7 +2133,7 @@ async fn a_mapped_task_expands_over_what_a_first_of_chose() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "b").await;
+    start(&db, run_id.as_str(), "b").await;
     let result = succeeded_with(json!([1, 2, 3]), "SUCCESS");
     execution
         .attempt_finished(
@@ -2153,7 +2175,7 @@ async fn a_first_of_of_a_first_of_keeps_the_inner_ones_value() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "a").await;
+    start(&db, run_id.as_str(), "a").await;
     let result = succeeded_with(json!("a's"), "SUCCESS");
     execution
         .attempt_finished(
@@ -2187,7 +2209,7 @@ async fn a_first_of_whose_choice_is_over_what_its_options_may_give_fails() {
         .await
         .unwrap();
     for name in ["b", "c"] {
-        start(&db, &run_id, name).await;
+        start(&db, run_id.as_str(), name).await;
         let result = succeeded_with(json!("x".repeat(30)), "SUCCESS");
         execution
             .attempt_finished(
@@ -2201,8 +2223,11 @@ async fn a_first_of_whose_choice_is_over_what_its_options_may_give_fails() {
             .await
             .unwrap();
     }
-    assert_eq!(state_of(&db, &run_id, "first").await, S::Failed);
-    assert_eq!(state_of(&db, &run_id, "after").await, S::UpstreamFailed);
+    assert_eq!(state_of(&db, run_id.as_str(), "first").await, S::Failed);
+    assert_eq!(
+        state_of(&db, run_id.as_str(), "after").await,
+        S::UpstreamFailed
+    );
     let run = db.run_tasks(&run_id).await.unwrap().unwrap();
     let node = run
         .instances
@@ -2231,7 +2256,7 @@ async fn a_first_of_keeps_what_its_options_were_each_allowed_whatever_its_own_li
         .await
         .unwrap();
     for name in ["b", "c"] {
-        start(&db, &run_id, name).await;
+        start(&db, run_id.as_str(), name).await;
         let result = succeeded_with(json!("x".repeat(30)), "SUCCESS");
         execution
             .attempt_finished(
@@ -2245,7 +2270,7 @@ async fn a_first_of_keeps_what_its_options_were_each_allowed_whatever_its_own_li
             .await
             .unwrap();
     }
-    assert_eq!(state_of(&db, &run_id, "first").await, S::Success);
+    assert_eq!(state_of(&db, run_id.as_str(), "first").await, S::Success);
 }
 
 /// `[notifications]` with one server webhook, `ops`.
@@ -2301,7 +2326,7 @@ async fn a_retry_and_a_failed_run_queue_what_each_channel_chose() {
         .prepare_runs(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -2327,7 +2352,7 @@ async fn a_retry_and_a_failed_run_queue_what_each_channel_chose() {
         .queue_due_retries(&InRound::for_tests(), ts("2026-10-21T08:01:00Z"))
         .await
         .unwrap();
-    start(&db, &run_id, "extract").await;
+    start(&db, run_id.as_str(), "extract").await;
     let recorded = execution
         .attempt_finished(
             &InRound::for_tests(),
@@ -2406,7 +2431,7 @@ async fn runs_finished_together_keep_each_runs_notifications_in_their_order() {
         .await
         .unwrap();
     for run in [&first, &second] {
-        start(&db, run, "extract").await;
+        start(&db, run.as_str(), "extract").await;
         execution
             .attempt_finished(
                 &InRound::for_tests(),
@@ -2418,15 +2443,15 @@ async fn runs_finished_together_keep_each_runs_notifications_in_their_order() {
             )
             .await
             .unwrap();
-        start(&db, run, "load").await;
+        start(&db, run.as_str(), "load").await;
     }
     let (load, failed) = (id("load"), ended(AttemptStatus::Failed));
     execution
         .runs_finished(
             &InRound::for_tests(),
             vec![
-                (first.as_str(), vec![(&load, -1, &failed)], None),
-                (second.as_str(), vec![(&load, -1, &failed)], None),
+                (&first, vec![(&load, -1, &failed)], None),
+                (&second, vec![(&load, -1, &failed)], None),
             ],
             ts(NOW),
         )

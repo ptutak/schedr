@@ -1,4 +1,6 @@
 use pretty_assertions::assert_eq;
+use schedr_model::DagId;
+use schedr_model::WorkerId;
 use schedr_model::runner::ErrorSummary;
 use serde_json::json;
 use sqlx::{AssertSqlSafe, SqlitePool};
@@ -70,7 +72,7 @@ async fn store_parse(db: &Database, hash: &str, files: &[ParsedFile]) -> String 
         root: "etl",
         content_hash: hash,
         schedr_version: "1.0.0",
-        worker_id: "w1",
+        worker_id: &WorkerId::new("w1"),
         parsed_at: now(),
         files,
     })
@@ -320,7 +322,7 @@ async fn the_parses_of_a_hash_are_listed_oldest_first() {
             root: "etl",
             content_hash: "h1",
             schedr_version: "0.2.0",
-            worker_id: "w2",
+            worker_id: &WorkerId::new("w2"),
             parsed_at: later,
             files: &files(),
         })
@@ -394,7 +396,7 @@ async fn the_current_parses_import_errors_are_listed_and_replaced_by_the_next_cu
             root: "etl".to_owned(),
             content_hash: "h1".to_owned(),
             schedr_version: "1.0.0".to_owned(),
-            worker_id: "w1".to_owned(),
+            worker_id: WorkerId::new("w1".to_owned()),
             master_id: None,
             parsed_at: now(),
             path: "bad.py".to_owned(),
@@ -410,7 +412,7 @@ async fn the_current_parses_import_errors_are_listed_and_replaced_by_the_next_cu
         .unwrap()
         .unwrap();
     db.fenced("m-1", epoch)
-        .replace_parse_files(&broken, &files()[1..], "w2", retried_at)
+        .replace_parse_files(&broken, &files()[1..], &WorkerId::new("w2"), retried_at)
         .await
         .unwrap();
     let errors = db.current_import_errors().await.unwrap();
@@ -466,6 +468,10 @@ async fn a_files_script_roots_are_stored_and_read_back_with_it() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "its steps, their typed IDs spelled out"
+)]
 async fn a_dag_is_live_since_it_last_came_on_and_never_while_paused_removed_or_in_conflict() {
     let db = migrated().await;
     let parse_id = store_parse(&db, "sha256:a", &files()).await;
@@ -480,34 +486,50 @@ async fn a_dag_is_live_since_it_last_came_on_and_never_while_paused_removed_or_i
             .unwrap()
     };
     db.apply_dag_changes(&[define(false)], at(0)).await.unwrap();
-    assert_eq!(db.live_since("sync").await.unwrap(), None, "new is paused");
+    assert_eq!(
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
+        None,
+        "new is paused"
+    );
     db.set_paused_at(&id("sync"), false, at(1)).await.unwrap();
-    assert_eq!(db.live_since("sync").await.unwrap(), Some(at(1)));
+    assert_eq!(
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
+        Some(at(1))
+    );
     db.apply_dag_changes(&[define(false)], at(2)).await.unwrap();
     db.set_paused_at(&id("sync"), false, at(3)).await.unwrap();
     assert_eq!(
-        db.live_since("sync").await.unwrap(),
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
         Some(at(1)),
         "a new version or unpausing again keeps it"
     );
     db.set_paused_at(&id("sync"), true, at(4)).await.unwrap();
-    assert_eq!(db.live_since("sync").await.unwrap(), None);
+    assert_eq!(
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
+        None
+    );
     db.set_paused_at(&id("sync"), false, at(5)).await.unwrap();
-    assert_eq!(db.live_since("sync").await.unwrap(), Some(at(5)));
+    assert_eq!(
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
+        Some(at(5))
+    );
     db.apply_dag_changes(&[DagChange::Remove { dag_id: id("sync") }], at(6))
         .await
         .unwrap();
-    assert_eq!(db.live_since("sync").await.unwrap(), None);
+    assert_eq!(
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
+        None
+    );
     db.set_paused_at(&id("sync"), true, at(7)).await.unwrap();
     db.set_paused_at(&id("sync"), false, at(8)).await.unwrap();
     assert_eq!(
-        db.live_since("sync").await.unwrap(),
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
         None,
         "unpaused while removed"
     );
     db.apply_dag_changes(&[define(false)], at(9)).await.unwrap();
     assert_eq!(
-        db.live_since("sync").await.unwrap(),
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
         Some(at(9)),
         "back, from its return"
     );
@@ -521,11 +543,17 @@ async fn a_dag_is_live_since_it_last_came_on_and_never_while_paused_removed_or_i
     )
     .await
     .unwrap();
-    assert_eq!(db.live_since("sync").await.unwrap(), None);
+    assert_eq!(
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
+        None
+    );
     db.apply_dag_changes(&[define(false)], at(11))
         .await
         .unwrap();
-    assert_eq!(db.live_since("sync").await.unwrap(), Some(at(11)));
+    assert_eq!(
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
+        Some(at(11))
+    );
     let changed = |trigger: serde_json::Value, hash: &str| {
         let mut other = dag("sync", "sync.py");
         other.trigger = serde_json::from_value(trigger).unwrap();
@@ -544,7 +572,7 @@ async fn a_dag_is_live_since_it_last_came_on_and_never_while_paused_removed_or_i
         .await
         .unwrap();
     assert_eq!(
-        db.live_since("sync").await.unwrap(),
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
         Some(at(12)),
         "another trigger of its kind is live from now"
     );
@@ -553,7 +581,7 @@ async fn a_dag_is_live_since_it_last_came_on_and_never_while_paused_removed_or_i
         .await
         .unwrap();
     assert_eq!(
-        db.live_since("sync").await.unwrap(),
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
         None,
         "another kind is paused (decision 459)"
     );

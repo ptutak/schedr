@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 
 use super::*;
 
@@ -16,7 +17,7 @@ fn sample(worker: &str, at: &str, data: SampleData) -> ExtensionSample {
     ExtensionSample {
         name: "kubernetes".to_owned(),
         version: "1.0".to_owned(),
-        worker_id: worker.to_owned(),
+        worker_id: WorkerId::new(worker.to_owned()),
         metric: "pods_started".to_owned(),
         labels: [("namespace".to_owned(), "a".to_owned())].into(),
         step_s: 60,
@@ -32,19 +33,31 @@ async fn an_extensions_declarations_are_kept_by_worker_and_renewed() {
     db.extension_seen(
         "kubernetes",
         "1.0",
-        "w1",
+        &WorkerId::new("w1"),
         Some((&declarations, 100)),
         ts("2026-11-21T10:00:00Z"),
     )
     .await
     .unwrap();
-    db.extension_seen("kubernetes", "1.0", "w1", None, ts("2026-11-21T10:01:00Z"))
-        .await
-        .unwrap();
+    db.extension_seen(
+        "kubernetes",
+        "1.0",
+        &WorkerId::new("w1"),
+        None,
+        ts("2026-11-21T10:01:00Z"),
+    )
+    .await
+    .unwrap();
     // Not declared yet: not kept by a bare sighting.
-    db.extension_seen("kubernetes", "1.0", "w2", None, ts("2026-11-21T10:01:00Z"))
-        .await
-        .unwrap();
+    db.extension_seen(
+        "kubernetes",
+        "1.0",
+        &WorkerId::new("w2"),
+        None,
+        ts("2026-11-21T10:01:00Z"),
+    )
+    .await
+    .unwrap();
     let versions = db.extension_versions().await.unwrap();
     assert_eq!(versions.len(), 1);
     assert_eq!(
@@ -115,15 +128,15 @@ async fn an_extensions_events_are_kept_newest_first_trimmed_and_deleted_when_old
         message: format!("event {n}"),
     };
     let many: Vec<ExtensionEvent> = (0..KEPT_EVENTS + 5).map(|n| event(n, "k")).collect();
-    db.insert_extension_events("w1", &many, KEPT_EVENTS)
+    db.insert_extension_events(&WorkerId::new("w1"), &many, KEPT_EVENTS)
         .await
         .unwrap();
-    db.insert_extension_events("w2", &[event(0, "other")], KEPT_EVENTS)
+    db.insert_extension_events(&WorkerId::new("w2"), &[event(0, "other")], KEPT_EVENTS)
         .await
         .unwrap();
     // The master's own count (D493: `MASTER__EXTENSION_EVENTS_KEPT`): another's, untouched.
     db.insert_extension_events(
-        "w3",
+        &WorkerId::new("w3"),
         &[event(1, "small"), event(2, "small"), event(3, "small")],
         2,
     )
@@ -168,9 +181,13 @@ async fn an_extensions_events_are_kept_newest_first_trimmed_and_deleted_when_old
         []
     );
     // DN21: one worker's only (agy's review of M5.2i5: cut from all workers' newest).
-    db.insert_extension_events("w2", &[event(KEPT_EVENTS + 10, "k")], KEPT_EVENTS)
-        .await
-        .unwrap();
+    db.insert_extension_events(
+        &WorkerId::new("w2"),
+        &[event(KEPT_EVENTS + 10, "k")],
+        KEPT_EVENTS,
+    )
+    .await
+    .unwrap();
     let of_w2 = db
         .extension_events("k", (Some("w2"), None), 1)
         .await

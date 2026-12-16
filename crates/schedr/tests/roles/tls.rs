@@ -76,8 +76,7 @@ fn over_mtls_two_workers_run_a_dag_and_their_logs_come_through_the_webserver() {
 #[test]
 fn a_worker_with_a_certificate_from_another_ca_is_refused() {
     let mut cluster = Cluster::with_tls(Some(postgres_database()));
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     cluster.start_tls("master", "master", &["127.0.0.1"], None, &[]);
     cluster.start_tls("webserver", "webserver", &["schedr-webserver"], None, &[]);
     // Its certificate comes from another CA; it trusts the cluster's.
@@ -117,8 +116,7 @@ fn a_worker_with_a_certificate_from_another_ca_is_refused() {
 #[test]
 fn with_worker_identity_a_worker_is_only_the_worker_its_certificate_names() {
     let mut cluster = Cluster::with_tls(Some(postgres_database()));
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     let identity = [("SCHEDR_CONFIG__TLS__WORKER_IDENTITY", "certificate")];
     cluster.start_tls("master", "master", &["127.0.0.1"], None, &identity);
     cluster.start_tls("webserver", "webserver", &["schedr-webserver"], None, &[]);
@@ -162,8 +160,7 @@ fn with_worker_identity_a_worker_is_only_the_worker_its_certificate_names() {
 #[test]
 fn the_master_takes_rotated_certificates_without_a_restart() {
     let mut cluster = Cluster::with_tls(Some(postgres_database()));
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     // The master starts on the old CA's certificate and trusts both CAs' workers.
     let old = TestCa::new("old CA");
     let master = cluster.start_tls("master", "master", &["127.0.0.1"], Some(&old), &[]);

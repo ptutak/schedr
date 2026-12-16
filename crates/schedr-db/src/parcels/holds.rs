@@ -5,6 +5,7 @@
 
 use jiff::Timestamp;
 use schedr_model::parcels::SenderPattern;
+use schedr_model::{DagId, RunId};
 use std::collections::BTreeSet;
 
 use crate::database::{Database, DbError};
@@ -23,7 +24,7 @@ pub enum Source<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct Take<'a> {
     /// The DAG reading.
-    pub dag_id: &'a str,
+    pub dag_id: &'a DagId,
     /// Where from.
     pub source: Source<'a>,
     /// The senders it accepts; none: any (a reply box's).
@@ -323,12 +324,12 @@ impl Database {
     /// rolls back; [`DbError`] if a statement fails.
     pub async fn hold_parcels(
         &self,
-        dag_id: &str,
+        dag_id: &DagId,
         settled_by: Option<&str>,
-        holds: &[(&TakenParcel, &str)],
+        holds: &[(&TakenParcel, &RunId)],
     ) -> Result<(), DbError> {
         in_tx!(self, |tx, backend| {
-            let runs: BTreeSet<&str> = holds.iter().map(|(_, run)| *run).collect();
+            let runs: BTreeSet<&str> = holds.iter().map(|(_, run)| run.as_str()).collect();
             for run in runs {
                 mark_open!(tx, backend, run);
             }

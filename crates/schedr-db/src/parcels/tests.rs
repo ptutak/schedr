@@ -1,3 +1,4 @@
+use schedr_model::{DagId, RunId, TaskId, TaskInstanceId};
 use std::num::NonZeroU64;
 
 use pretty_assertions::assert_eq;
@@ -54,6 +55,8 @@ async fn run(db: &Database, id: &str, state: &str) {
 }
 
 /// Every sender, as a depot reader's: one accepts some, never none.
+static INTAKE: std::sync::LazyLock<DagId> =
+    std::sync::LazyLock::new(|| DagId::new("intake").unwrap());
 static ANY: std::sync::LazyLock<Vec<SenderPattern>> =
     std::sync::LazyLock::new(|| vec![SenderPattern::new("*/*").unwrap()]);
 
@@ -64,7 +67,7 @@ async fn reads(db: &Database, depot: &str, senders: &[&str]) {
         .map(|s| SenderPattern::new(*s).unwrap())
         .collect();
     db.set_depot_readers(
-        "intake",
+        &DagId::new("intake").unwrap(),
         &[DepotReader {
             depot: depot.to_owned(),
             senders,
@@ -104,6 +107,7 @@ fn cap(n: u64) -> NonZeroU64 {
 const ID: &str = "0193a000-0000-7000-8000-000000000001";
 const ID2: &str = "0193a000-0000-7000-8000-000000000002";
 const RUN: &str = "0193a000-0000-7000-8000-0000000000aa";
+static RUN_ID: std::sync::LazyLock<RunId> = std::sync::LazyLock::new(|| RunId::new(RUN));
 
 fn parcel<'a>(id: &'a str, data: &'a serde_json::Value, awaits: Awaits) -> NewParcel<'a> {
     NewParcel {
@@ -435,7 +439,7 @@ async fn a_reply_needs_its_parcels_run_going_and_its_addressee() {
     let mut sent = parcel(ID, &data, Awaits::Delivered);
     sent.to_federation = "acme-us";
     sent.to_sender = "prod-us";
-    sent.run_id = Some(RUN);
+    sent.run_id = Some(&RUN_ID);
     db.send_parcel(&sent, "task:run/a", None, now, 10)
         .await
         .unwrap();
@@ -578,7 +582,7 @@ async fn a_sent_parcel_is_forgotten_past_its_deadline_once_its_run_ended() {
     let data = json!(1);
     let now = ts("2026-12-07T10:00:00Z");
     let mut sent = parcel(ID, &data, Awaits::Delivered);
-    sent.run_id = Some(RUN);
+    sent.run_id = Some(&RUN_ID);
     db.send_parcel(&sent, "task:run/a", None, now, 10)
         .await
         .unwrap();
@@ -604,7 +608,9 @@ async fn a_sent_parcel_is_forgotten_past_its_deadline_once_its_run_ended() {
 async fn a_dags_readers_are_replaced_and_removed() {
     let db = db().await;
     reads(&db, "orders", &["*/*"]).await;
-    db.set_depot_readers("intake", &[]).await.unwrap();
+    db.set_depot_readers(&DagId::new("intake").unwrap(), &[])
+        .await
+        .unwrap();
     let data = json!(1);
     let answers = db
         .receive_parcels(
@@ -634,7 +640,7 @@ async fn dag_reads(db: &Database, dag: &str, depot: &str, read_by: ReadBy) {
     )
     .await;
     db.set_depot_readers(
-        dag,
+        &DagId::new(dag).unwrap(),
         &[DepotReader {
             depot: depot.to_owned(),
             senders: vec![SenderPattern::new("*/*").unwrap()],
@@ -889,7 +895,7 @@ async fn a_dag_reads_a_depot_through_one_reader() {
         read_by: ReadBy::All,
     };
     assert!(
-        db.set_depot_readers("intake", &[reader.clone(), reader])
+        db.set_depot_readers(&DagId::new("intake").unwrap(), &[reader.clone(), reader])
             .await
             .is_err()
     );
@@ -1253,12 +1259,12 @@ async fn a_received_parcels_id_is_its_senders() {
     )
     .await;
     assert_eq!(
-        db.received_parcel_senders(ID, Some(RUN)).await.unwrap(),
+        db.received_parcel_senders(ID, Some(&RUN_ID)).await.unwrap(),
         [("acme-us".to_owned(), "prod-other".to_owned())]
     );
     let other = "0193a000-0000-7000-8000-0000000000ff";
     assert_eq!(
-        db.received_parcel_senders(ID, Some(other))
+        db.received_parcel_senders(ID, Some(&RunId::new(other)))
             .await
             .unwrap()
             .len(),
@@ -1447,7 +1453,7 @@ async fn a_reader_takes_the_oldest_copy_and_again_the_same() {
     }
     let senders = [schedr_model::parcels::SenderPattern::new("acme-us/*").unwrap()];
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &senders,
         key: None,
@@ -1524,7 +1530,7 @@ async fn held_copies_are_settled_by_their_runs_end() {
             .unwrap();
     }
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -1614,7 +1620,7 @@ async fn a_copy_held_by_nothing_is_released() {
         .await
         .unwrap();
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -1662,7 +1668,7 @@ async fn a_take_after_a_copy_skips_it_but_not_one_stored_in_the_same_instant() {
             .unwrap();
     }
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -1725,29 +1731,69 @@ async fn a_partly_read_final_parcel_moves_no_more_and_stops_its_probes() {
 fn a_parcels_id_is_computed_from_where_it_is_sent() {
     use crate::parcels::parcel_id;
     let run = "0193a000-0000-7000-8000-0000000000a1";
-    let node = parcel_id(run, "send", -1, SentFrom::Node);
-    assert_eq!(node, parcel_id(run, "send", -1, SentFrom::Node));
+    let node = parcel_id(
+        &RunId::new(run),
+        &TaskId::new("send").unwrap(),
+        -1,
+        SentFrom::Node,
+    );
+    assert_eq!(
+        node,
+        parcel_id(
+            &RunId::new(run),
+            &TaskId::new("send").unwrap(),
+            -1,
+            SentFrom::Node
+        )
+    );
     assert!(uuid::Uuid::parse_str(&node).is_ok());
-    let code = |by| parcel_id(run, "send", -1, SentFrom::Code(by));
+    let code = |by| {
+        parcel_id(
+            &RunId::new(run),
+            &TaskId::new("send").unwrap(),
+            -1,
+            SentFrom::Code(by),
+        )
+    };
     // Decision note 118: a task's send by its key, else its content and its count among them.
     assert_eq!(code(Sent::Key("k")), code(Sent::Key("k")));
     assert_eq!(code(Sent::Content("{}", 0)), code(Sent::Content("{}", 0)));
     let others = [
         parcel_id(
-            "0193a000-0000-7000-8000-0000000000a2",
-            "send",
+            &RunId::new("0193a000-0000-7000-8000-0000000000a2"),
+            &TaskId::new("send").unwrap(),
             -1,
             SentFrom::Node,
         ),
-        parcel_id(run, "sent", -1, SentFrom::Node),
-        parcel_id(run, "send", 0, SentFrom::Node),
+        parcel_id(
+            &RunId::new(run),
+            &TaskId::new("sent").unwrap(),
+            -1,
+            SentFrom::Node,
+        ),
+        parcel_id(
+            &RunId::new(run),
+            &TaskId::new("send").unwrap(),
+            0,
+            SentFrom::Node,
+        ),
         code(Sent::Key("k")),
         code(Sent::Key("l")),
         code(Sent::Content("{}", 0)),
         code(Sent::Content("{}", 1)),
         code(Sent::Content("[]", 0)),
-        parcel_id(run, "send", -1, SentFrom::Cleanup(Sent::Key("k"))),
-        parcel_id(run, "send", -1, SentFrom::Cleanup(Sent::Content("{}", 0))),
+        parcel_id(
+            &RunId::new(run),
+            &TaskId::new("send").unwrap(),
+            -1,
+            SentFrom::Cleanup(Sent::Key("k")),
+        ),
+        parcel_id(
+            &RunId::new(run),
+            &TaskId::new("send").unwrap(),
+            -1,
+            SentFrom::Cleanup(Sent::Content("{}", 0)),
+        ),
     ];
     let all: std::collections::BTreeSet<&String> = std::iter::once(&node).chain(&others).collect();
     assert_eq!(all.len(), others.len() + 1, "{all:?}");
@@ -1791,7 +1837,7 @@ async fn a_narrowed_reader_pages_past_copies_of_senders_it_no_longer_takes() {
         .unwrap();
     let senders = [SenderPattern::new("acme-us/prod-us").unwrap()];
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &senders,
         key: None,
@@ -1836,7 +1882,7 @@ async fn a_mapped_settling_step_settles_as_a_whole_and_a_read_parcel_keeps_no_da
     let holder = "0193a000-0000-7000-8000-0000000000c1";
     run(&db, holder, "running").await;
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -1901,7 +1947,7 @@ async fn copies_of_one_id_from_two_senders_are_both_taken_in_order() {
             .unwrap();
     }
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -1958,7 +2004,7 @@ async fn retention_keeps_a_run_a_copy_is_held_for_until_settled() {
     );
     run(&db, held, "running").await;
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -2010,7 +2056,7 @@ async fn a_reply_box_closes_when_its_parcel_is_forgotten_first() {
     let mut sent = parcel(ID, &data, Awaits::Delivered);
     sent.to_federation = "acme-us";
     sent.to_sender = "prod-us";
-    sent.run_id = Some(RUN);
+    sent.run_id = Some(&RUN_ID);
     db.send_parcel(&sent, "task:run/a", None, now, 10)
         .await
         .unwrap();
@@ -2061,7 +2107,7 @@ async fn a_hold_whose_run_is_gone_expires_at_its_last_return() {
         .await
         .unwrap();
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -2105,9 +2151,13 @@ async fn parked_on(db: &Database, key: &str) -> impl AsyncFn(&Database) -> bool 
         ),
     )
     .await;
-    db.park_wait(id, ts("2026-12-09T00:00:00Z"), (None, Some(key)))
-        .await
-        .unwrap();
+    db.park_wait(
+        &TaskInstanceId::new(id),
+        ts("2026-12-09T00:00:00Z"),
+        (None, Some(key)),
+    )
+    .await
+    .unwrap();
     async move |db: &Database| {
         sqlx::query_scalar::<_, bool>(
             "SELECT look_at IS NOT NULL FROM task_instances WHERE id = $1",
@@ -2163,7 +2213,7 @@ async fn a_reply_given_back_wakes_its_reply_boxs_reader() {
     let mut sent = parcel(ID, &data, Awaits::Delivered);
     sent.to_federation = "acme-us";
     sent.to_sender = "prod-us";
-    sent.run_id = Some(RUN);
+    sent.run_id = Some(&RUN_ID);
     db.send_parcel(&sent, "task:run/a", None, now, 10)
         .await
         .unwrap();
@@ -2174,7 +2224,7 @@ async fn a_reply_given_back_wakes_its_reply_boxs_reader() {
         .unwrap();
     let holder = "0193a000-0000-7000-8000-0000000000d2";
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Replies(ID),
         senders: &[],
         key: None,
@@ -2234,7 +2284,7 @@ async fn a_depot_reader_accepting_no_sender_reads_none() {
         .await
         .unwrap();
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &[],
         key: None,
@@ -2266,7 +2316,7 @@ async fn a_rounds_settling_reads_an_open_run_that_ended_and_clears_its_mark() {
         .unwrap();
     run(&db, RUN, "running").await;
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -2317,7 +2367,7 @@ async fn the_full_settling_pass_reads_an_end_of_long_ago() {
         .unwrap();
     run(&db, RUN, "running").await;
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -2388,7 +2438,7 @@ async fn a_copy_its_step_settled_is_read_at_its_runs_end() {
         .unwrap();
     run(&db, RUN, "running").await;
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -2429,7 +2479,7 @@ async fn a_reply_held_by_a_failed_run_expires_once_with_its_box() {
     let mut sent = parcel(ID, &data, Awaits::Delivered);
     sent.to_federation = "acme-us";
     sent.to_sender = "prod-us";
-    sent.run_id = Some(RUN);
+    sent.run_id = Some(&RUN_ID);
     db.send_parcel(&sent, "task:run/a", None, now, 10)
         .await
         .unwrap();
@@ -2439,7 +2489,7 @@ async fn a_reply_held_by_a_failed_run_expires_once_with_its_box() {
         .await
         .unwrap();
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Replies(ID),
         senders: &[],
         key: None,
@@ -2509,7 +2559,7 @@ async fn a_rounds_settling_reads_only_ended_runs() {
     run(&db, stepped, "running").await;
     run(&db, ended, "running").await;
     let take = |settled_by| Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -2584,7 +2634,7 @@ async fn a_copy_its_step_settled_is_read_though_its_run_then_failed() {
         .unwrap();
     run(&db, RUN, "running").await;
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -2627,7 +2677,7 @@ async fn closing_boxes_stopped_by_the_batch_says_more() {
     let mut sent = parcel(ID, &data, Awaits::Delivered);
     sent.to_federation = "acme-us";
     sent.to_sender = "prod-us";
-    sent.run_id = Some(RUN);
+    sent.run_id = Some(&RUN_ID);
     db.send_parcel(&sent, "task:run/a", None, now, 10)
         .await
         .unwrap();
@@ -2709,7 +2759,7 @@ async fn the_settling_check_answers_for_open_runs_that_ended() {
         .unwrap();
     run(&db, RUN, "running").await;
     let take = Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -2749,7 +2799,7 @@ async fn one_unread(db: &Database) {
 
 fn orders_take() -> crate::parcels::holds::Take<'static> {
     crate::parcels::holds::Take {
-        dag_id: "intake",
+        dag_id: &INTAKE,
         source: crate::parcels::holds::Source::Depot("orders"),
         senders: &ANY,
         key: None,
@@ -2776,9 +2826,13 @@ async fn a_triggers_hold_marks_its_run_open() {
     one_unread(&db).await;
     run(&db, RUN, "running").await;
     let unread = db.unread_parcels(&orders_take()).await.unwrap();
-    db.hold_parcels("intake", None, &[(&unread[0], RUN)])
-        .await
-        .unwrap();
+    db.hold_parcels(
+        &DagId::new("intake").unwrap(),
+        None,
+        &[(&unread[0], &RunId::new(RUN))],
+    )
+    .await
+    .unwrap();
     assert!(is_open(&db, RUN).await);
     execute(
         &db,
@@ -2863,7 +2917,7 @@ async fn a_rounds_pass_closes_a_box_whose_parcel_was_forgotten() {
     let mut sent = parcel(ID, &data, Awaits::Delivered);
     sent.to_federation = "acme-us";
     sent.to_sender = "prod-us";
-    sent.run_id = Some(RUN);
+    sent.run_id = Some(&RUN_ID);
     db.send_parcel(&sent, "task:run/a", None, now, 10)
         .await
         .unwrap();
@@ -2946,12 +3000,15 @@ async fn the_depots_page_lists_each_dags_held_copies() {
     }
     execute(&db, &statements).await;
     let depots = db.depots(2).await.unwrap();
-    let held: Vec<(String, usize)> = depots[0]
+    let held: Vec<(DagId, usize)> = depots[0]
         .readers
         .iter()
         .map(|r| (r.dag_id.clone(), r.held.len()))
         .collect();
-    assert_eq!(held, [("audit".to_owned(), 1), ("intake".to_owned(), 2)]);
+    assert_eq!(
+        held,
+        [(DagId::new("audit").unwrap(), 1), (INTAKE.clone(), 2)]
+    );
 }
 
 /// B340 (decision note 119): a Parcel goes out whole until every bus of its postman took it,
@@ -3023,7 +3080,7 @@ async fn readers_disagreeing_on_the_rule_store_it_read_by_all() {
     // so (agy's third review: in the other order the test passed without the check).
     for (dag, read_by) in [("audit", ReadBy::AtLeastOne), ("intake", ReadBy::All)] {
         db.set_depot_readers(
-            dag,
+            &DagId::new(dag).unwrap(),
             &[DepotReader {
                 depot: "orders".to_owned(),
                 senders: ANY.clone(),
@@ -3115,7 +3172,7 @@ async fn a_named_settling_step_alone_decides_at_the_runs_end() {
             .unwrap();
         run(&db, RUN, "running").await;
         let take = Take {
-            dag_id: "intake",
+            dag_id: &INTAKE,
             source: Source::Depot("orders"),
             senders: &ANY,
             key: None,
@@ -3171,7 +3228,7 @@ async fn a_parcel_is_stored_with_the_rule_the_page_shows() {
         ("audit", only_others, ReadBy::All),
     ] {
         db.set_depot_readers(
-            dag,
+            &DagId::new(dag).unwrap(),
             &[DepotReader {
                 depot: "orders".to_owned(),
                 senders,

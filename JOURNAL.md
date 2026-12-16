@@ -5475,3 +5475,20 @@ bounds the whole).
 
 Not chosen: the sender-name rule (no `.`, so `trace.id` refused); the 64-byte cap kept beside the
 event-name rule (one convention, one check).
+
+### <a id="D558"></a>2026-12-16: Typed IDs, checked where they are read
+
+R1.5.2f gives each ID a type of its own in the database and the master. `DagId` and `TaskId` have
+rules (letters, digits, ...), so typing them everywhere raises what an invalid one does where a
+string went through before: in a row read back, and in a worker's message. Chosen (the user,
+option B: 1.6.0 is a new version, the change of behaviour agreed): typed everywhere, checked as
+they are read. A stored one that isn't valid is an error of the data, as any stored value that
+doesn't read (nothing schedr stores could be one: each was checked before it was written); a
+worker's trigger message naming one is taken as naming an unknown DAG, so a trigger's event is
+acknowledged, not stored, and its trigger goes on. Small choices (Claude): a trigger run whose DAG
+isn't known has `None` in place of an empty string, so no timeline note is written for it; the
+API's trigger events and task memory answer 400 for an invalid ID, as the routes beside them do.
+What a `wait_for` was handed holds one of three kinds of ID and stays a string until R1.5.2f2.
+
+Not chosen: A, `DagId` and `TaskId` left strings wherever they come from a row or a message (the
+types then say nothing about most values).

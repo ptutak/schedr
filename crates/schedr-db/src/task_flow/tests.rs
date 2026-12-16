@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 use serde_json::json;
 
 use super::*;
@@ -32,7 +33,7 @@ async fn with_run() -> (Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-11-01T00:00:00Z"),
             files: &[],
         })

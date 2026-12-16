@@ -8,6 +8,7 @@ use super::{
     TriggerRequest, User, known_dag, known_run, optional_body, page_of, parse_dag_id, parse_uuid,
     refuse_nul, submit,
 };
+use schedr_model::RunId;
 
 /// A DAG's runs, newest first.
 #[utoipa::path(get, path = "/api/v1/dags/{dag_id}/runs", tag = "runs",
@@ -155,12 +156,12 @@ pub async fn list_all_runs(
         dag_contains: query.dag_contains.filter(|part| !part.is_empty()),
         state: query.state,
         before: query.before,
-        before_run,
+        before_run: before_run.map(RunId::new),
         limit,
         offset,
         ascending,
         after: query.after,
-        after_run,
+        after_run: after_run.map(RunId::new),
     };
     let runs = state.db.runs(&filter).await?;
     let following = state
@@ -232,7 +233,7 @@ pub async fn get_output(
             "the output of `{task_id}` in run `{run_id}` was deleted by retention"
         ))
     };
-    let mapped = mapped_count(&state, &run_id, &task_id).await?;
+    let mapped = mapped_count(&state, run_id.as_str(), &task_id).await?;
     if let (Some(_), None | Some(-1)) = (mapped, query.map_index) {
         // The mapped task's whole output: the list a downstream task gets (decision 81).
         let whole = state
@@ -309,7 +310,12 @@ pub(super) async fn mapped_count(
         return Ok(None);
     }
     // Counted, not every instance of the run read (B137).
-    Ok(Some(state.db.mapped_instances(run_id, task_id).await?))
+    Ok(Some(
+        state
+            .db
+            .mapped_instances(&RunId::new(run_id), task_id)
+            .await?,
+    ))
 }
 
 /// The run's tasks and, of those, its mapped ones, from the DAG version it runs (`None` for no
@@ -320,7 +326,7 @@ pub(super) async fn run_tasks(
 ) -> Result<Option<(BTreeSet<TaskId>, BTreeSet<TaskId>)>, ApiError> {
     // Parsed once per version (B137). One that doesn't read is the request's error: as an
     // unmapped DAG, a missing task would look known and a mapped one plain (B89).
-    let dag = match state.db.run_dag(run_id).await {
+    let dag = match state.db.run_dag(&RunId::new(run_id)).await {
         Ok(dag) => dag,
         Err(schedr_db::DbError::InvalidData { reason, .. }) => {
             // Why, in the log only: serde's message can quote a stored value (Grok's review).
@@ -497,7 +503,10 @@ pub async fn list_run_resources(
     Path(run_id): Path<String>,
 ) -> ApiResult<ResourceList> {
     let run = known_run(&state, &run_id).await?;
-    let resources = get_run(State(state), Path(run.id)).await?.0.resources;
+    let resources = get_run(State(state), Path(String::from(run.id)))
+        .await?
+        .0
+        .resources;
     Ok(Json(ResourceList { resources }))
 }
 
@@ -511,7 +520,10 @@ pub async fn get_run_resource(
     Path((run_id, resource)): Path<(String, String)>,
 ) -> ApiResult<ResourceView> {
     let run = known_run(&state, &run_id).await?;
-    let resources = get_run(State(state), Path(run.id)).await?.0.resources;
+    let resources = get_run(State(state), Path(String::from(run.id)))
+        .await?
+        .0
+        .resources;
     resources
         .into_iter()
         .find(|found| found.setup == resource)
@@ -540,7 +552,15 @@ pub async fn cancel_run(
     key: RequestKey,
 ) -> Accepted {
     let run_id = parse_uuid(&run_id, "run")?;
-    submit(&state, &user, key, Command::CancelRun { run_id }).await
+    submit(
+        &state,
+        &user,
+        key,
+        Command::CancelRun {
+            run_id: RunId::new(run_id),
+        },
+    )
+    .await
 }
 
 /// Cancel one task of a run (`schedr tasks cancel`): stopped if it runs, cancelled at once if
@@ -569,13 +589,13 @@ pub async fn cancel_task(
     let Query(query) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     // An instance must be one the task has; checked when the run is known.
     let mut map_index = query.map_index.filter(|index| *index != -1);
-    if let Some(found) = state.db.run_record(&run_id).await? {
-        let mapped = mapped_count(&state, &found.id, &task_id).await?;
+    if let Some(found) = state.db.run_record(&RunId::new(run_id.as_str())).await? {
+        let mapped = mapped_count(&state, found.id.as_str(), &task_id).await?;
         map_index = Some(instance_of(mapped, &task_id, query.map_index, false)?)
             .filter(|index| *index >= 0);
     }
     let command = Command::CancelTask {
-        run_id,
+        run_id: RunId::new(run_id),
         task_id,
         map_index,
     };
@@ -607,13 +627,13 @@ pub async fn retry_task(
     let Query(query) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     // A mapped task's instance must be named (decision 82); checked when the run is known.
     let mut map_index = query.map_index.filter(|index| *index != -1);
-    if let Some(found) = state.db.run_record(&run_id).await? {
-        let mapped = mapped_count(&state, &found.id, &task_id).await?;
+    if let Some(found) = state.db.run_record(&RunId::new(run_id.as_str())).await? {
+        let mapped = mapped_count(&state, found.id.as_str(), &task_id).await?;
         map_index =
             Some(instance_of(mapped, &task_id, query.map_index, true)?).filter(|index| *index >= 0);
     }
     let command = Command::RetryTask {
-        run_id,
+        run_id: RunId::new(run_id),
         task_id,
         map_index,
     };
@@ -640,7 +660,7 @@ pub async fn list_attempts(
     let task_id = TaskId::new(task_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let Query(query) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     let run_id = known_run(&state, &run_id).await?.id;
-    let mapped = mapped_count(&state, &run_id, &task_id).await?;
+    let mapped = mapped_count(&state, run_id.as_str(), &task_id).await?;
     let map_index = instance_of(mapped, &task_id, query.map_index, true)?;
     let attempts = state
         .db

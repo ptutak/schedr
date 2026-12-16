@@ -34,8 +34,7 @@ fn a_task_over_its_memory_budget_is_killed_alone_and_retried() {
     let mut cluster = Cluster::new(None, "100ms");
     let marker = cluster.dir.path().join("marker");
     std::fs::write(cluster.root().join("greedy.py"), greedy_first_try(&marker)).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     cluster.start("master");
     cluster.start("webserver");
     cluster.start_with(

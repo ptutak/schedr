@@ -2,6 +2,7 @@
 //! and a registration's place in it.
 
 use super::{Arc, BTreeMap, BTreeSet, Connection, HoldId, Timestamp, stream_read};
+use schedr_model::{TriggerInstanceId, WorkerId};
 
 /// What has arrived from workers before the master handled it (cheap to clone; clones share
 /// it). A stream's reader records each message as it is read, before the message waits for the
@@ -18,29 +19,29 @@ pub struct Arrivals(pub(super) Arc<std::sync::Mutex<Arrived>>);
 
 #[derive(Debug, Default)]
 pub(super) struct Arrived {
-    pub(super) last: BTreeMap<String, Timestamp>,
+    pub(super) last: BTreeMap<WorkerId, Timestamp>,
     /// Attempts whose start arrived and waits to be handled, each with the worker it came
     /// from: one worker's message neither stands for nor clears another's (decision 520,
     /// agy's review of M5.2i14).
-    pub(super) started: BTreeSet<(String, String)>,
+    pub(super) started: BTreeSet<(String, WorkerId)>,
     /// Each worker's current stream, as numbered (B240).
-    pub(super) streams: BTreeMap<String, StreamRead>,
+    pub(super) streams: BTreeMap<WorkerId, StreamRead>,
     /// The last stream's ID handed out.
     pub(super) last_stream: u64,
     /// Assignments the master never sent (no stream, or one full or closed), with the worker
     /// they were for: surely never started there (Grok's review of B240).
-    pub(super) unsent: BTreeMap<String, String>,
+    pub(super) unsent: BTreeMap<String, WorkerId>,
     /// Each worker's `Register`s waiting for the lock: the latest one's arrival, and how many
     /// wait (B267).
-    pub(super) registering: BTreeMap<String, (Timestamp, usize)>,
+    pub(super) registering: BTreeMap<WorkerId, (Timestamp, usize)>,
     /// The attempts those `Register`s' journals report running, with their worker, and how many
     /// of them report each (B50: none taken back for want of a `Started` while one waits).
     /// Apart from [`Self::started`]: a refused or left one takes its own away, never a stream's
     /// report of the same start (agy's third review of M5.3g).
-    pub(super) registering_starts: BTreeMap<(String, String), usize>,
+    pub(super) registering_starts: BTreeMap<(String, WorkerId), usize>,
     /// Trigger assignments the master never sent (no stream, or one full or closed), with the
     /// worker they were for: never started there (decision note 53).
-    pub(super) triggers_unsent: BTreeMap<String, String>,
+    pub(super) triggers_unsent: BTreeMap<TriggerInstanceId, WorkerId>,
     /// Set when a stream's word may let a trigger run go (a cancel handled, a report leaving a
     /// run out): the round wakes the trigger loop ([`Arrivals::take_trigger_news`]).
     pub(super) trigger_news: bool,
@@ -56,7 +57,7 @@ pub struct BeforeRegistration(pub(super) Option<Connection>);
 #[derive(Debug)]
 pub struct Registering {
     pub(super) arrivals: Arrivals,
-    pub(super) worker_id: String,
+    pub(super) worker_id: WorkerId,
     pub(super) starts: Vec<String>,
 }
 
@@ -112,13 +113,13 @@ pub(super) struct StreamRead {
     /// the stream.)
     pub(super) assigned: BTreeMap<String, u64>,
     /// Per trigger run, the numbers its messages went out with on it (decision note 53).
-    pub(super) triggers: BTreeMap<String, stream_read::TriggerSent>,
+    pub(super) triggers: BTreeMap<TriggerInstanceId, stream_read::TriggerSent>,
     /// Its latest heartbeat's report: what the worker had handled when it sent it, and the
     /// triggers it listed.
-    pub(super) report: Option<(u64, BTreeSet<String>)>,
+    pub(super) report: Option<(u64, BTreeSet<TriggerInstanceId>)>,
     /// `TriggerStopped`s read on it and not handled yet, per instance: a report leaving a run
     /// out settles nothing while its stop waits.
-    pub(super) stops: BTreeMap<String, usize>,
+    pub(super) stops: BTreeMap<TriggerInstanceId, usize>,
 }
 
 #[cfg(test)]
@@ -137,7 +138,7 @@ impl Arrivals {
     }
 
     /// A message from `worker_id` arrived `at`.
-    pub fn arrived(&self, worker_id: &str, at: Timestamp) {
+    pub fn arrived(&self, worker_id: &WorkerId, at: Timestamp) {
         let mut inner = self.inner();
         let last = inner.last.entry(worker_id.to_owned()).or_insert(at);
         *last = (*last).max(at);
@@ -146,14 +147,14 @@ impl Arrivals {
     /// When `worker_id`'s current stream's latest message arrived, a registration waiting not
     /// counted (it is a newer process's, perhaps).
     #[must_use]
-    pub fn last_arrived(&self, worker_id: &str) -> Option<Timestamp> {
+    pub fn last_arrived(&self, worker_id: &WorkerId) -> Option<Timestamp> {
         self.inner().last.get(worker_id).copied()
     }
 
     /// When the latest message from `worker_id` arrived, if one has since it was forgotten, or
     /// a `Register` of its that still waits for the lock (B267).
     #[must_use]
-    pub fn last(&self, worker_id: &str) -> Option<Timestamp> {
+    pub fn last(&self, worker_id: &WorkerId) -> Option<Timestamp> {
         let inner = self.inner();
         let waiting = inner.registering.get(worker_id).map(|(at, _)| *at);
         inner.last.get(worker_id).copied().max(waiting)
@@ -162,7 +163,7 @@ impl Arrivals {
     /// How many of `worker_id`'s `Register`s wait, for tests: one handled has let go of its starts.
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn registrations_waiting(&self, worker_id: &str) -> usize {
+    pub(crate) fn registrations_waiting(&self, worker_id: &WorkerId) -> usize {
         self.inner()
             .registering
             .get(worker_id)
@@ -175,7 +176,12 @@ impl Arrivals {
     /// stream's lease with every try, and the worker be refused forever (B267). An accepted
     /// one is heard by its registration.
     #[must_use]
-    pub fn registering(&self, worker_id: &str, at: Timestamp, starts: Vec<String>) -> Registering {
+    pub fn registering(
+        &self,
+        worker_id: &WorkerId,
+        at: Timestamp,
+        starts: Vec<String>,
+    ) -> Registering {
         let mut inner = self.inner();
         let waiting = inner
             .registering
@@ -198,13 +204,13 @@ impl Arrivals {
 
     /// The ID of `worker_id`'s latest stream (its last registration's), until it is forgotten.
     #[must_use]
-    pub fn latest_stream(&self, worker_id: &str) -> Option<u64> {
+    pub fn latest_stream(&self, worker_id: &WorkerId) -> Option<u64> {
         self.inner().streams.get(worker_id).map(|read| read.id)
     }
 
     /// Forgets `worker_id` (it is gone), and the starts of its that wait: their messages won't
     /// be handled any more.
-    pub fn forget(&self, worker_id: &str) {
+    pub fn forget(&self, worker_id: &WorkerId) {
         let mut inner = self.inner();
         inner.last.remove(worker_id);
         inner.started.retain(|(_, worker)| worker != worker_id);
@@ -216,7 +222,7 @@ impl Arrivals {
     /// stream's numbering is forgotten (B240), and its unsent assignments: its registration,
     /// just before, has taken back or kept each (so the map doesn't grow on a long-lived worker).
     #[must_use]
-    pub fn new_stream(&self, worker_id: &str) -> u64 {
+    pub fn new_stream(&self, worker_id: &WorkerId) -> u64 {
         let mut inner = self.inner();
         inner.unsent.retain(|_, worker| worker != worker_id);
         inner.last_stream += 1;
@@ -236,7 +242,7 @@ impl Arrivals {
     /// whole truth now), under one lock: an older stream's reader records for the latest stream
     /// only, so nothing it brings lands in between (agy's second review of M5.3g).
     #[must_use]
-    pub fn registered(&self, worker_id: &str) -> u64 {
+    pub fn registered(&self, worker_id: &WorkerId) -> u64 {
         let mut inner = self.inner();
         inner.started.retain(|(_, worker)| worker != worker_id);
         inner.unsent.retain(|_, worker| worker != worker_id);
@@ -254,7 +260,7 @@ impl Arrivals {
 
     /// Whether `stream` is `worker_id`'s latest registered stream: what an older one's reader
     /// still brings counts for nothing.
-    pub(super) fn current(inner: &Arrived, worker_id: &str, stream: u64) -> bool {
+    pub(super) fn current(inner: &Arrived, worker_id: &WorkerId, stream: u64) -> bool {
         inner
             .streams
             .get(worker_id)
@@ -264,7 +270,7 @@ impl Arrivals {
     /// As [`Self::arrived`], for a message read on `worker_id`'s stream `stream`: only its
     /// latest registered stream's counts. Whether it did.
     #[must_use]
-    pub fn arrived_on(&self, worker_id: &str, stream: u64, at: Timestamp) -> bool {
+    pub fn arrived_on(&self, worker_id: &WorkerId, stream: u64, at: Timestamp) -> bool {
         let mut inner = self.inner();
         if !Self::current(&inner, worker_id, stream) {
             return false;
@@ -275,7 +281,7 @@ impl Arrivals {
     }
 
     /// As [`Self::start_arrived`], for stream `stream`: only its latest registered stream's.
-    pub fn start_arrived_on(&self, worker_id: &str, stream: u64, hold: &HoldId) {
+    pub fn start_arrived_on(&self, worker_id: &WorkerId, stream: u64, hold: &HoldId) {
         let attempt_id = &hold.to_string();
         let mut inner = self.inner();
         if Self::current(&inner, worker_id, stream) {
@@ -287,7 +293,7 @@ impl Arrivals {
 
     /// As [`Self::start_handled`], for stream `stream`: a later stream's start of the same
     /// attempt stays.
-    pub fn start_handled_on(&self, worker_id: &str, stream: u64, hold: &HoldId) {
+    pub fn start_handled_on(&self, worker_id: &WorkerId, stream: u64, hold: &HoldId) {
         let attempt_id = &hold.to_string();
         let mut inner = self.inner();
         if Self::current(&inner, worker_id, stream) {
@@ -298,7 +304,7 @@ impl Arrivals {
     }
 
     /// `attempt_id`'s assignment went out as message `number` of `worker_id`'s stream `stream`.
-    pub fn assigned(&self, worker_id: &str, stream: u64, hold: &HoldId, number: u64) {
+    pub fn assigned(&self, worker_id: &WorkerId, stream: u64, hold: &HoldId, number: u64) {
         let attempt_id = &hold.to_string();
         let mut inner = self.inner();
         inner.unsent.remove(attempt_id);
@@ -311,7 +317,7 @@ impl Arrivals {
 
     /// `attempt_id`'s assignment to `worker_id` was never sent: no stream to it, or one full
     /// or closed (Grok's review of B240). It never started there.
-    pub fn unsent(&self, worker_id: &str, hold: &HoldId) {
+    pub fn unsent(&self, worker_id: &WorkerId, hold: &HoldId) {
         let attempt_id = &hold.to_string();
         self.inner()
             .unsent
@@ -320,7 +326,7 @@ impl Arrivals {
 
     /// A message of `worker_id`'s stream `stream` said it had handled the master's messages up
     /// to `number`, those it holds unstarted aside (`WorkerClock`'s settled number, B240).
-    pub fn read(&self, worker_id: &str, stream: u64, number: u64) {
+    pub fn read(&self, worker_id: &WorkerId, stream: u64, number: u64) {
         if let Some(read) = self.inner().streams.get_mut(worker_id)
             && read.id == stream
         {
@@ -330,7 +336,7 @@ impl Arrivals {
 
     /// `worker_id` started or refused `attempt_id`, as heard: its assignment's number isn't
     /// needed any more.
-    pub fn answered(&self, worker_id: &str, hold: &HoldId) {
+    pub fn answered(&self, worker_id: &WorkerId, hold: &HoldId) {
         let attempt_id = &hold.to_string();
         if let Some(read) = self.inner().streams.get_mut(worker_id) {
             read.assigned.remove(attempt_id);
@@ -340,7 +346,7 @@ impl Arrivals {
     /// As [`Self::answered`], heard on `worker_id`'s stream `stream`: only its latest
     /// registered stream's assignments (agy's third review of M5.3g: an older stream's answer
     /// erased a newer stream's assignment of the same attempt, a moved cleanup's).
-    pub fn answered_on(&self, worker_id: &str, stream: u64, hold: &HoldId) {
+    pub fn answered_on(&self, worker_id: &WorkerId, stream: u64, hold: &HoldId) {
         let attempt_id = &hold.to_string();
         if let Some(read) = self.inner().streams.get_mut(worker_id)
             && read.id == stream
@@ -355,7 +361,7 @@ impl Arrivals {
     /// it, so a start would have arrived first (B240). Not known (another stream, a message
     /// not heard, an older worker): `false`, it may run there.
     #[must_use]
-    pub fn never_started(&self, worker_id: &str, hold: &HoldId) -> bool {
+    pub fn never_started(&self, worker_id: &WorkerId, hold: &HoldId) -> bool {
         let attempt_id = &hold.to_string();
         let inner = self.inner();
         let key = (attempt_id.to_owned(), worker_id.to_owned());
@@ -370,13 +376,13 @@ impl Arrivals {
     }
 
     /// A `Started` or `Finished` for `attempt_id` arrived from `worker_id`: the attempt started.
-    pub fn start_arrived(&self, worker_id: &str, hold: &HoldId) {
+    pub fn start_arrived(&self, worker_id: &WorkerId, hold: &HoldId) {
         let _ = self.start_known(worker_id, hold);
     }
 
     /// As [`Self::start_arrived`]; returns whether the start wasn't known already.
     #[must_use]
-    pub fn start_known(&self, worker_id: &str, hold: &HoldId) -> bool {
+    pub fn start_known(&self, worker_id: &WorkerId, hold: &HoldId) -> bool {
         let attempt_id = &hold.to_string();
         self.inner()
             .started
@@ -388,7 +394,7 @@ impl Arrivals {
     pub fn start_waiting(&self, hold: &HoldId) -> bool {
         let attempt_id = &hold.to_string();
         let inner = self.inner();
-        let from = (attempt_id.to_owned(), String::new());
+        let from = (attempt_id.to_owned(), WorkerId::new(String::new()));
         inner
             .started
             .range(from.clone()..)
@@ -403,14 +409,14 @@ impl Arrivals {
 
     /// Forgets the starts of `worker_id`'s that wait: it registered, and its journal is what
     /// stands now.
-    pub fn forget_starts(&self, worker_id: &str) {
+    pub fn forget_starts(&self, worker_id: &WorkerId) {
         self.inner()
             .started
             .retain(|(_, worker)| worker != worker_id);
     }
 
     /// `worker_id`'s message about `attempt_id`'s start was handled (or failed to be).
-    pub fn start_handled(&self, worker_id: &str, hold: &HoldId) {
+    pub fn start_handled(&self, worker_id: &WorkerId, hold: &HoldId) {
         let attempt_id = &hold.to_string();
         self.inner()
             .started

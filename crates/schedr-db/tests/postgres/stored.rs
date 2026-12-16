@@ -1,6 +1,7 @@
 //! Request keys, nodes, samples, secrets, cleanups, triggers, events and backfills stored.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{DagId, RunId, TriggerInstanceId, WorkerId};
 
 use super::*;
 
@@ -26,7 +27,7 @@ async fn a_command_sent_again_with_its_key_is_stored_once() {
         Submitted::Again(id)
     );
     let cancel = Command::CancelRun {
-        run_id: "r1".to_owned(),
+        run_id: RunId::new("r1".to_owned()),
     };
     assert_eq!(
         db.submit_command(&cancel, "anna", Some("k1"), ts(NOW))
@@ -48,7 +49,7 @@ async fn open_attempts_are_read_with_their_dag_for_the_limits() {
         db.active_dags().await.unwrap()[0].version_id
     );
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -131,7 +132,7 @@ async fn a_deployments_nodes_are_recorded_and_read() {
     let queues = vec!["default".to_owned()];
     db.register_worker(
         &WorkerRegistration {
-            id: "w1",
+            id: &WorkerId::new("w1"),
             incarnation: "0190a0a0-0000-7000-8000-000000000001",
             protocol_version: "1.0",
             schedr_version: "1.0.0",
@@ -145,13 +146,13 @@ async fn a_deployments_nodes_are_recorded_and_read() {
     .await
     .unwrap();
     let worker = json!({"worker": {"slots": 2}});
-    db.set_worker_node("w1", Some("m-b"), Some("p2"), Some(&worker))
+    db.set_worker_node(&WorkerId::new("w1"), Some("m-b"), Some("p2"), Some(&worker))
         .await
         .unwrap();
     assert_eq!(
         db.worker_nodes().await.unwrap(),
         vec![WorkerNode {
-            worker_id: "w1".to_owned(),
+            worker_id: WorkerId::new("w1".to_owned()),
             master_id: Some("m-b".to_owned()),
             process_id: Some("p2".to_owned()),
             config: Some(worker),
@@ -168,7 +169,7 @@ async fn a_deployments_nodes_are_recorded_and_read() {
         tasks_bytes: 3,
         largest_tasks: Vec::new(),
     };
-    db.set_worker_usage("w1", &parts, ts("2026-11-14T10:00:00Z"))
+    db.set_worker_usage(&WorkerId::new("w1"), &parts, ts("2026-11-14T10:00:00Z"))
         .await
         .unwrap();
     assert_eq!(db.worker_nodes().await.unwrap()[0].usage, Some(parts));
@@ -368,7 +369,7 @@ async fn a_cleanups_end_and_result_are_stored() {
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let instance_id = ready[0].instance_id.clone();
     let (attempt_id, _) = db
-        .assign_attempt(&instance_id, "w1", ts(NOW))
+        .assign_attempt(&instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -385,12 +386,17 @@ async fn a_cleanups_end_and_result_are_stored() {
     };
     assert!(db.end_attempt(&attempt_id, &end, ts(NOW)).await.unwrap());
     let stored = |db: Database, run_id: String, instance_id: String| async move {
-        let tasks = db.run_tasks(&run_id).await.unwrap().unwrap();
+        let tasks = db.run_tasks(&RunId::new(&run_id)).await.unwrap().unwrap();
         let found = tasks.instances.iter().find(|i| i.id == instance_id);
         found.unwrap().cleanup_result
     };
     assert_eq!(
-        stored(db.clone(), run_id.clone(), instance_id.clone()).await,
+        stored(
+            db.clone(),
+            String::from(run_id.clone()),
+            String::from(instance_id.clone())
+        )
+        .await,
         None
     );
     db.set_cleanup_result(&instance_id, CleanupResult::Failed, ts(NOW))
@@ -400,7 +406,7 @@ async fn a_cleanups_end_and_result_are_stored() {
         .await
         .unwrap();
     assert_eq!(
-        stored(db, run_id, instance_id).await,
+        stored(db, String::from(run_id), String::from(instance_id)).await,
         Some(CleanupResult::Failed)
     );
 }
@@ -411,9 +417,9 @@ async fn a_trigger_s_events_are_stored_together_with_the_new_keys_runs() {
     // the new keys' runs inserted multi-row, the bookmark at the last key.
     let (db, version) = with_dag().await;
     db.trigger_assigned(
-        "sync",
-        "01a00000-0000-7000-8000-000000000001",
-        "w1",
+        &DagId::new("sync").unwrap(),
+        &TriggerInstanceId::new("01a00000-0000-7000-8000-000000000001"),
+        &WorkerId::new("w1"),
         &version,
         "h1",
         ts(NOW),
@@ -429,10 +435,17 @@ async fn a_trigger_s_events_are_stored_together_with_the_new_keys_runs() {
     let (a, b, c) = (event("a"), event("b"), event("c"));
     let mut first = run(&version, RunKind::Event, RunState::Queued, NOW);
     first.event = Some(&a);
-    db.store_event("01a00000-0000-7000-8000-000000000002", &first, &a)
+    db.store_event(
+        &RunId::new("01a00000-0000-7000-8000-000000000002"),
+        &first,
+        &a,
+    )
+    .await
+    .unwrap();
+    let seen = db
+        .seen_event_keys(&DagId::new("sync").unwrap(), &["a", "b", "c"])
         .await
         .unwrap();
-    let seen = db.seen_event_keys("sync", &["a", "b", "c"]).await.unwrap();
     assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["a"]);
     let (mut run_b, mut run_c) = (first.clone(), first.clone());
     run_b.event = Some(&b);
@@ -442,16 +455,26 @@ async fn a_trigger_s_events_are_stored_together_with_the_new_keys_runs() {
         "01a00000-0000-7000-8000-000000000004",
     );
     db.store_events(
-        "sync",
+        &DagId::new("sync").unwrap(),
         &[&a, &b, &b, &c],
-        &[(id_b, &run_b), (id_c, &run_c)],
+        &[(&RunId::new(id_b), &run_b), (&RunId::new(id_c), &run_c)],
         ts(NOW),
     )
     .await
     .unwrap();
-    assert_eq!(db.run_event(id_b).await.unwrap(), Some(b.clone()));
-    assert_eq!(db.run_event(id_c).await.unwrap(), Some(c.clone()));
-    let record = db.trigger("sync").await.unwrap().unwrap();
+    assert_eq!(
+        db.run_event(&RunId::new(id_b)).await.unwrap(),
+        Some(b.clone())
+    );
+    assert_eq!(
+        db.run_event(&RunId::new(id_c)).await.unwrap(),
+        Some(c.clone())
+    );
+    let record = db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(record.bookmark.as_deref(), Some("c"));
     // A key taken for new that was seen: refused, nothing of it stored.
     let mut run_d = first.clone();
@@ -459,11 +482,11 @@ async fn a_trigger_s_events_are_stored_together_with_the_new_keys_runs() {
     run_d.event = Some(&d);
     assert!(
         db.store_events(
-            "sync",
+            &DagId::new("sync").unwrap(),
             &[&c, &d],
             &[
-                ("01a00000-0000-7000-8000-000000000005", &run_c),
-                ("01a00000-0000-7000-8000-000000000006", &run_d)
+                (&RunId::new("01a00000-0000-7000-8000-000000000005"), &run_c),
+                (&RunId::new("01a00000-0000-7000-8000-000000000006"), &run_d)
             ],
             ts(NOW),
         )
@@ -471,7 +494,10 @@ async fn a_trigger_s_events_are_stored_together_with_the_new_keys_runs() {
         .is_err()
     );
     assert_eq!(
-        db.seen_event_keys("sync", &["d"]).await.unwrap().len(),
+        db.seen_event_keys(&DagId::new("sync").unwrap(), &["d"])
+            .await
+            .unwrap()
+            .len(),
         0,
         "rolled back"
     );
@@ -481,9 +507,9 @@ async fn a_trigger_s_events_are_stored_together_with_the_new_keys_runs() {
 async fn a_trigger_s_events_and_bookmark_are_stored() {
     let (db, version) = with_dag().await;
     db.trigger_assigned(
-        "sync",
-        "01a00000-0000-7000-8000-000000000001",
-        "w1",
+        &DagId::new("sync").unwrap(),
+        &TriggerInstanceId::new("01a00000-0000-7000-8000-000000000001"),
+        &WorkerId::new("w1"),
         &version,
         "h1",
         ts(NOW),
@@ -500,20 +526,36 @@ async fn a_trigger_s_events_and_bookmark_are_stored() {
     first.event = Some(&event);
     let id = "01a00000-0000-7000-8000-000000000002";
     assert_eq!(
-        db.store_event(id, &first, &event).await.unwrap().as_deref(),
+        db.store_event(&RunId::new(id), &first, &event)
+            .await
+            .unwrap()
+            .as_ref()
+            .map(RunId::as_str),
         Some(id)
     );
-    assert_eq!(db.run_event(id).await.unwrap(), Some(event.clone()));
+    assert_eq!(
+        db.run_event(&RunId::new(id)).await.unwrap(),
+        Some(event.clone())
+    );
     let again = "01a00000-0000-7000-8000-000000000003";
-    assert_eq!(db.store_event(again, &first, &event).await.unwrap(), None);
-    let record = db.trigger("sync").await.unwrap().unwrap();
+    assert_eq!(
+        db.store_event(&RunId::new(again), &first, &event)
+            .await
+            .unwrap(),
+        None
+    );
+    let record = db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(record.bookmark.as_deref(), Some("a"));
     assert_eq!(record.last_planned_for, Some(ts(NOW)));
     assert_eq!(record.dag_version_id.as_deref(), Some(version.as_str()));
     assert!(
         !db.trigger_ended(
-            "sync",
-            "01a00000-0000-7000-8000-000000000009",
+            Some(&DagId::new("sync").unwrap()),
+            &TriggerInstanceId::new("01a00000-0000-7000-8000-000000000009"),
             TriggerEnd::Done,
             None,
             (ts(NOW), 20)
@@ -524,8 +566,8 @@ async fn a_trigger_s_events_and_bookmark_are_stored() {
     );
     assert!(
         db.trigger_ended(
-            "sync",
-            "01a00000-0000-7000-8000-000000000001",
+            Some(&DagId::new("sync").unwrap()),
+            &TriggerInstanceId::new("01a00000-0000-7000-8000-000000000001"),
             TriggerEnd::Failed("failed"),
             Some(ts(NOW)),
             (ts(NOW), 20),
@@ -541,6 +583,10 @@ async fn a_trigger_s_events_and_bookmark_are_stored() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "its steps, their typed IDs spelled out"
+)]
 async fn the_runs_of_another_dag_are_found_after_a_cursor_on_postgres() {
     use schedr_db::run_of::{Matching, RunOfFrom, RunOfSeen};
     let (db, run_id) = with_instances().await;
@@ -556,9 +602,13 @@ async fn the_runs_of_another_dag_are_found_after_a_cursor_on_postgres() {
         .await
         .unwrap();
     let before = ts("2026-10-21T00:00:00Z");
-    for task in [None, Some("extract")] {
+    for task in [None, TaskId::new("extract").ok()] {
         let found = db
-            .runs_of("sync", task, Matching::EndedAfter(before))
+            .runs_of(
+                &DagId::new("sync").unwrap(),
+                task.as_ref(),
+                Matching::EndedAfter(before),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -567,82 +617,129 @@ async fn the_runs_of_another_dag_are_found_after_a_cursor_on_postgres() {
         );
         let planned = db
             .runs_of(
-                "sync",
-                task,
+                &DagId::new("sync").unwrap(),
+                task.as_ref(),
                 Matching::PlannedFor(ts("2026-10-21T07:00:00Z")),
             )
             .await
             .unwrap();
         assert_eq!(planned.len(), 1);
         let since = db
-            .succeeded_since(("sync", task), "sync", RunOfFrom::Since(before), 10)
+            .succeeded_since(
+                (&DagId::new("sync").unwrap(), task.as_ref()),
+                "sync",
+                RunOfFrom::Since(before),
+                10,
+            )
             .await
             .unwrap();
         assert_eq!(since.len(), 1, "{task:?}");
         assert_eq!(since[0].0, run_id);
         let seen = RunOfSeen {
             at: since[0].2,
-            run: run_id.clone(),
+            run: String::from(run_id.clone()),
         };
         let after = db
-            .succeeded_since(("sync", task), "sync", RunOfFrom::After(&seen), 10)
+            .succeeded_since(
+                (&DagId::new("sync").unwrap(), task.as_ref()),
+                "sync",
+                RunOfFrom::After(&seen),
+                10,
+            )
             .await
             .unwrap();
         assert_eq!(after, [], "strictly after");
         let earlier = RunOfSeen {
             at: since[0].2,
-            run: "00000000-0000-0000-0000-000000000000".to_owned(),
+            run: String::from(RunId::new(
+                "00000000-0000-0000-0000-000000000000".to_owned(),
+            )),
         };
         let tie = db
-            .succeeded_since(("sync", task), "sync", RunOfFrom::After(&earlier), 10)
+            .succeeded_since(
+                (&DagId::new("sync").unwrap(), task.as_ref()),
+                "sync",
+                RunOfFrom::After(&earlier),
+                10,
+            )
             .await
             .unwrap();
         assert_eq!(tie.len(), 1, "the same end, a later run ID");
         let ended = db
-            .ended_since(("sync", task), RunOfFrom::Since(before), 10)
+            .ended_since(
+                (&DagId::new("sync").unwrap(), task.as_ref()),
+                RunOfFrom::Since(before),
+                10,
+            )
             .await
             .unwrap();
         assert_eq!(ended.len(), 1, "{task:?}");
     }
     let seen = RunOfSeen {
         at: ended,
-        run: run_id.clone(),
+        run: String::from(run_id.clone()),
     };
-    db.set_run_of_seen("sync", r#"{"dag":"orders"}"#, &seen)
+    db.set_run_of_seen(&DagId::new("sync").unwrap(), r#"{"dag":"orders"}"#, &seen)
         .await
         .unwrap();
     assert_eq!(
-        db.run_of_seen("sync", r#"{"dag":"orders"}"#).await.unwrap(),
+        db.run_of_seen(&DagId::new("sync").unwrap(), r#"{"dag":"orders"}"#)
+            .await
+            .unwrap(),
         Some(seen)
     );
     assert_eq!(
-        db.run_of_seen("sync", r#"{"dag":"other"}"#).await.unwrap(),
+        db.run_of_seen(&DagId::new("sync").unwrap(), r#"{"dag":"other"}"#)
+            .await
+            .unwrap(),
         None
     );
     // An `@trigger(wait_for=...)`'s run handed, then passed (decision 353).
     let handed = RunOfSeen {
         at: ended,
-        run: run_id.clone(),
+        run: String::from(run_id.clone()),
     };
-    db.hand_trigger_run("sync", &handed).await.unwrap();
+    db.hand_trigger_run(&DagId::new("sync").unwrap(), &handed)
+        .await
+        .unwrap();
     assert_eq!(
-        db.trigger_run_handed("sync").await.unwrap(),
+        db.trigger_run_handed(&DagId::new("sync").unwrap())
+            .await
+            .unwrap(),
         Some(handed.clone())
     );
     assert!(
-        db.pass_trigger_run("sync", r#"{"dag":"other"}"#, Some("skipped"), None)
-            .await
-            .unwrap()
+        db.pass_trigger_run(
+            &DagId::new("sync").unwrap(),
+            r#"{"dag":"other"}"#,
+            Some("skipped"),
+            None
+        )
+        .await
+        .unwrap()
     );
-    assert_eq!(db.trigger_run_handed("sync").await.unwrap(), None);
     assert_eq!(
-        db.run_of_seen("sync", r#"{"dag":"other"}"#).await.unwrap(),
+        db.trigger_run_handed(&DagId::new("sync").unwrap())
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        db.run_of_seen(&DagId::new("sync").unwrap(), r#"{"dag":"other"}"#)
+            .await
+            .unwrap(),
         Some(handed)
     );
     db.set_paused_at(&sync(), true, ts(NOW)).await.unwrap();
-    assert_eq!(db.live_since("sync").await.unwrap(), None);
+    assert_eq!(
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
+        None
+    );
     db.set_paused_at(&sync(), false, ended).await.unwrap();
-    assert_eq!(db.live_since("sync").await.unwrap(), Some(ended));
+    assert_eq!(
+        db.live_since(&DagId::new("sync").unwrap()).await.unwrap(),
+        Some(ended)
+    );
 }
 
 #[tokio::test]
@@ -679,14 +776,17 @@ async fn posted_events_are_stored_once_per_request_key_and_read_in_order_on_post
         .await
         .unwrap();
     let all = db
-        .named_events_unseen(&paid(), "sync", now, 10)
+        .named_events_unseen(&paid(), &DagId::new("sync").unwrap(), now, 10)
         .await
         .unwrap();
     assert_eq!(
         all.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
         ["o-1", "o-2"]
     );
-    let first_unpassed = db.named_event_unpassed(&paid(), "sync", now).await.unwrap();
+    let first_unpassed = db
+        .named_event_unpassed(&paid(), &DagId::new("sync").unwrap(), now)
+        .await
+        .unwrap();
     assert_eq!(first_unpassed.map(|e| e.id), Some(first.clone()));
     let found = db
         .first_named_event(&paid(), Some("o-2"), (now, Timestamp::MAX), None)
@@ -762,7 +862,7 @@ async fn a_backfill_its_runs_and_the_times_covered_are_stored_on_postgres() {
         let run = run.to_owned();
         async move {
             let place = db
-                .run_record(&run)
+                .run_record(&RunId::new(&run))
                 .await
                 .unwrap()
                 .unwrap()
@@ -772,7 +872,7 @@ async fn a_backfill_its_runs_and_the_times_covered_are_stored_on_postgres() {
         }
     };
     assert_eq!(
-        (place(&ids[1]).await, place(&ids[0]).await),
+        (place(ids[1].as_str()).await, place(ids[0].as_str()).await),
         ((1, 2), (2, 2))
     );
     let queued = db.queued_runs(&sync()).await.unwrap();

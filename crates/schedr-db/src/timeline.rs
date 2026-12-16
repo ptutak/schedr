@@ -5,6 +5,7 @@
 //! lines are kept per run and per DAG, the older pruned; a run's go with it.
 
 use jiff::Timestamp;
+use schedr_model::{DagId, RunId};
 
 use crate::Database;
 use crate::database::DbError;
@@ -50,7 +51,7 @@ pub enum About {
     /// A run's, maybe about one of its tasks (its ID, and its map index if a mapped one's).
     Run {
         /// The run.
-        run_id: String,
+        run_id: RunId,
         /// The task, if the line is about one.
         task: Option<(String, Option<i32>)>,
     },
@@ -98,7 +99,7 @@ fn stored(row: Row) -> Result<StoredLine, DbError> {
     let (id, dag_id, run_id, task_id, map_index, at, level, message) = row;
     let about = match (run_id, dag_id) {
         (Some(run_id), _) => About::Run {
-            run_id,
+            run_id: run_id.into(),
             task: task_id.map(|task| (task, map_index)),
         },
         (None, dag) => About::Dag(dag.unwrap_or_default()),
@@ -214,13 +215,13 @@ impl TimelineWriter {
     pub async fn prune(
         &mut self,
         dags: &[String],
-        runs: &[String],
+        runs: &[RunId],
         kept: usize,
         deadline: tokio::time::Instant,
     ) -> Done {
         let mut done = Done::default();
-        let keys = dags.iter().map(|dag| (PRUNE_DAG, dag));
-        for (query, key) in keys.chain(runs.iter().map(|run| (PRUNE_RUN, run))) {
+        let keys = dags.iter().map(|dag| (PRUNE_DAG, dag.as_str()));
+        for (query, key) in keys.chain(runs.iter().map(|run| (PRUNE_RUN, run.as_str()))) {
             if let Err(why) = self.one(Statement::Prune(query, key, kept), deadline).await {
                 done.stopped = Some(why);
                 break;
@@ -374,14 +375,15 @@ impl Database {
     /// [`DbError`] if the database fails, or a stored time doesn't read.
     pub async fn run_timeline(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         limit: usize,
         before: Option<i64>,
     ) -> Result<Vec<StoredLine>, DbError> {
         let query = format!(
             "SELECT {COLUMNS} WHERE run_id = $1{{uuid}} AND id < $2 ORDER BY id DESC LIMIT $3"
         );
-        self.timeline_page(&query, run_id, limit, before).await
+        self.timeline_page(&query, run_id.as_str(), limit, before)
+            .await
     }
 
     /// A DAG's own lines (its trigger's, no run's), newest first: as [`Self::run_timeline`].
@@ -391,7 +393,7 @@ impl Database {
     /// [`DbError`] if the database fails, or a stored time doesn't read.
     pub async fn dag_timeline(
         &self,
-        dag_id: &str,
+        dag_id: &DagId,
         limit: usize,
         before: Option<i64>,
     ) -> Result<Vec<StoredLine>, DbError> {
@@ -399,7 +401,8 @@ impl Database {
             "SELECT {COLUMNS} WHERE dag_id = $1 AND run_id IS NULL AND id < $2 ORDER BY id DESC \
              LIMIT $3"
         );
-        self.timeline_page(&query, dag_id, limit, before).await
+        self.timeline_page(&query, dag_id.as_str(), limit, before)
+            .await
     }
 
     async fn timeline_page(
@@ -430,15 +433,14 @@ impl Database {
     /// [`DbError`] if the database fails.
     pub async fn prune_timeline(
         &self,
-        runs: &[String],
+        runs: &[RunId],
         dags: &[String],
         kept: usize,
     ) -> Result<u64, DbError> {
         let mut gone = 0;
-        for (query, keys) in [(PRUNE_RUN, runs), (PRUNE_DAG, dags)] {
-            for key in keys {
-                gone += self.prune_timeline_of(query, key, kept).await?;
-            }
+        let runs = runs.iter().map(|run| (PRUNE_RUN, run.as_str()));
+        for (query, key) in runs.chain(dags.iter().map(|dag| (PRUNE_DAG, dag.as_str()))) {
+            gone += self.prune_timeline_of(query, key, kept).await?;
         }
         Ok(gone)
     }

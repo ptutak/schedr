@@ -286,6 +286,7 @@ pub async fn list_extensions(State(state): State<ApiState>) -> ApiResult<Extensi
                         .map(|v| v.worker_id.clone())
                         .collect::<BTreeSet<_>>()
                         .into_iter()
+                        .map(String::from)
                         .collect(),
                     seen_at,
                 })
@@ -401,7 +402,7 @@ pub async fn get_extension(
         .into_iter()
         .map(|e| ExtensionEventView {
             at: e.at,
-            worker_id: e.worker_id,
+            worker_id: String::from(e.worker_id),
             version: e.version,
             kind: e.kind.name().to_owned(),
             message: mask_text(&e.message),
@@ -414,9 +415,9 @@ pub async fn get_extension(
         .into_iter()
         .map(|a| ExtensionAttemptView {
             at: a.status.at,
-            dag_id: a.dag_id,
-            run_id: a.run_id,
-            task_id: a.task_id,
+            dag_id: String::from(a.dag_id),
+            run_id: String::from(a.run_id),
+            task_id: String::from(a.task_id),
             map_index: u32::try_from(a.map_index).ok(),
             try_number: u32::try_from(a.try_number).unwrap_or(0),
             ended: a.ended,
@@ -446,7 +447,7 @@ pub async fn get_extension(
             .iter()
             .map(|v| ExtensionWorkerView {
                 version: v.version.clone(),
-                worker_id: v.worker_id.clone(),
+                worker_id: v.worker_id.as_str().to_owned(),
                 seen_at: v.seen_at,
             })
             .chain(event_workers)

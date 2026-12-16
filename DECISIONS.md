@@ -170,6 +170,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D558 | 2026-12-16 | user | built R1.5.2f | state | Typed IDs, checked where they are read |
 | D557 | 2026-12-15 | user | planned (R1.5.2o) | parcels | Parcels and receipts: refused, a reading run's explicit refusal of its copy |
 | D556 | 2026-12-15 | user | planned (R1.5.2n) | messages | Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them |
 | D555 | 2026-12-15 | user | dropped | parcels | Depot names may hold # and : ; the release becomes 1.6.0 |
@@ -1130,6 +1131,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### state
 
+- D558: Typed IDs, checked where they are read
 - D503: Queries stay prepared on their connections by default; off, each is an unnamed statement
 - D496: A role starting waits for a database it can't reach yet
 - D440: Retention also keeps the runs catchup counts as done, and runs still read

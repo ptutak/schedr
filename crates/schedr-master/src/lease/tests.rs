@@ -1,3 +1,4 @@
+use schedr_model::WorkerId;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -145,12 +146,14 @@ async fn a_master_writes_through_its_lease() {
     assert!(lead.until() > Instant::now());
     let fenced = lead.fenced_db();
     fenced
-        .worker_seen("w1", jiff::Timestamp::now())
+        .worker_seen(&WorkerId::new("w1"), jiff::Timestamp::now())
         .await
         .unwrap();
     tokio::time::sleep(period + QUERY_LIMIT).await;
     assert_eq!(db.take_lease("b", period).await.unwrap(), Some(2));
-    let refused = fenced.worker_seen("w1", jiff::Timestamp::now()).await;
+    let refused = fenced
+        .worker_seen(&WorkerId::new("w1"), jiff::Timestamp::now())
+        .await;
     assert!(matches!(refused, Err(DbError::NotLeading)), "{refused:?}");
 }
 

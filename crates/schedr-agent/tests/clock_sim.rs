@@ -501,6 +501,37 @@ fn attempts_end_after_lags_drops_and_a_takeover() {
     assert_eq!(master::simulate(&s, None), Ok(()));
 }
 
+/// B370 (CI's Stress run 49808447276): a worker counted lost, its heartbeats then arriving late
+/// on the stream it had, was still answered, its cutoff moved on, and the attempt waiting in its
+/// queue started though it had ended `lost`.
+#[test]
+fn a_worker_counted_lost_is_answered_no_more_and_starts_nothing_it_kept_waiting() {
+    let s = master::Scenario {
+        timings: master::Timings {
+            lease: 6000,
+            cancel_grace: 3000,
+            move_wait: 1000,
+            takeover_wait: 2000,
+        },
+        ppm: [0, 0],
+        seed: 18_126_217_268_393_553_331,
+        faults: vec![
+            (
+                7_262,
+                master::Fault::Replace {
+                    worker: 1,
+                    old_lives: false,
+                    gap: 5_897,
+                },
+            ),
+            (8_627, master::Fault::Drop { worker: 1 }),
+        ],
+        queue: true,
+        slow_stops: false,
+    };
+    assert_eq!(master::simulate(&s, None), Ok(()));
+}
+
 #[test]
 fn the_master_and_its_workers_keep_the_rules_whatever_the_faults() {
     let mut runner = proptest::test_runner::TestRunner::new(master_config());

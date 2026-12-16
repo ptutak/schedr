@@ -8,6 +8,7 @@
 //! nothing given back. At a burst's end idle workers free slots and pull the median down, and a
 //! queue still holding work hands it over.
 
+use schedr_model::WorkerId;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -57,7 +58,7 @@ pub struct Beat {
 #[derive(Debug, Default)]
 pub struct SlowEquals {
     settings: SlowEqualsSettings,
-    beats: Mutex<BTreeMap<String, (Beat, Instant)>>,
+    beats: Mutex<BTreeMap<WorkerId, (Beat, Instant)>>,
 }
 
 impl SlowEquals {
@@ -76,10 +77,10 @@ impl SlowEquals {
     /// disconnected, which is given no task, held its free slot until it was stale).
     pub fn heard(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         beat: Beat,
         now: Instant,
-        current: impl Fn(&str, u64) -> bool,
+        current: impl Fn(&WorkerId, u64) -> bool,
     ) -> Duration {
         let mut beats = self
             .beats

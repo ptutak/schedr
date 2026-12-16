@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 use schedr_model::extension::{MetricFigures, SeriesFigures};
 
 use super::*;
@@ -69,7 +70,7 @@ fn a_minute_is_what_the_worker_says_grew_with_no_earlier_figures_needed() {
     // A worker's first figures count whole (Codex's review: they were a baseline only), and
     // a restarted worker's too: what it sends is its growth since it last sent.
     let at = ts("2026-11-21T10:01:00Z");
-    let first = minute_samples(&figures(3.0, 2.0, [1, 1]), "w1", at);
+    let first = minute_samples(&figures(3.0, 2.0, [1, 1]), &WorkerId::new("w1"), at);
     assert_eq!(
         data(&first),
         [
@@ -99,7 +100,7 @@ fn a_minute_is_what_the_worker_says_grew_with_no_earlier_figures_needed() {
         ]
     );
     // Nothing grew: only the gauge's value.
-    let quiet = minute_samples(&figures(0.0, 0.0, [0, 0]), "w1", at);
+    let quiet = minute_samples(&figures(0.0, 0.0, [0, 0]), &WorkerId::new("w1"), at);
     assert_eq!(quiet.len(), 1);
     assert_eq!(quiet[0].metric, "running");
 }
@@ -109,7 +110,7 @@ fn past_a_metrics_cap_across_workers_new_series_are_other_until_the_hour_ends() 
     let sample = |worker: &str, value: &str, at: &str| ExtensionSample {
         name: "k".to_owned(),
         version: "1".to_owned(),
-        worker_id: worker.to_owned(),
+        worker_id: WorkerId::new(worker.to_owned()),
         metric: "started".to_owned(),
         labels: [("pod".to_owned(), value.to_owned())].into(),
         step_s: 60,
@@ -148,7 +149,7 @@ fn a_window_rolls_up_across_workers() {
     let minute = |worker: &str, at: &str, metric: &str, data: SampleData| ExtensionSample {
         name: "k".to_owned(),
         version: "1".to_owned(),
-        worker_id: worker.to_owned(),
+        worker_id: WorkerId::new(worker.to_owned()),
         metric: metric.to_owned(),
         labels: BTreeMap::new(),
         step_s: 60,
@@ -293,7 +294,7 @@ fn a_rollup_keeps_a_minutes_peak() {
     let minute = |worker: &str, avg: f64, peak: f64| ExtensionSample {
         name: "k".to_owned(),
         version: "1".to_owned(),
-        worker_id: worker.to_owned(),
+        worker_id: WorkerId::new(worker.to_owned()),
         metric: "running".to_owned(),
         labels: BTreeMap::new(),
         step_s: 60,
@@ -331,7 +332,7 @@ fn invented_label_names_dont_pass_the_cap_and_a_takeover_keeps_the_hours_series(
     let sample = |labels: &[(&str, &str)]| ExtensionSample {
         name: "k".to_owned(),
         version: "1".to_owned(),
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
         metric: "m".to_owned(),
         labels: labels
             .iter()

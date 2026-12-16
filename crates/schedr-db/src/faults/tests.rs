@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 
 use crate::database::{Database, DbError};
 
@@ -11,7 +12,7 @@ async fn migrated() -> Database {
 /// One write: a worker registered (its own transaction).
 async fn register(db: &Database, id: &str) -> Result<(), DbError> {
     let registration = crate::workers::WorkerRegistration {
-        id,
+        id: &WorkerId::new(id),
         incarnation: "0190a3e5-0000-7000-8000-000000000001",
         protocol_version: "1.0",
         schedr_version: "1.0.0",
@@ -39,7 +40,7 @@ async fn writes_are_counted_and_the_chosen_one_fails_like_a_database_error() {
         "{failed}"
     );
     register(&db, "w5").await.unwrap();
-    let ids: Vec<String> = db
+    let ids: Vec<WorkerId> = db
         .workers()
         .await
         .unwrap()

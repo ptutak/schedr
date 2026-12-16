@@ -5,11 +5,10 @@
 //! [`CHANGES_CHANNEL`] when the writing transaction commits, read through a listening
 //! connection; on SQLite a row in `changes`, read by polling about once a second.
 
+use schedr_model::{DagId, RunId};
+use sqlx::postgres::PgListener;
 use std::collections::BTreeSet;
 use std::time::Duration;
-
-use schedr_model::DagId;
-use sqlx::postgres::PgListener;
 
 use crate::commands::{Again, Listening};
 use crate::database::{Database, DbError, Pool};
@@ -33,7 +32,7 @@ pub enum Change {
     /// A run: itself, its tasks or their attempts.
     Run {
         /// The run.
-        run_id: String,
+        run_id: RunId,
         /// Its DAG.
         dag_id: DagId,
     },
@@ -56,7 +55,7 @@ impl Change {
         let mut words = text.split(' ');
         let change = match (words.next()?, words.next(), words.next()) {
             ("run", Some(run_id), Some(dag_id)) => Self::Run {
-                run_id: run_id.to_owned(),
+                run_id: RunId::from(run_id),
                 dag_id: DagId::new(dag_id).ok()?,
             },
             ("dag", Some(dag_id), None) => Self::Dag {

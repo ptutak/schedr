@@ -2,6 +2,7 @@
 //! after so many in a row, on again with new code or by hand.
 
 use jiff::Timestamp;
+use schedr_model::{DagId, TaskId};
 
 use crate::database::{Database, DbError};
 use crate::query::{db_time, in_tx, on_pool, parse_time, sql};
@@ -13,9 +14,9 @@ mod tests;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitStepStrikes {
     /// Its DAG.
-    pub dag_id: String,
+    pub dag_id: DagId,
     /// The wait step.
-    pub task_id: String,
+    pub task_id: TaskId,
     /// Its host kills in a row.
     pub strikes: u32,
     /// Switched on by new code: one strike switches it off again.
@@ -31,8 +32,8 @@ type Row = (String, String, i32, i32, Option<String>, Option<String>);
 fn stored(row: Row) -> Result<WaitStepStrikes, DbError> {
     let (dag_id, task_id, strikes, one_chance, off_at, off_code) = row;
     Ok(WaitStepStrikes {
-        dag_id,
-        task_id,
+        dag_id: crate::runs::dag_id_of(dag_id)?,
+        task_id: crate::runs::stored_task_id(task_id)?,
         strikes: u32::try_from(strikes).unwrap_or(0),
         one_chance: one_chance != 0,
         off_at: off_at
@@ -50,8 +51,8 @@ impl Database {
     /// [`DbError`] if the statement fails.
     pub async fn wait_step_strikes(
         &self,
-        dag_id: &str,
-        task_id: &str,
+        dag_id: &DagId,
+        task_id: &TaskId,
     ) -> Result<Option<WaitStepStrikes>, DbError> {
         const READ: &str = "SELECT dag_id, task_id, strikes, one_chance, off_at{text}, off_code \
                             FROM wait_step_strikes WHERE dag_id = $1 AND task_id = $2";
@@ -74,14 +75,14 @@ impl Database {
     pub async fn dags_with_strikes(
         &self,
         dag_ids: &[&str],
-    ) -> Result<std::collections::BTreeSet<String>, DbError> {
+    ) -> Result<std::collections::BTreeSet<DagId>, DbError> {
         const READ: &str = "SELECT DISTINCT dag_id FROM wait_step_strikes \
             WHERE dag_id IN (SELECT value FROM {json_each}($1{json}))";
         if dag_ids.is_empty() {
             return Ok(std::collections::BTreeSet::new());
         }
         let list = crate::query::to_json(&dag_ids);
-        let dags: Vec<String> = on_pool!(self, |pool, backend| {
+        let dags: Vec<DagId> = on_pool!(self, |pool, backend| {
             crate::query::query_scalar(sql(backend, READ))
                 .bind(&list)
                 .fetch_all(pool)
@@ -115,7 +116,7 @@ impl Database {
     /// [`DbError`] if a statement fails.
     pub async fn strike_wait_step(
         &self,
-        (dag_id, task_id): (&str, &str),
+        (dag_id, task_id): (&DagId, &TaskId),
         limit: u32,
         code: &str,
         now: Timestamp,
@@ -154,7 +155,11 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the statement fails.
-    pub async fn wait_step_on_new_code(&self, dag_id: &str, task_id: &str) -> Result<(), DbError> {
+    pub async fn wait_step_on_new_code(
+        &self,
+        dag_id: &DagId,
+        task_id: &TaskId,
+    ) -> Result<(), DbError> {
         const ON: &str = "UPDATE wait_step_strikes \
                           SET off_at = NULL, off_code = NULL, one_chance = 1, strikes = 0 \
                           WHERE dag_id = $1 AND task_id = $2";
@@ -174,7 +179,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn clear_wait_steps(&self, dag_id: &str, task_ids: &[&str]) -> Result<(), DbError> {
+    pub async fn clear_wait_steps(&self, dag_id: &DagId, task_ids: &[&str]) -> Result<(), DbError> {
         const CLEAR: &str = "DELETE FROM wait_step_strikes \
             WHERE dag_id = $1 AND task_id IN (SELECT value FROM {json_each}($2{json}))";
         if task_ids.is_empty() {
@@ -196,7 +201,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the statement fails.
-    pub async fn clear_wait_step(&self, dag_id: &str, task_id: &str) -> Result<bool, DbError> {
+    pub async fn clear_wait_step(&self, dag_id: &DagId, task_id: &TaskId) -> Result<bool, DbError> {
         const CLEAR: &str = "DELETE FROM wait_step_strikes WHERE dag_id = $1 AND task_id = $2";
         let changed = in_tx!(self, |tx, backend| {
             crate::query::query(sql(backend, CLEAR))

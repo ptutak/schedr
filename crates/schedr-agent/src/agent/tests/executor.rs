@@ -1,6 +1,7 @@
 //! Tests of how an attempt runs: its process, cleanup, secrets, connections and result.
 
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 
 use super::*;
 
@@ -16,7 +17,12 @@ async fn a_cancel_reaches_the_running_attempt() {
     trigger(&db, "wait").await;
     eventually(&world, "the attempt to start", || {
         let db = db.clone();
-        async move { !db.open_attempts(Some("w1")).await.unwrap().is_empty() }
+        async move {
+            !db.open_attempts(Some(&WorkerId::new("w1")))
+                .await
+                .unwrap()
+                .is_empty()
+        }
     })
     .await;
     let runs = db

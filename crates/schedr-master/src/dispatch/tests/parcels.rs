@@ -4,6 +4,8 @@
 
 use pretty_assertions::assert_eq;
 use schedr_db::parcels::{Receipt, Said};
+use schedr_model::RunId;
+use schedr_model::{DagId, TaskInstanceId, WorkerId};
 
 use super::*;
 use crate::core::round::InRound;
@@ -43,7 +45,7 @@ fn sending_dag(extra: &Json, retries: u32) -> Dag {
 }
 
 /// A dispatcher sending as `acme-us/prod-us`, with a run of `dag`.
-async fn sending(dag: Dag) -> (Dispatcher, Database, String) {
+async fn sending(dag: Dag) -> (Dispatcher, Database, RunId) {
     let (dispatcher, db, run_id) = with_run(dag).await;
     let settings = ParcelSettings {
         sender: Some("prod-us".to_owned()),
@@ -102,7 +104,7 @@ async fn a_parcel_node_queues_its_parcel_once_and_ends_delivered() {
         "no worker is told"
     );
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Running
     );
     let [id] = &parcel_ids(&db).await[..] else {
@@ -127,10 +129,13 @@ async fn a_parcel_node_queues_its_parcel_once_and_ends_delivered() {
     told(&db, id, Said::Delivered).await;
     step(&mut dispatcher, later(2)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Success
     );
-    assert_eq!(output_of(&db, &run_id, "start").await, json!({"id": id}));
+    assert_eq!(
+        output_of(&db, run_id.as_str(), "start").await,
+        json!({"id": id})
+    );
 }
 
 #[tokio::test]
@@ -141,14 +146,14 @@ async fn a_parcel_waiting_for_read_ends_read_or_timed_out() {
     told(&db, &id, Said::Delivered).await;
     step(&mut dispatcher, later(1)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Running,
         "delivered isn't read"
     );
     told(&db, &id, Said::Read).await;
     step(&mut dispatcher, later(2)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Success
     );
     // Another run: nothing comes, it ends TimedOut at its `max_wait`, the run going on.
@@ -156,15 +161,15 @@ async fn a_parcel_waiting_for_read_ends_read_or_timed_out() {
     step(&mut dispatcher, ts(NOW)).await;
     step(&mut dispatcher, later(59)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Running
     );
     step(&mut dispatcher, later(61)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Success
     );
-    assert_eq!(output_of(&db, &run_id, "start").await, json!({}));
+    assert_eq!(output_of(&db, run_id.as_str(), "start").await, json!({}));
 }
 
 #[tokio::test]
@@ -179,7 +184,7 @@ async fn a_contact_is_read_from_the_configuration_and_a_missing_one_refused() {
     let (mut dispatcher, db, run_id) = sending(sending_dag(&to_none, 0)).await;
     step(&mut dispatcher, ts(NOW)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Failed
     );
     let attempts = db.task_attempts(&run_id, &id("start")).await.unwrap();
@@ -193,7 +198,7 @@ async fn a_refused_parcel_is_not_tried_again() {
     let (mut dispatcher, db, run_id) = with_run(sending_dag(&json!({}), 1)).await;
     step(&mut dispatcher, ts(NOW)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await,
+        state_of(&db, run_id.as_str(), "start").await,
         (TaskInstanceState::Failed, 1)
     );
 }
@@ -266,17 +271,17 @@ async fn a_wait_takes_a_parcel_when_one_comes_and_holds_it() {
         .unwrap();
     assert_eq!(start.state, TaskInstanceState::Queued);
     assert_eq!(
-        reason_of(&db, &run_id, "start").await.as_deref(),
+        reason_of(&db, run_id.as_str(), "start").await.as_deref(),
         Some("waits for a Parcel in depot `orders`")
     );
     let parcel = "0193a000-0000-7000-8000-000000000001";
     delivered(&db, parcel).await;
     step(&mut dispatcher, later(1)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Success
     );
-    let value = output_of(&db, &run_id, "start").await;
+    let value = output_of(&db, run_id.as_str(), "start").await;
     assert_eq!(
         (&value["id"], &value["sender"], &value["data"]),
         (&json!(parcel), &json!("acme-us/prod-us"), &json!({"n": 1}))
@@ -324,7 +329,7 @@ async fn a_sensor_reading_a_depot_is_handed_a_parcel_and_after_not_yet_a_later_o
     assert_eq!(handed_run(&out[0])["id"], json!(first));
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(2))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(2))
         .await
         .unwrap();
     let not_yet = pb::Finished {
@@ -332,7 +337,12 @@ async fn a_sensor_reading_a_depot_is_handed_a_parcel_and_after_not_yet_a_later_o
         ..finished(&attempt, pb::AttemptStatus::Success, &json!(null))
     };
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &not_yet, later(3))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &not_yet,
+            later(3),
+        )
         .await
         .unwrap();
     let again = dispatcher
@@ -359,16 +369,16 @@ async fn a_sensor_reading_a_depot_is_handed_a_parcel_and_after_not_yet_a_later_o
     assert_eq!(handed_run(&out[0])["id"], json!(second));
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(6))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(6))
         .await
         .unwrap();
     let done = finished(&attempt, pb::AttemptStatus::Success, &json!("rows"));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, later(7))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, later(7))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Success
     );
 }
@@ -404,7 +414,7 @@ async fn a_task_with_parcels_starts_once_one_comes_and_its_retry_gets_the_same()
         .unwrap();
     assert_eq!(none.len(), 0, "nothing came: no attempt");
     assert_eq!(
-        reason_of(&db, &run_id, "take").await.as_deref(),
+        reason_of(&db, run_id.as_str(), "take").await.as_deref(),
         Some("waits for a Parcel in depot `orders`")
     );
     let parcel = "0193a000-0000-7000-8000-000000000001";
@@ -417,12 +427,17 @@ async fn a_task_with_parcels_starts_once_one_comes_and_its_retry_gets_the_same()
     assert_eq!(handed_parcel(&out[0])["id"], json!(parcel));
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(2))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(2))
         .await
         .unwrap();
     let failed = finished(&attempt, pb::AttemptStatus::Failed, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &failed, later(3))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &failed,
+            later(3),
+        )
         .await
         .unwrap();
     // Another Parcel meanwhile: the retry still gets the one its step holds.
@@ -484,14 +499,14 @@ async fn a_parcel_waiting_for_read_ends_partly_read_once_final() {
     told(&db, &id, Said::PartlyRead).await;
     step(&mut dispatcher, later(1)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Running,
         "partly_read may still become read"
     );
     told(&db, &id, Said::PartlyReadFinal).await;
     step(&mut dispatcher, later(2)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Success
     );
     let instance = db
@@ -502,7 +517,10 @@ async fn a_parcel_waiting_for_read_ends_partly_read_once_final() {
         .find(|i| i.task_id.as_str() == "start")
         .unwrap();
     assert_eq!(instance.outcome.as_deref(), Some("PartlyRead"));
-    assert_eq!(output_of(&db, &run_id, "start").await, json!({"id": id}));
+    assert_eq!(
+        output_of(&db, run_id.as_str(), "start").await,
+        json!({"id": id})
+    );
 }
 
 /// agy's review of M5.5d2: a `Parcel` node's attempt is the master's, not a worker's: it takes
@@ -518,23 +536,23 @@ async fn a_parcel_node_takes_no_place_among_running_tasks() {
     assert_eq!(out.len(), 1, "`after` assigned beside the node");
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(1))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(1))
         .await
         .unwrap();
     let done = finished(&attempt, pb::AttemptStatus::Success, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, later(1))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, later(1))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "after").await.0,
+        state_of(&db, run_id.as_str(), "after").await.0,
         TaskInstanceState::Success
     );
     let id = parcel_ids(&db).await.remove(0);
     told(&db, &id, Said::Delivered).await;
     step(&mut dispatcher, later(2)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Success
     );
     assert!(
@@ -564,13 +582,13 @@ async fn a_task_that_took_its_parcel_isnt_left_parked() {
     let (mut dispatcher, db, run_id) = with_run(serde_json::from_value(dag).unwrap()).await;
     step(&mut dispatcher, later(1)).await;
     assert!(
-        look_at(&db, &run_id, "take").await.is_some(),
+        look_at(&db, run_id.as_str(), "take").await.is_some(),
         "parked: nothing came"
     );
     delivered_at(&db, "0193a000-0000-7000-8000-000000000001", later(1)).await;
     let out = step(&mut dispatcher, later(2)).await;
     assert_eq!(out.len(), 0, "no worker for its queue");
-    assert_eq!(look_at(&db, &run_id, "take").await, None);
+    assert_eq!(look_at(&db, run_id.as_str(), "take").await, None);
 }
 
 /// agy's review of M5.5d2: an `in_reply_to` that isn't a Parcel ID is refused as the step's
@@ -585,7 +603,7 @@ async fn an_in_reply_to_that_isnt_a_parcel_id_is_refused() {
     .await;
     step(&mut dispatcher, ts(NOW)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Failed
     );
     let attempts = db.task_attempts(&run_id, &id("start")).await.unwrap();
@@ -657,7 +675,7 @@ async fn a_failed_runs_other_parcel_node_sends_nothing() {
     let (mut dispatcher, db, run_id) = sending(serde_json::from_value(dag).unwrap()).await;
     step(&mut dispatcher, ts(NOW)).await;
     assert_eq!(
-        state_of(&db, &run_id, "bad").await.0,
+        state_of(&db, run_id.as_str(), "bad").await.0,
         TaskInstanceState::Failed
     );
     let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
@@ -725,7 +743,7 @@ macro_rules! parcel_scenario {
                 Self {
                     dispatcher,
                     db,
-                    run_id,
+                    run_id: String::from(run_id),
                 }
             }
             async fn run(&mut self) {
@@ -844,7 +862,7 @@ async fn handed_then_not_yet(dispatcher: &mut Dispatcher, db: &Database) {
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(2))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(2))
         .await
         .unwrap();
     let not_yet = pb::Finished {
@@ -852,7 +870,12 @@ async fn handed_then_not_yet(dispatcher: &mut Dispatcher, db: &Database) {
         ..finished(&attempt, pb::AttemptStatus::Success, &json!(null))
     };
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &not_yet, later(3))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &not_yet,
+            later(3),
+        )
         .await
         .unwrap();
 }
@@ -1086,7 +1109,7 @@ async fn two_held_long_ago(db: &Database, run_id: &str) {
     }
     let senders = [schedr_model::parcels::SenderPattern::new("*/*").unwrap()];
     let take = Take {
-        dag_id: "sync",
+        dag_id: &DagId::new("sync").unwrap(),
         source: Source::Depot("orders"),
         senders: &senders,
         key: None,
@@ -1111,7 +1134,7 @@ async fn held_settled_by_a_succeeded_step(db: &Database, run_id: &str) {
     delivered_at(db, "0193a000-0000-7000-8000-000000000001", later(1)).await;
     let senders = [schedr_model::parcels::SenderPattern::new("*/*").unwrap()];
     let take = Take {
-        dag_id: "sync",
+        dag_id: &DagId::new("sync").unwrap(),
         source: Source::Depot("orders"),
         senders: &senders,
         key: None,
@@ -1156,7 +1179,7 @@ async fn settling_stopped_by_its_batch_goes_on_next_round() {
     });
     // The start's full pass done first: it would read one beside the round's own.
     step(&mut dispatcher, later(1)).await;
-    two_held_long_ago(&db, &run_id).await;
+    two_held_long_ago(&db, run_id.as_str()).await;
     step(&mut dispatcher, later(2)).await;
     assert_eq!(read_copies(&db).await, 1, "its batch");
     step(&mut dispatcher, later(3)).await;
@@ -1169,7 +1192,7 @@ async fn settling_stopped_by_its_batch_goes_on_next_round() {
 async fn a_run_that_ended_long_ago_is_settled_by_the_next_round() {
     let (mut dispatcher, db, run_id) = with_run(taking_dag()).await;
     step(&mut dispatcher, later(1)).await;
-    two_held_long_ago(&db, &run_id).await;
+    two_held_long_ago(&db, run_id.as_str()).await;
     let in_round = InRound::for_tests();
     let mut outgoing = Vec::new();
     dispatcher
@@ -1189,7 +1212,7 @@ async fn a_run_that_ended_long_ago_is_settled_by_the_next_round() {
 async fn a_copy_its_step_settled_is_read_by_the_round_once_its_run_ended() {
     let (mut dispatcher, db, run_id) = with_run(taking_dag()).await;
     step(&mut dispatcher, later(1)).await;
-    held_settled_by_a_succeeded_step(&db, &run_id).await;
+    held_settled_by_a_succeeded_step(&db, run_id.as_str()).await;
     step(&mut dispatcher, later(2)).await;
     assert_eq!(read_copies(&db).await, 0, "its run still goes");
     let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
@@ -1218,7 +1241,7 @@ async fn not_yet_gives_the_parcel_back_before_the_run_ends() {
     assert_eq!(out.len(), 1);
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(2))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(2))
         .await
         .unwrap();
     let not_yet = pb::Finished {
@@ -1226,7 +1249,12 @@ async fn not_yet_gives_the_parcel_back_before_the_run_ends() {
         ..finished(&attempt, pb::AttemptStatus::Success, &json!(null))
     };
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &not_yet, later(3))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &not_yet,
+            later(3),
+        )
         .await
         .unwrap();
     let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
@@ -1276,7 +1304,7 @@ async fn a_cancelled_holder_takes_nothing() {
         .unwrap();
     let senders = [schedr_model::parcels::SenderPattern::new("*/*").unwrap()];
     let take = Take {
-        dag_id: "sync",
+        dag_id: &DagId::new("sync").unwrap(),
         source: Source::Depot("orders"),
         senders: &senders,
         key: None,
@@ -1312,7 +1340,7 @@ async fn a_round_closes_a_box_once_its_run_ended() {
         in_reply_to: None,
         data: &data,
         deadline: later(3600),
-        run_id: Some(&run_id),
+        run_id: Some(&RunId::new(run_id.as_str())),
         awaits: Awaits::Delivered,
     };
     db.send_parcel(&sent, "task:run/a", None, later(1), 10)
@@ -1374,7 +1402,7 @@ async fn not_yet_on_a_cancelling_run_ends_the_sensor() {
     assert_eq!(out.len(), 1);
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(2))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(2))
         .await
         .unwrap();
     let schedr_db::database::Pool::Sqlite(pool) = db.pool() else {
@@ -1392,7 +1420,12 @@ async fn not_yet_on_a_cancelling_run_ends_the_sensor() {
         ..finished(&attempt, pb::AttemptStatus::Success, &json!(null))
     };
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &not_yet, later(3))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &not_yet,
+            later(3),
+        )
         .await
         .unwrap();
     step(&mut dispatcher, later(4)).await;
@@ -1428,7 +1461,7 @@ async fn a_nodes_data_and_key_are_checked_as_the_apis() {
         let (mut dispatcher, db, run_id) = sending(sending_dag(&extra, 0)).await;
         step(&mut dispatcher, ts(NOW)).await;
         assert_eq!(
-            state_of(&db, &run_id, "start").await.0,
+            state_of(&db, run_id.as_str(), "start").await.0,
             TaskInstanceState::Failed,
             "{extra}"
         );
@@ -1479,7 +1512,7 @@ async fn a_queued_instance_that_may_not_run_takes_nothing_and_waits_for_nothing(
             .unwrap();
         let senders = [schedr_model::parcels::SenderPattern::new("*/*").unwrap()];
         let take = Take {
-            dag_id: "sync",
+            dag_id: &DagId::new("sync").unwrap(),
             source: Source::Depot("orders"),
             senders: &senders,
             key: None,
@@ -1494,13 +1527,23 @@ async fn a_queued_instance_that_may_not_run_takes_nothing_and_waits_for_nothing(
             "{stopping}"
         );
         assert_eq!(
-            db.sensor_wait(&instance, later(2), schedr_db::run_of::WaitBy::Turn)
+            db.sensor_wait(
+                &TaskInstanceId::new(&instance),
+                later(2),
+                schedr_db::run_of::WaitBy::Turn
+            )
+            .await
+            .unwrap(),
+            None,
+            "{stopping}"
+        );
+        assert_eq!(
+            db.ready_since(&TaskInstanceId::new(&instance))
                 .await
                 .unwrap(),
             None,
             "{stopping}"
         );
-        assert_eq!(db.ready_since(&instance).await.unwrap(), None, "{stopping}");
         let since: Option<String> =
             sqlx::query_scalar("SELECT waiting_since FROM task_instances WHERE id = $1")
                 .bind(&instance)

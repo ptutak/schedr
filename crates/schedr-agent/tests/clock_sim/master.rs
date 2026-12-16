@@ -58,6 +58,7 @@
 //! up at most 3 s outside a cut (decision 450 counts four heartbeat intervals for a `Started`
 //! on its way); a deposed master only answers heartbeats (its writes would fail on the lease).
 
+use schedr_model::{AttemptId, DagId, TriggerInstanceId, WorkerId};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use std::time::Duration;
@@ -788,7 +789,9 @@ async fn master(timings: Timings, weakened: Option<Weakened>) -> (Database, Mast
             .await
             .unwrap();
     }
-    core.disconnected("w1", ts(0)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(0))
+        .await
+        .unwrap();
     (db, core)
 }
 
@@ -904,7 +907,10 @@ impl Sim {
                 if let (Some((instance, TriggerMessage::Assign)), Some(core)) =
                     (&trigger, &self.core)
                 {
-                    core.arrivals().trigger_unsent(WORKERS[worker], instance);
+                    core.arrivals().trigger_unsent(
+                        &WorkerId::new(WORKERS[worker]),
+                        &TriggerInstanceId::new(instance),
+                    );
                 }
                 continue;
             };
@@ -918,8 +924,8 @@ impl Sim {
                     (&trigger, &self.core, self.stream_ids.get(&sid))
                 {
                     core.arrivals().trigger_sent(
-                        (WORKERS[worker], stream),
-                        instance,
+                        (&WorkerId::new(WORKERS[worker]), stream),
+                        &TriggerInstanceId::new(instance),
                         *kind,
                         (number, ts(self.now)),
                     );
@@ -927,8 +933,12 @@ impl Sim {
                 if let (Some(attempt_id), Some(core), Some(&stream)) =
                     (assigned, &self.core, self.stream_ids.get(&sid))
                 {
-                    core.arrivals()
-                        .assigned(WORKERS[worker], stream, &hold(&attempt_id), number);
+                    core.arrivals().assigned(
+                        &WorkerId::new(WORKERS[worker]),
+                        stream,
+                        &hold(&attempt_id),
+                        number,
+                    );
                 }
             }
         }
@@ -947,7 +957,9 @@ impl Sim {
             return;
         }
         if let Some(core) = &mut self.core
-            && let Err(error) = core.disconnected(WORKERS[worker], ts(self.now)).await
+            && let Err(error) = core
+                .disconnected(&WorkerId::new(WORKERS[worker]), ts(self.now))
+                .await
         {
             self.fail(&format!("disconnect: {error}"));
         }
@@ -960,7 +972,7 @@ impl Sim {
     async fn round_results(&mut self) {
         let queued = std::mem::take(&mut self.queued);
         let mut ended = std::collections::BTreeSet::new();
-        let mut batch: Vec<(String, Group)> = Vec::new();
+        let mut batch: Vec<(WorkerId, Group)> = Vec::new();
         for (worker, sid, message) in queued {
             let id = WORKERS[worker];
             let current = self.current.get(&worker).copied();
@@ -970,14 +982,8 @@ impl Sim {
             let Some(core) = &mut self.core else {
                 return;
             };
-            if !core.is_live(id) {
-                // Taken for lost while it waited: its stream let go.
-                if let Some((s, inst)) = current {
-                    self.current.remove(&worker);
-                    self.heard.remove(&s);
-                    let at = self.now + self.rng.delay();
-                    self.at(at, Event::WorkerSeesEnd(inst, s));
-                }
+            // Taken for lost while it waited.
+            if !core.is_live(&WorkerId::new(id)) {
                 continue;
             }
             match message {
@@ -1003,7 +1009,7 @@ impl Sim {
     /// A batch of the round's, falling back to each worker's group, then message by message.
     async fn results_batch(
         &mut self,
-        batch: Vec<(String, Group)>,
+        batch: Vec<(WorkerId, Group)>,
         ended: &mut std::collections::BTreeSet<usize>,
     ) {
         if batch.is_empty() {
@@ -1058,12 +1064,12 @@ impl Sim {
             return;
         };
         let Some(message) = message else {
-            if let Err(error) = core.disconnected(id, now).await {
+            if let Err(error) = core.disconnected(&WorkerId::new(id), now).await {
                 self.fail(&format!("disconnect: {error}"));
             }
             return;
         };
-        match core.handle_in_round(id, message, now).await {
+        match core.handle_in_round(&WorkerId::new(id), message, now).await {
             Ok(out) => self.deliver(out),
             Err(error) if error.is_data_fault() => self.fail(&format!("refused: {error}")),
             Err(_) => {
@@ -1077,11 +1083,33 @@ impl Sim {
                     self.at(at, Event::WorkerSeesEnd(inst, s));
                 }
                 if let Some(core) = &mut self.core
-                    && let Err(error) = core.disconnected(id, now).await
+                    && let Err(error) = core.disconnected(&WorkerId::new(id), now).await
                 {
                     self.fail(&format!("disconnect: {error}"));
                 }
             }
+        }
+    }
+
+    /// The streams of the workers the master counts lost end with their loss, as the service's
+    /// do (a worker not live has no session, M5.3i): nothing more they bring is answered, so a
+    /// heartbeat late past the lease doesn't move on the cutoff of a worker whose attempts
+    /// ended `lost` (B370).
+    fn end_lost_streams(&mut self) {
+        let Some(core) = &self.core else {
+            return;
+        };
+        let lost: Vec<(usize, u64, usize)> = self
+            .current
+            .iter()
+            .filter(|(worker, _)| !core.is_live(&WorkerId::new(WORKERS[**worker])))
+            .map(|(&worker, &(sid, inst))| (worker, sid, inst))
+            .collect();
+        for (worker, sid, inst) in lost {
+            self.current.remove(&worker);
+            self.heard.remove(&sid);
+            let at = self.now + self.rng.delay();
+            self.at(at, Event::WorkerSeesEnd(inst, sid));
         }
     }
 
@@ -1150,7 +1178,7 @@ impl Sim {
         for (other, inst, start) in beside {
             let status = self
                 .db
-                .attempt(&other)
+                .attempt(&AttemptId::new(&other))
                 .await
                 .ok()
                 .flatten()
@@ -1253,6 +1281,7 @@ impl Sim {
                         Err(error) => self.fail(&format!("tick: {error}")),
                     }
                 }
+                self.end_lost_streams();
                 self.at(self.now + TICK, Event::Tick);
             }
             Event::Trigger => {
@@ -1626,7 +1655,7 @@ impl Sim {
             return;
         };
         let arrivals = core.arrivals();
-        arrivals.arrived(id, ts(self.now));
+        arrivals.arrived(&WorkerId::new(id), ts(self.now));
         // As the service's reader: every message's number heard, its echo read (B240).
         let heard = self.heard.entry(sid).or_default();
         *heard = (*heard).max(clock.sequence);
@@ -1637,7 +1666,7 @@ impl Sim {
                 message: Some(message.clone()),
                 clock: Some(clock),
             };
-            arrivals.message_read((id, stream), &read, ts(self.now));
+            arrivals.message_read((&WorkerId::new(id), stream), &read, ts(self.now));
         }
         let stop = match &message {
             worker_message::Message::TriggerStopped(stopped) => Some(stopped.instance_id.clone()),
@@ -1650,11 +1679,11 @@ impl Sim {
             }
             worker_message::Message::Started(pb::Started { attempt_id, .. })
             | worker_message::Message::Finished(pb::Finished { attempt_id, .. }) => {
-                arrivals.start_arrived(id, &hold(attempt_id));
-                arrivals.answered(id, &hold(attempt_id));
+                arrivals.start_arrived(&WorkerId::new(id), &hold(attempt_id));
+                arrivals.answered(&WorkerId::new(id), &hold(attempt_id));
             }
             worker_message::Message::Rejected(pb::Rejected { attempt_id, .. }) => {
-                arrivals.answered(id, &hold(attempt_id));
+                arrivals.answered(&WorkerId::new(id), &hold(attempt_id));
             }
             _ => {}
         }
@@ -1679,12 +1708,14 @@ impl Sim {
             return;
         }
         let core = self.core.as_mut().unwrap();
-        match core.handle(id, message, ts(self.now)).await {
+        match core.handle(&WorkerId::new(id), message, ts(self.now)).await {
             Ok(out) => {
                 // Its stop handled: it holds its run no more (decision note 53).
                 if let (Some(instance), Some(stream)) = (stop, stream) {
-                    core.arrivals()
-                        .trigger_stops_handled((id, stream), &[instance]);
+                    core.arrivals().trigger_stops_handled(
+                        (&WorkerId::new(id), stream),
+                        &[TriggerInstanceId::new(instance)],
+                    );
                 }
                 self.deliver(out);
             }
@@ -1706,17 +1737,18 @@ impl Sim {
             return;
         };
         let arrivals = core.arrivals();
-        arrivals.arrived(id, ts(self.now));
+        arrivals.arrived(&WorkerId::new(id), ts(self.now));
         let added: Vec<String> = register
             .journal
             .iter()
-            .filter(|e| arrivals.start_known(id, &hold(&e.attempt_id)))
+            .filter(|e| arrivals.start_known(&WorkerId::new(id), &hold(&e.attempt_id)))
             .map(|e| e.attempt_id.clone())
             .collect();
         match core.register(&register, ts(self.now)).await {
             Ok((registered, out)) => {
-                arrivals.forget_starts(id);
-                self.stream_ids.insert(sid, arrivals.new_stream(id));
+                arrivals.forget_starts(&WorkerId::new(id));
+                self.stream_ids
+                    .insert(sid, arrivals.new_stream(&WorkerId::new(id)));
                 self.current.insert(worker, (sid, inst));
                 self.heard.insert(sid, 0);
                 let registered = master_message::Message::Registered(registered);
@@ -1725,7 +1757,7 @@ impl Sim {
             }
             Err(schedr_master::core::CoreError::Refused(_)) => {
                 for attempt_id in &added {
-                    arrivals.start_handled(id, &hold(attempt_id));
+                    arrivals.start_handled(&WorkerId::new(id), &hold(attempt_id));
                 }
                 self.send(inst, sid, false, Event::Refused(inst, sid));
             }
@@ -1963,7 +1995,7 @@ impl Sim {
             .await
             .unwrap()
             .into_iter()
-            .map(|r| r.id)
+            .map(|r| r.id.into_string())
             .filter(|run| !self.done_with.contains_key(run))
             .collect()
     }
@@ -1973,7 +2005,7 @@ impl Sim {
     async fn check_passed(&mut self) {
         let handed = self
             .db
-            .trigger_run_handed(FOLLOW)
+            .trigger_run_handed(&DagId::new(FOLLOW).unwrap())
             .await
             .ok()
             .flatten()
@@ -2091,7 +2123,7 @@ impl Sim {
             return;
         }
         // Rule 1: the master hasn't ended what starts.
-        match self.db.attempt(&id).await {
+        match self.db.attempt(&AttemptId::new(&id)).await {
             Ok(Some(attempt)) if attempt.status.is_some() => {
                 self.fail(&format!(
                     "{id} starts, ended by the master as {:?}",
@@ -2183,7 +2215,12 @@ impl Sim {
         }
         // Rule 6.
         if !self.trigger_runs() {
-            let record = self.db.trigger(WATCH).await.ok().flatten();
+            let record = self
+                .db
+                .trigger(&DagId::new(WATCH).unwrap())
+                .await
+                .ok()
+                .flatten();
             self.fail(&format!(
                 "no call of the trigger runs at the end: {record:?}"
             ));
@@ -2247,9 +2284,9 @@ pub fn simulate(scenario: &Scenario, weakened: Option<Weakened>) -> Result<(), S
 }
 
 /// `id`'s group in a round's batch: one per worker, each worker's messages in their order.
-fn group_of<'a>(batch: &'a mut Vec<(String, Group)>, id: &str) -> &'a mut Group {
+fn group_of<'a>(batch: &'a mut Vec<(WorkerId, Group)>, id: &str) -> &'a mut Group {
     let at = batch.iter().position(|(w, _)| w == id).unwrap_or_else(|| {
-        batch.push((id.to_owned(), Group::default()));
+        batch.push((WorkerId::new(id.to_owned()), Group::default()));
         batch.len() - 1
     });
     &mut batch[at].1

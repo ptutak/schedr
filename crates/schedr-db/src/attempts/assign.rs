@@ -4,6 +4,7 @@ use super::{
     Arc, BTreeMap, BTreeSet, Dag, Database, DbError, RunKind, TaskId, TaskInstanceState, Timestamp,
     Uuid, VersionCode, db_time, from_name, in_tx, on_pool, parse_time, sql, sql_text, task_id_of,
 };
+use schedr_model::{AttemptId, RunId, TaskInstanceId, WorkerId};
 
 /// The most instances claimed by one statement (and attempts inserted, four parameters each).
 pub(super) const CLAIMS_PER_STATEMENT: usize = 200;
@@ -12,7 +13,7 @@ pub(super) const CLAIMS_PER_STATEMENT: usize = 200;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unschedulable {
     /// The run's ID.
-    pub run_id: String,
+    pub run_id: RunId,
     /// The task.
     pub task_id: TaskId,
     /// Its place among a mapped task's instances; -1 for an unmapped task.
@@ -27,11 +28,11 @@ pub struct Unschedulable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainedAttempt {
     /// The attempt's ID.
-    pub id: String,
+    pub id: AttemptId,
     /// Its task instance's ID.
-    pub instance_id: String,
+    pub instance_id: TaskInstanceId,
     /// The run it belongs to (the parent of the run it starts).
-    pub run_id: String,
+    pub run_id: RunId,
     /// Its task.
     pub task_id: TaskId,
     /// Its instance (-1: the whole task).
@@ -39,7 +40,7 @@ pub struct ChainedAttempt {
     /// When it started.
     pub started_at: Timestamp,
     /// The run it starts.
-    pub chained_run_id: String,
+    pub chained_run_id: RunId,
     /// That run's state; `None` while it isn't created.
     pub chained_state: Option<schedr_model::RunState>,
     /// When that run ended, if it has.
@@ -60,9 +61,9 @@ pub struct ChainedAttempt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadyInstance {
     /// The task instance's ID.
-    pub instance_id: String,
+    pub instance_id: TaskInstanceId,
     /// The run's ID.
-    pub run_id: String,
+    pub run_id: RunId,
     /// The task.
     pub task_id: TaskId,
     /// Its try number so far (the next attempt is this plus one).
@@ -122,8 +123,8 @@ pub(super) fn ready(
         _,
     ) = row;
     Ok(ReadyInstance {
-        instance_id,
-        run_id,
+        instance_id: instance_id.into(),
+        run_id: run_id.into(),
         task_id: task_id_of(task_id)?,
         try_number: u32::try_from(try_number).unwrap_or(0),
         run_kind: from_name("runs.kind", kind)?,
@@ -192,10 +193,10 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails (nothing is stored then).
     pub async fn assign_attempt(
         &self,
-        instance_id: &str,
-        worker_id: &str,
+        instance_id: &TaskInstanceId,
+        worker_id: &WorkerId,
         now: Timestamp,
-    ) -> Result<Option<(String, u32)>, DbError> {
+    ) -> Result<Option<(AttemptId, u32)>, DbError> {
         const CLAIM: &str = "UPDATE task_instances SET state = 'running', \
             try_number = try_number + 1, ready_at = NULL, queued_reason = NULL, updated_at = $1{ts} \
             WHERE id = $2{uuid} AND state = 'queued'";
@@ -230,7 +231,7 @@ impl Database {
                 None
             }
         });
-        Ok(try_number.map(|n| (id, u32::try_from(n).unwrap_or(0))))
+        Ok(try_number.map(|n| (AttemptId::new(id), u32::try_from(n).unwrap_or(0))))
     }
 
     /// [`Self::assign_attempt`] for a round's whole batch (decision 482): each
@@ -243,20 +244,20 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails (nothing is stored then).
     pub async fn claim_attempts(
         &self,
-        claims: &[(&str, &str, &str)],
+        claims: &[(&TaskInstanceId, &WorkerId, &AttemptId)],
         now: Timestamp,
-    ) -> Result<BTreeMap<String, u32>, DbError> {
+    ) -> Result<BTreeMap<TaskInstanceId, u32>, DbError> {
         // One transaction for every chunk (Grok's review): never part of a batch stored.
         Box::pin(self.atomically(self.claim_chunks(claims, now))).await
     }
 
     pub(super) async fn claim_chunks(
         &self,
-        claims: &[(&str, &str, &str)],
+        claims: &[(&TaskInstanceId, &WorkerId, &AttemptId)],
         now: Timestamp,
-    ) -> Result<BTreeMap<String, u32>, DbError> {
+    ) -> Result<BTreeMap<TaskInstanceId, u32>, DbError> {
         let now = db_time(now);
-        let mut tries: BTreeMap<String, u32> = BTreeMap::new();
+        let mut tries: BTreeMap<TaskInstanceId, u32> = BTreeMap::new();
         for chunk in claims.chunks(CLAIMS_PER_STATEMENT) {
             let ids: Vec<String> = (2..chunk.len() + 2)
                 .map(|n| format!("${n}{{uuid}}"))
@@ -268,20 +269,20 @@ impl Database {
                 ids.join(", ")
             );
             // The claim and its attempts in one transaction: never one without the other.
-            let claimed: BTreeMap<String, u32> = in_tx!(self, |tx, backend| {
+            let claimed: BTreeMap<TaskInstanceId, u32> = in_tx!(self, |tx, backend| {
                 let mut query =
-                    crate::query::query_as::<_, (String, i32)>(sql_text(backend, &claim))
+                    crate::query::query_as::<_, (TaskInstanceId, i32)>(sql_text(backend, &claim))
                         .bind(&now);
                 for (instance, _, _) in chunk {
                     query = query.bind(*instance);
                 }
-                let claimed: BTreeMap<String, u32> = query
+                let claimed: BTreeMap<TaskInstanceId, u32> = query
                     .fetch_all(&mut *tx)
                     .await?
                     .into_iter()
                     .map(|(id, n)| (id, u32::try_from(n).unwrap_or(0)))
                     .collect();
-                let rows: Vec<&(&str, &str, &str)> = chunk
+                let rows: Vec<&(&TaskInstanceId, &WorkerId, &AttemptId)> = chunk
                     .iter()
                     .filter(|(instance, _, _)| claimed.contains_key(*instance))
                     .collect();
@@ -330,10 +331,10 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails (nothing is stored then).
     pub async fn start_chained_attempt(
         &self,
-        instance_id: &str,
-        chained_run_id: &str,
+        instance_id: &TaskInstanceId,
+        chained_run_id: &RunId,
         now: Timestamp,
-    ) -> Result<Option<(String, u32)>, DbError> {
+    ) -> Result<Option<(AttemptId, u32)>, DbError> {
         const CLAIM: &str = "UPDATE task_instances SET state = 'running', \
             try_number = try_number + 1, ready_at = NULL, queued_reason = NULL, updated_at = $1{ts} \
             WHERE id = $2{uuid} AND state = 'queued'";
@@ -368,7 +369,7 @@ impl Database {
                 None
             }
         });
-        Ok(try_number.map(|n| (id, u32::try_from(n).unwrap_or(0))))
+        Ok(try_number.map(|n| (AttemptId::new(id), u32::try_from(n).unwrap_or(0))))
     }
 
     /// The `TriggerDagOperator` attempts still open (decision 361), each with the run it
@@ -418,16 +419,16 @@ impl Database {
                 row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9,
             );
             found.push(ChainedAttempt {
-                id,
-                instance_id,
-                run_id,
+                id: id.into(),
+                instance_id: instance_id.into(),
+                run_id: run_id.into(),
                 task_id: TaskId::new(&task_id).map_err(|e| DbError::InvalidData {
                     what: "task_instances.task_id",
                     reason: e.to_string(),
                 })?,
                 map_index,
                 started_at: parse_time("attempts.assigned_at", &at)?,
-                chained_run_id: chained,
+                chained_run_id: chained.into(),
                 chained_state: state.map(|s| from_name("runs.state", s)).transpose()?,
                 dag: self.dag_version(&version).await?,
                 cancel_requested: cancel,
@@ -452,7 +453,7 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails (nothing is stored then).
     pub async fn undo_assignment(
         &self,
-        attempt_id: &str,
+        attempt_id: &AttemptId,
         state: TaskInstanceState,
         ready_at: Option<Timestamp>,
         reason: Option<&str>,
@@ -504,7 +505,7 @@ impl Database {
         let mut waiting = Vec::with_capacity(rows.len());
         for (run_id, task_id, map_index, version_id, since) in rows {
             waiting.push(Unschedulable {
-                run_id,
+                run_id: run_id.into(),
                 task_id: task_id_of(task_id)?,
                 map_index,
                 dag: self.dag_version(&version_id).await?,
@@ -540,7 +541,10 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the database fails.
-    pub async fn not_final(&self, instance_ids: &[String]) -> Result<BTreeSet<String>, DbError> {
+    pub async fn not_final(
+        &self,
+        instance_ids: &[TaskInstanceId],
+    ) -> Result<BTreeSet<TaskInstanceId>, DbError> {
         const SQLITE: &str = "SELECT id FROM task_instances WHERE state NOT IN ('success', \
             'failed', 'cancelled', 'skipped', 'upstream_failed') \
             AND id IN (SELECT value FROM json_each($1))";
@@ -551,7 +555,7 @@ impl Database {
             return Ok(BTreeSet::new());
         }
         let list = crate::query::to_json(&instance_ids);
-        let waiting: Vec<String> = in_tx!(self, |tx, backend| {
+        let waiting: Vec<TaskInstanceId> = in_tx!(self, |tx, backend| {
             let query = match backend {
                 crate::backend::Backend::Sqlite => SQLITE,
                 crate::backend::Backend::Postgres => POSTGRES,
@@ -572,7 +576,7 @@ impl Database {
     /// [`DbError`] if the database fails.
     pub async fn requeue_unschedulable_of(
         &self,
-        instance_ids: &[String],
+        instance_ids: &[TaskInstanceId],
         now: Timestamp,
     ) -> Result<u64, DbError> {
         const SQLITE: &str = "UPDATE task_instances SET state = 'queued', ready_at = $1{ts}, \

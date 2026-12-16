@@ -9,6 +9,7 @@
 //!   that upstream's instance `i` (70 B). Every other edge into a mapped task counts its
 //!   upstream as a whole (70.1).
 
+use schedr_model::RunId;
 use std::collections::{BTreeMap, BTreeSet};
 
 use schedr_db::{Database, DbError};
@@ -328,7 +329,7 @@ pub fn kind_of(json: &Json) -> &'static str {
 /// for counts as read; anything else is read from the database as before.
 #[derive(Debug, Default)]
 pub struct Upstream {
-    asked: BTreeSet<(String, TaskId)>,
+    asked: BTreeSet<(RunId, TaskId)>,
     reads: schedr_db::attempts::UpstreamReads,
 }
 
@@ -338,7 +339,7 @@ impl Upstream {
     /// # Errors
     ///
     /// [`DbError`] if the database fails.
-    pub async fn read(db: &Database, wanted: BTreeSet<(String, TaskId)>) -> Result<Self, DbError> {
+    pub async fn read(db: &Database, wanted: BTreeSet<(RunId, TaskId)>) -> Result<Self, DbError> {
         let reads = db.upstream_of_runs(&wanted).await?;
         Ok(Self {
             asked: wanted,
@@ -348,13 +349,13 @@ impl Upstream {
 
     /// Whether every pair of `wanted` was read.
     #[must_use]
-    pub fn covers_all(&self, wanted: &BTreeSet<(String, TaskId)>) -> bool {
+    pub fn covers_all(&self, wanted: &BTreeSet<(RunId, TaskId)>) -> bool {
         wanted.is_subset(&self.asked)
     }
 
     /// Whether every one of `tasks` of `run_id` was read.
     #[must_use]
-    pub fn covers(&self, run_id: &str, tasks: &[&TaskId]) -> bool {
+    pub fn covers(&self, run_id: &RunId, tasks: &[&TaskId]) -> bool {
         tasks
             .iter()
             .all(|task| self.asked.contains(&(run_id.to_owned(), (*task).clone())))
@@ -362,7 +363,7 @@ impl Upstream {
 
     /// The outcomes of `tasks` of `run_id`, as [`Database::upstream_outcomes`] gives them.
     #[must_use]
-    pub fn outcomes(&self, run_id: &str, tasks: &[&TaskId]) -> BTreeMap<TaskId, Option<String>> {
+    pub fn outcomes(&self, run_id: &RunId, tasks: &[&TaskId]) -> BTreeMap<TaskId, Option<String>> {
         tasks
             .iter()
             .filter_map(|task| {
@@ -377,7 +378,7 @@ impl Upstream {
 
     /// The outputs of `tasks` of `run_id`, as [`Database::outputs_of`] gives them.
     #[must_use]
-    pub fn outputs(&self, run_id: &str, tasks: &[&TaskId]) -> BTreeMap<TaskId, Json> {
+    pub fn outputs(&self, run_id: &RunId, tasks: &[&TaskId]) -> BTreeMap<TaskId, Json> {
         tasks
             .iter()
             .filter_map(|task| {
@@ -416,7 +417,7 @@ pub fn upstream_wanted(task: &Task) -> BTreeSet<TaskId> {
 pub async fn sources(
     db: &Database,
     dag: &Dag,
-    run_id: &str,
+    run_id: &RunId,
     tasks: &BTreeSet<&TaskId>,
     known: impl Fn(&TaskId, i32) -> Option<TaskInstanceState>,
 ) -> Result<Sources, DbError> {
@@ -432,7 +433,7 @@ pub async fn sources(
 pub async fn sources_from(
     db: &Database,
     dag: &Dag,
-    run_id: &str,
+    run_id: &RunId,
     tasks: &BTreeSet<&TaskId>,
     known: impl Fn(&TaskId, i32) -> Option<TaskInstanceState>,
     upstream: Option<&Upstream>,
@@ -522,7 +523,7 @@ fn resource_setup(task: &Task) -> Option<&TaskId> {
 pub async fn inputs(
     db: &Database,
     dag: &Dag,
-    run_id: &str,
+    run_id: &RunId,
     at: (&Task, i32),
     resolved: &mut Resolved,
 ) -> Result<Json, InputsError> {
@@ -538,7 +539,7 @@ pub async fn inputs(
 pub async fn inputs_from(
     db: &Database,
     dag: &Dag,
-    run_id: &str,
+    run_id: &RunId,
     (task, map_index): (&Task, i32),
     resolved: &mut Resolved,
     read: Option<&Upstream>,
@@ -573,7 +574,7 @@ pub async fn inputs_from(
     // The mapped values' sources only while their resolved lists aren't known yet.
     let unresolved = dims.iter().enumerate().any(|(d, (_, dim))| {
         matches!(dim, Dim::Values(_))
-            && !resolved.contains_key(&(run_id.to_owned(), task.id.clone(), d))
+            && !resolved.contains_key(&(run_id.as_str().to_owned(), task.id.clone(), d))
     });
     let used = if unresolved && map_index >= 0 {
         upstream(task.references())
@@ -602,7 +603,7 @@ pub async fn inputs_from(
         let (element, outcome) = match dim {
             Dim::Values(value) => {
                 let list = resolved
-                    .entry((run_id.to_owned(), task.id.clone(), d))
+                    .entry((run_id.as_str().to_owned(), task.id.clone(), d))
                     .or_insert_with(|| {
                         resolve_mapped(value, &sources).unwrap_or_else(|error| {
                             tracing::warn!(

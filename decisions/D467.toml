@@ -16,4 +16,4 @@ history = "JOURNAL.md#D467"
 step = "M5.1k"
 also = ["observability"]
 code = ["crates/schedr-db/src/task_memory.rs", "crates/schedr-api/src/attempt_memory.rs", "crates/schedr-ui/src/task_memory.rs::memory_chart", "crates/schedr-ui/src/task_memory.rs::memory_rows"]
-checked = 2026-11-15
+checked = 2026-12-16

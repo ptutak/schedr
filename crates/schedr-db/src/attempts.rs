@@ -5,11 +5,15 @@
 //! `queued` (two passes can't assign it twice). An attempt's first end wins: delivery is at
 //! least once, so a repeated `Finished` changes nothing (see archive/PROJECT.md, Task assignment).
 
+use schedr_model::TaskInstanceId;
+use schedr_model::{
+    AttemptId, AttemptStatus, CleanupResult, Dag, DagId, RunId, RunKind, TaskId, TaskInstanceState,
+    WorkerId,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use schedr_model::{AttemptStatus, CleanupResult, Dag, DagId, RunKind, TaskId, TaskInstanceState};
 use uuid::Uuid;
 
 use crate::database::{Database, DbError, VersionCode};
@@ -116,17 +120,17 @@ use starts::UNSTARTED_ATTEMPTS;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredAttempt {
     /// Its ID.
-    pub id: String,
+    pub id: AttemptId,
     /// Its task instance.
-    pub instance_id: String,
+    pub instance_id: TaskInstanceId,
     /// The run.
-    pub run_id: String,
+    pub run_id: RunId,
     /// The task.
     pub task_id: TaskId,
     /// Its try number.
     pub try_number: u32,
     /// The worker it was assigned to.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// How it ended; `None` while it runs.
     pub status: Option<AttemptStatus>,
     /// Whether the worker reported `Started`.
@@ -149,7 +153,7 @@ impl StoredAttempt {
     /// holder. What a worker holding it names it by.
     #[must_use]
     pub fn hold(&self) -> schedr_model::hold::HoldId {
-        schedr_model::hold::HoldId::new(&self.id, self.cleanup_holder)
+        schedr_model::hold::HoldId::new(self.id.as_str(), self.cleanup_holder)
     }
 }
 
@@ -191,7 +195,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the statement fails or a row doesn't read.
-    pub async fn attempt(&self, attempt_id: &str) -> Result<Option<StoredAttempt>, DbError> {
+    pub async fn attempt(&self, attempt_id: &AttemptId) -> Result<Option<StoredAttempt>, DbError> {
         let query = ATTEMPT_BY_ID;
         let row: Option<AttemptRow> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, query))
@@ -209,7 +213,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn open_attempts(
         &self,
-        worker_id: Option<&str>,
+        worker_id: Option<&WorkerId>,
     ) -> Result<Vec<StoredAttempt>, DbError> {
         let query = OPEN_ATTEMPTS;
         let rows: Vec<AttemptRow> = on_pool!(self, |pool, backend| {
@@ -227,7 +231,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or stored data doesn't read.
-    pub async fn attempts_by_ids(&self, ids: &[&str]) -> Result<Vec<StoredAttempt>, DbError> {
+    pub async fn attempts_by_ids(&self, ids: &[&AttemptId]) -> Result<Vec<StoredAttempt>, DbError> {
         const BY_IDS: &str = "SELECT a.id{text}, a.task_instance_id{text}, t.run_id{text}, \
             t.task_id, a.try_number, a.worker_id, a.status, a.started_at IS NOT NULL, \
             t.map_index, a.task_result IS NOT NULL, a.cleanup_moves, a.cleanup_holder, \
@@ -271,12 +275,12 @@ fn stored_attempt(row: AttemptRow) -> Result<StoredAttempt, DbError> {
         moving,
     ) = row;
     Ok(StoredAttempt {
-        id,
-        instance_id,
-        run_id,
+        id: id.into(),
+        instance_id: instance_id.into(),
+        run_id: run_id.into(),
         task_id: task_id_of(task_id)?,
         try_number: u32::try_from(try_number).unwrap_or(0),
-        worker_id: worker_id.unwrap_or_default(),
+        worker_id: WorkerId::new(worker_id.unwrap_or_default()),
         status: status
             .map(|s| from_name("attempts.status", s))
             .transpose()?,

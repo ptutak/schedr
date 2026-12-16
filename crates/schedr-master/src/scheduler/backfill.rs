@@ -6,7 +6,7 @@
 
 use jiff::Timestamp;
 use schedr_db::backfills::NewBackfill;
-use schedr_model::{DagId, RunKind, RunState};
+use schedr_model::{DagId, RunId, RunKind, RunState};
 
 use super::{Scheduler, SchedulerError, new_run, run_params};
 use crate::fire_times::FireTimes;
@@ -193,7 +193,7 @@ impl Scheduler {
                 let mut new = new_run(active, RunKind::Backfill, window, now, by, params);
                 new.state = RunState::Queued;
                 new.backfill_id = Some(backfill.id);
-                let run_id = uuid::Uuid::now_v7().to_string();
+                let run_id = RunId::new(uuid::Uuid::now_v7().to_string());
                 self.db.insert_run_as(&run_id, &new).await?;
             }
             Ok(())

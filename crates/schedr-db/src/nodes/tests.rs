@@ -1,3 +1,4 @@
+use schedr_model::WorkerId;
 use std::time::Duration;
 
 use pretty_assertions::assert_eq;
@@ -118,7 +119,7 @@ async fn a_workers_node_is_recorded_after_its_registration() {
     for id in ["w1", "w2"] {
         db.register_worker(
             &WorkerRegistration {
-                id,
+                id: &WorkerId::new(id),
                 incarnation: "0190a0a0-0000-7000-8000-000000000001",
                 protocol_version: "1.0",
                 schedr_version: "1.0.0",
@@ -133,21 +134,21 @@ async fn a_workers_node_is_recorded_after_its_registration() {
         .unwrap();
     }
     let config = json!({"worker": {"slots": 2}});
-    db.set_worker_node("w1", Some("m-a"), Some("p1"), Some(&config))
+    db.set_worker_node(&WorkerId::new("w1"), Some("m-a"), Some("p1"), Some(&config))
         .await
         .unwrap();
     assert_eq!(
         db.worker_nodes().await.unwrap(),
         vec![
             WorkerNode {
-                worker_id: "w1".to_owned(),
+                worker_id: WorkerId::new("w1".to_owned()),
                 master_id: Some("m-a".to_owned()),
                 process_id: Some("p1".to_owned()),
                 config: Some(config),
                 usage: None,
             },
             WorkerNode {
-                worker_id: "w2".to_owned(),
+                worker_id: WorkerId::new("w2".to_owned()),
                 master_id: None,
                 process_id: None,
                 config: None,
@@ -207,7 +208,7 @@ async fn a_masters_and_a_workers_usage_are_stored_and_read_back() {
     for id in ["w1", "w2"] {
         db.register_worker(
             &WorkerRegistration {
-                id,
+                id: &WorkerId::new(id),
                 incarnation: "0190a0a0-0000-7000-8000-000000000001",
                 protocol_version: "2.1",
                 schedr_version: "1.1.0",
@@ -221,7 +222,7 @@ async fn a_masters_and_a_workers_usage_are_stored_and_read_back() {
         .await
         .unwrap();
     }
-    db.set_worker_usage("w1", &usage, ts("2026-11-14T10:00:00Z"))
+    db.set_worker_usage(&WorkerId::new("w1"), &usage, ts("2026-11-14T10:00:00Z"))
         .await
         .unwrap();
     let nodes = db.worker_nodes().await.unwrap();

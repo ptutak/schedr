@@ -150,7 +150,10 @@ fn an_extension_tasks_cleanup_is_its_plugins_and_only_its() {
 fn an_extension_no_connected_worker_offers_is_warned_about_not_refused() {
     let ext = extension_task("spark", "spark", "1.1", &json!({}));
     let dag = dag_with(&json!({"tasks": [ext], "edges": []}));
-    let offered = BTreeSet::from([("spark".to_owned(), "1.0".to_owned())]);
+    let offered = BTreeSet::from([crate::workers::ExtensionRef {
+        name: "spark".to_owned(),
+        version: "1.0".to_owned(),
+    }]);
     let checks = Checks {
         extensions: Some(&offered),
         ..Checks::new(MASTER, LIMIT)
@@ -159,7 +162,10 @@ fn an_extension_no_connected_worker_offers_is_warned_about_not_refused() {
     assert_eq!(files[0].dags.len(), 1, "kept: a worker may connect later");
     assert_eq!(files[0].warnings.len(), 1, "{:?}", files[0].warnings);
     assert!(files[0].warnings[0].contains("no connected worker offers extension `spark` 1.1"));
-    let offered = BTreeSet::from([("spark".to_owned(), "1.1".to_owned())]);
+    let offered = BTreeSet::from([crate::workers::ExtensionRef {
+        name: "spark".to_owned(),
+        version: "1.1".to_owned(),
+    }]);
     let checks = Checks {
         extensions: Some(&offered),
         ..Checks::new(MASTER, LIMIT)

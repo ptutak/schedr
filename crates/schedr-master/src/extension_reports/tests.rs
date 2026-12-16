@@ -1,5 +1,6 @@
 //! The writer of extensions' reports (decision 521).
 
+use schedr_model::WorkerId;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -34,7 +35,7 @@ fn events(worker: &str, extension: &str, count: usize) -> Report {
         })
         .collect();
     Report::Events {
-        worker_id: worker.to_owned(),
+        worker_id: WorkerId::new(worker.to_owned()),
         sent,
         now: Timestamp::now(),
     }
@@ -180,15 +181,23 @@ fn an_attempts_phase_changes_are_kept_its_progress_ticks_coalesced_and_its_links
     ] {
         attempt_report(
             &mut flush,
-            "w1".to_owned(),
+            WorkerId::new("w1".to_owned()),
             status(attempt, phase, progress),
         );
     }
-    attempt_report(&mut flush, "w1".to_owned(), link("Pod", "https://a"));
-    attempt_report(&mut flush, "w1".to_owned(), link("Pod", "https://b"));
     attempt_report(
         &mut flush,
-        "w1".to_owned(),
+        WorkerId::new("w1".to_owned()),
+        link("Pod", "https://a"),
+    );
+    attempt_report(
+        &mut flush,
+        WorkerId::new("w1".to_owned()),
+        link("Pod", "https://b"),
+    );
+    attempt_report(
+        &mut flush,
+        WorkerId::new("w1".to_owned()),
         link("Bad", "javascript:alert(1)"),
     );
     // B292: each status keeps its extension's version, as reported.
@@ -267,7 +276,7 @@ fn reports_are_kept_apart_by_worker_and_made_storable() {
         report("w2", attempt, "", Some(("Pod", "https://forged"))),
         report("w1", "not-a-uuid", "running", None),
     ] {
-        attempt_report(&mut flush, worker, reported);
+        attempt_report(&mut flush, WorkerId::new(worker), reported);
     }
     let workers: Vec<&str> = flush
         .statuses
@@ -291,7 +300,7 @@ fn gauge(value: f64) -> ExtensionSample {
     ExtensionSample {
         name: "dummy".to_owned(),
         version: "1.0".to_owned(),
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
         metric: "in_flight".to_owned(),
         labels: std::collections::BTreeMap::new(),
         step_s: 60,
@@ -336,7 +345,7 @@ fn figures(worker: &str, extension: &str) -> Report {
         "metrics": [{"name": "jobs", "kind": "counter", "series": [{"value": 1.0}]}],
     });
     Report::Figures {
-        worker_id: worker.to_owned(),
+        worker_id: WorkerId::new(worker.to_owned()),
         sent: vec![serde_json::to_vec(&figures).unwrap()],
         now: Timestamp::now(),
     }
@@ -403,7 +412,7 @@ fn queued(worker: &str, queue: &str) -> Report {
                      "series": [{"labels": {"queue": queue}, "value": 1.0}]}],
     });
     Report::Figures {
-        worker_id: worker.to_owned(),
+        worker_id: WorkerId::new(worker.to_owned()),
         sent: vec![serde_json::to_vec(&figures).unwrap()],
         now: Timestamp::now(),
     }

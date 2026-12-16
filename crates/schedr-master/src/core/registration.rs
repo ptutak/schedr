@@ -5,17 +5,20 @@ use super::{
     PROTOCOL_VERSION, Timestamp, WorkerRegistration, check_worker_version, master_message, millis,
     pb, root_uses,
 };
+use schedr_model::{TriggerInstanceId, WorkerId};
+
+use crate::workers::ExtensionRef;
 
 /// The extensions `register` offers, by name and version (decision 510).
-pub(super) fn offered_extensions(register: &pb::Register) -> BTreeSet<(String, String)> {
+pub(super) fn offered_extensions(register: &pb::Register) -> BTreeSet<ExtensionRef> {
     register
         .extensions
         .iter()
         .flat_map(|offer| {
-            offer
-                .versions
-                .iter()
-                .map(|version| (offer.name.clone(), version.clone()))
+            offer.versions.iter().map(|version| ExtensionRef {
+                name: offer.name.clone(),
+                version: version.clone(),
+            })
         })
         .collect()
 }
@@ -24,7 +27,7 @@ impl MasterCore {
     /// What `worker_id`'s connection was before a registration ([`Self::register`] changes
     /// it): what [`Self::registration_undone`] puts back.
     #[must_use]
-    pub fn before_registration(&self, worker_id: &str) -> BeforeRegistration {
+    pub fn before_registration(&self, worker_id: &WorkerId) -> BeforeRegistration {
         BeforeRegistration(self.connections.get(worker_id).cloned())
     }
 
@@ -37,7 +40,7 @@ impl MasterCore {
     /// unknown before the database's write (the registration records the connection only after
     /// it), known and not live after it, so its lease ends it. Memory only: the database's word
     /// is the next leader's.
-    pub fn registration_undone(&mut self, worker_id: &str, before: &BeforeRegistration) {
+    pub fn registration_undone(&mut self, worker_id: &WorkerId, before: &BeforeRegistration) {
         self.not_live(worker_id);
         match &before.0 {
             Some(connection) => {
@@ -61,7 +64,7 @@ impl MasterCore {
     /// session together (agy's sixth review of M5.3g: a third place left the worker connected
     /// at the dispatcher, rounds picking a worker with no stream; M5.3i). Whether it was live.
     /// Memory only.
-    pub(super) fn not_live(&mut self, worker_id: &str) -> bool {
+    pub(super) fn not_live(&mut self, worker_id: &WorkerId) -> bool {
         let was = self
             .connections
             .get_mut(worker_id)
@@ -75,7 +78,7 @@ impl MasterCore {
     /// Whether this master knows `worker_id` (registered, or read back): only then does its
     /// loss forget what was kept for it.
     #[must_use]
-    pub fn knows(&self, worker_id: &str) -> bool {
+    pub fn knows(&self, worker_id: &WorkerId) -> bool {
         self.connections.contains_key(worker_id)
     }
 
@@ -107,7 +110,7 @@ impl MasterCore {
     #[must_use]
     pub fn replaces(&self, register: &pb::Register) -> bool {
         self.connections
-            .get(&register.worker_id)
+            .get(register.worker_id.as_str())
             .is_some_and(|known| {
                 known.live
                     && known.incarnation == register.incarnation_id
@@ -118,7 +121,7 @@ impl MasterCore {
     /// Why `register` is refused as no newer than what its incarnation registered (decision 525,
     /// B302: a `Register` held on its way, its journal older, taken as the truth).
     pub(super) fn stale(&self, register: &pb::Register) -> Option<String> {
-        let known = self.connections.get(&register.worker_id)?;
+        let known = self.connections.get(register.worker_id.as_str())?;
         let registered = known.newest?;
         (known.incarnation == register.incarnation_id && register.connection <= registered).then(|| {
             format!(
@@ -132,7 +135,7 @@ impl MasterCore {
 
     /// Whether a worker has a live stream.
     #[must_use]
-    pub fn is_live(&self, worker_id: &str) -> bool {
+    pub fn is_live(&self, worker_id: &WorkerId) -> bool {
         self.connections.get(worker_id).is_some_and(|c| c.live)
     }
 
@@ -149,7 +152,7 @@ impl MasterCore {
         now: Timestamp,
     ) -> Result<(pb::Registered, Vec<Outgoing>), CoreError> {
         self.check(register)?;
-        let worker_id = register.worker_id.as_str();
+        let worker_id = &WorkerId::new(register.worker_id.as_str());
         if self.is_live(worker_id) && !self.replaces(register) {
             return Err(CoreError::Refused(format!(
                 "worker `{worker_id}` already has a live stream"
@@ -163,8 +166,12 @@ impl MasterCore {
                 // Its report settles only its own process's runs (agy's tenth review of M5.3j:
                 // each run records its incarnation).
                 let process = (worker_id, register.incarnation_id.as_str());
-                let reported = &register.running_triggers[..];
-                let triggers = self.triggers_on_register(process, reported, now).await;
+                let reported: Vec<TriggerInstanceId> = register
+                    .running_triggers
+                    .iter()
+                    .map(|instance| TriggerInstanceId::new(instance.as_str()))
+                    .collect();
+                let triggers = self.triggers_on_register(process, &reported, now).await;
                 triggers.map(|triggers| {
                     outgoing.extend(triggers);
                     (registered, outgoing)
@@ -205,7 +212,7 @@ impl MasterCore {
         let process_id = Some(register.process_id.as_str()).filter(|id| !id.is_empty());
         self.db
             .set_worker_node(
-                &register.worker_id,
+                &WorkerId::new(register.worker_id.as_str()),
                 self.db.fenced_as(),
                 process_id,
                 config.as_ref(),
@@ -221,7 +228,7 @@ impl MasterCore {
         register: &pb::Register,
         now: Timestamp,
     ) -> Result<(), CoreError> {
-        let worker_id = register.worker_id.as_str();
+        let worker_id = &WorkerId::new(register.worker_id.as_str());
         let reported = register
             .journal
             .iter()
@@ -232,7 +239,7 @@ impl MasterCore {
             .incarnation_replaced(worker_id, &reported, now)
             .await?;
         tracing::warn!(
-            worker_id,
+            %worker_id,
             unreported = ended,
             "worker restarted (a new incarnation): the attempts it doesn't report end lost once \
              the old one's lease is over (possibly out of memory)"
@@ -253,7 +260,7 @@ impl MasterCore {
         register: &pb::Register,
         now: Timestamp,
     ) -> Result<(), CoreError> {
-        let worker_id = register.worker_id.as_str();
+        let worker_id = &WorkerId::new(register.worker_id.as_str());
         let replaced = self
             .connections
             .get(worker_id)
@@ -279,7 +286,7 @@ impl MasterCore {
         register: &pb::Register,
         now: Timestamp,
     ) -> Result<(pb::Registered, Vec<Outgoing>), CoreError> {
-        let worker_id = register.worker_id.as_str();
+        let worker_id = &WorkerId::new(register.worker_id.as_str());
         self.reconcile(register, now).await?;
         let protocol = register
             .protocol
@@ -365,7 +372,7 @@ impl MasterCore {
             drained: self
                 .dispatcher
                 .workers()
-                .get(&register.worker_id)
+                .get(register.worker_id.as_str())
                 .is_some_and(|worker| worker.drained),
         };
         Ok((registered, outgoing))
@@ -373,7 +380,7 @@ impl MasterCore {
 
     pub(super) async fn journal_decision(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         entry: &pb::JournalEntry,
         now: Timestamp,
     ) -> Result<(pb::AttemptDecision, u32, Option<Outgoing>), CoreError> {
@@ -388,7 +395,7 @@ impl MasterCore {
         if holder
             && attempt.worker_id.is_empty()
             && attempt.status.is_none()
-            && self.db.cleanup_moved_from(&attempt.id).await?.as_deref() == Some(worker_id)
+            && self.db.cleanup_moved_from(&attempt.id).await?.as_ref() == Some(worker_id)
         {
             // A cleanup that ended while its worker was away, waiting to move: its
             // `Finished`, sent again, counts and the move is dropped (decision 282). Not
@@ -412,7 +419,7 @@ impl MasterCore {
             // added to the attempt's (B169). One that ended is sent again for that. Only hold 0,
             // the task's own run, owes it (decision 535; agy's fifth review of B304).
             if hold.ran_the_task()
-                && self.db.rest_owed_by(&attempt.id).await?.as_deref() == Some(worker_id)
+                && self.db.rest_owed_by(&attempt.id).await?.as_ref() == Some(worker_id)
             {
                 if finished {
                     return Ok((pb::AttemptDecision::Continue, 0, None));
@@ -464,10 +471,10 @@ impl MasterCore {
     /// The registering worker's connection, as this master knows it from now; a process it
     /// replaces retired first ([`Self::retire_process`]).
     pub(super) fn connect(&mut self, register: &pb::Register, now: Timestamp) {
-        let worker_id = register.worker_id.as_str();
+        let worker_id = &WorkerId::new(register.worker_id.as_str());
         self.retire_process(worker_id, Some(&register.incarnation_id));
         self.connections.insert(
-            worker_id.to_owned(),
+            WorkerId::new(worker_id.to_owned()),
             Connection {
                 incarnation: register.incarnation_id.clone(),
                 newest: Some(register.connection),

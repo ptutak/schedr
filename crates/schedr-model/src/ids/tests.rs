@@ -311,3 +311,17 @@ fn an_event_prefix_matches_names_starting_with_its_segments() {
          (`orders.` for `orders.paid`)"
     );
 }
+
+#[test]
+fn a_dag_or_task_id_compares_with_its_string() {
+    let dag = DagId::new("etl").unwrap();
+    let task = TaskId::new("extract").unwrap();
+    assert_eq!(dag, "etl");
+    assert_eq!(dag, *"etl");
+    assert_eq!(dag, "etl".to_owned());
+    assert_eq!("etl", dag);
+    assert_eq!(*"etl", dag);
+    assert_eq!("etl".to_owned(), dag);
+    assert_ne!(task, "load");
+    assert_eq!("extract", task);
+}

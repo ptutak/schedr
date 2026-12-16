@@ -4,6 +4,7 @@ use super::{
     AttemptStatus, BTreeSet, CleanupResult, Database, DbError, Timestamp, db_time, in_tx, on_pool,
     sql, sql_text,
 };
+use schedr_model::AttemptId;
 
 /// How an attempt ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +80,11 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the write fails.
-    pub async fn set_task_result(&self, attempt_id: &str, result: &[u8]) -> Result<(), DbError> {
+    pub async fn set_task_result(
+        &self,
+        attempt_id: &AttemptId,
+        result: &[u8],
+    ) -> Result<(), DbError> {
         // The first stands: a cleanup that moved reports no result of its own.
         const SET: &str = "UPDATE attempts SET task_result = $1 \
             WHERE id = $2{uuid} AND status IS NULL AND task_result IS NULL";
@@ -98,7 +103,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails.
-    pub async fn task_result(&self, attempt_id: &str) -> Result<Option<Vec<u8>>, DbError> {
+    pub async fn task_result(&self, attempt_id: &AttemptId) -> Result<Option<Vec<u8>>, DbError> {
         const GET: &str = "SELECT task_result FROM attempts WHERE id = $1{uuid}";
         let row: Option<(Option<Vec<u8>>,)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, GET))
@@ -118,11 +123,11 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails.
     pub async fn end_attempts(
         &self,
-        ends: &[(&str, &AttemptEnd)],
+        ends: &[(&AttemptId, &AttemptEnd)],
         now: Timestamp,
-    ) -> Result<BTreeSet<String>, DbError> {
+    ) -> Result<BTreeSet<AttemptId>, DbError> {
         let now = db_time(now);
-        let mut recorded = BTreeSet::new();
+        let mut recorded: BTreeSet<AttemptId> = BTreeSet::new();
         in_tx!(self, |tx, backend| {
             for chunk in ends.chunks(ENDS_PER_STATEMENT) {
                 let rows: Vec<String> = (0..chunk.len())
@@ -175,7 +180,7 @@ impl Database {
                     rows.join(", ")
                 );
                 let mut update =
-                    crate::query::query_scalar::<_, String>(sql_text(backend, &text)).bind(&now);
+                    crate::query::query_scalar::<_, AttemptId>(sql_text(backend, &text)).bind(&now);
                 for (attempt_id, end) in chunk {
                     let cleanup = end.cleanup.as_ref();
                     update = update
@@ -221,7 +226,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn end_attempt(
         &self,
-        attempt_id: &str,
+        attempt_id: &AttemptId,
         end: &AttemptEnd,
         now: Timestamp,
     ) -> Result<bool, DbError> {

@@ -9,6 +9,7 @@
 //! its lines. What was dropped is said, per run or DAG, by a line of its own in the next write;
 //! the runs and DAGs written to are pruned to their newest lines at the prune interval.
 
+use schedr_model::{DagId, RunId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -51,14 +52,14 @@ impl Pending {
 /// A line of a task's, in its run's timeline (its map index if a mapped one's).
 #[must_use]
 pub fn of_task(
-    (run_id, task_id, map_index): (&str, &schedr_model::TaskId, i32),
+    (run_id, task_id, map_index): (&RunId, &schedr_model::TaskId, i32),
     level: Level,
     message: String,
     now: Timestamp,
 ) -> TimelineLine {
     TimelineLine {
         about: About::Run {
-            run_id: run_id.to_owned(),
+            run_id: RunId::new(run_id.to_owned()),
             task: Some((task_id.to_string(), (map_index >= 0).then_some(map_index))),
         },
         at: now,
@@ -69,7 +70,7 @@ pub fn of_task(
 
 /// A line of a run's own, in its timeline.
 #[must_use]
-pub fn of_run(run_id: &str, level: Level, message: String, now: Timestamp) -> TimelineLine {
+pub fn of_run(run_id: &RunId, level: Level, message: String, now: Timestamp) -> TimelineLine {
     TimelineLine {
         about: About::Run {
             run_id: run_id.to_owned(),
@@ -83,9 +84,9 @@ pub fn of_run(run_id: &str, level: Level, message: String, now: Timestamp) -> Ti
 
 /// A line of a DAG's own (its trigger's), in its timeline.
 #[must_use]
-pub fn of_dag(dag_id: &str, level: Level, message: String, now: Timestamp) -> TimelineLine {
+pub fn of_dag(dag_id: &DagId, level: Level, message: String, now: Timestamp) -> TimelineLine {
     TimelineLine {
-        about: About::Dag(dag_id.to_owned()),
+        about: About::Dag(dag_id.as_str().to_owned()),
         at: now,
         level,
         message,
@@ -231,10 +232,17 @@ fn count_drop(dropped: &mut BTreeMap<Of, u64>, line: &TimelineLine) {
     }
 }
 
+/// `name` added to `set`, a run's or a DAG's, while it holds fewer than [`TOUCHED_KEPT`].
+fn touch_one<T: Ord>(set: &mut BTreeSet<T>, name: T) {
+    if set.len() < TOUCHED_KEPT || set.contains(&name) {
+        set.insert(name);
+    }
+}
+
 /// `carried` in its order, then the names of `touched` not among them.
-fn carried_first(carried: Vec<String>, touched: BTreeSet<String>) -> Vec<String> {
-    let seen: BTreeSet<&String> = carried.iter().collect();
-    let new: Vec<String> = touched
+fn carried_first<T: Ord>(carried: Vec<T>, touched: BTreeSet<T>) -> Vec<T> {
+    let seen: BTreeSet<&T> = carried.iter().collect();
+    let new: Vec<T> = touched
         .into_iter()
         .filter(|name| !seen.contains(name))
         .collect();
@@ -257,10 +265,10 @@ struct Writer {
     db: Database,
     settings: TimelineSettings,
     /// The runs and DAGs written to since the last prune.
-    touched: (BTreeSet<String>, BTreeSet<String>),
+    touched: (BTreeSet<RunId>, BTreeSet<String>),
     /// The runs and DAGs a cut-off prune didn't reach, in its order: pruned first next time,
     /// so those written to again can't keep them waiting (agy's third review of M5.3k).
-    carried: (Vec<String>, Vec<String>),
+    carried: (Vec<RunId>, Vec<String>),
     pruned_at: Instant,
 }
 
@@ -332,12 +340,9 @@ impl Writer {
     fn touch(&mut self, runs: Vec<TimelineLine>, dags: Vec<TimelineLine>) {
         let names = runs.into_iter().chain(dags).map(|line| line.about);
         for about in names {
-            let (set, name) = match about {
-                About::Run { run_id, .. } => (&mut self.touched.0, run_id),
-                About::Dag(dag) => (&mut self.touched.1, dag),
-            };
-            if set.len() < TOUCHED_KEPT || set.contains(&name) {
-                set.insert(name);
+            match about {
+                About::Run { run_id, .. } => touch_one(&mut self.touched.0, run_id),
+                About::Dag(dag) => touch_one(&mut self.touched.1, dag),
             }
         }
     }

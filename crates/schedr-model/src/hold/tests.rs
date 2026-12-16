@@ -15,7 +15,7 @@ fn a_moved_cleanups_hold_carries_its_number() {
     let hold = HoldId::new(ATTEMPT, 2);
     assert_eq!(hold.to_string(), format!("{ATTEMPT}_2"));
     let parsed = HoldId::parse(&format!("{ATTEMPT}_2"));
-    assert_eq!((parsed.attempt(), parsed.holder()), (ATTEMPT, 2));
+    assert_eq!((parsed.attempt().as_str(), parsed.holder()), (ATTEMPT, 2));
     assert!(!parsed.ran_the_task());
     assert_eq!(HoldId::new(ATTEMPT, 0), HoldId::own(ATTEMPT));
 }
@@ -32,7 +32,7 @@ fn a_suffix_that_isnt_a_holder_stays_part_of_the_id() {
     ] {
         let parsed = HoldId::parse(&wire);
         assert_eq!(
-            (parsed.attempt(), parsed.holder()),
+            (parsed.attempt().as_str(), parsed.holder()),
             (wire.as_str(), 0),
             "{wire}"
         );

@@ -10,6 +10,7 @@ use axum::extract::{Path, State};
 use jiff::{SignedDuration, Timestamp};
 use schedr_db::dags::StoredDag;
 use schedr_db::task_memory::{AttemptPeak, TaskPeaks};
+use schedr_model::TaskId;
 
 use crate::error::ApiError;
 use crate::routes::{ApiResult, known_dag, parse_dag_id};
@@ -35,11 +36,12 @@ pub async fn task_memory(
     Path((dag_id, task_id)): Path<(String, String)>,
 ) -> ApiResult<AttemptMemoryList> {
     let dag_id = parse_dag_id(&dag_id)?;
+    let task_id = TaskId::new(task_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let dag = known_dag(&state, &dag_id).await?;
     let attempts = state
         .db
         .task_attempt_peaks(
-            dag_id.as_str(),
+            &dag_id,
             &task_id,
             CHARTED_ATTEMPTS,
             state.limits.memory_peaks_runs,
@@ -55,7 +57,7 @@ pub async fn task_memory(
         )));
     }
     Ok(Json(AttemptMemoryList {
-        task_id,
+        task_id: String::from(task_id),
         limit_bytes: defined.flatten(),
         attempts: attempts.into_iter().map(view).collect(),
     }))
@@ -77,7 +79,7 @@ pub async fn dag_memory(
         .unwrap_or(Timestamp::UNIX_EPOCH);
     let peaks = state
         .db
-        .dag_task_peaks(dag_id.as_str(), since, state.limits.memory_peaks_runs)
+        .dag_task_peaks(&dag_id, since, state.limits.memory_peaks_runs)
         .await?;
     Ok(Json(DagMemoryList {
         since,
@@ -96,8 +98,8 @@ fn limits(dag: &StoredDag) -> Vec<(String, Option<u64>)> {
 
 fn view(peak: AttemptPeak) -> AttemptMemoryView {
     AttemptMemoryView {
-        attempt_id: peak.attempt_id,
-        run_id: peak.run_id,
+        attempt_id: String::from(peak.attempt_id),
+        run_id: String::from(peak.run_id),
         map_index: peak.map_index,
         try_number: peak.try_number,
         status: peak.status,
@@ -130,7 +132,7 @@ fn ranked(peaks: Vec<TaskPeaks>, limits: &[(String, Option<u64>)]) -> Vec<TaskPe
                 oom_killed: task.oom_killed,
                 limit_bytes,
                 of_limit,
-                task_id: task.task_id,
+                task_id: String::from(task.task_id),
             })
         })
         .collect();

@@ -4,6 +4,7 @@ use super::{
     BTreeMap, BTreeSet, CoreError, MasterCore, Outgoing, ParseAssignment, ParseKey, Timestamp,
     master_message, pb,
 };
+use schedr_model::WorkerId;
 
 impl MasterCore {
     /// The script roots each DAG root uses, as workers fold them: those no alive worker has
@@ -101,7 +102,7 @@ impl MasterCore {
         register: &pb::Register,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
-        let worker_id = register.worker_id.as_str();
+        let worker_id = &WorkerId::new(register.worker_id.as_str());
         let mut outgoing = Vec::new();
         // Before anything hands jobs out, so one going back to it goes once (B235).
         let released = self.discovery.release_jobs(worker_id);
@@ -148,7 +149,7 @@ impl MasterCore {
     /// A worker's `CodeVersionChanged`, its writes one transaction.
     pub(super) async fn code_version_changed(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         root: &pb::RootHash,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
@@ -168,7 +169,7 @@ impl MasterCore {
 
     pub(super) async fn root_reported(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         root: &pb::RootHash,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {

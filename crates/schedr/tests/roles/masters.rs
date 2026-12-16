@@ -7,8 +7,7 @@ fn a_second_master_waits_as_a_standby_and_takes_over_when_the_first_dies() {
     // One master per database (2.10): the lease, renewed by one statement, works through any
     // pooler; a second master waits, and takes over once the first's lease expires.
     let mut cluster = Cluster::new(Some(postgres_database()), "100ms");
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     // The harness's lease (6 s) and query timeout (2 s, the pool's acquire timeout too): 1 s
     // gave up at the master's start under the suite's I/O stall (B247), and a longer one would
     // make the master's lead outlast the harness's 5 s worker lease.
@@ -57,8 +56,7 @@ fn a_deployment_shows_its_leader_standby_and_workers_with_their_configurations_m
     let (credentials, _) = rest.split_once('@').unwrap();
     let password = credentials.split_once(':').unwrap().1.to_owned();
     let mut cluster = Cluster::new(Some(url), "100ms");
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     cluster.start("master");
     cluster.start("webserver");
     cluster.wait("the first master to lead", || {

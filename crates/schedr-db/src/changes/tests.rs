@@ -1,6 +1,6 @@
 use pretty_assertions::assert_eq;
 use rstest::rstest;
-use schedr_model::{Dag, RunKind, RunState};
+use schedr_model::{Dag, DagId, RunId, RunKind, RunState, TaskId, WorkerId};
 use serde_json::json;
 use sqlx::AssertSqlSafe;
 
@@ -17,8 +17,8 @@ fn sync() -> DagId {
 }
 
 #[rstest]
-#[case("run r1 sync", Some(Change::Run { run_id: "r1".to_owned(), dag_id: DagId::new("sync").unwrap() }))]
-#[case("run r1 etl:a/b.py#sync", Some(Change::Run { run_id: "r1".to_owned(), dag_id: sync() }))]
+#[case("run r1 sync", Some(Change::Run { run_id: RunId::new("r1".to_owned()), dag_id: DagId::new("sync").unwrap() }))]
+#[case("run r1 etl:a/b.py#sync", Some(Change::Run { run_id: RunId::new("r1".to_owned()), dag_id: sync() }))]
 #[case("dag sync", Some(Change::Dag { dag_id: DagId::new("sync").unwrap() }))]
 #[case("workers", Some(Change::Workers))]
 #[case("run r1", None)]
@@ -40,7 +40,7 @@ async fn with_dag() -> (Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-10-01T00:00:00Z"),
             files: &[],
         })
@@ -64,7 +64,7 @@ async fn with_dag() -> (Database, String) {
     (db, version)
 }
 
-async fn add_run(db: &Database, version: &str, planned_for: &str) -> String {
+async fn add_run(db: &Database, version: &str, planned_for: &str) -> RunId {
     db.insert_run(&NewRun {
         params: &crate::runs::NO_PARAMS,
         event: None,
@@ -120,13 +120,22 @@ async fn a_wait_step_switched_off_or_on_changes_its_dag() {
     let (db, _version) = with_dag().await;
     let mut changes = db.changes(POLL_INTERVAL).await.unwrap().unwrap();
     let dag = sync();
-    db.strike_wait_step((dag.as_str(), "waits"), 1, "h1", ts("2026-10-14T03:00:00Z"))
-        .await
-        .unwrap();
+    db.strike_wait_step(
+        (&dag, &TaskId::new("waits").unwrap()),
+        1,
+        "h1",
+        ts("2026-10-14T03:00:00Z"),
+    )
+    .await
+    .unwrap();
     assert!(changes.next().await.unwrap().contains(&Change::Dag {
         dag_id: dag.clone()
     }));
-    assert!(db.clear_wait_step(dag.as_str(), "waits").await.unwrap());
+    assert!(
+        db.clear_wait_step(&dag, &TaskId::new("waits").unwrap())
+            .await
+            .unwrap()
+    );
     assert!(
         changes
             .next()

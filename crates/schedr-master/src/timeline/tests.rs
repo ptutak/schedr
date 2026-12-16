@@ -1,11 +1,12 @@
 use super::*;
+use schedr_model::RunId;
 
 const RUN: &str = "01a00000-0000-7000-8000-000000000001";
 
 fn line(run: Option<&str>, n: usize) -> TimelineLine {
     let about = match run {
         Some(run) => About::Run {
-            run_id: run.to_owned(),
+            run_id: RunId::new(run.to_owned()),
             task: None,
         },
         None => About::Dag("etl".to_owned()),
@@ -33,7 +34,7 @@ fn a_full_ring_lets_its_oldest_go_counted_never_the_newest() {
         dropped,
         BTreeMap::from([(
             About::Run {
-                run_id: RUN.to_owned(),
+                run_id: RunId::new(RUN.to_owned()),
                 task: None
             },
             3
@@ -74,7 +75,7 @@ async fn the_writer_says_what_was_dropped_first_then_writes_and_prunes_what_it_t
             "2026-11-30T10:00:01Z".parse().unwrap(),
         )
         .await;
-    let stored = db.run_timeline(RUN, 10, None).await.unwrap();
+    let stored = db.run_timeline(&RunId::new(RUN), 10, None).await.unwrap();
     let read: Vec<&str> = stored.iter().map(|s| s.line.message.as_str()).collect();
     assert_eq!(read.len(), 3, "{read:?}");
     assert_eq!(read[..2], ["line 3", "line 2"]);
@@ -83,7 +84,13 @@ async fn the_writer_says_what_was_dropped_first_then_writes_and_prunes_what_it_t
         "{read:?}"
     );
     writer.prune(&mut to_db).await;
-    assert_eq!(db.run_timeline(RUN, 10, None).await.unwrap().len(), 2);
+    assert_eq!(
+        db.run_timeline(&RunId::new(RUN), 10, None)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
     assert!(writer.touched.0.is_empty(), "forgotten once pruned");
 }
 

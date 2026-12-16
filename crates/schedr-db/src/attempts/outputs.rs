@@ -4,6 +4,7 @@ use super::{
     BTreeMap, BTreeSet, Database, DbError, TaskId, TaskInstanceState, from_json, from_name,
     on_pool, sql, sql_text, task_id_of,
 };
+use schedr_model::RunId;
 
 /// The most tasks one query reads the outputs of.
 pub(super) const OUTPUTS_PER_QUERY: usize = 500;
@@ -13,9 +14,9 @@ pub(super) const OUTPUTS_PER_QUERY: usize = 500;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UpstreamReads {
     /// Of those that succeeded (`Some`, their outcome) or were skipped (`None`).
-    pub outcomes: BTreeMap<(String, TaskId), Option<String>>,
+    pub outcomes: BTreeMap<(RunId, TaskId), Option<String>>,
     /// Their stored outputs.
-    pub outputs: BTreeMap<(String, TaskId), serde_json::Value>,
+    pub outputs: BTreeMap<(RunId, TaskId), serde_json::Value>,
 }
 
 /// One instance of a mapped task, as its downstream tasks see it.
@@ -39,7 +40,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn run_outputs(
         &self,
-        run_id: &str,
+        run_id: &RunId,
     ) -> Result<BTreeMap<TaskId, serde_json::Value>, DbError> {
         const OUTPUTS: &str = "SELECT t.task_id, o.value{text} FROM outputs o \
             JOIN task_instances t ON t.id = o.task_instance_id \
@@ -64,7 +65,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn upstream_outcomes(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         tasks: &[&TaskId],
     ) -> Result<BTreeMap<TaskId, Option<String>>, DbError> {
         let mut outcomes = BTreeMap::new();
@@ -103,7 +104,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn upstream_of_runs(
         &self,
-        wanted: &BTreeSet<(String, TaskId)>,
+        wanted: &BTreeSet<(RunId, TaskId)>,
     ) -> Result<UpstreamReads, DbError> {
         type Row = (String, String, String, Option<String>, Option<String>);
         const READ: &str = "SELECT t.run_id{text}, t.task_id, t.state, t.outcome, o.value{text} \
@@ -136,7 +137,7 @@ impl Database {
                 .await?
         });
         for (run_id, task_id, state, outcome, value) in rows {
-            let key = (run_id, task_id_of(task_id)?);
+            let key = (RunId::new(run_id), task_id_of(task_id)?);
             if !wanted.contains(&key) {
                 continue;
             }
@@ -168,7 +169,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn outputs_of(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         tasks: &[&TaskId],
     ) -> Result<BTreeMap<TaskId, serde_json::Value>, DbError> {
         let mut outputs = BTreeMap::new();
@@ -203,7 +204,7 @@ impl Database {
     /// [`DbError`] if the query fails or a stored ID doesn't read.
     pub async fn ended_in_order(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         tasks: &[&TaskId],
     ) -> Result<Vec<TaskId>, DbError> {
         let mut ended: Vec<TaskId> = Vec::new();
@@ -241,7 +242,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn instance_results(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task: &TaskId,
     ) -> Result<Vec<InstanceResult>, DbError> {
         const RESULTS: &str = "SELECT t.map_index, t.state, t.outcome, o.value{text} \
@@ -276,7 +277,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn instance_result(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task: &TaskId,
         map_index: i32,
     ) -> Result<Option<InstanceResult>, DbError> {

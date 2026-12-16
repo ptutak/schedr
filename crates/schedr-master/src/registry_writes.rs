@@ -6,6 +6,7 @@
 //! 486: they wake no trigger pass). A failed write is kept and tried again at the next flush,
 //! unless a newer one of the same worker replaced it; what waits is one entry per worker.
 
+use schedr_model::WorkerId;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -38,7 +39,7 @@ impl Pending {
 #[derive(Debug, Default)]
 struct Shared {
     /// The writes waiting, and how many flushes have taken theirs so far.
-    pending: Mutex<(BTreeMap<String, Pending>, u64)>,
+    pending: Mutex<(BTreeMap<WorkerId, Pending>, u64)>,
     /// Told when something is handed over; shared with the writer, which holds it and not
     /// this (agy's review of decision note 64, as the timeline's writer): dropped, the writer
     /// ends at its next look.
@@ -72,7 +73,7 @@ impl RegistryWrites {
     }
 
     /// Worker `worker_id` heard from at `now`.
-    pub fn seen(&self, worker_id: &str, now: Timestamp) {
+    pub fn seen(&self, worker_id: &WorkerId, now: Timestamp) {
         self.hand_over(
             worker_id,
             Pending {
@@ -83,7 +84,7 @@ impl RegistryWrites {
     }
 
     /// Worker `worker_id`'s watcher hosts as it reported them.
-    pub fn hosts(&self, worker_id: &str, hosts: Vec<WatcherHostRecord>) {
+    pub fn hosts(&self, worker_id: &WorkerId, hosts: Vec<WatcherHostRecord>) {
         self.hand_over(
             worker_id,
             Pending {
@@ -93,7 +94,7 @@ impl RegistryWrites {
         );
     }
 
-    fn hand_over(&self, worker_id: &str, newer: Pending) {
+    fn hand_over(&self, worker_id: &WorkerId, newer: Pending) {
         self.shared
             .pending
             .lock()
@@ -220,7 +221,7 @@ enum Written {
 }
 
 /// Writes one worker's `pending`, quietly.
-async fn write(db: &Database, worker_id: &str, pending: Pending) -> Written {
+async fn write(db: &Database, worker_id: &WorkerId, pending: Pending) -> Written {
     let mut left = Pending::default();
     if let Some(now) = pending.seen
         && let Err(error) = db.quietly(db.worker_seen(worker_id, now)).await
@@ -228,7 +229,7 @@ async fn write(db: &Database, worker_id: &str, pending: Pending) -> Written {
         if !again(&error) {
             return Written::NotLeading;
         }
-        tracing::warn!(worker_id, %error, "worker's last heartbeat not recorded");
+        tracing::warn!(%worker_id, %error, "worker's last heartbeat not recorded");
         left.seen = Some(now);
     }
     if let Some(hosts) = pending.hosts
@@ -237,7 +238,7 @@ async fn write(db: &Database, worker_id: &str, pending: Pending) -> Written {
         if !again(&error) {
             return Written::NotLeading;
         }
-        tracing::warn!(worker_id, %error, "worker's watcher hosts not recorded");
+        tracing::warn!(%worker_id, %error, "worker's watcher hosts not recorded");
         left.hosts = Some(hosts);
     }
     if left == Pending::default() {

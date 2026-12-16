@@ -1,6 +1,8 @@
 //! Batched reads and ends, peaks and throughput, connection errors, reports and timelines.
 
 use pretty_assertions::assert_eq;
+use schedr_model::AttemptId;
+use schedr_model::{DagId, RunId, TaskId, TaskInstanceId, TriggerInstanceId, WorkerId};
 
 use super::*;
 
@@ -9,12 +11,15 @@ async fn attempts_are_read_and_ended_together_on_postgres() {
     let (db, run_id) = with_instances().await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (first, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
     let found = db
-        .attempts_by_ids(&[first.as_str(), "01a00000-0000-7000-8000-000000000000"])
+        .attempts_by_ids(&[
+            &first,
+            &AttemptId::new("01a00000-0000-7000-8000-000000000000"),
+        ])
         .await
         .unwrap();
     assert_eq!(
@@ -36,10 +41,7 @@ async fn attempts_are_read_and_ended_together_on_postgres() {
         core_dumped: true,
         ..AttemptEnd::by_master(AttemptStatus::Failed)
     };
-    let recorded = db
-        .end_attempts(&[(first.as_str(), &end)], ts(NOW))
-        .await
-        .unwrap();
+    let recorded = db.end_attempts(&[(&first, &end)], ts(NOW)).await.unwrap();
     assert_eq!(
         recorded.into_iter().collect::<Vec<_>>(),
         std::slice::from_ref(&first)
@@ -51,7 +53,7 @@ async fn attempts_are_read_and_ended_together_on_postgres() {
     // Ended already: not recorded again.
     let lost = AttemptEnd::by_master(AttemptStatus::Lost);
     assert!(
-        db.end_attempts(&[(first.as_str(), &lost)], ts(NOW))
+        db.end_attempts(&[(&first, &lost)], ts(NOW))
             .await
             .unwrap()
             .is_empty()
@@ -67,12 +69,20 @@ async fn outputs_are_stored_together_on_postgres() {
     let (db, _run_id) = with_instances().await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let a = ready[0].instance_id.as_str();
-    db.store_output(a, "SUCCESS", &json!(0)).await.unwrap();
-    let (one, two) = (json!({"rows": 1}), json!({"rows": 2}));
-    db.store_outputs(&[(a, "SUCCESS", &one), (a, "SKIP", &two)])
+    db.store_output(&TaskInstanceId::new(a), "SUCCESS", &json!(0))
         .await
         .unwrap();
-    assert_eq!(db.output(a).await.unwrap(), Some(("SKIP".to_owned(), two)));
+    let (one, two) = (json!({"rows": 1}), json!({"rows": 2}));
+    db.store_outputs(&[
+        (&TaskInstanceId::new(a), "SUCCESS", &one),
+        (&TaskInstanceId::new(a), "SKIP", &two),
+    ])
+    .await
+    .unwrap();
+    assert_eq!(
+        db.output(&TaskInstanceId::new(a)).await.unwrap(),
+        Some(("SKIP".to_owned(), two))
+    );
 }
 
 #[tokio::test]
@@ -96,7 +106,7 @@ async fn a_tasks_attempt_peaks_and_a_dags_are_read_on_postgres() {
     let (db, run_id) = with_instances().await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -107,8 +117,8 @@ async fn a_tasks_attempt_peaks_and_a_dags_are_read_on_postgres() {
     assert!(db.end_attempt(&attempt_id, &end, ts(NOW)).await.unwrap());
     let peaks = db
         .task_attempt_peaks(
-            "sync",
-            "extract",
+            &DagId::new("sync").unwrap(),
+            &TaskId::new("extract").unwrap(),
             30,
             schedr_db::task_memory::PEAKS_PER_TASK,
         )
@@ -135,7 +145,7 @@ async fn a_tasks_attempt_peaks_and_a_dags_are_read_on_postgres() {
     );
     let tasks = db
         .dag_task_peaks(
-            "sync",
+            &DagId::new("sync").unwrap(),
             ts("2026-10-01T00:00:00Z"),
             schedr_db::task_memory::PEAKS_PER_TASK,
         )
@@ -160,7 +170,7 @@ async fn the_throughput_and_start_latency_are_read_on_postgres() {
     let (db, _run_id) = with_instances().await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -248,20 +258,27 @@ async fn a_statement_timeout_is_waited_for_and_named_without_the_servers_words()
 async fn a_heartbeats_pokes_are_stored_together_on_postgres() {
     // M5.2f: `triggers_poked`'s Postgres statement, each poke on its own run of the trigger.
     let (db, version) = with_dag().await;
-    db.trigger_assigned("sync", "i1", "w1", &version, "sha256:h1", ts(NOW))
-        .await
-        .unwrap();
+    db.trigger_assigned(
+        &DagId::new("sync").unwrap(),
+        &TriggerInstanceId::new("i1"),
+        &WorkerId::new("w1"),
+        &version,
+        "sha256:h1",
+        ts(NOW),
+    )
+    .await
+    .unwrap();
     db.triggers_poked(&[
         Poked {
-            dag_id: "sync",
-            instance_id: "i1",
+            dag_id: &DagId::new("sync").unwrap(),
+            instance_id: &TriggerInstanceId::new("i1"),
             at: ts("2026-10-21T00:01:00Z"),
             error: Some("boom"),
             failures: 2,
         },
         Poked {
-            dag_id: "sync",
-            instance_id: "i0",
+            dag_id: &DagId::new("sync").unwrap(),
+            instance_id: &TriggerInstanceId::new("i0"),
             at: ts("2026-10-21T00:02:00Z"),
             error: None,
             failures: 0,
@@ -269,20 +286,28 @@ async fn a_heartbeats_pokes_are_stored_together_on_postgres() {
     ])
     .await
     .unwrap();
-    let record = db.trigger("sync").await.unwrap().unwrap();
+    let record = db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(record.last_poked_at, Some(ts("2026-10-21T00:01:00Z")));
     assert_eq!(record.last_error.as_deref(), Some("boom"));
     assert_eq!(record.failures, 2);
     db.triggers_poked(&[Poked {
-        dag_id: "sync",
-        instance_id: "i1",
+        dag_id: &DagId::new("sync").unwrap(),
+        instance_id: &TriggerInstanceId::new("i1"),
         at: ts("2026-10-21T00:03:00Z"),
         error: None,
         failures: 0,
     }])
     .await
     .unwrap();
-    let record = db.trigger("sync").await.unwrap().unwrap();
+    let record = db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((record.last_error, record.failures), (None, 0));
 }
 
@@ -293,7 +318,7 @@ async fn an_attempts_statuses_and_links_are_read_back_with_it() {
     let (db, run_id) = with_instances().await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -352,9 +377,13 @@ async fn an_attempts_statuses_and_links_are_read_back_with_it() {
             message: format!("e{n}"),
         })
         .collect();
-    db.insert_extension_events("w1", &events, schedr_model::extension::KEPT_EVENTS)
-        .await
-        .unwrap();
+    db.insert_extension_events(
+        &WorkerId::new("w1"),
+        &events,
+        schedr_model::extension::KEPT_EVENTS,
+    )
+    .await
+    .unwrap();
     let kept = db
         .extension_events("dummy", (None, None), 1000)
         .await
@@ -375,10 +404,16 @@ async fn extension_versions_and_samples_are_kept_and_read_back() {
     use schedr_db::extension_samples::{ExtensionSample, SampleData};
     let db = fresh().await;
     let declarations = schedr_model::extension::Declarations::default();
-    db.extension_seen("k", "1.0", "w1", Some((&declarations, 50)), ts(NOW))
-        .await
-        .unwrap();
-    db.extension_seen("k", "1.0", "w1", None, ts(NOW))
+    db.extension_seen(
+        "k",
+        "1.0",
+        &WorkerId::new("w1"),
+        Some((&declarations, 50)),
+        ts(NOW),
+    )
+    .await
+    .unwrap();
+    db.extension_seen("k", "1.0", &WorkerId::new("w1"), None, ts(NOW))
         .await
         .unwrap();
     let versions = db.extension_versions().await.unwrap();
@@ -386,7 +421,7 @@ async fn extension_versions_and_samples_are_kept_and_read_back() {
     let sample = ExtensionSample {
         name: "k".to_owned(),
         version: "1.0".to_owned(),
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
         metric: "m".to_owned(),
         labels: [("a".to_owned(), "b".to_owned())].into(),
         step_s: 60,
@@ -429,7 +464,7 @@ async fn started_runs_and_posted_events_are_announced_once() {
             root: "etl",
             content_hash: "sha256:h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &files,
         })
@@ -489,7 +524,9 @@ async fn started_runs_and_posted_events_are_announced_once() {
         (started[0].id.as_str(), started[0].kind),
         (run_id.as_str(), RunKind::Manual)
     );
-    db.mark_announced(&[run_id]).await.unwrap();
+    db.mark_announced(&[RunId::new(String::from(run_id))])
+        .await
+        .unwrap();
     assert_eq!(db.unannounced_runs(10).await.unwrap().len(), 0);
 
     let later = ts(NOW)
@@ -522,13 +559,13 @@ async fn a_flush_of_reports_keeps_only_its_workers_attempts_on_postgres() {
     let (db, _run_id) = with_instances().await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
     let status = |worker: &str, phase: &str| ReportedStatus {
-        attempt_id: attempt_id.clone(),
-        worker_id: worker.to_owned(),
+        attempt_id: String::from(attempt_id.clone()),
+        worker_id: WorkerId::new(worker.to_owned()),
         extension: "dummy".to_owned(),
         version: "1.0".to_owned(),
         status: AttemptStatus {
@@ -539,8 +576,8 @@ async fn a_flush_of_reports_keeps_only_its_workers_attempts_on_postgres() {
         },
     };
     let link = |worker: &str, url: &str| ReportedLink {
-        attempt_id: attempt_id.clone(),
-        worker_id: worker.to_owned(),
+        attempt_id: String::from(attempt_id.clone()),
+        worker_id: WorkerId::new(worker.to_owned()),
         link: AttemptLink {
             label: "Pod".to_owned(),
             url: url.to_owned(),
@@ -571,7 +608,7 @@ async fn a_flush_of_reports_keeps_only_its_workers_attempts_on_postgres() {
         &[SeenVersion {
             name: "dummy".to_owned(),
             version: "1.0".to_owned(),
-            worker_id: "w1".to_owned(),
+            worker_id: WorkerId::new("w1".to_owned()),
             declared: Some((schedr_model::extension::Declarations::default(), 50)),
         }],
         ts(NOW),
@@ -664,7 +701,7 @@ async fn a_timeline_is_unlogged_written_read_and_pruned_on_postgres() {
     let lines: Vec<TimelineLine> = (0..1_050)
         .map(|n| TimelineLine {
             about: About::Run {
-                run_id: run.to_owned(),
+                run_id: RunId::new(run.to_owned()),
                 task: Some(("extract".to_owned(), Some(n))),
             },
             at: ts("2026-11-30T10:00:00Z"),
@@ -673,7 +710,10 @@ async fn a_timeline_is_unlogged_written_read_and_pruned_on_postgres() {
         })
         .collect();
     assert_eq!(db.add_timeline(&lines).await.unwrap(), 1_050);
-    let read = db.run_timeline(run, 1_100, None).await.unwrap();
+    let read = db
+        .run_timeline(&RunId::new(run), 1_100, None)
+        .await
+        .unwrap();
     assert_eq!(read.len(), 1_050);
     assert_eq!(
         read[0].line.message, "line 1049\u{fffd}",
@@ -681,7 +721,9 @@ async fn a_timeline_is_unlogged_written_read_and_pruned_on_postgres() {
     );
     assert_eq!(read[1_049].line.message, "line 0\u{fffd}");
     assert_eq!(
-        db.prune_timeline(&[run.to_owned()], &[], 1).await.unwrap(),
+        db.prune_timeline(&[RunId::new(run.to_owned())], &[], 1)
+            .await
+            .unwrap(),
         1_049
     );
     // A DAG's own, read and pruned as a run's.
@@ -693,7 +735,10 @@ async fn a_timeline_is_unlogged_written_read_and_pruned_on_postgres() {
     };
     db.add_timeline(&[own(0), own(1), own(2)]).await.unwrap();
     assert_eq!(
-        db.dag_timeline("sync", 10, None).await.unwrap()[0].line,
+        db.dag_timeline(&DagId::new("sync").unwrap(), 10, None)
+            .await
+            .unwrap()[0]
+            .line,
         own(2)
     );
     assert_eq!(
@@ -736,9 +781,16 @@ async fn times_read_whatever_the_databases_date_style() {
     .unwrap();
     // A new pool: its connections get the database's default, then set their own.
     let db = Database::connect(&url).await.unwrap();
-    db.trigger_assigned("sync", "i1", "w1", "v1", "h1", ts("2026-11-30T10:00:00Z"))
-        .await
-        .unwrap();
+    db.trigger_assigned(
+        &DagId::new("sync").unwrap(),
+        &TriggerInstanceId::new("i1"),
+        &WorkerId::new("w1"),
+        "v1",
+        "h1",
+        ts("2026-11-30T10:00:00Z"),
+    )
+    .await
+    .unwrap();
     let holds = db.trigger_holds().await.unwrap();
     assert_eq!(holds[0].started_at, ts("2026-11-30T10:00:00Z"));
 }

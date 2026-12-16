@@ -3,6 +3,7 @@
 //! an instance's or a run's state asks for an [`InRound`], and only this module makes one: a
 //! writer outside the round doesn't compile.
 
+use schedr_model::WorkerId;
 use schedr_proto::pb::worker_message;
 
 use super::{CoreError, Group, MasterCore, RoundPart};
@@ -84,9 +85,9 @@ impl MasterCore {
     /// handles each worker's stretch as a group, then message by message.
     pub async fn handle_results(
         &mut self,
-        batch: Vec<(String, Group)>,
+        batch: Vec<(WorkerId, Group)>,
         now: Timestamp,
-    ) -> Result<Vec<Outgoing>, Vec<(String, Group)>> {
+    ) -> Result<Vec<Outgoing>, Vec<(WorkerId, Group)>> {
         self.handle_results_in(&InRound::start(), batch, now).await
     }
 
@@ -109,7 +110,7 @@ impl MasterCore {
     /// handles its messages one by one.
     pub async fn handle_group(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         group: Group,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, Group> {
@@ -125,7 +126,7 @@ impl MasterCore {
     /// As [`Self::handle`].
     pub async fn handle_in_round(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         message: worker_message::Message,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {

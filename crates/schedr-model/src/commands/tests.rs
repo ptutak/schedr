@@ -20,7 +20,7 @@ fn sync() -> DagId {
     "trigger_run"
 )]
 #[case(
-    Command::CancelRun { run_id: "r1".to_owned() },
+    Command::CancelRun { run_id: RunId::new("r1".to_owned()) },
     json!({"kind": "cancel_run", "run_id": "r1"}),
     "cancel_run"
 )]
@@ -35,27 +35,27 @@ fn sync() -> DagId {
     "unpause_dag"
 )]
 #[case(
-    Command::CancelTask { run_id: "r1".to_owned(), task_id: TaskId::new("load").unwrap(), map_index: None },
+    Command::CancelTask { run_id: RunId::new("r1".to_owned()), task_id: TaskId::new("load").unwrap(), map_index: None },
     json!({"kind": "cancel_task", "run_id": "r1", "task_id": "load"}),
     "cancel_task"
 )]
 #[case(
-    Command::RetryTask { run_id: "r1".to_owned(), task_id: TaskId::new("load").unwrap(), map_index: None },
+    Command::RetryTask { run_id: RunId::new("r1".to_owned()), task_id: TaskId::new("load").unwrap(), map_index: None },
     json!({"kind": "retry_task", "run_id": "r1", "task_id": "load"}),
     "retry_task"
 )]
 #[case(
-    Command::CancelTask { run_id: "r1".to_owned(), task_id: TaskId::new("load").unwrap(), map_index: Some(2) },
+    Command::CancelTask { run_id: RunId::new("r1".to_owned()), task_id: TaskId::new("load").unwrap(), map_index: Some(2) },
     json!({"kind": "cancel_task", "run_id": "r1", "task_id": "load", "map_index": 2}),
     "cancel_task"
 )]
 #[case(
-    Command::DrainWorker { worker_id: "w1".to_owned() },
+    Command::DrainWorker { worker_id: WorkerId::new("w1".to_owned()) },
     json!({"kind": "drain_worker", "worker_id": "w1"}),
     "drain_worker"
 )]
 #[case(
-    Command::ResumeWorker { worker_id: "w1".to_owned() },
+    Command::ResumeWorker { worker_id: WorkerId::new("w1".to_owned()) },
     json!({"kind": "resume_worker", "worker_id": "w1"}),
     "resume_worker"
 )]

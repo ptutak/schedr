@@ -8,6 +8,7 @@
 //! of rows: past it a send is refused, nothing queued dropped.
 
 use jiff::{SignedDuration, Timestamp};
+use schedr_model::RunId;
 use uuid::Uuid;
 
 use crate::database::{Database, DbError};
@@ -584,7 +585,7 @@ impl Database {
                 let (run_id, task, map_index) = sending_task(sent_by)?;
                 Some(crate::timeline::TimelineLine {
                     about: crate::timeline::About::Run {
-                        run_id: run_id.to_owned(),
+                        run_id: RunId::from(run_id),
                         task: Some((task.to_owned(), map_index)),
                     },
                     at: now,

@@ -5,6 +5,7 @@ use super::{
     CoreError, DbError, HoldId, InRound, KeptResults, MasterCore, Outgoing, Timestamp, WorkerState,
     assign_parse, master_message, pb,
 };
+use schedr_model::{AttemptId, WorkerId};
 
 impl MasterCore {
     /// A worker's stream ended: it may reconnect (same incarnation, tasks still running)
@@ -13,7 +14,11 @@ impl MasterCore {
     /// # Errors
     ///
     /// [`CoreError::Db`] if the registry can't be written.
-    pub async fn disconnected(&mut self, worker_id: &str, now: Timestamp) -> Result<(), CoreError> {
+    pub async fn disconnected(
+        &mut self,
+        worker_id: &WorkerId,
+        now: Timestamp,
+    ) -> Result<(), CoreError> {
         if self.not_live(worker_id) {
             self.db
                 .set_worker_state(worker_id, WorkerState::Disconnected, now)
@@ -25,7 +30,7 @@ impl MasterCore {
     /// The answer to a cleanup at its barrier (B255, decision 504).
     pub(super) async fn cleanup_go(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         start: pb::CleanupStart,
     ) -> Result<Outgoing, CoreError> {
         let go = self
@@ -51,14 +56,14 @@ impl MasterCore {
     /// is lost, a lease after this message.
     pub(super) async fn cleanup_may_start(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         hold: &HoldId,
         rest: bool,
     ) -> Result<bool, CoreError> {
         // The rest is the task's own run's (decision 308): hold 0.
         if rest {
             return Ok(hold.ran_the_task()
-                && self.db.rest_owed_by(hold.attempt()).await?.as_deref() == Some(worker_id));
+                && self.db.rest_owed_by(hold.attempt()).await?.as_ref() == Some(worker_id));
         }
         let Some(attempt) = self.db.attempt(hold.attempt()).await? else {
             return Ok(false);
@@ -73,7 +78,7 @@ impl MasterCore {
     pub(super) async fn take_back(
         &self,
         attempt: &schedr_db::attempts::StoredAttempt,
-        worker_id: &str,
+        worker_id: &WorkerId,
     ) -> Result<bool, CoreError> {
         // Hold 0, the task's own run, taking it back (decision 535): the `lost` kept is the
         // master's own then, the task having run there.
@@ -91,7 +96,7 @@ impl MasterCore {
     }
 
     /// How many of an attempt's cleanup handles the master has, from the first without a gap.
-    pub(super) async fn known_handles(&self, attempt_id: &str) -> Result<u32, CoreError> {
+    pub(super) async fn known_handles(&self, attempt_id: &AttemptId) -> Result<u32, CoreError> {
         Ok(self.db.cleanup_handles_unbroken(attempt_id).await?)
     }
 
@@ -100,7 +105,7 @@ impl MasterCore {
     pub(super) async fn store_gone(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         state: WorkerState,
         results: KeptResults,
         now: Timestamp,
@@ -133,7 +138,7 @@ impl MasterCore {
     pub(super) async fn forget(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         state: WorkerState,
         now: Timestamp,
         outgoing: &mut Vec<Outgoing>,
@@ -150,7 +155,7 @@ impl MasterCore {
             // A kept result the database refuses would hold the worker, and those after it,
             // for ever: this time without it.
             Err(error) if error.is_data_fault() => {
-                tracing::error!(worker_id, %error, "a kept result the database refuses");
+                tracing::error!(%worker_id, %error, "a kept result the database refuses");
                 self.store_gone(in_round, worker_id, state, KeptResults::Refused, now)
                     .await?;
             }
@@ -174,7 +179,7 @@ impl MasterCore {
             )
             .await
         {
-            tracing::warn!(worker_id, %error, "a lost worker's connection jobs not marked lost");
+            tracing::warn!(%worker_id, %error, "a lost worker's connection jobs not marked lost");
         }
         Ok(())
     }
@@ -182,7 +187,7 @@ impl MasterCore {
     /// `worker_id`'s current process stops being its current one (forgotten, or replaced by
     /// `by`, another): when it was last heard from is kept for the trigger release rule (decision
     /// note 52), the later of its last handled and last arrived message, as the lease check reads.
-    pub(super) fn retire_process(&mut self, worker_id: &str, by: Option<&str>) {
+    pub(super) fn retire_process(&mut self, worker_id: &WorkerId, by: Option<&str>) {
         let Some(known) = self.connections.get(worker_id) else {
             return;
         };
@@ -206,7 +211,7 @@ impl MasterCore {
     pub(super) async fn deregistered(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
         let mut outgoing = Vec::new();

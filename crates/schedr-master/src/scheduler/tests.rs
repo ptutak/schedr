@@ -1,6 +1,6 @@
 use pretty_assertions::assert_eq;
 use schedr_db::dags::{DagChange, NewParse};
-use schedr_model::Dag;
+use schedr_model::{Dag, RunId, WorkerId};
 use serde_json::{Value as Json, json};
 use sqlx::AssertSqlSafe;
 
@@ -37,7 +37,7 @@ async fn scheduler_with(dag: Dag) -> (Scheduler, Database) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-09-15T00:00:00Z"),
             files: &[],
         })
@@ -279,11 +279,17 @@ async fn a_manual_run_joins_the_queue_at_the_precision_stored() {
         .unwrap();
     let state = |id: String| {
         let db = db.clone();
-        async move { db.run_record(&id).await.unwrap().unwrap().state }
+        async move {
+            db.run_record(&RunId::new(&id))
+                .await
+                .unwrap()
+                .unwrap()
+                .state
+        }
     };
-    assert_eq!(state(running.run_id).await, RunState::Success);
-    assert_eq!(state(b.run_id).await, RunState::Running);
-    assert_eq!(state(a.run_id).await, RunState::Queued);
+    assert_eq!(state(String::from(running.run_id)).await, RunState::Success);
+    assert_eq!(state(String::from(b.run_id)).await, RunState::Running);
+    assert_eq!(state(String::from(a.run_id)).await, RunState::Queued);
 }
 
 /// Makes a parse of `hash` whose `a.py` (the DAG's file) fails with `exception`, or loads,
@@ -306,7 +312,7 @@ async fn current_parse(db: &Database, hash: &str, exception: Option<&str>) {
             root: "etl",
             content_hash: hash,
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-10-20T00:00:00Z"),
             files: &[file],
         })
@@ -442,7 +448,7 @@ async fn a_dag_whose_schedule_cant_be_evaluated_is_skipped() {
     assert_eq!(pass.newly_skipped, [sync()]);
     let again = scheduler.pass(ts("2026-10-21T08:01:00Z")).await.unwrap();
     assert_eq!(again.skipped.len(), 1);
-    assert_eq!(again.newly_skipped, []);
+    assert_eq!(again.newly_skipped, Vec::<DagId>::new());
     let error = scheduler
         .trigger(&sync(), None, "anna", ts("2026-10-21T08:00:00Z"))
         .await
@@ -457,11 +463,25 @@ async fn a_manual_run_triggered_again_with_its_id_is_the_same_run() {
     let now = ts("2026-10-21T08:00:00Z");
     let id = "01a16884-4f28-7563-9d35-7d0555a017f1";
     let first = scheduler
-        .trigger_as(Some(id), &sync(), None, (None, None), "anna", now)
+        .trigger_as(
+            Some(&RunId::new(id)),
+            &sync(),
+            None,
+            (None, None),
+            "anna",
+            now,
+        )
         .await
         .unwrap();
     let again = scheduler
-        .trigger_as(Some(id), &sync(), None, (None, None), "anna", now)
+        .trigger_as(
+            Some(&RunId::new(id)),
+            &sync(),
+            None,
+            (None, None),
+            "anna",
+            now,
+        )
         .await
         .unwrap();
     assert_eq!((first.run_id.as_str(), again.run_id.as_str()), (id, id));
@@ -528,7 +548,7 @@ async fn timeline_db() -> Database {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-10-27T00:00:00Z"),
             files: &[],
         })
@@ -590,12 +610,12 @@ async fn timeline_marking(scheduler: &Scheduler, db: &Database, mark_unpause: bo
         }
         scheduler.pass(now).await.unwrap();
         for run_id in running(db).await {
-            let run = db.run_record(&run_id).await.unwrap().unwrap();
+            let run = db.run_record(&RunId::new(&run_id)).await.unwrap().unwrap();
             let ran_long = run
                 .started_at
                 .is_some_and(|at| now.duration_since(at) >= jiff::SignedDuration::from_secs(30));
             if ran_long {
-                db.finish_run(&run_id, RunState::Success, now)
+                db.finish_run(&RunId::new(&run_id), RunState::Success, now)
                     .await
                     .unwrap();
                 scheduler.wakes().wake(&run.dag_id, WakeReason::RunEnded);

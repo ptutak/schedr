@@ -5,6 +5,7 @@
 //! (`schedr_config::masked`): nothing here masks or unmasks.
 
 use jiff::{SignedDuration, Timestamp};
+use schedr_model::WorkerId;
 
 use crate::database::{Database, DbError};
 use crate::query::{db_time, from_json, in_tx, on_pool, parse_time, sql, storable_json, to_json};
@@ -75,7 +76,7 @@ pub struct MasterRecord {
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkerNode {
     /// Its ID.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// The master it registered with last.
     pub master_id: Option<String>,
     /// The process it runs in.
@@ -218,7 +219,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn set_worker_node(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         master_id: Option<&str>,
         process_id: Option<&str>,
         config: Option<&serde_json::Value>,
@@ -261,7 +262,7 @@ impl Database {
         rows.into_iter()
             .map(|(worker_id, master_id, process_id, config, usage)| {
                 Ok(WorkerNode {
-                    worker_id,
+                    worker_id: worker_id.into(),
                     master_id,
                     process_id,
                     config: config
@@ -280,7 +281,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn set_worker_usage(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         usage: &schedr_model::usage::WorkerUsage,
         now: Timestamp,
     ) -> Result<(), DbError> {

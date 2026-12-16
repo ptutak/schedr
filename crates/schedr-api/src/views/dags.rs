@@ -185,7 +185,7 @@ impl LimitView {
     #[must_use]
     pub fn of(
         dag: &schedr_model::Dag,
-        counts: &[(String, schedr_model::TaskId, u32)],
+        counts: &[(schedr_model::RunId, schedr_model::TaskId, u32)],
     ) -> Vec<Self> {
         let mut limits = Vec::new();
         if let Some(value) = dag.max_active_tasks {
@@ -258,7 +258,7 @@ impl DagView {
             description: current.and_then(|d| d.description.clone()),
             tags: current.map(|d| d.tags.clone()).unwrap_or_default(),
             held: current.and_then(|d| Held::of(d, held)).map(|h| HeldView {
-                reason: h.reason(dag.dag_id.as_str()),
+                reason: h.reason(&dag.dag_id),
                 path: h.path,
                 exception: h.exception,
                 message: mask_text(&h.message),
@@ -338,7 +338,7 @@ impl From<&schedr_db::dags::ImportErrorRecord> for ImportErrorView {
             path: record.path.clone(),
             content_hash: record.content_hash.clone(),
             parsed_at: record.parsed_at,
-            worker_id: record.worker_id.clone(),
+            worker_id: record.worker_id.as_str().to_owned(),
             master_id: record.master_id.clone(),
             schedr_version: record.schedr_version.clone(),
             exception: record.error.exception.clone(),

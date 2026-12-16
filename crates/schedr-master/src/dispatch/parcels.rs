@@ -5,6 +5,7 @@
 //! `TimedOut` at its `max_wait`, grey, the run successful. A `TriggerDagOperator`'s shape
 //! (`chained.rs`): its run's context read the same way, ended the same way.
 
+use schedr_model::RunId;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
@@ -94,7 +95,7 @@ impl Dispatcher {
         for ready in queued {
             let id = schedr_db::parcels::parcel_id(
                 &ready.run_id,
-                ready.task_id.as_str(),
+                &ready.task_id,
                 ready.map_index,
                 schedr_db::parcels::SentFrom::Node,
             );
@@ -378,7 +379,8 @@ fn as_chained(attempt: &ParcelAttempt) -> ChainedAttempt {
         task_id: attempt.task_id.clone(),
         map_index: attempt.map_index,
         started_at: attempt.started_at,
-        chained_run_id: attempt.parcel_id.clone(),
+        // It starts no run: the Parcel's ID in its place, read by nothing here.
+        chained_run_id: RunId::new(attempt.parcel_id.clone()),
         chained_state: None,
         chained_ended_at: None,
         dag: attempt.dag.clone(),
@@ -599,7 +601,7 @@ impl Dispatcher {
                 None,
             ),
             ReaderRef::Replies(task) => {
-                let sent = self.db.parcel_id_of(&waiting.run_id, task.as_str()).await?;
+                let sent = self.db.parcel_id_of(&waiting.run_id, task).await?;
                 (
                     dag.replies
                         .iter()
@@ -629,7 +631,7 @@ impl Dispatcher {
             Err(why) => return Ok(Some(Err(format!("its reader's in_reply_to: {why}")))),
         };
         let take = Take {
-            dag_id: dag.id.as_str(),
+            dag_id: &dag.id,
             source,
             senders: &spec.senders,
             key: key.as_deref(),
@@ -647,7 +649,10 @@ impl Dispatcher {
                 (None, Some(&wake_key(&source))),
             )
             .await?;
-        let taken = self.db.take_parcels(&waiting.instance_id, &take).await?;
+        let taken = self
+            .db
+            .take_parcels(waiting.instance_id.as_str(), &take)
+            .await?;
         Ok((!taken.is_empty()).then_some(Ok(taken)))
     }
 

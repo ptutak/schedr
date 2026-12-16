@@ -1,6 +1,7 @@
 //! Tests of a worker's stream: opening, replacing, serving, reading and delivering.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{AttemptId, TriggerInstanceId, WorkerId};
 
 use super::*;
 
@@ -97,7 +98,7 @@ async fn a_worker_registers_parses_runs_a_task_and_is_acknowledged() {
 
     drop(to_master);
     for _ in 0..100 {
-        if !hub.core().lock().await.is_live("w1") {
+        if !hub.core().lock().await.is_live(&WorkerId::new("w1")) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -241,7 +242,7 @@ async fn a_stalled_master_doesnt_declare_a_worker_lost_whose_heartbeats_kept_arr
     drop(stuck);
     round.await.unwrap().unwrap();
     assert!(
-        hub.core().lock().await.is_live("w1"),
+        hub.core().lock().await.is_live(&WorkerId::new("w1")),
         "the worker was declared lost"
     );
     let workers = db.workers().await.unwrap();
@@ -473,7 +474,7 @@ async fn a_stalled_master_counts_a_reconnecting_workers_register_when_it_arrives
     results_handled(&hub).await;
     for _ in 0..100 {
         if db
-            .attempt(&assign.attempt_id)
+            .attempt(&AttemptId::new(&assign.attempt_id))
             .await
             .unwrap()
             .unwrap()
@@ -487,14 +488,17 @@ async fn a_stalled_master_counts_a_reconnecting_workers_register_when_it_arrives
     drop(to_master);
     drop(stream);
     for _ in 0..100 {
-        if !hub.core().lock().await.is_live("w1") {
+        if !hub.core().lock().await.is_live(&WorkerId::new("w1")) {
             break;
         }
         // Its end waits behind what it queued, if anything: the round's (M5.2cB).
         Box::pin(hub.round_results(moving_now())).await.unwrap();
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(!hub.core().lock().await.is_live("w1"), "disconnected");
+    assert!(
+        !hub.core().lock().await.is_live(&WorkerId::new("w1")),
+        "disconnected"
+    );
     // The master is stuck, a round waits for it, and the worker comes back 50 s later with
     // its attempt still running.
     let stuck = hub.core().lock_owned().await;
@@ -524,7 +528,11 @@ async fn a_stalled_master_counts_a_reconnecting_workers_register_when_it_arrives
     drop(stuck);
     round.await.unwrap().unwrap();
     reconnect.await.unwrap().unwrap();
-    let attempt = db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         attempt.status, None,
         "the attempt was ended: the worker was declared lost"
@@ -562,7 +570,7 @@ async fn a_refused_register_doesnt_keep_the_old_stream_of_its_worker_alive() {
     // 70 s since it was last heard on its old stream, past the lease.
     hub.tick().await.unwrap();
     assert!(
-        !hub.core().lock().await.is_live("w1"),
+        !hub.core().lock().await.is_live(&WorkerId::new("w1")),
         "the refused registrations kept the old stream's lease"
     );
 }
@@ -590,7 +598,7 @@ async fn a_newer_connection_replaces_a_stream_whose_end_never_came() {
         next(&mut stream).await,
         master_message::Message::Registered(_)
     ));
-    assert!(hub.core().lock().await.is_live("w1"));
+    assert!(hub.core().lock().await.is_live(&WorkerId::new("w1")));
 }
 
 #[tokio::test]
@@ -606,8 +614,12 @@ async fn a_worker_still_live_whose_stream_is_gone_registers_again_at_once() {
         .unwrap()
         .into_inner();
     // The stream gone from the hub, its end not handled yet.
-    hub.core.lock().await.sessions_mut().remove("w1", None);
-    assert!(hub.core().lock().await.is_live("w1"));
+    hub.core
+        .lock()
+        .await
+        .sessions_mut()
+        .remove(&WorkerId::new("w1"), None);
+    assert!(hub.core().lock().await.is_live(&WorkerId::new("w1")));
     let (to_master, outbound) = mpsc::channel(16);
     to_master.send(register(PROTOCOL_VERSION)).await.unwrap();
     let mut stream = client
@@ -627,10 +639,10 @@ async fn a_worker_still_live_whose_stream_is_gone_registers_again_at_once() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(
-        hub.core().lock().await.is_live("w1"),
+        hub.core().lock().await.is_live(&WorkerId::new("w1")),
         "the new stream disconnected"
     );
-    assert!(hub.sessions.has("w1"));
+    assert!(hub.sessions.has(&WorkerId::new("w1")));
 }
 
 #[tokio::test]
@@ -685,7 +697,11 @@ async fn a_task_whose_start_arrived_isnt_taken_back_while_the_master_is_busy() {
     busy.tick(fixed_now() + Duration::from_secs(11))
         .await
         .unwrap();
-    let attempt = db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, None, "a task that started was taken back");
     drop(busy);
 }
@@ -703,10 +719,13 @@ async fn a_worker_deregistering_after_its_result_is_forgotten_only_after_the_res
         worker_message::Message::Deregister(pb::Deregister {}),
     ];
     in_one_turn(&hub, &db, &to_master, turn, || {}).await;
-    let attempt = db.attempt(id).await.unwrap().unwrap();
+    let attempt = db.attempt(&AttemptId::new(id)).await.unwrap().unwrap();
     assert_eq!(attempt.status, Some(schedr_model::AttemptStatus::Success));
     assert_eq!(successes(&hub), 1);
-    assert!(!hub.core().lock().await.is_live("w1"), "then deregistered");
+    assert!(
+        !hub.core().lock().await.is_live(&WorkerId::new("w1")),
+        "then deregistered"
+    );
 }
 
 #[tokio::test]
@@ -739,7 +758,7 @@ async fn what_a_worker_said_before_its_stream_ended_still_counts_and_then_it_is_
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     Box::pin(hub.round_results((hub.clock)())).await.unwrap();
-    let attempt = db.attempt(&id).await.unwrap().unwrap();
+    let attempt = db.attempt(&AttemptId::new(&id)).await.unwrap().unwrap();
     assert_eq!(attempt.status, Some(schedr_model::AttemptStatus::Success));
     assert_eq!(
         db.workers().await.unwrap()[0].state,
@@ -773,7 +792,7 @@ async fn an_old_stream_of_a_worker_neither_changes_nor_disconnects_its_new_one()
     hub.core()
         .lock()
         .await
-        .disconnected("w1", fixed_now())
+        .disconnected(&WorkerId::new("w1"), fixed_now())
         .await
         .unwrap();
     let mut again = register(PROTOCOL_VERSION);
@@ -799,7 +818,7 @@ async fn an_old_stream_of_a_worker_neither_changes_nor_disconnects_its_new_one()
     drop(old_stream);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(state().await, schedr_model::WorkerState::Active);
-    assert!(hub.core().lock().await.is_live("w1"));
+    assert!(hub.core().lock().await.is_live(&WorkerId::new("w1")));
 }
 
 #[tokio::test]
@@ -829,7 +848,7 @@ async fn a_replaced_stream_gets_no_more_heartbeat_answers() {
     hub.core()
         .lock()
         .await
-        .disconnected("w1", fixed_now())
+        .disconnected(&WorkerId::new("w1"), fixed_now())
         .await
         .unwrap();
     let mut again = register(PROTOCOL_VERSION);
@@ -901,7 +920,7 @@ async fn a_reconnect_waiting_behind_a_round_keeps_its_running_attempts() {
     drop(to_master);
     drop(stream);
     for _ in 0..100 {
-        if !hub.core().lock().await.is_live("w1") {
+        if !hub.core().lock().await.is_live(&WorkerId::new("w1")) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -940,7 +959,11 @@ async fn a_reconnect_waiting_behind_a_round_keeps_its_running_attempts() {
         registered.decisions[0].decision,
         i32::from(pb::AttemptDecision::Continue)
     );
-    let attempt = db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, None);
     assert!(attempt.started);
     drop(to_master);
@@ -999,14 +1022,14 @@ async fn a_worker_that_stops_reading_holds_up_no_delivery() {
         let mut core = hub.core.lock().await;
         let writer = core.sessions_mut();
         writer
-            .install(&Arc::new(Session::new("slow", 1, slow)))
+            .install(&Arc::new(Session::new(&WorkerId::new("slow"), 1, slow)))
             .unwrap();
         writer
-            .install(&Arc::new(Session::new("other", 2, other)))
+            .install(&Arc::new(Session::new(&WorkerId::new("other"), 2, other)))
             .unwrap();
     }
     let to = |worker: &str| Outgoing {
-        worker_id: worker.to_owned(),
+        worker_id: WorkerId::new(worker.to_owned()),
         message: pb::MasterMessage::default(),
         stream: None,
     };
@@ -1015,14 +1038,15 @@ async fn a_worker_that_stops_reading_holds_up_no_delivery() {
     hub.deliver(outgoing);
     assert!(read.try_recv().is_ok(), "the other worker got its message");
     // Its messages don't pile up: the stream of the one that stopped reading is dropped.
-    assert!(!hub.sessions.has("slow"));
+    assert!(!hub.sessions.has(&WorkerId::new("slow")));
 }
 
 #[tokio::test]
 async fn a_refused_registration_keeps_no_start_of_its_journal() {
     let (hub, _db, mut client) = connected().await;
     // `a0`'s start known before (a `Started` that couldn't be stored): it stays.
-    hub.arrivals.start_arrived("w1", &hold("a0"));
+    hub.arrivals
+        .start_arrived(&WorkerId::new("w1"), &hold("a0"));
     let mut old = register(pb::ProtocolVersion { major: 9, minor: 0 });
     if let Some(worker_message::Message::Register(register)) = old.message.as_mut() {
         register.journal = ["a0", "a1"]
@@ -1058,11 +1082,12 @@ async fn a_start_known_but_not_stored_goes_once_the_worker_registers_without_it(
     let master_message::Message::AssignTask(assign) = next(&mut stream).await else {
         panic!("expected AssignTask")
     };
-    hub.arrivals.start_arrived("w1", &hold(&assign.attempt_id));
+    hub.arrivals
+        .start_arrived(&WorkerId::new("w1"), &hold(&assign.attempt_id));
     drop(to_master);
     drop(stream);
     for _ in 0..100 {
-        if !hub.core().lock().await.is_live("w1") {
+        if !hub.core().lock().await.is_live(&WorkerId::new("w1")) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1088,11 +1113,19 @@ async fn a_start_known_but_not_stored_goes_once_the_worker_registers_without_it(
     // Held for the old incarnation's lease (60 s).
     move_to(11);
     hub.tick().await.unwrap();
-    let attempt = db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, None);
     move_to(61);
     hub.tick().await.unwrap();
-    let attempt = db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, Some(schedr_model::AttemptStatus::Lost));
 }
 
@@ -1104,19 +1137,19 @@ async fn a_worker_that_stops_reading_is_disconnected() {
     for _ in 0..100 {
         let flood: Vec<Outgoing> = (0..STREAM_BUFFER)
             .map(|_| Outgoing {
-                worker_id: "w1".to_owned(),
+                worker_id: WorkerId::new("w1".to_owned()),
                 message: pb::MasterMessage::default(),
                 stream: None,
             })
             .collect();
         hub.deliver(flood);
-        if !hub.sessions.has("w1") {
+        if !hub.sessions.has(&WorkerId::new("w1")) {
             break;
         }
     }
-    assert!(!hub.sessions.has("w1"), "never full");
+    assert!(!hub.sessions.has(&WorkerId::new("w1")), "never full");
     for _ in 0..100 {
-        if !core.lock().await.is_live("w1") {
+        if !core.lock().await.is_live(&WorkerId::new("w1")) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1162,8 +1195,8 @@ async fn a_registration_with_more_new_roots_than_a_stream_holds_gets_every_parse
             master_message::Message::AssignParse(_)
         ));
     }
-    assert!(hub.core().lock().await.is_live("w1"));
-    assert!(hub.sessions.has("w1"));
+    assert!(hub.core().lock().await.is_live(&WorkerId::new("w1")));
+    assert!(hub.sessions.has(&WorkerId::new("w1")));
     drop(to_master);
 }
 
@@ -1256,7 +1289,7 @@ async fn closing_the_streams_lets_every_sender_of_a_stream_go() {
         master_message::Message::Registered(_)
     ));
     // Its session holds the stream's sender: dropped, nothing does.
-    let weak = Arc::downgrade(&hub.sessions.current("w1").unwrap());
+    let weak = Arc::downgrade(&hub.sessions.current(&WorkerId::new("w1")).unwrap());
     // The worker's side stays open: its server would wait for its messages for ever.
     hub.close_streams();
     let released = tokio::time::timeout(Duration::from_secs(5), async {
@@ -1337,12 +1370,15 @@ async fn a_heartbeat_ack_carries_the_clusters_slow_equals(
     // Disconnected, it is given no task, whatever it last said (Codex's review).
     drop(other);
     for _ in 0..500 {
-        if !hub.sessions.has("other") {
+        if !hub.sessions.has(&WorkerId::new("other")) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(!hub.sessions.has("other"), "its session didn't end");
+    assert!(
+        !hub.sessions.has(&WorkerId::new("other")),
+        "its session didn't end"
+    );
     assert_eq!(slow_equals_after(&mut busy, 4, (0, 2000)).await, 0);
 }
 
@@ -1431,6 +1467,75 @@ async fn with_a_worker_identity_each_call_is_checked_against_the_certificate() {
     drop(to_master);
 }
 
+/// agy's review of R1.5.2f: the hold a worker names reaches the check whole. The service once
+/// passed on its attempt alone, so a moved cleanup's inputs were refused for ever and a hold that
+/// isn't the current one got them.
+#[tokio::test]
+async fn inputs_are_fetched_by_the_attempts_current_hold_only() {
+    let (hub, db, mut client) = connected().await;
+    let (to_master, outbound) = mpsc::channel(16);
+    to_master.send(register(PROTOCOL_VERSION)).await.unwrap();
+    let mut stream = client
+        .control(ReceiverStream::new(outbound))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(matches!(
+        next(&mut stream).await,
+        master_message::Message::Registered(_)
+    ));
+    assert!(matches!(
+        next(&mut stream).await,
+        master_message::Message::AssignParse(_)
+    ));
+    upload(&mut client, parse_result()).await.unwrap();
+    let trigger = schedr_model::commands::Command::TriggerRun {
+        event: None,
+        params: None,
+        dag_id: DagId::new("sync").unwrap(),
+        planned_for: None,
+    };
+    db.insert_command(&trigger, "anna", fixed_now())
+        .await
+        .unwrap();
+    hub.tick().await.unwrap();
+    let master_message::Message::AssignTask(assign) = next(&mut stream).await else {
+        panic!("expected AssignTask")
+    };
+    let id = assign.attempt_id;
+    let fetch = async |attempt_id: String| {
+        let mut client = client.clone();
+        let answer = client
+            .fetch_inputs(pb::FetchInputsRequest { attempt_id })
+            .await;
+        match answer {
+            Ok(inputs) => Ok(inputs.into_inner().message().await.unwrap().unwrap().data),
+            Err(status) => Err(status.code()),
+        }
+    };
+    assert_eq!(fetch(id.clone()).await, Ok(b"{}".to_vec()));
+    assert_eq!(
+        fetch(format!("{id}_99")).await,
+        Err(tonic::Code::NotFound),
+        "no such hold"
+    );
+    // Its cleanup moves to another holder, hold 1.
+    let attempt = schedr_model::AttemptId::new(id.as_str());
+    db.move_cleanup(&attempt, b"", fixed_now()).await.unwrap();
+    assert!(
+        db.assign_cleanup(&attempt, &WorkerId::new("w2"), fixed_now())
+            .await
+            .unwrap()
+    );
+    assert_eq!(fetch(format!("{id}_1")).await, Ok(b"{}".to_vec()));
+    assert_eq!(
+        fetch(id).await,
+        Err(tonic::Code::NotFound),
+        "the earlier hold's"
+    );
+    drop(to_master);
+}
+
 /// Agy's review of M5.3g: a newer connection refused (here its protocol) tore down the worker's
 /// live stream before the refusal.
 #[tokio::test]
@@ -1450,8 +1555,8 @@ async fn a_refused_newer_connection_leaves_the_live_stream_alone() {
         .control(ReceiverStream::new(outbound))
         .await
         .expect_err("an incompatible protocol");
-    assert!(hub.core().lock().await.is_live("w1"));
-    assert!(hub.sessions.has("w1"));
+    assert!(hub.core().lock().await.is_live(&WorkerId::new("w1")));
+    assert!(hub.sessions.has(&WorkerId::new("w1")));
 }
 
 /// Agy's review of M5.3g: the replaced stream went on, its reader renewing the worker's lease
@@ -1504,7 +1609,11 @@ async fn a_new_incarnation_registers_when_the_old_stream_is_gone() {
         .await
         .unwrap()
         .into_inner();
-    hub.core.lock().await.sessions_mut().remove("w1", None);
+    hub.core
+        .lock()
+        .await
+        .sessions_mut()
+        .remove(&WorkerId::new("w1"), None);
     let (to_master, outbound) = mpsc::channel(16);
     let mut message = register(PROTOCOL_VERSION);
     if let Some(worker_message::Message::Register(register)) = &mut message.message {
@@ -1538,7 +1647,7 @@ async fn a_dropped_message_of_a_replaced_stream_leaves_the_new_streams_start() {
         next(&mut old_stream).await,
         master_message::Message::Registered(_)
     ));
-    let replaced = hub.sessions.current("w1").unwrap();
+    let replaced = hub.sessions.current(&WorkerId::new("w1")).unwrap();
     let (new, outbound) = mpsc::channel(16);
     new.send(register(PROTOCOL_VERSION)).await.unwrap();
     let _new_stream = client
@@ -1548,11 +1657,12 @@ async fn a_dropped_message_of_a_replaced_stream_leaves_the_new_streams_start() {
         .into_inner();
     // The old stream's `Started` still queued; the new stream's reader reports the same start.
     hub.queued_results().push(QueuedResult {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
         stream: replaced,
         message: Some(started_msg("a1")),
     });
-    hub.arrivals.start_arrived("w1", &hold("a1"));
+    hub.arrivals
+        .start_arrived(&WorkerId::new("w1"), &hold("a1"));
     Box::pin(hub.round_results((hub.clock)())).await.unwrap();
     assert!(
         hub.arrivals.start_waiting(&hold("a1")),
@@ -1578,7 +1688,10 @@ async fn a_superseded_streams_reader_records_nothing() {
         master_message::Message::Registered(_)
     ));
     // As `deliver` does with a full stream: gone for the hub, nothing told.
-    hub.sessions.current("w1").unwrap().mark_stuck();
+    hub.sessions
+        .current(&WorkerId::new("w1"))
+        .unwrap()
+        .mark_stuck();
     let (new, outbound) = mpsc::channel(16);
     new.send(register(PROTOCOL_VERSION)).await.unwrap();
     let _new_stream = client
@@ -1595,7 +1708,10 @@ async fn a_superseded_streams_reader_records_nothing() {
         !hub.arrivals.start_waiting(&hold("a9")),
         "a superseded stream's start counts for nothing"
     );
-    assert!(hub.sessions.has("w1"), "the new stream in place");
+    assert!(
+        hub.sessions.has(&WorkerId::new("w1")),
+        "the new stream in place"
+    );
     drop(new);
 }
 
@@ -1618,7 +1734,8 @@ async fn a_refused_registration_leaves_the_live_streams_start() {
     })
     .await;
     // The live stream reports the same attempt's start while the stale one waits.
-    hub.arrivals.start_arrived("w1", &hold("a1"));
+    hub.arrivals
+        .start_arrived(&WorkerId::new("w1"), &hold("a1"));
     drop(busy);
     stale
         .await
@@ -1660,7 +1777,8 @@ async fn a_left_stale_registration_keeps_no_start() {
     drop((live, stream));
     let core = hub.core();
     until("w1 disconnected", || {
-        core.try_lock().is_ok_and(|core| !core.is_live("w1"))
+        core.try_lock()
+            .is_ok_and(|core| !core.is_live(&WorkerId::new("w1")))
     })
     .await;
     left_while_waiting(&hub, &client, register_running(1, &["a1"]), "a1").await;
@@ -1695,7 +1813,7 @@ async fn a_left_registration_of_an_unknown_worker_keeps_nothing() {
         "nothing kept for an unknown worker"
     );
     assert!(
-        !hub.core().lock().await.knows("w1"),
+        !hub.core().lock().await.knows(&WorkerId::new("w1")),
         "it left before registering"
     );
 }
@@ -1719,8 +1837,11 @@ async fn a_registration_once_the_sessions_close_is_refused_before_it_registers()
     assert_eq!(refused.code(), tonic::Code::Unavailable);
     let core = hub.core();
     let core = core.lock().await;
-    assert!(!core.is_live("w1"));
-    assert!(!hub.sessions.has("w1"), "no session left open");
+    assert!(!core.is_live(&WorkerId::new("w1")));
+    assert!(
+        !hub.sessions.has(&WorkerId::new("w1")),
+        "no session left open"
+    );
 }
 
 /// agy's review of M5.3i (rule B): a stuck stream's reader records nothing; reading the start
@@ -1739,7 +1860,7 @@ async fn a_stuck_streams_reader_records_nothing() {
         next(&mut stream).await,
         master_message::Message::Registered(_)
     ));
-    let session = hub.sessions.current("w1").unwrap();
+    let session = hub.sessions.current(&WorkerId::new("w1")).unwrap();
     session.mark_stuck();
     old.send(wrap(started_msg("a9"))).await.unwrap();
     until("its reader read it and stopped", || session.is_ended()).await;
@@ -1767,21 +1888,23 @@ async fn a_silent_stuck_stream_is_ended_by_the_core() {
         master_message::Message::Registered(_)
     ));
     let id = {
-        let session = hub.sessions.current("w1").unwrap();
+        let session = hub.sessions.current(&WorkerId::new("w1")).unwrap();
         session.mark_stuck();
         session.id()
     };
     assert!(
-        hub.core().lock().await.is_live("w1"),
+        hub.core().lock().await.is_live(&WorkerId::new("w1")),
         "nothing else took it out"
     );
-    hub.clone().disconnect_stuck("w1".to_owned(), id).await;
+    hub.clone()
+        .disconnect_stuck(WorkerId::new("w1".to_owned()), id)
+        .await;
     let ended = tokio::time::timeout(Duration::from_secs(5), async {
         while let Ok(Some(_)) = stream.message().await {}
     })
     .await;
     assert!(ended.is_ok(), "the stream taken out ends");
-    assert!(!hub.core().lock().await.is_live("w1"));
+    assert!(!hub.core().lock().await.is_live(&WorkerId::new("w1")));
     drop(old);
 }
 
@@ -1791,11 +1914,11 @@ async fn a_silent_stuck_stream_is_ended_by_the_core() {
 async fn an_assignment_to_a_session_just_ended_is_unsent() {
     let (hub, _db, mut client) = connected().await;
     let (_live, _stream) = live_w1(&mut client).await;
-    let session = hub.sessions.current("w1").unwrap();
+    let session = hub.sessions.current(&WorkerId::new("w1")).unwrap();
     // Its end racing the delivery: ended, still found in the map.
     session.end(Status::aborted("replaced"));
     hub.deliver(vec![Outgoing {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
         message: pb::MasterMessage {
             message: Some(master_message::Message::AssignTask(pb::AssignTask {
                 attempt_id: "a-lost".to_owned(),
@@ -1806,7 +1929,8 @@ async fn an_assignment_to_a_session_just_ended_is_unsent() {
         stream: None,
     }]);
     assert!(
-        hub.arrivals.never_started("w1", &hold("a-lost")),
+        hub.arrivals
+            .never_started(&WorkerId::new("w1"), &hold("a-lost")),
         "never sent, so surely never started"
     );
 }
@@ -1817,9 +1941,9 @@ async fn an_assignment_to_a_session_just_ended_is_unsent() {
 async fn a_message_decided_for_an_earlier_stream_is_dropped() {
     let (hub, _db, mut client) = connected().await;
     let (_live, _stream) = live_w1(&mut client).await;
-    let current = hub.sessions.current("w1").unwrap().id();
+    let current = hub.sessions.current(&WorkerId::new("w1")).unwrap().id();
     let assign = |attempt: &str, stream: u64| Outgoing {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
         message: pb::MasterMessage {
             message: Some(master_message::Message::AssignTask(pb::AssignTask {
                 attempt_id: attempt.to_owned(),
@@ -1834,11 +1958,13 @@ async fn a_message_decided_for_an_earlier_stream_is_dropped() {
         assign("a-here", current),
     ]);
     assert!(
-        hub.arrivals.never_started("w1", &hold("a-old")),
+        hub.arrivals
+            .never_started(&WorkerId::new("w1"), &hold("a-old")),
         "decided for another stream: never sent"
     );
     assert!(
-        !hub.arrivals.never_started("w1", &hold("a-here")),
+        !hub.arrivals
+            .never_started(&WorkerId::new("w1"), &hold("a-here")),
         "decided for this one: sent"
     );
 }
@@ -1850,7 +1976,7 @@ async fn delivery_keeps_a_trigger_messages_number_and_its_drops() {
     use crate::core::stream_read::TriggerWord;
     let (hub, _db, mut client) = connected().await;
     let trigger_message = |message| Outgoing {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
         message: pb::MasterMessage {
             message: Some(message),
             clock: None,
@@ -1864,7 +1990,8 @@ async fn delivery_keeps_a_trigger_messages_number_and_its_drops() {
         }),
     )]);
     assert_eq!(
-        hub.arrivals.trigger_word("w1", "away", true),
+        hub.arrivals
+            .trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("away"), true),
         TriggerWord::NotThere
     );
     let (to_master, outbound) = mpsc::channel(16);
@@ -1893,7 +2020,8 @@ async fn delivery_keeps_a_trigger_messages_number_and_its_drops() {
         }
     };
     assert_eq!(
-        hub.arrivals.trigger_word("w1", "t1", true),
+        hub.arrivals
+            .trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
         TriggerWord::Unsettled
     );
     to_master
@@ -1909,7 +2037,8 @@ async fn delivery_keeps_a_trigger_messages_number_and_its_drops() {
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !matches!(
-            hub.arrivals.trigger_word("w1", "t1", true),
+            hub.arrivals
+                .trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
             TriggerWord::CancelHandled(_)
         ) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1922,9 +2051,12 @@ async fn delivery_keeps_a_trigger_messages_number_and_its_drops() {
 /// B357: a worker's stream that fails is logged as a warning; one that ends by itself isn't.
 #[test]
 fn a_failed_worker_stream_warns_and_one_that_ended_doesnt() {
-    assert_eq!(stream_ended("w1", None), None);
+    assert_eq!(stream_ended(&WorkerId::new("w1"), None), None);
     assert_eq!(
-        stream_ended("w1", Some(&Status::unavailable("connection reset"))),
+        stream_ended(
+            &WorkerId::new("w1"),
+            Some(&Status::unavailable("connection reset"))
+        ),
         Some(tracing::Level::WARN)
     );
 }

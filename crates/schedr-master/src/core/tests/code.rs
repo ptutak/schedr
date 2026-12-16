@@ -1,6 +1,7 @@
 //! Tests of what workers report of their code.
 
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 
 use super::*;
 
@@ -13,13 +14,18 @@ async fn an_uploaded_parse_stores_its_dags_and_a_known_hash_needs_no_job() {
         root: Some(root("h1")),
     });
     assert_eq!(
-        core.handle_in_round("w1", changed, ts(NOW)).await.unwrap(),
+        core.handle_in_round(&WorkerId::new("w1"), changed, ts(NOW))
+            .await
+            .unwrap(),
         []
     );
     let new_code = worker_message::Message::CodeVersionChanged(pb::CodeVersionChanged {
         root: Some(root("h2")),
     });
-    let out = core.handle_in_round("w1", new_code, ts(NOW)).await.unwrap();
+    let out = core
+        .handle_in_round(&WorkerId::new("w1"), new_code, ts(NOW))
+        .await
+        .unwrap();
     assert!(matches!(
         message(&out[0]),
         master_message::Message::AssignParse(_)
@@ -31,7 +37,10 @@ async fn an_uploaded_parse_stores_its_dags_and_a_known_hash_needs_no_job() {
         }),
     });
     // A script root is read for its `schedr.toml` files (M4.9): a parse job of its kind.
-    let out = core.handle_in_round("w1", scripts, ts(NOW)).await.unwrap();
+    let out = core
+        .handle_in_round(&WorkerId::new("w1"), scripts, ts(NOW))
+        .await
+        .unwrap();
     let master_message::Message::AssignParse(job) = message(&out[0]) else {
         panic!("expected AssignParse")
     };
@@ -43,12 +52,16 @@ async fn an_uploaded_parse_stores_its_dags_and_a_known_hash_needs_no_job() {
         }),
     });
     assert_eq!(
-        core.handle_in_round("w1", unknown, ts(NOW)).await.unwrap(),
+        core.handle_in_round(&WorkerId::new("w1"), unknown, ts(NOW))
+            .await
+            .unwrap(),
         []
     );
     let empty = worker_message::Message::CodeVersionChanged(pb::CodeVersionChanged { root: None });
     assert_eq!(
-        core.handle_in_round("w1", empty, ts(NOW)).await.unwrap(),
+        core.handle_in_round(&WorkerId::new("w1"), empty, ts(NOW))
+            .await
+            .unwrap(),
         []
     );
 }
@@ -134,7 +147,9 @@ async fn tasks_go_to_the_worker_with_the_newest_code_until_it_leaves() {
     );
     // w2 leaves (its attempt is lost, no retries left): the next run's task goes to w1, on h1.
     let bye = worker_message::Message::Deregister(pb::Deregister {});
-    core.handle_in_round("w2", bye, later(61)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w2"), bye, later(61))
+        .await
+        .unwrap();
     trigger(&mut core).await;
     let out = core.tick(later(62)).await.unwrap();
     let master_message::Message::AssignTask(assign) = message(&out[0]) else {
@@ -159,7 +174,10 @@ async fn a_worker_saying_it_drains_hands_its_parse_jobs_over() {
         .await
         .unwrap();
     let draining = worker_message::Message::Draining(pb::Draining {});
-    let out = core.handle_in_round("w1", draining, ts(NOW)).await.unwrap();
+    let out = core
+        .handle_in_round(&WorkerId::new("w1"), draining, ts(NOW))
+        .await
+        .unwrap();
     let master_message::Message::AssignParse(job) = message(&out[0]) else {
         panic!("expected AssignParse, got {out:?}")
     };
@@ -178,7 +196,7 @@ async fn a_code_switch_rolled_back_is_recorded_when_the_worker_reports_it_again(
         })
     };
     let out = core
-        .handle_in_round("w1", switch("h2"), later(1))
+        .handle_in_round(&WorkerId::new("w1"), switch("h2"), later(1))
         .await
         .unwrap();
     let master_message::Message::AssignParse(job) = message(&out[0]) else {
@@ -189,11 +207,13 @@ async fn a_code_switch_rolled_back_is_recorded_when_the_worker_reports_it_again(
     core.upload(parsed, later(2)).await.unwrap();
     // A revert to h1, whose second write (h1 current again) fails: rolled back whole.
     core.db.fail_write(2);
-    core.handle_in_round("w1", switch("h1"), later(3))
+    core.handle_in_round(&WorkerId::new("w1"), switch("h1"), later(3))
         .await
         .unwrap_err();
     // Its link drops; it registers again, at h1.
-    core.disconnected("w1", later(4)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(4))
+        .await
+        .unwrap();
     core.register(&register("w1", "i1", vec![]), later(5))
         .await
         .unwrap();
@@ -209,7 +229,7 @@ async fn the_script_roots_a_dag_root_uses_go_to_the_workers_and_a_root_can_be_wi
     let mut file = dag_file();
     file.script_roots = vec!["jobs".to_owned()];
     let mut core = with_dag_of(&file).await;
-    let uses_sent = |out: &[Outgoing]| -> Vec<(String, Vec<pb::RootUses>)> {
+    let uses_sent = |out: &[Outgoing]| -> Vec<(WorkerId, Vec<pb::RootUses>)> {
         out.iter()
             .filter_map(|o| match message(o) {
                 master_message::Message::ScriptUses(uses) => {
@@ -224,7 +244,7 @@ async fn the_script_roots_a_dag_root_uses_go_to_the_workers_and_a_root_can_be_wi
         script_roots: vec!["jobs".to_owned()],
     }];
     let out = core.tick(later(1)).await.unwrap();
-    assert_eq!(uses_sent(&out), [("w1".to_owned(), expected.clone())]);
+    assert_eq!(uses_sent(&out), [(WorkerId::new("w1"), expected.clone())]);
     assert_eq!(uses_sent(&core.tick(later(2)).await.unwrap()), []);
     let (registered, _) = core
         .register(&register("w2", "i1", vec![]), later(3))
@@ -234,7 +254,7 @@ async fn the_script_roots_a_dag_root_uses_go_to_the_workers_and_a_root_can_be_wi
     let withdrawn = worker_message::Message::CodeVersionChanged(pb::CodeVersionChanged {
         root: Some(root("")),
     });
-    core.handle_in_round("w1", withdrawn, later(4))
+    core.handle_in_round(&WorkerId::new("w1"), withdrawn, later(4))
         .await
         .unwrap();
     let w1 = core.dispatcher().workers().get("w1").unwrap();
@@ -288,7 +308,9 @@ async fn a_script_root_no_worker_has_stops_withdrawing_its_dag_roots_after_the_g
     assert_eq!(sent(&out), [uses(&["jobs"]), uses(&["jobs"])]);
     // `w2` is lost (its lease ends at the tick of 123 s): `jobs` too counts as absent once
     // the grace has passed since it was last reported, not before.
-    core.disconnected("w2", later(62)).await.unwrap();
+    core.disconnected(&WorkerId::new("w2"), later(62))
+        .await
+        .unwrap();
     core.tick(later(123)).await.unwrap();
     assert!(!core.connections.contains_key("w2"));
     let effective = |core: &mut MasterCore, t| root_uses(&core.script_uses_at(later(t)));

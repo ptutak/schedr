@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::DagId;
 use serde_json::json;
 
 use super::*;
@@ -130,12 +131,12 @@ async fn a_waiting_step_gets_the_first_since_its_run_started_and_a_trigger_reads
     assert_eq!(any.key, "o1");
     // No DAG has seen a key, nor passed an event, yet: both read all from `since`.
     let unseen = db
-        .named_events_unseen(&paid(), "sync", since, 10)
+        .named_events_unseen(&paid(), &DagId::new("sync").unwrap(), since, 10)
         .await
         .unwrap();
     assert_eq!(unseen.len(), 2);
     let unpassed = db
-        .named_event_unpassed(&paid(), "sync", since)
+        .named_event_unpassed(&paid(), &DagId::new("sync").unwrap(), since)
         .await
         .unwrap();
     assert_eq!(unpassed.map(|e| e.key), Some("o1".to_owned()));
@@ -171,7 +172,11 @@ async fn what_a_trigger_passed_behind_its_window_is_forgotten() {
             .unwrap();
     }
     let forgotten = db
-        .forget_passed_before("sync", &PAID.0, ts("2026-11-08T09:30:00Z"))
+        .forget_passed_before(
+            &DagId::new("sync").unwrap(),
+            &PAID.0,
+            ts("2026-11-08T09:30:00Z"),
+        )
         .await
         .unwrap();
     assert_eq!(forgotten, 1, "the one behind it only");

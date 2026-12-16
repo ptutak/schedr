@@ -6,6 +6,10 @@
 //! protocol use these operations (see archive/PROJECT.md, Task assignment).
 
 use schedr_db::timeline::Level;
+use schedr_model::{
+    AttemptStatus, CleanupResult, Dag, Reference, RunId, RunState, TaskId, TaskInstanceId,
+    TaskInstanceState, TaskKind,
+};
 
 use crate::core::round::InRound;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,9 +18,6 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use schedr_db::instances::{InstanceUpdate, NewlyRunning, RunTasks, StoredInstance};
 use schedr_db::{Database, DbError};
-use schedr_model::{
-    AttemptStatus, CleanupResult, Dag, Reference, RunState, TaskId, TaskInstanceState, TaskKind,
-};
 
 use schedr_model::notify::NotifyEvent;
 use serde_json::json;
@@ -39,14 +40,14 @@ pub enum WaitEnd {
     /// The run, or its task, succeeded.
     Ran {
         /// That run's ID.
-        run_id: String,
+        run_id: RunId,
     },
     /// It ended otherwise.
     Failed {
         /// How: `failed`, `upstream_failed`, `skipped`, `cancelled`.
         state: String,
         /// That run's ID.
-        run_id: String,
+        run_id: RunId,
     },
     /// Its `max_wait` ran out first.
     TimedOut,
@@ -98,7 +99,7 @@ pub enum ExecutionError {
     #[error("run `{run_id}` has no task `{task_id}`")]
     UnknownTask {
         /// The run.
-        run_id: String,
+        run_id: RunId,
         /// The task.
         task_id: TaskId,
     },
@@ -106,7 +107,7 @@ pub enum ExecutionError {
     #[error("task `{task_id}` of run `{run_id}` has no instance {map_index}")]
     UnknownInstance {
         /// The run.
-        run_id: String,
+        run_id: RunId,
         /// The task.
         task_id: TaskId,
         /// The instance asked for.
@@ -143,7 +144,7 @@ pub struct Recorded {
 /// A run's results for [`Execution::runs_finished`]: its ID, each result's task, map index and
 /// result, and the run if read before the core lock.
 pub type RunResults<'a> = (
-    &'a str,
+    &'a RunId,
     Vec<(&'a TaskId, i32, &'a AttemptResult)>,
     Option<RunTasks>,
 );
@@ -152,15 +153,15 @@ pub type RunResults<'a> = (
 /// instances' changes, and the runs that ended (with their DAG, for the metrics and the wake).
 #[derive(Debug, Default)]
 struct Held {
-    updates: Vec<(String, Vec<InstanceUpdate>)>,
-    ends: Vec<(String, schedr_model::DagId, RunState)>,
+    updates: Vec<(RunId, Vec<InstanceUpdate>)>,
+    ends: Vec<(RunId, schedr_model::DagId, RunState)>,
 }
 
 /// One result's change to its instance ([`Execution::result_update`]).
 struct Planned {
     update: InstanceUpdate,
     /// `(instance ID, outcome, value)`, for a success.
-    output: Option<(String, String, serde_json::Value)>,
+    output: Option<(TaskInstanceId, String, serde_json::Value)>,
 }
 
 /// What cancelling a run did.
@@ -237,7 +238,7 @@ impl Execution {
 
     /// A run's end, wherever it is written (agy's review of M5.3k: the ends held for a batch had
     /// none).
-    fn note_run_ended(&self, run_id: &str, result: RunState, now: Timestamp) {
+    fn note_run_ended(&self, run_id: &RunId, result: RunState, now: Timestamp) {
         let level = match result {
             RunState::Success => Level::Info,
             RunState::Failed => Level::Error,
@@ -250,7 +251,7 @@ impl Execution {
     /// The line of a task's attempt ended: what it did, and what comes of it.
     fn note_after_attempt(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         instance: &StoredInstance,
         state: TaskInstanceState,
         (result, ready_at): (&AttemptResult, Option<Timestamp>),
@@ -314,7 +315,7 @@ impl Execution {
     /// 410), and counts it.
     async fn finish(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         dag: &Dag,
         result: RunState,
         now: Timestamp,
@@ -333,7 +334,7 @@ impl Execution {
     /// Queues what run `run_id` ending `result` tells its DAG's channels.
     async fn notify_run(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         dag: &Dag,
         result: RunState,
         now: Timestamp,
@@ -344,7 +345,7 @@ impl Execution {
         let kinds = match result {
             RunState::Failed => vec![NotifyEvent::RunFailed],
             RunState::Cancelled => vec![NotifyEvent::RunCancelled],
-            RunState::Success if self.db.previous_run_failed(dag.id.as_str(), run_id).await? => {
+            RunState::Success if self.db.previous_run_failed(&dag.id, run_id).await? => {
                 vec![NotifyEvent::RunSucceeded, NotifyEvent::RunRecovered]
             }
             RunState::Success => vec![NotifyEvent::RunSucceeded],
@@ -375,8 +376,8 @@ impl Execution {
     pub async fn late_cleanup_failed(
         &self,
         _: &InRound,
-        run_id: &str,
-        task: &str,
+        run_id: &RunId,
+        task: &TaskId,
         error: Option<String>,
         now: Timestamp,
     ) -> Result<(), ExecutionError> {
@@ -387,7 +388,7 @@ impl Execution {
         let mut event = Event::new(&run.dag, now);
         event.run_id = Some(run_id);
         event.state = Some("success");
-        event.task = Some(task);
+        event.task = Some(task.as_str());
         event.error = error;
         event.planned_for = self.db.run_record(run_id).await?.map(|r| r.planned_for);
         let queued =
@@ -401,7 +402,7 @@ impl Execution {
     /// after its last retry, `TASK_RETRY` before another.
     async fn notify_task(
         &self,
-        (run_id, dag): (&str, &Dag),
+        (run_id, dag): (&RunId, &Dag),
         instance: &StoredInstance,
         state: TaskInstanceState,
         now: Timestamp,
@@ -443,7 +444,7 @@ impl Execution {
         &self,
         _: &InRound,
         now: Timestamp,
-    ) -> Result<Vec<String>, ExecutionError> {
+    ) -> Result<Vec<RunId>, ExecutionError> {
         let mut prepared = Vec::new();
         let mut created = 0;
         for run in self.db.newly_running().await? {
@@ -495,7 +496,7 @@ impl Execution {
     pub async fn attempt_finished(
         &self,
         in_round: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
         map_index: i32,
         result: &AttemptResult,
@@ -522,7 +523,7 @@ impl Execution {
     pub async fn attempts_finished(
         &self,
         in_round: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         results: &[(&TaskId, i32, &AttemptResult)],
         read: Option<RunTasks>,
         now: Timestamp,
@@ -583,7 +584,7 @@ impl Execution {
             return Ok(Vec::new());
         }
         let mut planned = Vec::with_capacity(runs.len());
-        let mut outputs: Vec<(String, String, serde_json::Value)> = Vec::new();
+        let mut outputs: Vec<(TaskInstanceId, String, serde_json::Value)> = Vec::new();
         for (run_id, results, read) in runs {
             // The run as read before the core lock (M5.2cB3), true until this writes; else now.
             let mut run = if let Some(run) = read {
@@ -613,9 +614,9 @@ impl Execution {
             planned.push((run_id, run, updates, state_now));
         }
         if !outputs.is_empty() {
-            let rows: Vec<(&str, &str, &serde_json::Value)> = outputs
+            let rows: Vec<(&TaskInstanceId, &str, &serde_json::Value)> = outputs
                 .iter()
-                .map(|(id, outcome, value)| (id.as_str(), outcome.as_str(), value))
+                .map(|(id, outcome, value)| (id, outcome.as_str(), value))
                 .collect();
             self.db.store_outputs(&rows).await?;
         }
@@ -647,14 +648,14 @@ impl Execution {
     async fn store_held(&self, held: &mut Held, now: Timestamp) -> Result<(), ExecutionError> {
         let updates = std::mem::take(&mut held.updates);
         let ends = std::mem::take(&mut held.ends);
-        let runs: Vec<(&str, &[InstanceUpdate])> = updates
+        let runs: Vec<(&RunId, &[InstanceUpdate])> = updates
             .iter()
-            .map(|(run_id, updates)| (run_id.as_str(), updates.as_slice()))
+            .map(|(run_id, updates)| (run_id, updates.as_slice()))
             .collect();
         self.db.update_instances_of_runs(&runs, now).await?;
-        let rows: Vec<(&str, RunState)> = ends
+        let rows: Vec<(&RunId, RunState)> = ends
             .iter()
-            .map(|(run_id, _, result)| (run_id.as_str(), *result))
+            .map(|(run_id, _, result)| (run_id, *result))
             .collect();
         self.db.finish_runs(&rows, now).await?;
         for (run_id, dag_id, result) in &ends {
@@ -670,7 +671,7 @@ impl Execution {
     /// `NOT_YET` and a notification are written here.
     async fn result_update(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         run: &mut RunTasks,
         (task_id, map_index): (&TaskId, i32),
         result: &AttemptResult,
@@ -750,7 +751,7 @@ impl Execution {
             // A Parcel it was handed goes back unread, no return counted, in the same
             // transaction: at its next turn, the run may have ended (agy's thirteenth review of
             // M5.5d2: its run's end counted a return).
-            self.db.release_held(&instance.id).await?;
+            self.db.release_held(instance.id.as_str()).await?;
             // Asked to stop (its run or itself cancelling), it ends cancelled: queued again, it
             // waited on and its run never ended (B335).
             if !run.cancels(&instance) {
@@ -794,7 +795,7 @@ impl Execution {
     pub async fn cleaning_up(
         &self,
         _: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
         map_index: i32,
         now: Timestamp,
@@ -837,7 +838,7 @@ impl Execution {
     pub async fn cancel_run(
         &self,
         _: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         now: Timestamp,
     ) -> Result<Cancelled, ExecutionError> {
         let run = self.run(run_id).await?;
@@ -886,7 +887,7 @@ impl Execution {
     pub async fn wind_down(
         &self,
         _: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         now: Timestamp,
     ) -> Result<Option<RunState>, ExecutionError> {
         let run = self.run(run_id).await?;
@@ -924,7 +925,7 @@ impl Execution {
     pub async fn cancel_task(
         &self,
         _: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         (task_id, map_index): (&TaskId, Option<i32>),
         now: Timestamp,
     ) -> Result<TaskCancel, ExecutionError> {
@@ -1013,7 +1014,7 @@ impl Execution {
     /// one is stopped.
     async fn cancel_instance(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         run: &RunTasks,
         (task_id, map_index): (&TaskId, i32),
         now: Timestamp,
@@ -1054,7 +1055,7 @@ impl Execution {
     pub async fn retry_task(
         &self,
         _: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         (task_id, map_index): (&TaskId, Option<i32>),
         now: Timestamp,
     ) -> Result<TaskRetry, ExecutionError> {
@@ -1093,7 +1094,7 @@ impl Execution {
                 .retry_unschedulable(run_id, (task_id, map_index), now)
                 .await?
         {
-            return Ok(TaskRetry::Queued(instance.id.clone()));
+            return Ok(TaskRetry::Queued(instance.id.as_str().to_owned()));
         }
         Ok(TaskRetry::NotUnschedulable(instance.state))
     }
@@ -1108,7 +1109,7 @@ impl Execution {
     pub async fn fail_unschedulable(
         &self,
         _: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         (task_id, map_index): (&TaskId, i32),
         reason: String,
         now: Timestamp,
@@ -1137,7 +1138,7 @@ impl Execution {
     pub async fn wait_ended(
         &self,
         _: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
         ended: WaitEnd,
         now: Timestamp,
@@ -1201,7 +1202,7 @@ impl Execution {
     pub async fn settle(
         &self,
         _: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         now: Timestamp,
     ) -> Result<Option<RunState>, ExecutionError> {
         let run = self.run(run_id).await?;
@@ -1211,18 +1212,18 @@ impl Execution {
         Ok(self.advance(run_id, &run, Vec::new(), now).await?.0)
     }
 
-    async fn run(&self, run_id: &str) -> Result<RunTasks, ExecutionError> {
+    async fn run(&self, run_id: &RunId) -> Result<RunTasks, ExecutionError> {
         self.db
             .run_tasks(run_id)
             .await?
-            .ok_or_else(|| ExecutionError::UnknownRun(run_id.to_owned()))
+            .ok_or_else(|| ExecutionError::UnknownRun(run_id.to_string()))
     }
 
     /// Applies `first`, settles the run's other tasks, stores everything and finishes the run
     /// if it is done. Returns the run's result, if it finished, and the instances to stop.
     async fn advance(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         run: &RunTasks,
         first: Vec<InstanceUpdate>,
         now: Timestamp,
@@ -1234,7 +1235,7 @@ impl Execution {
     /// ([`Self::runs_finished`]).
     async fn advance_in(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         run: &RunTasks,
         first: Vec<InstanceUpdate>,
         now: Timestamp,
@@ -1294,7 +1295,7 @@ impl Execution {
     /// Settles a run, expanding each mapped task as it becomes ready, until nothing changes.
     async fn settle_all(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         dag: &Dag,
         progress: &mut RunProgress<'_>,
         ending: &[TaskId],
@@ -1322,7 +1323,7 @@ impl Execution {
     /// its upstream's instances), or why it can't (not a list, too many instances).
     async fn expansion(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         dag: &Dag,
         task_id: &TaskId,
         progress: &RunProgress<'_>,
@@ -1409,7 +1410,7 @@ impl Execution {
     /// whole task's row together). Returns those.
     async fn store(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         progress: &mut RunProgress<'_>,
         before: &Snapshot,
         first: Vec<InstanceUpdate>,
@@ -1422,7 +1423,7 @@ impl Execution {
     /// As [`Self::store`], the instances' changes put in `held` when given.
     async fn store_in(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         progress: &mut RunProgress<'_>,
         before: &Snapshot,
         first: Vec<InstanceUpdate>,
@@ -1441,7 +1442,7 @@ impl Execution {
     /// stored yet, in the order they arrived: they ended after the stored ones.
     async fn store_first_of_outputs(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         progress: &mut RunProgress<'_>,
         ending: &[TaskId],
     ) -> Result<bool, ExecutionError> {
@@ -1522,7 +1523,7 @@ impl Execution {
 
     async fn write_changes(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         progress: &mut RunProgress<'_>,
         before: &Snapshot,
         first: Vec<InstanceUpdate>,
@@ -1580,7 +1581,7 @@ impl Execution {
     /// succeed with `first`.
     async fn chosen_of(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         run: &RunTasks,
         first: &[InstanceUpdate],
     ) -> Result<BTreeMap<TaskId, Vec<TaskId>>, ExecutionError> {

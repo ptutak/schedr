@@ -5,6 +5,7 @@ use super::{
     ConnectionList, ErrorBody, Extension, Json, Path, RequestKey, State, TestConnectionRequest,
     User, optional_body, submit,
 };
+use schedr_model::WorkerId;
 
 /// Each DAG root's connections in its current code (decision 211): name, type, the file
 /// defining it, why one can't be used, and the DAGs and tasks declaring it; never a value.
@@ -42,7 +43,7 @@ pub async fn check_connections(
     let command = Command::CheckConnections {
         root: request.root,
         name: request.name,
-        worker: request.worker,
+        worker: (request.worker).map(WorkerId::new),
     };
     submit(&state, &user, key, command).await
 }
@@ -73,7 +74,7 @@ pub async fn test_connection(
     let command = Command::TestConnection {
         name,
         root: request.root,
-        worker: request.worker,
+        worker: (request.worker).map(WorkerId::new),
         timeout_ms,
     };
     submit(&state, &user, key, command).await

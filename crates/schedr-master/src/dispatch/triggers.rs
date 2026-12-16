@@ -1,6 +1,7 @@
 //! Trigger placement: which worker holds each trigger, and when one is released.
 
 use super::*;
+use schedr_model::{DagId, TriggerInstanceId, WorkerId};
 
 /// The next moment the trigger loop's release rule may let a run go (decision note 52), on the
 /// monotonic clock (master time is never compared with the wall's: `crate::clock`), shared by
@@ -38,7 +39,7 @@ impl TriggerReleaseAt {
 
 impl Dispatcher {
     /// Forgets `worker_id`'s refusals of triggers: it is gone, or another incarnation.
-    pub(super) fn forget_trigger_refusals_of(&mut self, worker_id: &str) {
+    pub(super) fn forget_trigger_refusals_of(&mut self, worker_id: &WorkerId) {
         self.trigger_refusals.retain(|_, by| {
             by.remove(worker_id);
             !by.is_empty()
@@ -51,7 +52,7 @@ impl Dispatcher {
     pub fn place_trigger(
         &mut self,
         active: &schedr_db::runs::ActiveDag,
-        instance: &str,
+        instance: &TriggerInstanceId,
         (after, failures): (Option<String>, u32),
         now: Timestamp,
     ) -> Option<(Outgoing, String)> {
@@ -63,7 +64,7 @@ impl Dispatcher {
         // failure of its own (agy's review of M5.3j). Read first: `needs` borrows the rest.
         let refused = self
             .trigger_refusals
-            .get(dag.id.as_str())
+            .get(&dag.id)
             .cloned()
             .unwrap_or_default();
         let needs = Needs {
@@ -82,12 +83,17 @@ impl Dispatcher {
             worker_id.to_owned()
         } else {
             let worker_id = self.workers.pick(needs, &BTreeSet::new())?.to_owned();
-            self.trigger_refusals.remove(dag.id.as_str());
+            self.trigger_refusals.remove(&dag.id);
             worker_id
         };
-        let code = self.workers.get(&worker_id)?.roots.get(root)?.clone();
+        let code = self
+            .workers
+            .get(worker_id.as_str())?
+            .roots
+            .get(root)?
+            .clone();
         let message = pb::AssignTrigger {
-            instance_id: instance.to_owned(),
+            instance_id: instance.as_str().to_owned(),
             dag_id: dag.id.to_string(),
             task_json: serde_json::to_vec(&as_sent(task)).unwrap_or_default(),
             dag_file: Some(pb::DagFileRef {
@@ -126,19 +132,19 @@ impl Dispatcher {
 
     /// The workers tried last for DAG `dag_id`'s trigger (tests).
     #[cfg(test)]
-    pub(crate) fn trigger_refusers(&self, dag_id: &str) -> Option<&BTreeSet<String>> {
+    pub(crate) fn trigger_refusers(&self, dag_id: &DagId) -> Option<&BTreeSet<WorkerId>> {
         self.trigger_refusals.get(dag_id)
     }
 
     /// DAG `dag_id`'s trigger ran on a worker (it stopped there for another reason than a
     /// refusal): the workers that refused it before are tried as any other again.
-    pub fn trigger_ran(&mut self, dag_id: &str) {
+    pub fn trigger_ran(&mut self, dag_id: &DagId) {
         self.trigger_refusals.remove(dag_id);
     }
 
     /// A worker wouldn't run DAG `dag_id`'s trigger: tried last when it is placed again
     /// (agy's reviews of M5.3j, the user's A); its wait is in the database.
-    pub fn trigger_not_placed(&mut self, dag_id: &str, worker_id: &str) {
+    pub fn trigger_not_placed(&mut self, dag_id: &DagId, worker_id: &WorkerId) {
         self.trigger_refusals
             .entry(dag_id.to_owned())
             .or_default()
@@ -146,21 +152,26 @@ impl Dispatcher {
     }
 
     /// A trigger keeps its watcher slot on the worker that came back with it.
-    pub fn trigger_kept(&mut self, worker: &str, instance: &str, now: Timestamp) {
+    pub fn trigger_kept(
+        &mut self,
+        worker: &WorkerId,
+        instance: &TriggerInstanceId,
+        now: Timestamp,
+    ) {
         self.workers.reserve_trigger(worker, instance, now);
     }
 
     /// Sets the triggers' watcher slots to what the database holds ([`Workers::set_triggers`]);
     /// a slot freed wakes the trigger loop (another trigger may start there).
-    pub fn set_triggers(&mut self, held: &BTreeMap<String, BTreeSet<String>>) {
+    pub fn set_triggers(&mut self, held: &BTreeMap<WorkerId, BTreeSet<TriggerInstanceId>>) {
         if self.workers.set_triggers(held) {
             self.trigger_wake.notify_one();
         }
     }
 
     /// A trigger gave up its watcher slot: the trigger loop looks (another may start there).
-    pub fn trigger_released(&mut self, instance: &str) {
-        self.workers.release(instance);
+    pub fn trigger_released(&mut self, instance: &TriggerInstanceId) {
+        self.workers.release(instance.as_str());
         self.trigger_wake.notify_one();
     }
 

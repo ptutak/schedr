@@ -6,6 +6,7 @@
 //! this core, so everything here is tested without a network.
 
 use schedr_model::hold::HoldId;
+use schedr_model::{DagId, SchedrVersion, TriggerInstanceId, WorkerId, WorkerState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +18,6 @@ use schedr_model::commands::{
     CONNECTION_ANSWER_MARGIN_MS, ConnectionJobResult, ConnectionReport, ConnectionsResult, JobState,
 };
 use schedr_model::runner::ErrorSummary;
-use schedr_model::{SchedrVersion, WorkerState};
 use schedr_proto::convert::parsed_file_from_proto;
 use schedr_proto::pb::{self, master_message, worker_message};
 use schedr_proto::{PROTOCOL_VERSION, check_worker_version};
@@ -334,7 +334,7 @@ impl ReportLimits {
     }
 
     /// `records` within the limit, saying in the log when some were dropped.
-    fn take<T>(self, worker_id: &str, what: &str, records: Vec<T>) -> Vec<T> {
+    fn take<T>(self, worker_id: &WorkerId, what: &str, records: Vec<T>) -> Vec<T> {
         take_up_to(worker_id, what, records, self.records)
     }
 
@@ -347,10 +347,10 @@ impl ReportLimits {
 }
 
 /// `records`, at most `kept` of them, saying in the log when some were dropped.
-fn take_up_to<T>(worker_id: &str, what: &str, mut records: Vec<T>, kept: usize) -> Vec<T> {
+fn take_up_to<T>(worker_id: &WorkerId, what: &str, mut records: Vec<T>, kept: usize) -> Vec<T> {
     if records.len() > kept {
         tracing::warn!(
-            worker_id,
+            %worker_id,
             sent = records.len(),
             kept,
             "worker sent more {what} than the master keeps: the rest are dropped"
@@ -370,7 +370,7 @@ pub enum CoreError {
     #[error("message from worker `{worker_id}`: {reason}")]
     BadMessage {
         /// The worker.
-        worker_id: String,
+        worker_id: WorkerId,
         /// What is wrong.
         reason: String,
     },
@@ -437,7 +437,7 @@ struct Connection {
     secret_storages: Option<crate::validate::WorkerStorages>,
     /// The extensions it offers, by name and version (`Register.extensions`, decision 510);
     /// empty until it registers with this master.
-    extensions: BTreeSet<(String, String)>,
+    extensions: BTreeSet<crate::workers::ExtensionRef>,
     /// What its wait step hosts looked like when last written to the registry.
     watcher_hosts: Vec<pb::WatcherHost>,
     /// When what it uses was last written to the registry (decision 463).
@@ -454,7 +454,7 @@ pub struct MasterCore {
     dispatcher: Dispatcher,
     scheduler: Scheduler,
     commander: Commander,
-    connections: BTreeMap<String, Connection>,
+    connections: BTreeMap<WorkerId, Connection>,
     /// Extensions' reports' queue (decision 521), its writer started with the first.
     extension_reports: Option<crate::extension_reports::ExtensionReports>,
     /// The timeline's ring (M5.3k), its writer started at the first lines published.
@@ -469,7 +469,7 @@ pub struct MasterCore {
     metrics: MasterMetrics,
     /// Workers resumed whose follow-up (their parse jobs) failed: tried again each round, as
     /// the resume command isn't applied again (B99).
-    unresumed: BTreeSet<String>,
+    unresumed: BTreeSet<WorkerId>,
     /// The script roots each DAG root uses as last sent to the live workers (decision 304); a
     /// change goes to them all at the next tick (a worker registering gets them in
     /// `Registered`).
@@ -479,13 +479,13 @@ pub struct MasterCore {
     script_roots_seen: (BTreeMap<String, Timestamp>, Option<Timestamp>),
     /// The connection jobs sent and not answered, by job ID, with their worker (lost with
     /// it) and when they are given up on (`schedr connections check` / `test`).
-    connection_jobs: BTreeMap<String, (String, Timestamp)>,
+    connection_jobs: BTreeMap<String, (WorkerId, Timestamp)>,
     /// Triggers told to stop and not heard of since, by instance, with their worker and DAG: each
     /// keeps its watcher slot, as the worker's own count does, and what it ends with still counts
     /// (a strike for getting its host killed on the way). Rebuilt from the database (its runs
     /// ended and not released) by `sync_triggers`, never edited apart (agy's sixth review of
-    /// M5.3j, the user's A); a DAG empty for an instance of no DAG known (decision note 52).
-    stopping_triggers: BTreeMap<String, (String, String)>,
+    /// M5.3j, the user's A); no DAG for an instance of no DAG known (decision note 52).
+    stopping_triggers: BTreeMap<TriggerInstanceId, (WorkerId, Option<DagId>)>,
     /// What workers said of trigger runs, and when (decision note 52): facts the trigger
     /// loop's release rule reads, never a decision of their own.
     trigger_facts: triggers::TriggerFacts,

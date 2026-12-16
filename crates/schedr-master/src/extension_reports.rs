@@ -5,6 +5,7 @@
 //! (`master_extension_reports_dropped`) and warned of at most once a minute: extensions rank
 //! below native tasks, and their reports never slow the master.
 
+use schedr_model::WorkerId;
 use schedr_model::hold::HoldId;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -66,7 +67,7 @@ pub enum Report {
     /// A heartbeat's figures (decision 513), as sent.
     Figures {
         /// The worker.
-        worker_id: String,
+        worker_id: WorkerId,
         /// Each extension's figures, JSON.
         sent: Vec<Vec<u8>>,
         /// When the master heard them.
@@ -75,7 +76,7 @@ pub enum Report {
     /// A heartbeat's events (DN19), as sent.
     Events {
         /// The worker.
-        worker_id: String,
+        worker_id: WorkerId,
         /// Each event, JSON.
         sent: Vec<Vec<u8>>,
         /// When the master heard them.
@@ -84,7 +85,7 @@ pub enum Report {
     /// A running attempt's status or link.
     Attempt {
         /// The worker.
-        worker_id: String,
+        worker_id: WorkerId,
         /// What it reported.
         reported: pb::AttemptReported,
     },
@@ -170,7 +171,7 @@ struct Writer {
     /// cap, a new one is stored as `other`.
     series_seen: SeriesSeen,
     /// When each extension version of each worker was last written as seen.
-    seen_at: HashMap<(String, String, String), Instant>,
+    seen_at: HashMap<(String, String, WorkerId), Instant>,
 }
 
 /// A flush's reports, sorted by kind.
@@ -184,7 +185,7 @@ struct Flush {
     /// Where each attempt's last status from each worker is in `statuses`: keyed by its worker
     /// too, as its owner is checked only when stored (agy's review: another worker's report
     /// replaced the owner's in the flush, and neither was kept).
-    last_status: BTreeMap<(String, String), usize>,
+    last_status: BTreeMap<(String, WorkerId), usize>,
     /// The newest URL of each attempt's label, from each worker.
     links: BTreeMap<(String, String, String), ReportedLink>,
     /// Attempt reports in this flush, counted when dropped.
@@ -230,12 +231,12 @@ impl Writer {
                     worker_id,
                     sent,
                     now,
-                } => flush.figures.push((worker_id, sent, now)),
+                } => flush.figures.push((String::from(worker_id), sent, now)),
                 Report::Events {
                     worker_id,
                     sent,
                     now,
-                } => flush.events.push((worker_id, sent, now)),
+                } => flush.events.push((String::from(worker_id), sent, now)),
                 Report::Attempt {
                     worker_id,
                     reported,
@@ -323,6 +324,7 @@ impl Writer {
             std::collections::BTreeSet::new();
         let mut latest = Timestamp::UNIX_EPOCH;
         for (worker_id, sent, now) in figures {
+            let worker_id = WorkerId::new(worker_id);
             latest = latest.max(now);
             let at = Timestamp::from_second(now.as_second().div_euclid(60) * 60).unwrap_or(now);
             for json in sent.iter().take(crate::figures::MAX_EXTENSIONS) {
@@ -332,7 +334,7 @@ impl Writer {
                 {
                     Ok(figures) => figures,
                     Err(why) => {
-                        tracing::warn!(worker_id, "extension figures not kept: {why}");
+                        tracing::warn!(%worker_id, "extension figures not kept: {why}");
                         continue;
                     }
                 };
@@ -374,15 +376,15 @@ impl Writer {
                     match stored {
                         Ok(Ok(stored)) => self.series_seen.load((name, metric), stored),
                         Ok(Err(error)) => {
-                            tracing::warn!(worker_id, %error, "an extension's series not read");
+                            tracing::warn!(%worker_id, %error, "an extension's series not read");
                         }
-                        Err(_) => tracing::warn!(worker_id, "an extension's series read too slow"),
+                        Err(_) => tracing::warn!(%worker_id, "an extension's series read too slow"),
                     }
                 }
                 let dropped = self.series_seen.fold(&mut minute, figures.max_series, at);
                 if dropped > 0 {
                     tracing::warn!(
-                        worker_id,
+                        %worker_id,
                         extension = figures.extension,
                         "{dropped} series dropped: label names not the hour's"
                     );
@@ -440,6 +442,7 @@ impl Writer {
         let mut per_extension: BTreeMap<String, usize> = BTreeMap::new();
         let mut capped = 0_u64;
         for (worker_id, sent, now) in events {
+            let worker_id = WorkerId::new(worker_id);
             for event in crate::figures::newest_events(&sent, self.settings.records, now) {
                 let n = per_extension.entry(event.extension.clone()).or_default();
                 if *n >= self.settings.events_per_flush {
@@ -474,7 +477,7 @@ impl Writer {
 
 /// An attempt's report, checked and cut as from any worker, into the flush: each phase change
 /// (consecutive statuses of one phase coalesced to the newest), the newest URL of each label. Its owner is checked when it is stored.
-fn attempt_report(flush: &mut Flush, worker_id: String, reported: pb::AttemptReported) {
+fn attempt_report(flush: &mut Flush, worker_id: WorkerId, reported: pb::AttemptReported) {
     // An attempt's UUID or a hold of it (decision 535): another would fail the flush's whole
     // transaction on Postgres (agy's review), so it is dropped here, as its owner check would
     // drop it. Kept under the ID it came with, so two holds' reports never coalesce; the
@@ -522,7 +525,7 @@ fn attempt_report(flush: &mut Flush, worker_id: String, reported: pb::AttemptRep
             flush.links.insert(
                 (
                     reported.attempt_id.clone(),
-                    worker_id.clone(),
+                    worker_id.as_str().to_owned(),
                     label.clone(),
                 ),
                 ReportedLink {
@@ -552,7 +555,7 @@ fn storable(text: &str) -> String {
 type SampleKey = (
     String,
     String,
-    String,
+    WorkerId,
     i64,
     String,
     BTreeMap<String, String>,

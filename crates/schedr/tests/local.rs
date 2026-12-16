@@ -6,6 +6,7 @@
 
 #![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
 
+use schedr_model::WorkerId;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -515,7 +516,7 @@ fn check_doesnt_wait_for_a_process_a_dag_file_detached() {
 async fn add_worker(db: &Database, id: &str, version: &str, state: WorkerState, drained: bool) {
     db.register_worker(
         &WorkerRegistration {
-            id,
+            id: &WorkerId::new(id),
             incarnation: "0190a0a0-0000-7000-8000-000000000001",
             protocol_version: "0.1",
             schedr_version: version,
@@ -529,12 +530,14 @@ async fn add_worker(db: &Database, id: &str, version: &str, state: WorkerState, 
     .await
     .unwrap();
     if state != WorkerState::Active {
-        db.set_worker_state(id, state, jiff::Timestamp::now())
+        db.set_worker_state(&WorkerId::new(id), state, jiff::Timestamp::now())
             .await
             .unwrap();
     }
     if drained {
-        db.set_worker_drained(id, true).await.unwrap();
+        db.set_worker_drained(&WorkerId::new(id), true)
+            .await
+            .unwrap();
     }
 }
 

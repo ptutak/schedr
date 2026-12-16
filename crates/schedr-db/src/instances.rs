@@ -1,11 +1,12 @@
 //! Task instances of runs: created when a run starts, moved forward by the master, and the
 //! run's result when they have all finished.
 
+use schedr_model::RunId;
+use schedr_model::{CleanupResult, Dag, RunState, TaskId, TaskInstanceId, TaskInstanceState};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use schedr_model::{CleanupResult, Dag, RunState, TaskId, TaskInstanceState};
 use uuid::Uuid;
 
 use crate::database::{Database, DbError};
@@ -36,7 +37,7 @@ mod tests;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewlyRunning {
     /// The run's ID.
-    pub run_id: String,
+    pub run_id: RunId,
     /// The DAG version it runs.
     pub dag: Arc<Dag>,
 }
@@ -45,7 +46,7 @@ pub struct NewlyRunning {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredInstance {
     /// Its ID.
-    pub id: String,
+    pub id: TaskInstanceId,
     /// The task.
     pub task_id: TaskId,
     /// Its place among a mapped task's instances; -1 for an unmapped task, and for a mapped
@@ -97,10 +98,10 @@ impl RunTasks {
 
     /// As [`Self::cancels`], by the instance's ID (`false` for one not in the run).
     #[must_use]
-    pub fn cancels_instance(&self, instance_id: &str) -> bool {
+    pub fn cancels_instance(&self, instance_id: &TaskInstanceId) -> bool {
         self.instances
             .iter()
-            .find(|i| i.id == instance_id)
+            .find(|i| i.id == *instance_id)
             .is_some_and(|i| self.cancels(i))
     }
 }
@@ -141,7 +142,7 @@ type InstanceRow = (
     Option<String>,
 );
 /// A run's row with its ID first (see [`RunRow`]).
-type RunsRow = (String, String, bool, String, String);
+type RunsRow = (RunId, String, bool, String, String);
 
 /// A run's state, whether it is being cancelled, its DAG version and its parse's version.
 type RunRow = (String, bool, String, String);
@@ -196,7 +197,10 @@ impl Database {
         let mut runs = Vec::with_capacity(rows.len());
         for (run_id, version_id) in rows {
             let dag = self.dag_version(&version_id).await?;
-            runs.push(NewlyRunning { run_id, dag });
+            runs.push(NewlyRunning {
+                run_id: run_id.into(),
+                dag,
+            });
         }
         Ok(runs)
     }
@@ -209,7 +213,7 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails (nothing is stored then).
     pub async fn create_instances(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         states: &[(TaskId, i32, TaskInstanceState)],
         now: Timestamp,
     ) -> Result<(), DbError> {
@@ -224,7 +228,7 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails (nothing is stored then).
     pub async fn create_instances_of(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         dag: Option<&Dag>,
         states: &[(TaskId, i32, TaskInstanceState)],
         now: Timestamp,
@@ -294,7 +298,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if a query fails or stored data doesn't read.
-    pub async fn run_tasks(&self, run_id: &str) -> Result<Option<RunTasks>, DbError> {
+    pub async fn run_tasks(&self, run_id: &RunId) -> Result<Option<RunTasks>, DbError> {
         const RUN: &str = "SELECT r.state, r.cancel_requested_at IS NOT NULL, v.id{text}, \
             p.schedr_version FROM runs r JOIN dag_versions v ON v.id = r.dag_version_id \
             JOIN parse_results p ON p.id = v.parse_result_id WHERE r.id = $1{uuid}";
@@ -335,8 +339,8 @@ impl Database {
     /// [`DbError`] if the statement fails or a row can't be read.
     pub async fn runs_tasks(
         &self,
-        run_ids: &[&str],
-    ) -> Result<BTreeMap<String, RunTasks>, DbError> {
+        run_ids: &[&RunId],
+    ) -> Result<BTreeMap<RunId, RunTasks>, DbError> {
         // A run with no instances yet comes once, its instance's columns NULL.
         const JOINED: &str = "SELECT r.id{text}, r.state, r.cancel_requested_at IS NOT NULL, \
             v.id{text}, p.schedr_version, t.id{text}, t.task_id, t.state, t.try_number, \
@@ -391,7 +395,7 @@ impl Database {
             read
         });
         let mut runs: Vec<RunsRow> = Vec::new();
-        let mut instances: BTreeMap<String, Vec<StoredInstance>> = BTreeMap::new();
+        let mut instances: BTreeMap<RunId, Vec<StoredInstance>> = BTreeMap::new();
         for (run, row) in rows {
             if runs.last().is_none_or(|last| last.0 != run.0) {
                 runs.push(run.clone());
@@ -426,7 +430,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn set_cleanup_result(
         &self,
-        instance_id: &str,
+        instance_id: &TaskInstanceId,
         result: CleanupResult,
         now: Timestamp,
     ) -> Result<(), DbError> {
@@ -451,7 +455,7 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails.
     pub async fn update_instances(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         updates: &[InstanceUpdate],
         now: Timestamp,
     ) -> Result<(), DbError> {
@@ -468,12 +472,12 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails.
     pub async fn update_instances_of_runs(
         &self,
-        runs: &[(&str, &[InstanceUpdate])],
+        runs: &[(&RunId, &[InstanceUpdate])],
         now: Timestamp,
     ) -> Result<(), DbError> {
         // Each run's rows a microsecond after the one before, in the order given: what ended in
         // one write keeps that order (`ended_in_order`, a `first_of` decided later; M4B.4).
-        let mut rows: Vec<(&str, &InstanceUpdate, i32, String)> = Vec::new();
+        let mut rows: Vec<(&RunId, &InstanceUpdate, i32, String)> = Vec::new();
         for &(run_id, updates) in runs {
             for (k, (one, retries)) in merged(updates).into_iter().enumerate() {
                 let step = jiff::SignedDuration::from_micros(i64::try_from(k).unwrap_or(i64::MAX));
@@ -550,7 +554,7 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails.
     pub async fn set_unoffered(
         &self,
-        instances: &[(String, String)],
+        instances: &[(TaskInstanceId, String)],
         now: Timestamp,
     ) -> Result<(), DbError> {
         // One statement per distinct reason and 500 instances, as the waiting reasons (B18;
@@ -558,7 +562,10 @@ impl Database {
         let mut by_reason: std::collections::BTreeMap<&str, Vec<&str>> =
             std::collections::BTreeMap::new();
         for (instance_id, reason) in instances {
-            by_reason.entry(reason).or_default().push(instance_id);
+            by_reason
+                .entry(reason)
+                .or_default()
+                .push(instance_id.as_str());
         }
         if by_reason.is_empty() {
             return Ok(());
@@ -598,13 +605,16 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails.
     pub async fn set_queued_reasons(
         &self,
-        reasons: &[(String, String)],
+        reasons: &[(TaskInstanceId, String)],
         now: Timestamp,
     ) -> Result<(), DbError> {
         let mut by_reason: std::collections::BTreeMap<&str, Vec<&str>> =
             std::collections::BTreeMap::new();
         for (instance_id, reason) in reasons {
-            by_reason.entry(reason).or_default().push(instance_id);
+            by_reason
+                .entry(reason)
+                .or_default()
+                .push(instance_id.as_str());
         }
         let now = db_time(now);
         in_tx!(self, |tx, backend| {
@@ -638,7 +648,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn finish_run(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         state: RunState,
         now: Timestamp,
     ) -> Result<(), DbError> {
@@ -662,7 +672,7 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails.
     pub async fn finish_runs(
         &self,
-        runs: &[(&str, RunState)],
+        runs: &[(&RunId, RunState)],
         now: Timestamp,
     ) -> Result<(), DbError> {
         if runs.is_empty() {
@@ -694,7 +704,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn request_cancel(&self, run_id: &str, now: Timestamp) -> Result<(), DbError> {
+    pub async fn request_cancel(&self, run_id: &RunId, now: Timestamp) -> Result<(), DbError> {
         const CANCEL: &str = "UPDATE runs SET cancel_requested_at = $1{ts} \
             WHERE id = $2{uuid} AND cancel_requested_at IS NULL";
         in_tx!(self, |tx, backend| {
@@ -714,7 +724,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn request_task_cancel(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
         now: Timestamp,
     ) -> Result<(), DbError> {
@@ -738,7 +748,7 @@ impl Database {
     /// [`DbError`] if the query fails or the stored sizes don't read.
     pub async fn map_sizes(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
     ) -> Result<Option<Vec<usize>>, DbError> {
         const SIZES: &str = "SELECT map_sizes{text} FROM task_instances \
@@ -763,7 +773,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn request_instance_cancel(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
         map_index: i32,
         now: Timestamp,
@@ -790,7 +800,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn retry_unschedulable(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         (task_id, map_index): (&TaskId, Option<i32>),
         now: Timestamp,
     ) -> Result<bool, DbError> {
@@ -817,7 +827,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or a stored ID doesn't read.
-    pub async fn due_retries(&self, now: Timestamp) -> Result<Vec<(String, TaskId, i32)>, DbError> {
+    pub async fn due_retries(&self, now: Timestamp) -> Result<Vec<(RunId, TaskId, i32)>, DbError> {
         const DUE: &str = concat!(
             "SELECT run_id{text}, task_id, map_index ",
             due_retries_from!(),
@@ -836,7 +846,9 @@ impl Database {
                 .await?
         });
         rows.into_iter()
-            .map(|(run_id, task_id, map_index)| Ok((run_id, task_id_of(task_id)?, map_index)))
+            .map(|(run_id, task_id, map_index)| {
+                Ok((RunId::new(run_id), task_id_of(task_id)?, map_index))
+            })
             .collect()
     }
 
@@ -847,7 +859,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn store_output(
         &self,
-        instance_id: &str,
+        instance_id: &TaskInstanceId,
         outcome: &str,
         value: &serde_json::Value,
     ) -> Result<(), DbError> {
@@ -877,13 +889,13 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails.
     pub async fn store_outputs(
         &self,
-        outputs: &[(&str, &str, &serde_json::Value)],
+        outputs: &[(&TaskInstanceId, &str, &serde_json::Value)],
     ) -> Result<(), DbError> {
         // One row per instance: a statement may not change a row twice (Postgres refuses).
         let mut rows: Vec<(&str, &str, String)> = Vec::with_capacity(outputs.len());
         for (instance_id, outcome, value) in outputs {
-            rows.retain(|(id, _, _)| id != instance_id);
-            rows.push((instance_id, outcome, to_json(value)));
+            rows.retain(|(id, _, _)| *id != instance_id.as_str());
+            rows.push((instance_id.as_str(), outcome, to_json(value)));
         }
         in_tx!(self, |tx, backend| {
             for chunk in rows.chunks(UPDATES_PER_STATEMENT) {
@@ -927,7 +939,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn store_task_output(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
         outcome: &str,
         value: &serde_json::Value,
@@ -959,7 +971,7 @@ impl Database {
     /// [`DbError`] if the query fails or the stored value doesn't read.
     pub async fn output(
         &self,
-        instance_id: &str,
+        instance_id: &TaskInstanceId,
     ) -> Result<Option<(String, serde_json::Value)>, DbError> {
         const OUTPUT: &str =
             "SELECT outcome, value{text} FROM outputs WHERE task_instance_id = $1{uuid}";
@@ -997,7 +1009,7 @@ fn instance(row: InstanceRow) -> Result<StoredInstance, DbError> {
         cleanup_result,
     ) = row;
     Ok(StoredInstance {
-        id,
+        id: id.into(),
         task_id: task_id_of(task_id)?,
         map_index,
         state: from_name("task_instances.state", state)?,

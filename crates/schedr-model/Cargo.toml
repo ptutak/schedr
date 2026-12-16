@@ -12,7 +12,12 @@ jiff.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The assigned IDs as SQL text, for schedr-db only.
+sqlx = { workspace = true, optional = true }
 thiserror.workspace = true
+
+[features]
+sqlx = ["dep:sqlx"]
 
 [dev-dependencies]
 pretty_assertions.workspace = true

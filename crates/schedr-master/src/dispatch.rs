@@ -23,6 +23,10 @@
 //! The dispatcher only builds messages; the gRPC server sends them (milestone 1.14).
 
 use schedr_model::hold::HoldId;
+use schedr_model::{
+    AttemptId, AttemptStatus, CleanupResult, Dag, DagId, Reference, RunId, SchedrVersion, Task,
+    TaskId, TaskInstanceId, TaskInstanceState, TaskKind, WorkerId,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,10 +44,6 @@ use schedr_model::runner::{
 };
 use schedr_model::task::{CleanupRun, RunOf, TaskCleanup};
 use schedr_model::task::{SensorWaitFor, WaitSource};
-use schedr_model::{
-    AttemptStatus, CleanupResult, Dag, DagId, Reference, SchedrVersion, TaskId, TaskInstanceState,
-};
-use schedr_model::{Task, TaskKind};
 use schedr_proto::convert::{
     RejectReaction, attempt_status_from_proto, cleanup_result_from_proto, reject_reaction,
     run_kind_to_proto,
@@ -93,7 +93,7 @@ pub const DEFAULT_SET_ASIDE: Duration = Duration::from_mins(1);
 
 /// The acknowledgement of `attempt_id`'s `Finished`, for `worker_id`: its result is stored.
 #[must_use]
-pub fn finished_ack(worker_id: &str, attempt_id: &str) -> Outgoing {
+pub fn finished_ack(worker_id: &WorkerId, attempt_id: &str) -> Outgoing {
     Outgoing {
         worker_id: worker_id.to_owned(),
         message: pb::MasterMessage {
@@ -198,7 +198,7 @@ pub const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outgoing {
     /// The worker.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// The message.
     pub message: pb::MasterMessage,
     /// The stream it was decided for: sent only on that one, dropped if it is gone (agy's
@@ -220,7 +220,7 @@ pub enum DispatchError {
     #[error("message from worker `{worker_id}`: {reason}")]
     BadMessage {
         /// The worker.
-        worker_id: String,
+        worker_id: WorkerId,
         /// What is wrong.
         reason: String,
     },
@@ -356,7 +356,7 @@ pub struct Dispatcher {
     workers: Workers,
     /// Workers a restarted master read back that haven't registered with it yet: within the
     /// lease it gave them, they may come back with their attempts in their journals (F14).
-    away: BTreeSet<String>,
+    away: BTreeSet<WorkerId>,
     cancel_grace: Duration,
     /// A trigger's (`[triggers] cancel_grace`), sent with its assignment.
     trigger_cancel_grace: Duration,
@@ -367,36 +367,36 @@ pub struct Dispatcher {
     /// What sending Parcels needs (decision 549).
     parcels: parcels::ParcelSettings,
     /// Workers that rejected a task instance for a worker-specific reason, with the detail.
-    rejections: BTreeMap<String, BTreeMap<String, String>>,
+    rejections: BTreeMap<TaskInstanceId, BTreeMap<WorkerId, String>>,
     /// Task instances a worker gave back from its queue (decision 509): the next assignment
     /// is into a free slot only, never another queue.
-    withdrawn: BTreeSet<String>,
+    withdrawn: BTreeSet<TaskInstanceId>,
     /// Task instances whose code a worker didn't have: since when, and which workers said so.
-    code_missing: BTreeMap<String, CodeMissing>,
+    code_missing: BTreeMap<TaskInstanceId, CodeMissing>,
     /// The workers that wouldn't run a DAG's trigger since it last went to one that would
     /// (agy's reviews of M5.3j, the user's A): tried last when it is placed again, a preference
     /// only (its wait is in the database). Rolled back with the rest.
-    trigger_refusals: BTreeMap<String, BTreeSet<String>>,
+    trigger_refusals: BTreeMap<DagId, BTreeSet<WorkerId>>,
     /// The timeline's lines this round noted (M5.3k), shared with its execution, published
     /// when the core's lock is let go: rolled back with the rest, so a line never tells of what
     /// a failed write undid. At most [`TIMELINE_PENDING`], the oldest going first.
     timeline: crate::timeline::Pending,
     /// Workers with new code of a root since their refusals (B285), at most each worker once:
     /// the next round forgets their "code missing" refusals and queues those tasks again.
-    new_code: BTreeSet<String>,
+    new_code: BTreeSet<WorkerId>,
     /// Whether a worker's state changed since the round last looked at the refusals (a count
     /// risen, new code, a service refusal): rounds with nothing new skip the scan (agy's review).
     refusals_dirty: bool,
     /// What each refused task needs of a worker (its root, queue, parse's version), kept while
     /// it has refusals: a worker with new code eligible for it now gets it (agy's review, B287).
-    wants: BTreeMap<String, Wants>,
+    wants: BTreeMap<TaskInstanceId, Wants>,
     /// When refusals of tasks no longer waiting were last dropped (master time; B286).
     refusals_pruned: Option<Timestamp>,
     code_wait: SignedDuration,
     /// How long an extension task no worker of its queue offers waits before it is
     /// `unschedulable` (decision 529), and since when each has waited so, on the steady clock.
     unoffered_wait: SignedDuration,
-    unoffered_since: BTreeMap<String, Timestamp>,
+    unoffered_since: BTreeMap<TaskInstanceId, Timestamp>,
     /// Each root's accepted content hashes (its current code, and newer code whose parse is on
     /// its way) and the schedr version of its current parse: its tasks go to workers at one of
     /// those hashes and of at least that version.
@@ -408,11 +408,11 @@ pub struct Dispatcher {
     /// The attempts this dispatcher's writes started or ended, in order, since
     /// [`Self::take_witnesses`]: what a group's commit cut off is read back by (M4B.3, Grok's
     /// review: the group's last message may have changed nothing).
-    witnesses: Vec<(String, Witness)>,
+    witnesses: Vec<(AttemptId, Witness)>,
     /// Attempts whose `Started` arrived but waits for the master: never taken back (B11).
     arrivals: Arrivals,
     /// Task instances whose assignment failed on its own, and until when they are left out.
-    set_aside: BTreeMap<String, Timestamp>,
+    set_aside: BTreeMap<TaskInstanceId, Timestamp>,
     /// How long they are left out.
     set_aside_for: SignedDuration,
     /// How long a lost worker's cleanup waits before it moves (decision 256).
@@ -428,15 +428,15 @@ pub struct Dispatcher {
     wall: Option<fn() -> Timestamp>,
     /// When each cleanup waiting to move may go to another worker, in master time (D256, B228);
     /// after a restart, a whole wait from when it is first seen.
-    move_not_before: BTreeMap<String, Timestamp>,
+    move_not_before: BTreeMap<AttemptId, Timestamp>,
     /// When each attempt a replaced incarnation left behind was marked, in master time
     /// (decision 443): it ends `lost` a lease after; after a restart, from when it is first
     /// seen.
-    replaced_since: BTreeMap<String, Timestamp>,
+    replaced_since: BTreeMap<AttemptId, Timestamp>,
     /// Attempts a registration found its worker never started (B240), with that worker: taken
     /// back by the next round's `Prepare` part, not by the registration (M5.2cB, decision 505:
     /// only the round moves runs).
-    take_backs: Vec<(String, String)>,
+    take_backs: Vec<(WorkerId, AttemptId)>,
     /// No hold for a replaced incarnation's attempts ([`Weakened::Hold`]).
     no_hold: bool,
     /// Other safeguards switched off for the simulator (decision 446), never in a master.
@@ -462,7 +462,7 @@ pub struct Dispatcher {
     read_upstream: Option<mapping::Upstream>,
     /// Attempts a reconnecting worker runs whose start the database refused to record (B128):
     /// not taken back as never started while a worker holds them.
-    adopted_unrecorded: BTreeSet<String>,
+    adopted_unrecorded: BTreeSet<AttemptId>,
     /// The open attempts counted for the concurrency limits (decision 88A).
     active: Active,
     /// Each DAG's current version, read at each round with tasks ready: the limits across runs
@@ -474,7 +474,7 @@ pub struct Dispatcher {
     code_retry_delay: SignedDuration,
     /// The run each `@sensor(wait_for=...)` assigned this round is given, by instance
     /// (decision 353): its function's first argument.
-    handing: BTreeMap<String, serde_json::Value>,
+    handing: BTreeMap<TaskInstanceId, serde_json::Value>,
     /// The wait steps unparked at the next round's start (B330, agy's third review of
     /// M5.5d2).
     unpark: Unpark,
@@ -496,20 +496,20 @@ pub struct Dispatcher {
 #[derive(Debug, Clone)]
 pub struct Memory {
     workers: Workers,
-    away: BTreeSet<String>,
-    rejections: BTreeMap<String, BTreeMap<String, String>>,
-    withdrawn: BTreeSet<String>,
-    code_missing: BTreeMap<String, CodeMissing>,
-    trigger_refusals: BTreeMap<String, BTreeSet<String>>,
-    new_code: BTreeSet<String>,
+    away: BTreeSet<WorkerId>,
+    rejections: BTreeMap<TaskInstanceId, BTreeMap<WorkerId, String>>,
+    withdrawn: BTreeSet<TaskInstanceId>,
+    code_missing: BTreeMap<TaskInstanceId, CodeMissing>,
+    trigger_refusals: BTreeMap<DagId, BTreeSet<WorkerId>>,
+    new_code: BTreeSet<WorkerId>,
     refusals_dirty: bool,
-    wants: BTreeMap<String, Wants>,
+    wants: BTreeMap<TaskInstanceId, Wants>,
     /// `CancelAttempt`s queued for the next step: a rolled-back change queues none (B51).
     stops: Vec<Outgoing>,
     active: Active,
     /// Rolled back with the round: a wait's end not written isn't forgotten (agy's review of
     /// M5.3d: the 10 minutes started over).
-    unoffered_since: BTreeMap<String, Timestamp>,
+    unoffered_since: BTreeMap<TaskInstanceId, Timestamp>,
 }
 
 /// What a write did to an attempt, for a commit cut off to be read back by.
@@ -716,7 +716,7 @@ impl Dispatcher {
     }
 
     /// The attempts started or ended since the last call (see `witnesses`), and none from now.
-    pub fn take_witnesses(&mut self) -> Vec<(String, Witness)> {
+    pub fn take_witnesses(&mut self) -> Vec<(AttemptId, Witness)> {
         std::mem::take(&mut self.witnesses)
     }
 
@@ -818,8 +818,12 @@ impl Dispatcher {
     }
 
     /// `worker` offers `extensions`, from its registration (decision 527).
-    pub fn set_extensions(&mut self, worker: &str, extensions: BTreeSet<(String, String)>) {
-        self.workers.set_extensions(worker, extensions);
+    pub fn set_extensions(
+        &mut self,
+        worker: &WorkerId,
+        extensions: BTreeSet<crate::workers::ExtensionRef>,
+    ) {
+        self.workers.set_extensions(worker.as_str(), extensions);
     }
 
     /// The registered workers.
@@ -842,7 +846,7 @@ impl Dispatcher {
     /// [`DispatchError::Db`] if the database fails.
     pub async fn register(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         incarnation: &str,
         queues: &[String],
         slots: u32,
@@ -850,7 +854,7 @@ impl Dispatcher {
     ) -> Result<(), DispatchError> {
         // Written before memory changes (agy's review): a failed write leaves the worker
         // unknown at this incarnation, so its next registration queues them again.
-        let new = !self.workers.known_as(worker_id, incarnation);
+        let new = !self.workers.known_as(worker_id.as_str(), incarnation);
         if new {
             self.db.requeue_unschedulable(now).await?;
         }
@@ -903,20 +907,20 @@ impl Dispatcher {
 
     /// A worker's stream ended: no task, cleanup nor connections job goes to it until it
     /// registers again.
-    pub fn worker_disconnected(&mut self, worker_id: &str) {
-        self.workers.disconnected(worker_id);
+    pub fn worker_disconnected(&mut self, worker_id: &WorkerId) {
+        self.workers.disconnected(worker_id.as_str());
     }
 
     /// A worker a restarted master read back, not registered with it yet (see `away`).
-    pub fn worker_away(&mut self, worker_id: &str) {
+    pub fn worker_away(&mut self, worker_id: &WorkerId) {
         self.away.insert(worker_id.to_owned());
     }
 
     /// The workers that may still come back with their attempts in their journals: read back
     /// by a restarted master, or disconnected, and not lost yet (their leases running).
-    fn may_come_back(&self) -> Vec<String> {
+    fn may_come_back(&self) -> Vec<WorkerId> {
         let disconnected = self.workers.all().filter(|worker| !worker.connected);
-        let mut ids: BTreeSet<String> = disconnected.map(|worker| worker.id.clone()).collect();
+        let mut ids: BTreeSet<WorkerId> = disconnected.map(|worker| worker.id.clone()).collect();
         ids.extend(self.away.iter().cloned());
         ids.into_iter().collect()
     }
@@ -952,7 +956,7 @@ impl Dispatcher {
         &self,
         root: &str,
         wanted: Option<&str>,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(WorkerId, String), String> {
         let Some(parsed) = self
             .connections
             .get(root)
@@ -973,7 +977,7 @@ impl Dispatcher {
                 return Err(format!("worker `{id}` is draining or drained"));
             }
             return current(worker)
-                .map(|hash| (id.to_owned(), hash))
+                .map(|hash| (WorkerId::new(id), hash))
                 .ok_or_else(|| {
                     format!("worker `{id}` doesn't have root `{root}` at its current code")
                 });
@@ -993,19 +997,19 @@ impl Dispatcher {
     }
 
     /// A worker's schedr version: it gets only tasks of parses no newer.
-    pub fn set_worker_version(&mut self, worker_id: &str, version: Option<SchedrVersion>) {
-        self.workers.set_version(worker_id, version);
+    pub fn set_worker_version(&mut self, worker_id: &WorkerId, version: Option<SchedrVersion>) {
+        self.workers.set_version(worker_id.as_str(), version);
     }
 
     /// A worker reported a root's content hash.
-    pub fn report_root(&mut self, worker_id: &str, root: &str, hash: &str) {
+    pub fn report_root(&mut self, worker_id: &WorkerId, root: &str, hash: &str) {
         tracing::debug!(
-            worker_id,
+            %worker_id,
             root,
             hash,
             "a worker reported its code of a root"
         );
-        if self.workers.report_root(worker_id, root, hash) {
+        if self.workers.report_root(worker_id.as_str(), root, hash) {
             self.new_code.insert(worker_id.to_owned());
             self.refusals_dirty = true;
         }
@@ -1013,15 +1017,15 @@ impl Dispatcher {
 
     /// A worker's heartbeat said how many times each of its services has become ready (DN37):
     /// its state, read by the next rounds (B284).
-    pub fn report_services(&mut self, worker_id: &str, readies: BTreeMap<String, u64>) {
-        if self.workers.report_services(worker_id, readies) {
+    pub fn report_services(&mut self, worker_id: &WorkerId, readies: BTreeMap<String, u64>) {
+        if self.workers.report_services(worker_id.as_str(), readies) {
             self.refusals_dirty = true;
         }
     }
 
     /// A worker withdrew a root (decision 303): its tasks no longer go there.
-    pub fn withdraw_root(&mut self, worker_id: &str, root: &str) {
-        self.workers.withdraw_root(worker_id, root);
+    pub fn withdraw_root(&mut self, worker_id: &WorkerId, root: &str) {
+        self.workers.withdraw_root(worker_id.as_str(), root);
     }
 
     /// A reconnecting worker still runs `attempt_id` (or holds its result): it keeps its
@@ -1033,8 +1037,8 @@ impl Dispatcher {
     /// [`DispatchError::Db`] if the database fails.
     pub async fn adopt(
         &mut self,
-        worker_id: &str,
-        attempt_id: &str,
+        worker_id: &WorkerId,
+        attempt_id: &AttemptId,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
         match self.db.mark_adopted(attempt_id, now).await {
@@ -1043,13 +1047,13 @@ impl Dispatcher {
             // could never send the attempt's `Finished` (B128, as decision 115): left
             // unrecorded, while its slot is taken all the same (the worker runs it).
             Err(error) if error.is_data_fault() => {
-                tracing::warn!(attempt_id, worker_id, %error, "can't record an adopted attempt's start");
+                tracing::warn!(%attempt_id, %worker_id, %error, "can't record an adopted attempt's start");
                 self.adopted_unrecorded.insert(attempt_id.to_owned());
             }
             Err(error) => return Err(error.into()),
         }
         // Whatever it held before this reconnect, it holds the slot its kind runs on once.
-        self.workers.release(attempt_id);
+        self.workers.release(attempt_id.as_str());
         match self.task_of_attempt(attempt_id).await {
             Some(task) => self.take_slot(&task, (worker_id, attempt_id), now),
             None => self.workers.reserve(worker_id, attempt_id, now),
@@ -1058,7 +1062,7 @@ impl Dispatcher {
     }
 
     /// The task an attempt runs, as its run's DAG has it.
-    async fn task_of_attempt(&self, attempt_id: &str) -> Option<schedr_model::Task> {
+    async fn task_of_attempt(&self, attempt_id: &AttemptId) -> Option<schedr_model::Task> {
         let attempt = self.db.attempt(attempt_id).await.ok().flatten()?;
         let dag = self.db.run_dag(&attempt.run_id).await.ok().flatten()?;
         dag.task(&attempt.task_id).cloned()
@@ -1069,22 +1073,22 @@ impl Dispatcher {
     /// # Errors
     ///
     /// [`DispatchError::Db`] if the database fails.
-    pub async fn attempt_inputs(&self, attempt_id: &str) -> Result<Option<Vec<u8>>, DispatchError> {
-        attempt_inputs(&self.db, attempt_id).await
+    pub async fn attempt_inputs(&self, hold: &HoldId) -> Result<Option<Vec<u8>>, DispatchError> {
+        attempt_inputs(&self.db, hold).await
     }
 
     /// A worker is draining: it gets no new tasks.
-    pub fn draining(&mut self, worker_id: &str) {
-        self.workers.draining(worker_id);
+    pub fn draining(&mut self, worker_id: &WorkerId) {
+        self.workers.draining(worker_id.as_str());
     }
 
     /// A worker is drained for maintenance: it gets no new tasks, and its pokes move at once:
     /// the messages that say so.
-    pub fn drain(&mut self, worker_id: &str) -> Vec<Outgoing> {
-        self.workers.set_drained(worker_id, true);
+    pub fn drain(&mut self, worker_id: &WorkerId) -> Vec<Outgoing> {
+        self.workers.set_drained(worker_id.as_str(), true);
         let pokes = self
             .workers
-            .get(worker_id)
+            .get(worker_id.as_str())
             .map(|worker| worker.pokes.iter().cloned().collect::<Vec<_>>())
             .unwrap_or_default();
         pokes
@@ -1094,7 +1098,7 @@ impl Dispatcher {
                 message: pb::MasterMessage {
                     message: Some(pb::master_message::Message::CancelAttempt(
                         pb::CancelAttempt {
-                            attempt_id: attempt_id.clone(),
+                            attempt_id: attempt_id.as_str().to_owned(),
                             interrupted: true,
                         },
                     )),
@@ -1107,26 +1111,26 @@ impl Dispatcher {
 
     /// A worker is drained, as it was before it registered: its pokes are moved once they are
     /// known again ([`Self::drain`]).
-    pub fn set_drained(&mut self, worker_id: &str) {
-        self.workers.set_drained(worker_id, true);
+    pub fn set_drained(&mut self, worker_id: &WorkerId) {
+        self.workers.set_drained(worker_id.as_str(), true);
     }
 
     /// Whether an attempt on a worker is a poke, which a drain moves at once.
     #[must_use]
-    pub fn is_poke(&self, worker_id: &str, attempt_id: &str) -> bool {
+    pub fn is_poke(&self, worker_id: &WorkerId, attempt_id: &AttemptId) -> bool {
         self.workers
-            .get(worker_id)
+            .get(worker_id.as_str())
             .is_some_and(|worker| worker.pokes.contains(attempt_id))
     }
 
     /// A worker's watcher slots.
-    pub fn set_watcher_slots(&mut self, worker_id: &str, slots: u32) {
-        self.workers.set_watcher_slots(worker_id, slots);
+    pub fn set_watcher_slots(&mut self, worker_id: &WorkerId, slots: u32) {
+        self.workers.set_watcher_slots(worker_id.as_str(), slots);
     }
 
     /// How many tasks past its slots a worker keeps waiting (decision 509).
-    pub fn set_queue_depth(&mut self, worker_id: &str, depth: u32) {
-        self.workers.set_queue_depth(worker_id, depth);
+    pub fn set_queue_depth(&mut self, worker_id: &WorkerId, depth: u32) {
+        self.workers.set_queue_depth(worker_id.as_str(), depth);
     }
 
     /// A drained worker is resumed: like a new worker, it gives `unschedulable` tasks
@@ -1135,8 +1139,12 @@ impl Dispatcher {
     /// # Errors
     ///
     /// [`DispatchError::Db`] if the database fails.
-    pub async fn resume(&mut self, worker_id: &str, now: Timestamp) -> Result<(), DispatchError> {
-        self.workers.set_drained(worker_id, false);
+    pub async fn resume(
+        &mut self,
+        worker_id: &WorkerId,
+        now: Timestamp,
+    ) -> Result<(), DispatchError> {
+        self.workers.set_drained(worker_id.as_str(), false);
         self.rejections.clear();
         self.code_missing.clear();
         self.wants.clear();
@@ -1225,7 +1233,8 @@ fn proto_time(t: Timestamp) -> prost_types::Timestamp {
 }
 
 /// The inputs of an open attempt as JSON (what `FetchInputs` streams when they were too big for
-/// `AssignTask`); `None` for an unknown or ended attempt. Only reads the database, so it needs
+/// `AssignTask`), for the hold a worker named; `None` for an unknown or ended attempt, or a hold
+/// that isn't its current one. Only reads the database, so it needs
 /// none of the master's state, nor its lock: a busy master doesn't hold a task's start up (B11).
 ///
 /// # Errors
@@ -1233,14 +1242,13 @@ fn proto_time(t: Timestamp) -> prost_types::Timestamp {
 /// [`DispatchError::Db`] if the database fails.
 pub async fn attempt_inputs(
     db: &Database,
-    attempt_id: &str,
+    hold: &HoldId,
 ) -> Result<Option<Vec<u8>>, DispatchError> {
     // Its attempt's, for its current hold only (decision 535; agy's fifth review of B304).
-    let hold = HoldId::parse(attempt_id);
     let Some(attempt) = db.attempt(hold.attempt()).await? else {
         return Ok(None);
     };
-    if attempt.status.is_some() || attempt.hold() != hold {
+    if attempt.status.is_some() || attempt.hold() != *hold {
         return Ok(None);
     }
     let Some(run) = db.run_tasks(&attempt.run_id).await? else {
@@ -1306,7 +1314,7 @@ impl Dispatcher {
         result: &AttemptResult,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
-        self.workers.release(&attempt.id);
+        self.workers.release(attempt.id.as_str());
         self.active.remove(&attempt.id);
         if self.db.end_attempt(&attempt.id, end, now).await? {
             self.witnesses.push((attempt.id.clone(), Witness::Ended));
@@ -1328,7 +1336,7 @@ impl Dispatcher {
     }
 
     /// Queues `CancelAttempt`s for running instances whose mapped task's step failed (75a).
-    async fn stop(&mut self, run_id: &str, stops: &[(TaskId, i32)]) -> Result<(), DispatchError> {
+    async fn stop(&mut self, run_id: &RunId, stops: &[(TaskId, i32)]) -> Result<(), DispatchError> {
         if stops.is_empty() {
             return Ok(());
         }
@@ -1350,8 +1358,8 @@ impl Dispatcher {
     async fn end(
         &mut self,
         in_round: &InRound,
-        attempt_id: &str,
-        run_id: &str,
+        attempt_id: &AttemptId,
+        run_id: &RunId,
         (task_id, map_index): (&TaskId, i32),
         end: AttemptEnd,
         now: Timestamp,
@@ -1379,7 +1387,7 @@ impl Dispatcher {
     /// The attempts a `CancelAttempt` is queued for, sent at the next step (for the
     /// fault-injection harness's check).
     #[cfg(test)]
-    pub(crate) fn queued_cancels(&self) -> Vec<(String, String)> {
+    pub(crate) fn queued_cancels(&self) -> Vec<(WorkerId, String)> {
         self.stops
             .iter()
             .filter_map(|o| match &o.message.message {

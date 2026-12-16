@@ -124,8 +124,7 @@ impl Stress {
         let mut cluster = Cluster::new(database_url, "200ms");
         cluster.keep_logs = true;
         std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-        let (code, err) = cluster.schedr(&["db", "migrate"]);
-        assert_eq!(code, 0, "{err}");
+        cluster.migrate();
         let db = Db::connect(&cluster.database_url);
         let marks = cluster.dir.path().join("marks");
         Self {

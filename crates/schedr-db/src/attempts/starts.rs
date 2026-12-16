@@ -5,16 +5,17 @@ use super::{
     TaskId, Timestamp, db_time, in_tx, on_pool, parse_time, sql, sql_text, stored_attempt,
     task_id_of,
 };
+use schedr_model::{AttemptId, RunId, TaskInstanceId, WorkerId};
 
 /// An open attempt, as the concurrency limits count it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveAttempt {
     /// The attempt's ID.
-    pub attempt_id: String,
+    pub attempt_id: AttemptId,
     /// Its run's DAG.
     pub dag_id: DagId,
     /// Its run.
-    pub run_id: String,
+    pub run_id: RunId,
     /// Its task.
     pub task_id: TaskId,
 }
@@ -53,7 +54,10 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the statement fails or a time doesn't read.
-    pub async fn first_start(&self, instance_id: &str) -> Result<Option<Timestamp>, DbError> {
+    pub async fn first_start(
+        &self,
+        instance_id: &TaskInstanceId,
+    ) -> Result<Option<Timestamp>, DbError> {
         const FIRST: &str = "SELECT {ts<}started_at{>ts} FROM attempts \
             WHERE task_instance_id = $1{uuid} AND started_at IS NOT NULL \
             ORDER BY started_at LIMIT 1";
@@ -76,8 +80,8 @@ impl Database {
     /// [`DbError`] if a statement fails or a time doesn't read.
     pub async fn first_starts(
         &self,
-        instance_ids: &[&str],
-    ) -> Result<BTreeMap<String, Timestamp>, DbError> {
+        instance_ids: &[&TaskInstanceId],
+    ) -> Result<BTreeMap<TaskInstanceId, Timestamp>, DbError> {
         let mut first = BTreeMap::new();
         for chunk in instance_ids.chunks(OUTPUTS_PER_QUERY) {
             let wanted: Vec<String> = (1..=chunk.len()).map(|n| format!("${n}{{uuid}}")).collect();
@@ -87,7 +91,7 @@ impl Database {
                  GROUP BY task_instance_id",
                 wanted.join(", ")
             );
-            let rows: Vec<(String, String)> = on_pool!(self, |pool, backend| {
+            let rows: Vec<(TaskInstanceId, String)> = on_pool!(self, |pool, backend| {
                 let mut query = crate::query::query_as(sql_text(backend, &text));
                 for id in chunk {
                     query = query.bind(*id);
@@ -109,7 +113,7 @@ impl Database {
     /// [`DbError`] if a write fails.
     pub async fn mark_replaced(
         &self,
-        attempt_ids: &[String],
+        attempt_ids: &[AttemptId],
         now: Timestamp,
     ) -> Result<(), DbError> {
         const MARK: &str = "UPDATE attempts SET replaced_at = COALESCE(replaced_at, $1{ts}) \
@@ -132,7 +136,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if a write fails.
-    pub async fn clear_replaced(&self, attempt_ids: &[String]) -> Result<(), DbError> {
+    pub async fn clear_replaced(&self, attempt_ids: &[AttemptId]) -> Result<(), DbError> {
         const CLEAR: &str = "UPDATE attempts SET replaced_at = NULL \
             WHERE id = $1{uuid} AND replaced_at IS NOT NULL";
         in_tx!(self, |tx, backend| {
@@ -151,7 +155,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails.
-    pub async fn replaced_attempts(&self) -> Result<Vec<String>, DbError> {
+    pub async fn replaced_attempts(&self) -> Result<Vec<AttemptId>, DbError> {
         const REPLACED: &str = concat!(
             "SELECT id{text} ",
             replaced_from!(),
@@ -183,12 +187,12 @@ impl Database {
         rows.into_iter()
             .map(|(attempt_id, dag_id, run_id, task_id)| {
                 Ok(ActiveAttempt {
-                    attempt_id,
+                    attempt_id: attempt_id.into(),
                     dag_id: DagId::new(dag_id).map_err(|e| DbError::InvalidData {
                         what: "runs.dag_id",
                         reason: e.to_string(),
                     })?,
-                    run_id,
+                    run_id: run_id.into(),
                     task_id: task_id_of(task_id)?,
                 })
             })
@@ -204,7 +208,7 @@ impl Database {
     pub async fn active_counts(
         &self,
         dag_id: &DagId,
-    ) -> Result<Vec<(String, TaskId, u32)>, DbError> {
+    ) -> Result<Vec<(RunId, TaskId, u32)>, DbError> {
         const COUNTS: &str = concat!(
             "SELECT t.run_id{text}, t.task_id, COUNT(*) \
             FROM attempts a JOIN task_instances t ON t.id = a.task_instance_id \
@@ -223,7 +227,7 @@ impl Database {
         rows.into_iter()
             .map(|(run, task, count)| {
                 Ok((
-                    run,
+                    RunId::new(run),
                     task_id_of(task)?,
                     u32::try_from(count).unwrap_or(u32::MAX),
                 ))
@@ -242,7 +246,7 @@ impl Database {
     pub async fn unstarted_attempts(
         &self,
         cutoff: Timestamp,
-        except_workers: &[String],
+        except_workers: &[WorkerId],
         limit: u32,
     ) -> Result<Vec<StoredAttempt>, DbError> {
         if self.skipped(crate::probe::Check::Unstarted).await? {
@@ -270,7 +274,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn mark_started(
         &self,
-        attempt_id: &str,
+        attempt_id: &AttemptId,
         start_method: &str,
         at: Timestamp,
     ) -> Result<bool, DbError> {
@@ -299,9 +303,9 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn mark_started_many(
         &self,
-        starts: &[(&str, Timestamp)],
+        starts: &[(&AttemptId, Timestamp)],
         start_method: &str,
-    ) -> Result<BTreeSet<String>, DbError> {
+    ) -> Result<BTreeSet<AttemptId>, DbError> {
         // Each start a pair `[id, time]` of a JSON list, read as rows on each database.
         const SQLITE: &str = "UPDATE attempts SET started_at = COALESCE(attempts.started_at, \
             CASE WHEN p.at < attempts.assigned_at THEN attempts.assigned_at ELSE p.at END), \
@@ -318,10 +322,12 @@ impl Database {
         if starts.is_empty() {
             return Ok(BTreeSet::new());
         }
-        let pairs: Vec<(&str, String)> =
-            starts.iter().map(|(id, at)| (*id, db_time(*at))).collect();
+        let pairs: Vec<(&str, String)> = starts
+            .iter()
+            .map(|(id, at)| (id.as_str(), db_time(*at)))
+            .collect();
         let list = crate::query::to_json(&pairs);
-        let started: Vec<String> = in_tx!(self, |tx, backend| {
+        let started: Vec<AttemptId> = in_tx!(self, |tx, backend| {
             let query = match backend {
                 crate::backend::Backend::Sqlite => SQLITE,
                 crate::backend::Backend::Postgres => POSTGRES,
@@ -342,7 +348,11 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn mark_adopted(&self, attempt_id: &str, now: Timestamp) -> Result<(), DbError> {
+    pub async fn mark_adopted(
+        &self,
+        attempt_id: &AttemptId,
+        now: Timestamp,
+    ) -> Result<(), DbError> {
         const START: &str = "UPDATE attempts SET started_at = COALESCE(started_at, $1{ts}), \
             moved_at = NULL WHERE id = $2{uuid} AND status IS NULL";
         in_tx!(self, |tx, backend| {

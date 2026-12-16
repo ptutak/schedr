@@ -1008,8 +1008,10 @@ impl MasterMetrics {
         for staged in held.unwrap_or_default() {
             match staged {
                 Staged::AttemptEnded(status) => self.attempt_ended(&status),
-                Staged::RunFinished(dag_id, result) => self.run_finished(&dag_id, &result),
-                Staged::RunLateFailed(dag_id, reason) => self.run_late_failed(&dag_id, &reason),
+                Staged::RunFinished(dag_id, result) => self.run_finished(dag_id.as_str(), &result),
+                Staged::RunLateFailed(dag_id, reason) => {
+                    self.run_late_failed(dag_id.as_str(), &reason);
+                }
                 Staged::TriggerEvent(new) => self.trigger_event(new),
                 Staged::TriggerBackPressureStop => self.trigger_back_pressure_stop(),
                 Staged::TriggerIdleRestart => self.trigger_idle_restart(),

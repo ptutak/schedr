@@ -9,10 +9,12 @@
 
 use std::fmt;
 
+use crate::ids::AttemptId;
+
 /// One hold of an attempt: which attempt, and which of its holders.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HoldId {
-    attempt: String,
+    attempt: AttemptId,
     holder: u32,
 }
 
@@ -21,7 +23,7 @@ impl HoldId {
     #[must_use]
     pub fn own(attempt: &str) -> Self {
         Self {
-            attempt: attempt.to_owned(),
+            attempt: AttemptId::from(attempt),
             holder: 0,
         }
     }
@@ -30,7 +32,7 @@ impl HoldId {
     #[must_use]
     pub fn new(attempt: &str, holder: u32) -> Self {
         Self {
-            attempt: attempt.to_owned(),
+            attempt: AttemptId::from(attempt),
             holder,
         }
     }
@@ -60,12 +62,12 @@ impl HoldId {
     #[must_use]
     pub fn is_valid(wire: &str) -> bool {
         let hold = Self::parse(wire);
-        is_uuid(hold.attempt())
+        is_uuid(hold.attempt().as_str())
     }
 
     /// The attempt.
     #[must_use]
-    pub fn attempt(&self) -> &str {
+    pub fn attempt(&self) -> &AttemptId {
         &self.attempt
     }
 
@@ -86,7 +88,7 @@ impl HoldId {
 impl fmt::Display for HoldId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.holder == 0 {
-            f.write_str(&self.attempt)
+            f.write_str(self.attempt.as_str())
         } else {
             write!(f, "{}_{}", self.attempt, self.holder)
         }

@@ -21,8 +21,8 @@ use schedr_db::{Backend, Database, DbError, Pool, SchemaStatus};
 use schedr_model::commands::{Command, CommandStatus};
 use schedr_model::runner::{ErrorSummary, ParsedFile};
 use schedr_model::{
-    AttemptStatus, CleanupResult, Dag, DagId, DagLocation, RunKind, RunState, TaskId,
-    TaskInstanceState,
+    AttemptStatus, CleanupResult, Dag, DagId, DagLocation, RunId, RunKind, RunState, TaskId,
+    TaskInstanceId, TaskInstanceState, WorkerId,
 };
 use serde_json::json;
 use sqlx::{AssertSqlSafe, Connection as _};
@@ -182,7 +182,7 @@ async fn with_dag() -> (Database, String) {
             root: "etl",
             content_hash: "sha256:h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &files,
         })
@@ -237,6 +237,7 @@ mod messages {
     use pretty_assertions::assert_eq;
     use schedr_db::messages::{InboxMessage, PostmanLease, Retry, Sent};
     use schedr_db::named_events::NewNamedEvent;
+    use schedr_model::{DagId, RunId};
     use sqlx::Connection as _;
 
     const RETRY: Retry = Retry {
@@ -358,12 +359,12 @@ mod messages {
         let ids = [queued.id];
         assert_eq!(db.ack_outbox_unheard(&ids, &ids, at).await.unwrap(), 1);
         assert_eq!(db.ack_outbox_unheard(&ids, &ids, at).await.unwrap(), 0);
-        let lines = db.run_timeline(run, 10, None).await.unwrap();
+        let lines = db.run_timeline(&RunId::new(run), 10, None).await.unwrap();
         assert_eq!(lines.len(), 1);
         assert_eq!(
             lines[0].line.about,
             schedr_db::timeline::About::Run {
-                run_id: run.to_owned(),
+                run_id: RunId::new(run.to_owned()),
                 task: Some(("notify".to_owned(), Some(2))),
             }
         );
@@ -642,7 +643,12 @@ mod messages {
                 messages: &messages,
             };
             let found = db
-                .named_events_unseen(&wanted, "ship", ts("2026-12-02T09:00:00Z"), 10)
+                .named_events_unseen(
+                    &wanted,
+                    &DagId::new("ship").unwrap(),
+                    ts("2026-12-02T09:00:00Z"),
+                    10,
+                )
                 .await
                 .unwrap();
             let taken = ["k0", "k1", "k2", "k3"].map(|key| found.iter().any(|e| e.key == key));
@@ -699,7 +705,12 @@ mod messages {
             messages: &messages,
         };
         let mut found: Vec<String> = db
-            .named_events_unseen(&wanted, "ship", ts("2026-12-02T09:00:00Z"), 10)
+            .named_events_unseen(
+                &wanted,
+                &DagId::new("ship").unwrap(),
+                ts("2026-12-02T09:00:00Z"),
+                10,
+            )
             .await
             .unwrap()
             .into_iter()
@@ -775,6 +786,7 @@ mod parcels {
     const ID: &str = "0193a000-0000-7000-8000-000000000001";
     const ID2: &str = "0193a000-0000-7000-8000-000000000002";
     const RUN: &str = "0193a000-0000-7000-8000-0000000000aa";
+    static RUN_ID: std::sync::LazyLock<RunId> = std::sync::LazyLock::new(|| RunId::new(RUN));
 
     /// One ageing pass as the retention job makes it; (copies expired, rows gone).
     async fn age(db: &Database, now: Timestamp, max_age: SignedDuration) -> (u64, u64) {
@@ -788,6 +800,8 @@ mod parcels {
     /// Every sender, as a depot reader's: one accepts some, never none.
     static ANY: std::sync::LazyLock<Vec<SenderPattern>> =
         std::sync::LazyLock::new(|| vec![SenderPattern::new("*/*").unwrap()]);
+    static INTAKE: std::sync::LazyLock<DagId> =
+        std::sync::LazyLock::new(|| DagId::new("intake").unwrap());
 
     fn pg(db: &Database) -> &sqlx::PgPool {
         match db.pool() {
@@ -815,7 +829,7 @@ mod parcels {
         .await
         .unwrap();
         db.set_depot_readers(
-            "intake",
+            &DagId::new("intake").unwrap(),
             &[DepotReader {
                 depot: "orders".to_owned(),
                 senders: vec![SenderPattern::new("acme-us/*").unwrap()],
@@ -837,7 +851,7 @@ mod parcels {
             in_reply_to: None,
             data,
             deadline: ts("2026-12-07T11:00:00Z"),
-            run_id: Some(RUN),
+            run_id: Some(&RUN_ID),
             awaits,
         }
     }
@@ -1135,7 +1149,7 @@ mod parcels {
         .await
         .unwrap();
         db.set_depot_readers(
-            "nightly",
+            &DagId::new("nightly").unwrap(),
             &[DepotReader {
                 depot: "orders".to_owned(),
                 senders: vec![SenderPattern::new("acme-us/*").unwrap()],
@@ -1346,7 +1360,7 @@ mod parcels {
         }
         let senders = [SenderPattern::new("acme-us/*").unwrap()];
         let take = Take {
-            dag_id: "intake",
+            dag_id: &INTAKE,
             source: Source::Depot("orders"),
             senders: &senders,
             key: None,
@@ -1407,7 +1421,7 @@ mod parcels {
         .unwrap();
         let run = "0193a000-0000-7000-8000-0000000000aa";
         let take = Take {
-            dag_id: "intake",
+            dag_id: &INTAKE,
             source: Source::Depot("orders"),
             senders: &ANY,
             key: None,
@@ -1468,7 +1482,7 @@ mod parcels {
             SenderPattern::new("*/prod-b").unwrap(),
         ];
         let take = Take {
-            dag_id: "intake",
+            dag_id: &INTAKE,
             source: Source::Depot("orders"),
             senders: &senders,
             key: None,
@@ -1535,7 +1549,7 @@ mod parcels {
         .unwrap();
         let parked = async || {
             db.park_wait(
-                step,
+                &TaskInstanceId::new(step),
                 ts("2026-12-09T00:00:00Z"),
                 (None, Some("@depot:orders")),
             )
@@ -1597,7 +1611,7 @@ mod parcels {
             .unwrap();
         }
         let take = |settled_by| Take {
-            dag_id: "intake",
+            dag_id: &INTAKE,
             source: Source::Depot("orders"),
             senders: &ANY,
             key: None,
@@ -1674,7 +1688,7 @@ mod parcels {
         let data = json!(1);
         let now = ts("2026-12-07T10:00:00Z");
         let mut sent = parcel(ID, &data, Awaits::Delivered);
-        sent.run_id = Some(RUN);
+        sent.run_id = Some(&RUN_ID);
         db.send_parcel(&sent, "task:run/a", None, now, 10)
             .await
             .unwrap();
@@ -1740,7 +1754,7 @@ fn plain_update(task: &str, state: TaskInstanceState) -> InstanceUpdate {
 }
 
 /// A running run of `sync` with its instances: `extract` queued, `load` scheduled.
-async fn with_instances() -> (Database, String) {
+async fn with_instances() -> (Database, RunId) {
     let (db, version) = with_dag().await;
     let run_id = db
         .insert_run(&run(

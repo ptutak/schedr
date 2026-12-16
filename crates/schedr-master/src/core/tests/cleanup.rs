@@ -1,6 +1,7 @@
 //! Tests of a cleanup at its barrier, take-backs and a worker's end.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{AttemptId, WorkerId};
 
 use super::*;
 
@@ -14,7 +15,9 @@ async fn an_attempt_adopted_unrecorded_isnt_taken_back_while_its_worker_runs_it(
     let master_message::Message::AssignTask(assign) = message(&out[0]) else {
         panic!("expected AssignTask")
     };
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     refuse(
         &core,
         "attempts",
@@ -30,7 +33,12 @@ async fn an_attempt_adopted_unrecorded_isnt_taken_back_while_its_worker_runs_it(
         .await
         .unwrap();
     let out = core.tick(later(11)).await.unwrap();
-    let attempt = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, None, "{out:?}");
     assert!(
         !out.iter()
@@ -39,9 +47,16 @@ async fn an_attempt_adopted_unrecorded_isnt_taken_back_while_its_worker_runs_it(
     );
     // Once its worker is lost, it ends `lost`: its journal said it ran (B240: not known
     // unstarted).
-    core.disconnected("w1", later(12)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(12))
+        .await
+        .unwrap();
     core.tick(later(73)).await.unwrap();
-    let attempt = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, Some(schedr_model::AttemptStatus::Lost));
 }
 
@@ -58,8 +73,12 @@ async fn a_worker_silent_past_its_lease_is_lost_and_its_attempts_with_it() {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     });
-    core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+        .await
+        .unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     core.tick(later(60)).await.unwrap();
     assert!(
         core.dispatcher().workers().get("w1").is_some(),
@@ -67,7 +86,12 @@ async fn a_worker_silent_past_its_lease_is_lost_and_its_attempts_with_it() {
     );
     core.tick(later(61)).await.unwrap();
     assert!(core.dispatcher().workers().get("w1").is_none());
-    let attempt = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, Some(schedr_model::AttemptStatus::Lost));
 }
 
@@ -82,14 +106,16 @@ async fn a_lost_workers_unstarted_attempt_whose_cleanup_may_move_waits_as_its_cl
     let master_message::Message::AssignTask(assign) = message(&out[0]) else {
         panic!("expected AssignTask")
     };
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     // Lost at 61 s: the cancel grace (30 s) and the move wait (10 s) from then.
     core.tick(later(61)).await.unwrap();
     assert!(core.dispatcher().workers().get("w1").is_none());
     let state = |core: &MasterCore| {
         let (db, id) = (core.db.clone(), assign.attempt_id.clone());
         async move {
-            let attempt = db.attempt(&id).await.unwrap().unwrap();
+            let attempt = db.attempt(&AttemptId::new(&id)).await.unwrap().unwrap();
             (attempt.status, attempt.cleanup_moves)
         }
     };
@@ -111,7 +137,9 @@ async fn a_new_incarnations_old_unstarted_attempt_whose_cleanup_may_move_waits_f
     let master_message::Message::AssignTask(assign) = message(&out[0]) else {
         panic!("expected AssignTask")
     };
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     core.register(&register("w1", "i2", vec![]), later(2))
         .await
         .unwrap();
@@ -119,19 +147,19 @@ async fn a_new_incarnations_old_unstarted_attempt_whose_cleanup_may_move_waits_f
     let state = |core: &MasterCore| {
         let (db, id) = (core.db.clone(), assign.attempt_id.clone());
         async move {
-            let attempt = db.attempt(&id).await.unwrap().unwrap();
+            let attempt = db.attempt(&AttemptId::new(&id)).await.unwrap().unwrap();
             (attempt.status, attempt.cleanup_moves)
         }
     };
     // Held from the registration at 2 s for the lease (60 s); then its cleanup moves.
     for at in (10..=60).step_by(10) {
-        core.handle_in_round("w1", heartbeat(), later(at))
+        core.handle_in_round(&WorkerId::new("w1"), heartbeat(), later(at))
             .await
             .unwrap();
         core.tick(later(at)).await.unwrap();
         assert_eq!(state(&core).await, (None, 0), "held at {at} s");
     }
-    core.handle_in_round("w1", heartbeat(), later(63))
+    core.handle_in_round(&WorkerId::new("w1"), heartbeat(), later(63))
         .await
         .unwrap();
     core.tick(later(63)).await.unwrap();
@@ -168,7 +196,9 @@ async fn a_restarted_master_takes_back_a_lost_workers_unstarted_attempt_only_aft
     let master_message::Message::AssignTask(assign) = message(&out[0]) else {
         panic!("expected AssignTask")
     };
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     core.tick(later(61)).await.unwrap();
     // Killed by 180 s (its cutoff at 60 s, then the grace); a new master from 62 s.
     let mut core = MasterCore::new(db, settings);
@@ -176,7 +206,7 @@ async fn a_restarted_master_takes_back_a_lost_workers_unstarted_attempt_only_aft
     let state = |core: &MasterCore| {
         let (db, id) = (core.db.clone(), assign.attempt_id.clone());
         async move {
-            let attempt = db.attempt(&id).await.unwrap().unwrap();
+            let attempt = db.attempt(&AttemptId::new(&id)).await.unwrap().unwrap();
             (attempt.status, attempt.cleanup_moves)
         }
     };
@@ -198,12 +228,19 @@ async fn a_lost_workers_unstarted_attempt_it_said_it_had_handled_is_taken_back_a
         panic!("expected AssignTask")
     };
     let arrivals = core.arrivals();
-    let stream = arrivals.new_stream("w1");
-    arrivals.assigned("w1", stream, &hold(&assign.attempt_id), 4);
-    arrivals.read("w1", stream, 4);
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    let stream = arrivals.new_stream(&WorkerId::new("w1"));
+    arrivals.assigned(&WorkerId::new("w1"), stream, &hold(&assign.attempt_id), 4);
+    arrivals.read(&WorkerId::new("w1"), stream, 4);
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     core.tick(later(61)).await.unwrap();
-    let attempt = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         attempt.status,
         Some(schedr_model::AttemptStatus::AssignmentExpired)
@@ -221,12 +258,19 @@ async fn a_lost_workers_attempt_not_known_unstarted_may_have_run_and_ends_lost()
         panic!("expected AssignTask")
     };
     let arrivals = core.arrivals();
-    let stream = arrivals.new_stream("w1");
-    arrivals.assigned("w1", stream, &hold(&assign.attempt_id), 4);
-    arrivals.read("w1", stream, 3);
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    let stream = arrivals.new_stream(&WorkerId::new("w1"));
+    arrivals.assigned(&WorkerId::new("w1"), stream, &hold(&assign.attempt_id), 4);
+    arrivals.read(&WorkerId::new("w1"), stream, 3);
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     core.tick(later(61)).await.unwrap();
-    let attempt = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, Some(schedr_model::AttemptStatus::Lost));
 }
 
@@ -245,10 +289,19 @@ async fn a_cleanup_that_ended_while_its_worker_was_away_counts_when_it_comes_bac
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     });
-    core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+        .await
+        .unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     core.tick(later(61)).await.unwrap();
-    let waiting = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let waiting = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((waiting.worker_id.as_str(), waiting.status), ("", None));
     let journal = vec![pb::JournalEntry {
         handles: 0,
@@ -274,10 +327,15 @@ async fn a_cleanup_that_ended_while_its_worker_was_away_counts_when_it_comes_bac
         }),
         ..pb::Finished::default()
     });
-    core.handle_in_round("w1", finished, later(63))
+    core.handle_in_round(&WorkerId::new("w1"), finished, later(63))
         .await
         .unwrap();
-    let ended = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let ended = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(ended.status, Some(schedr_model::AttemptStatus::Lost));
     assert_eq!(
         core.db.waiting_cleanups(later(63)).await.unwrap().len(),
@@ -299,7 +357,12 @@ async fn a_waiting_cleanup_goes_back_to_its_worker_holding_handles_the_master_la
         registered.decisions[0].decision,
         i32::from(pb::AttemptDecision::Continue)
     );
-    let back = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    let back = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (
             back.worker_id.as_str(),
@@ -322,8 +385,15 @@ async fn a_waiting_cleanup_goes_back_to_its_worker_holding_handles_the_master_la
         pb::AttemptStatus::Success,
         pb::CleanupStatus::Ok,
     );
-    core.handle_in_round("w1", done, later(63)).await.unwrap();
-    let ended = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), done, later(63))
+        .await
+        .unwrap();
+    let ended = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         ended.status,
         Some(schedr_model::AttemptStatus::Success),
@@ -348,27 +418,39 @@ async fn a_cleanup_let_through_still_moves_once_its_worker_is_lost() {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     });
-    core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+        .await
+        .unwrap();
     let start = worker_message::Message::CleanupStart(pb::CleanupStart {
         attempt_id: attempt_id.clone(),
         rest: false,
     });
-    let out = core.handle_in_round("w1", start, ts(NOW)).await.unwrap();
+    let out = core
+        .handle_in_round(&WorkerId::new("w1"), start, ts(NOW))
+        .await
+        .unwrap();
     let master_message::Message::CleanupGo(go) = message(&out[0]) else {
         panic!("expected CleanupGo: {out:?}")
     };
     assert!(go.go, "w1 let through");
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     core.tick(later(61)).await.unwrap();
     core.register(&register("w2", "i2", vec![]), later(62))
         .await
         .unwrap();
     let heartbeat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
-    core.handle_in_round("w2", heartbeat, later(100))
+    core.handle_in_round(&WorkerId::new("w2"), heartbeat, later(100))
         .await
         .unwrap();
     core.tick(later(125)).await.unwrap();
-    let moved = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    let moved = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((moved.worker_id.as_str(), moved.cleanup_moves), ("w2", 1));
     assert!(may_start(&mut core, ("w2", 1), &attempt_id, false).await);
 }
@@ -382,7 +464,7 @@ async fn a_moved_cleanups_barrier_lets_through_only_its_new_worker_and_a_rest_ow
         .await
         .unwrap();
     let heartbeat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
-    core.handle_in_round("w2", heartbeat, later(100))
+    core.handle_in_round(&WorkerId::new("w2"), heartbeat, later(100))
         .await
         .unwrap();
     core.tick(later(125)).await.unwrap();
@@ -403,7 +485,7 @@ async fn a_moved_cleanups_barrier_lets_through_only_its_new_worker_and_a_rest_ow
     // The moved cleanup run on w2 (a report of it not run doesn't end it: B304).
     let cleaned =
         finished_with_cleanup(&attempt_id, pb::AttemptStatus::Lost, pb::CleanupStatus::Ok);
-    core.handle_in_round("w2", held(cleaned, 1), later(128))
+    core.handle_in_round(&WorkerId::new("w2"), held(cleaned, 1), later(128))
         .await
         .unwrap();
     assert!(
@@ -411,7 +493,9 @@ async fn a_moved_cleanups_barrier_lets_through_only_its_new_worker_and_a_rest_ow
         "ended"
     );
     // w1 back with handles the master never got: the rest is its, the attempt ended or not.
-    core.disconnected("w1", later(128)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(128))
+        .await
+        .unwrap();
     let (registered, _) = core
         .register(&register("w1", "i3", running(&attempt_id, 2)), later(128))
         .await
@@ -441,7 +525,7 @@ async fn a_worker_back_with_handles_a_moved_cleanup_lacked_cleans_them_and_adds_
     assert!(out.is_empty(), "{out:?}");
     // Alive past its first lease, when the moved cleanup is given to it.
     let heartbeat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
-    core.handle_in_round("w2", heartbeat, later(100))
+    core.handle_in_round(&WorkerId::new("w2"), heartbeat, later(100))
         .await
         .unwrap();
     let out = core.tick(later(125)).await.unwrap();
@@ -454,10 +538,15 @@ async fn a_worker_back_with_handles_a_moved_cleanup_lacked_cleans_them_and_adds_
     // The moved cleanup run on w2 (a report of it not run doesn't end it: B304).
     let cleaned =
         finished_with_cleanup(&attempt_id, pb::AttemptStatus::Lost, pb::CleanupStatus::Ok);
-    core.handle_in_round("w2", held(cleaned, 1), later(126))
+    core.handle_in_round(&WorkerId::new("w2"), held(cleaned, 1), later(126))
         .await
         .unwrap();
-    let ended = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    let ended = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(ended.status, Some(schedr_model::AttemptStatus::Lost));
     // Nothing missing: nothing to clean there.
     let (registered, _) = core
@@ -468,7 +557,9 @@ async fn a_worker_back_with_handles_a_moved_cleanup_lacked_cleans_them_and_adds_
         registered.decisions[0].decision,
         i32::from(pb::AttemptDecision::Kill)
     );
-    core.disconnected("w1", later(128)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(128))
+        .await
+        .unwrap();
     let (registered, _) = core
         .register(&register("w1", "i3", running(&attempt_id, 2)), later(128))
         .await
@@ -485,7 +576,9 @@ async fn a_worker_back_with_handles_a_moved_cleanup_lacked_cleans_them_and_adds_
         pb::AttemptStatus::Lost,
         pb::CleanupStatus::Failed,
     );
-    core.handle_in_round("w1", rest, later(129)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), rest, later(129))
+        .await
+        .unwrap();
     let run = core.db.run_tasks(&ended.run_id).await.unwrap().unwrap();
     let instance = run
         .instances
@@ -501,11 +594,13 @@ async fn a_worker_back_with_handles_a_moved_cleanup_lacked_cleans_them_and_adds_
     assert!(
         !core
             .db
-            .add_rest_cleanup(&attempt_id, &rest_end())
+            .add_rest_cleanup(&AttemptId::new(&attempt_id), &rest_end())
             .await
             .unwrap()
     );
-    core.disconnected("w1", later(130)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(130))
+        .await
+        .unwrap();
     let journal = vec![pb::JournalEntry {
         attempt_id: attempt_id.clone(),
         state: pb::JournalState::Finished.into(),
@@ -522,6 +617,10 @@ async fn a_worker_back_with_handles_a_moved_cleanup_lacked_cleans_them_and_adds_
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "its steps, their typed IDs spelled out"
+)]
 async fn a_failed_rest_after_the_runs_success_makes_it_a_yellow_success() {
     // Decision 309 (Codex's review of B169): the run ended `success` before the worker it
     // moved from came back; its rest's failure doesn't change the run's state, it marks it.
@@ -537,7 +636,9 @@ async fn a_failed_rest_after_the_runs_success_makes_it_a_yellow_success() {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     });
-    core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+        .await
+        .unwrap();
     // The task succeeded; w1 was cut off while it cleaned up.
     let ended = worker_message::Message::TaskEnded(pb::TaskEnded {
         result: Some(pb::Finished {
@@ -546,24 +647,33 @@ async fn a_failed_rest_after_the_runs_success_makes_it_a_yellow_success() {
             ..pb::Finished::default()
         }),
     });
-    core.handle_in_round("w1", ended, ts(NOW)).await.unwrap();
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), ended, ts(NOW))
+        .await
+        .unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     core.tick(later(61)).await.unwrap();
     core.register(&register("w2", "i2", vec![]), later(62))
         .await
         .unwrap();
     let heartbeat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
-    core.handle_in_round("w2", heartbeat, later(100))
+    core.handle_in_round(&WorkerId::new("w2"), heartbeat, later(100))
         .await
         .unwrap();
     core.tick(later(125)).await.unwrap();
     // The moved cleanup run on w2 (a report of it not run doesn't end it: B304).
     let moved = finished_with_cleanup(&attempt_id, pb::AttemptStatus::Lost, pb::CleanupStatus::Ok);
-    core.handle_in_round("w2", held(moved, 1), later(126))
+    core.handle_in_round(&WorkerId::new("w2"), held(moved, 1), later(126))
         .await
         .unwrap();
     core.tick(later(127)).await.unwrap();
-    let attempt = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     let run_id = attempt.run_id.clone();
     let db = core.db.clone();
     let state = || async {
@@ -591,7 +701,7 @@ async fn a_failed_rest_after_the_runs_success_makes_it_a_yellow_success() {
         ..pb::Finished::default()
     };
     core.handle_in_round(
-        "w1",
+        &WorkerId::new("w1"),
         worker_message::Message::Finished(rest.clone()),
         later(129),
     )
@@ -607,9 +717,13 @@ async fn a_failed_rest_after_the_runs_success_makes_it_a_yellow_success() {
     );
     // A rest said to be one never counts as the whole cleanup, even from the attempt's worker.
     rest.cleanup.as_mut().unwrap().status = pb::CleanupStatus::Ok.into();
-    core.handle_in_round("w1", worker_message::Message::Finished(rest), later(130))
-        .await
-        .unwrap();
+    core.handle_in_round(
+        &WorkerId::new("w1"),
+        worker_message::Message::Finished(rest),
+        later(130),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         state().await.1.as_deref(),
         Some("late_cleanup_failed"),
@@ -621,8 +735,13 @@ async fn a_failed_rest_after_the_runs_success_makes_it_a_yellow_success() {
 async fn deregistering_forgets_the_worker() {
     let mut core = with_dag().await;
     let bye = worker_message::Message::Deregister(pb::Deregister {});
-    assert_eq!(core.handle_in_round("w1", bye, ts(NOW)).await.unwrap(), []);
-    assert!(!core.is_live("w1"));
+    assert_eq!(
+        core.handle_in_round(&WorkerId::new("w1"), bye, ts(NOW))
+            .await
+            .unwrap(),
+        []
+    );
+    assert!(!core.is_live(&WorkerId::new("w1")));
     assert!(core.dispatcher().workers().get("w1").is_none());
 }
 
@@ -639,8 +758,12 @@ async fn a_cancel_missed_while_away_is_sent_again_on_reconnect() {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     });
-    core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+        .await
+        .unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     let runs = core
         .db
         .dag_runs(&DagId::new("sync").unwrap(), None, 1)
@@ -682,7 +805,9 @@ async fn a_task_cancelled_while_its_worker_is_away_is_cancelled_on_reconnect() {
     // B43: a `CancelTask` (not the run's) missed while away is sent again too.
     let mut core = with_dag().await;
     let attempt = started_attempt(&mut core).await;
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     let runs = core
         .db
         .dag_runs(&DagId::new("sync").unwrap(), None, 1)
@@ -726,7 +851,9 @@ async fn an_attempt_running_on_reconnect_whose_start_was_lost_is_not_assigned_ag
     let master_message::Message::AssignTask(assign) = message(&out[0]) else {
         panic!("expected AssignTask")
     };
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     let journal = vec![pb::JournalEntry {
         handles: 0,
         attempt_id: assign.attempt_id.clone(),
@@ -736,7 +863,12 @@ async fn an_attempt_running_on_reconnect_whose_start_was_lost_is_not_assigned_ag
         .await
         .unwrap();
     let out = core.tick(later(30)).await.unwrap();
-    let attempt = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, None, "still running, not expired");
     assert!(attempt.started);
     assert!(
@@ -772,16 +904,22 @@ async fn a_start_or_result_that_couldnt_be_stored_keeps_the_attempt_from_being_t
             })
         };
         // As the stream's reader records it on arrival.
-        core.arrivals().start_arrived("w1", &hold(&id));
+        core.arrivals()
+            .start_arrived(&WorkerId::new("w1"), &hold(&id));
         core.db.fail_write(1);
         assert!(
-            core.handle_in_round("w1", reported, later(1))
+            core.handle_in_round(&WorkerId::new("w1"), reported, later(1))
                 .await
                 .is_err()
         );
         core.db.count_writes();
         let out = core.tick(later(30)).await.unwrap();
-        let attempt = core.db.attempt(&id).await.unwrap().unwrap();
+        let attempt = core
+            .db
+            .attempt(&AttemptId::new(&id))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(attempt.status, None, "taken back (result: {result})");
         assert!(
             !out.iter()
@@ -799,11 +937,13 @@ async fn the_registry_follows_a_worker_through_its_states_and_keeps_it_when_lost
         (WorkerState::Active, None)
     );
     let draining = worker_message::Message::Draining(pb::Draining {});
-    core.handle_in_round("w1", draining, later(1))
+    core.handle_in_round(&WorkerId::new("w1"), draining, later(1))
         .await
         .unwrap();
     assert_eq!(registry_state(&core, "w1").await.0, WorkerState::Draining);
-    core.disconnected("w1", later(2)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(2))
+        .await
+        .unwrap();
     assert_eq!(
         registry_state(&core, "w1").await.0,
         WorkerState::Disconnected
@@ -819,7 +959,9 @@ async fn the_registry_follows_a_worker_through_its_states_and_keeps_it_when_lost
 async fn a_deregistered_worker_stays_listed_as_offline() {
     let mut core = with_dag().await;
     let bye = worker_message::Message::Deregister(pb::Deregister {});
-    core.handle_in_round("w1", bye, later(3)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), bye, later(3))
+        .await
+        .unwrap();
     assert_eq!(
         registry_state(&core, "w1").await,
         (WorkerState::Offline, Some(later(3)))
@@ -832,7 +974,10 @@ async fn a_replaced_incarnations_hold_survives_a_master_restart() {
     // it first sees it, then ends it.
     let mut first = with_dag().await;
     let attempt = started_attempt(&mut first).await;
-    first.disconnected("w1", later(1)).await.unwrap();
+    first
+        .disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     first
         .register(&register("w1", "i2", vec![]), later(5))
         .await
@@ -842,10 +987,21 @@ async fn a_replaced_incarnations_hold_survives_a_master_restart() {
     restarted.restore(later(30)).await.unwrap();
     restarted.tick(later(30)).await.unwrap();
     restarted.tick(later(89)).await.unwrap();
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().status, None);
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        None
+    );
     restarted.tick(later(90)).await.unwrap();
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(schedr_model::AttemptStatus::Lost)
     );
 }
@@ -859,16 +1015,27 @@ async fn a_restarted_master_restores_workers_and_counts_their_lease_from_its_sta
     let db = first.db.clone();
     let mut restarted = MasterCore::new(db.clone(), Settings::default());
     assert_eq!(restarted.restore(later(100)).await.unwrap(), 1);
-    assert!(!restarted.is_live("w1"));
+    assert!(!restarted.is_live(&WorkerId::new("w1")));
     assert_eq!(
         registry_state(&restarted, "w1").await.0,
         WorkerState::Disconnected
     );
     restarted.tick(later(180)).await.unwrap();
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().status, None);
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        None
+    );
     restarted.tick(later(181)).await.unwrap();
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(schedr_model::AttemptStatus::Lost)
     );
     assert_eq!(registry_state(&restarted, "w1").await.0, WorkerState::Lost);
@@ -897,13 +1064,21 @@ async fn a_restarted_master_takes_back_no_assignment_within_its_workers_lease() 
     // The lease from the restart plus the takeover wait (decision 444).
     for at in [100, 130, 160, 180] {
         restarted.tick(later(at)).await.unwrap();
-        let open = db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+        let open = db
+            .attempt(&AttemptId::new(&assign.attempt_id))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(open.status, None, "taken back at {at} s");
     }
     // Then its worker is lost, and with nothing heard of its stream since the restart the
     // attempt may have started there: `lost` (B240).
     restarted.tick(later(181)).await.unwrap();
-    let ended = db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let ended = db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(ended.status, Some(schedr_model::AttemptStatus::Lost));
 }
 
@@ -919,13 +1094,20 @@ async fn no_assignment_is_taken_back_from_a_disconnected_worker_within_its_lease
     };
     // Seen at 50 s, then gone: its lease runs to 110 s; no start deadline takes it back first.
     let heartbeat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
-    core.handle_in_round("w1", heartbeat, later(50))
+    core.handle_in_round(&WorkerId::new("w1"), heartbeat, later(50))
         .await
         .unwrap();
-    core.disconnected("w1", later(50)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(50))
+        .await
+        .unwrap();
     for at in [61, 100, 110] {
         core.tick(later(at)).await.unwrap();
-        let open = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+        let open = core
+            .db
+            .attempt(&AttemptId::new(&assign.attempt_id))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(open.status, None, "taken back at {at} s");
     }
 }
@@ -935,7 +1117,9 @@ async fn a_connections_job_is_lost_with_its_worker() {
     let mut core = with_connection().await;
     let (_, id) = check(&mut core).await;
     let bye = worker_message::Message::Deregister(pb::Deregister {});
-    core.handle_in_round("w1", bye, ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), bye, ts(NOW))
+        .await
+        .unwrap();
     assert_eq!(
         stored(&core, &id).await,
         json!({"jobs": [{"root": "etl", "worker": "w1", "state": "lost",
@@ -954,12 +1138,20 @@ async fn a_connections_job_whose_answer_wasnt_stored_is_still_lost_with_its_work
         })
     };
     // Another worker's answer leaves it waiting for its own.
-    core.handle_in_round("w9", done(), ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w9"), done(), ts(NOW))
+        .await
+        .unwrap();
     refuse(&core, "commands", "NEW.result LIKE '%done%'").await;
-    assert!(core.handle_in_round("w1", done(), ts(NOW)).await.is_err());
+    assert!(
+        core.handle_in_round(&WorkerId::new("w1"), done(), ts(NOW))
+            .await
+            .is_err()
+    );
     allow(&core, "commands").await;
     let bye = worker_message::Message::Deregister(pb::Deregister {});
-    core.handle_in_round("w1", bye, ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), bye, ts(NOW))
+        .await
+        .unwrap();
     assert_eq!(stored(&core, &id).await["jobs"][0]["state"], "lost");
 }
 
@@ -967,7 +1159,9 @@ async fn a_connections_job_whose_answer_wasnt_stored_is_still_lost_with_its_work
 async fn a_connections_job_is_lost_when_its_worker_restarts_or_doesnt_answer_in_time() {
     let mut core = with_connection().await;
     let (_, restarted) = check(&mut core).await;
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     core.register(&register("w1", "i2", vec![]), later(2))
         .await
         .unwrap();
@@ -1004,7 +1198,9 @@ async fn a_restarted_master_calls_the_jobs_it_sent_before_lost() {
 #[tokio::test]
 async fn a_connections_job_goes_to_no_disconnected_worker() {
     let mut core = with_connection().await;
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     let command = schedr_model::commands::Command::CheckConnections {
         root: None,
         name: None,
@@ -1037,15 +1233,17 @@ async fn a_registration_undone_restores_the_worker_as_it_was() {
         ..register("w1", "i1", vec![])
     };
     core.register(&first, ts(NOW)).await.unwrap();
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     let next = pb::Register {
         connection: 6,
         ..register("w1", "i1", vec![])
     };
-    let before = core.before_registration("w1");
+    let before = core.before_registration(&WorkerId::new("w1"));
     core.register(&next, later(2)).await.unwrap();
-    core.registration_undone("w1", &before);
-    assert!(!core.is_live("w1"));
+    core.registration_undone(&WorkerId::new("w1"), &before);
+    assert!(!core.is_live(&WorkerId::new("w1")));
     assert!(
         !core.dispatcher().worker("w1").unwrap().connected,
         "not connected at the dispatcher"
@@ -1083,14 +1281,18 @@ async fn an_extension_tasks_cleanup_moves_only_to_a_worker_offering_it() {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     });
-    core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+        .await
+        .unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     core.tick(later(61)).await.unwrap();
     core.register(&register("w2", "i2", vec![]), later(62))
         .await
         .unwrap();
     let heartbeat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
-    core.handle_in_round("w2", heartbeat, later(100))
+    core.handle_in_round(&WorkerId::new("w2"), heartbeat, later(100))
         .await
         .unwrap();
     let out = core.tick(later(125)).await.unwrap();
@@ -1098,7 +1300,12 @@ async fn an_extension_tasks_cleanup_moves_only_to_a_worker_offering_it() {
         !out.iter().any(|o| o.worker_id == "w2"),
         "nothing for w2, which hasn't the plugin: {out:?}"
     );
-    let attempt = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     let (state, reason) = the_instance(&core).await;
     assert_eq!(
         (
@@ -1123,7 +1330,9 @@ async fn an_extension_tasks_cleanup_moves_only_to_a_worker_offering_it() {
 #[tokio::test]
 async fn a_registration_failing_half_way_leaves_the_worker_disconnected_everywhere() {
     let mut core = with_dag_of(&dag_file()).await;
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     // A root it reports anew is recorded after the dispatcher's registration: refused.
     let db = core.db.clone();
     let schedr_db::Pool::Sqlite(pool) = db.pool() else {
@@ -1142,7 +1351,7 @@ async fn a_registration_failing_half_way_leaves_the_worker_disconnected_everywhe
     };
     let again = core.register(&newer, later(1)).await;
     assert!(again.is_err(), "{again:?}");
-    assert!(!core.is_live("w1"));
+    assert!(!core.is_live(&WorkerId::new("w1")));
     assert!(
         !core.dispatcher().worker("w1").unwrap().connected,
         "not live in the core, not connected at the dispatcher"
@@ -1167,11 +1376,20 @@ async fn a_worker_back_while_its_cleanup_waits_gets_it_back_and_cleans_up() {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     });
-    core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+        .await
+        .unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     // Lost: its cleanup waits to move, no worker to take it.
     core.tick(later(61)).await.unwrap();
-    let waiting = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    let waiting = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((waiting.worker_id.as_str(), waiting.status), ("", None));
     let (registered, _) = core
         .register(&register("w1", "i1", running(&attempt_id, 0)), later(62))
@@ -1182,7 +1400,12 @@ async fn a_worker_back_while_its_cleanup_waits_gets_it_back_and_cleans_up() {
         i32::from(pb::AttemptDecision::Continue),
         "its own again"
     );
-    let back = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    let back = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((back.worker_id.as_str(), back.status), ("w1", None));
     assert!(
         may_start(&mut core, ("w1", 0), &attempt_id, false).await,
@@ -1190,11 +1413,16 @@ async fn a_worker_back_while_its_cleanup_waits_gets_it_back_and_cleans_up() {
     );
     let cleaned =
         finished_with_cleanup(&attempt_id, pb::AttemptStatus::Lost, pb::CleanupStatus::Ok);
-    core.handle_in_round("w1", cleaned, later(63))
+    core.handle_in_round(&WorkerId::new("w1"), cleaned, later(63))
         .await
         .unwrap();
     core.tick(later(64)).await.unwrap();
-    let ended = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    let ended = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(ended.status, Some(schedr_model::AttemptStatus::Lost));
     let run = core.db.run_tasks(&ended.run_id).await.unwrap().unwrap();
     let instance = run
@@ -1229,9 +1457,16 @@ async fn a_worker_told_kill_never_takes_back_a_cleanup_another_held() {
         pb::AttemptStatus::Lost,
         pb::CleanupStatus::NotNeeded,
     );
-    core.handle_in_round("w1", stale, later(130)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), stale, later(130))
+        .await
+        .unwrap();
     core.tick(later(131)).await.unwrap();
-    let still = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    let still = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (still.worker_id.as_str(), still.status),
         ("", None),
@@ -1255,12 +1490,21 @@ async fn a_cleanup_taken_back_no_longer_shows_as_waiting_for_a_worker() {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     });
-    core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+        .await
+        .unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     core.tick(later(61)).await.unwrap();
     // Past the move's wait, no worker: shown as waiting for one.
     core.tick(later(125)).await.unwrap();
-    let attempt = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     let db = core.db.clone();
     let reason = || async {
         db.run_instances(&attempt.run_id)
@@ -1284,7 +1528,12 @@ async fn a_cleanup_taken_back_no_longer_shows_as_waiting_for_a_worker() {
 async fn only_hold_0_is_told_to_clean_the_rest() {
     let (mut core, attempt_id) = Box::pin(moved_to_w2_and_refused()).await;
     assert_eq!(
-        core.db.rest_owed_by(&attempt_id).await.unwrap().as_deref(),
+        core.db
+            .rest_owed_by(&AttemptId::new(&attempt_id))
+            .await
+            .unwrap()
+            .as_ref()
+            .map(schedr_model::WorkerId::as_str),
         Some("w1")
     );
     let other = vec![pb::JournalEntry {
@@ -1309,12 +1558,12 @@ async fn only_hold_0_is_told_to_clean_the_rest() {
 #[test]
 fn an_earlier_holds_late_finished_leaves_the_moved_cleanups_assignment_known() {
     let arrivals = Arrivals::default();
-    let stream = arrivals.new_stream("w1");
-    arrivals.assigned("w1", stream, &hold("a1_1"), 4);
-    arrivals.answered_on("w1", stream, &hold("a1"));
-    arrivals.read("w1", stream, 4);
+    let stream = arrivals.new_stream(&WorkerId::new("w1"));
+    arrivals.assigned(&WorkerId::new("w1"), stream, &hold("a1_1"), 4);
+    arrivals.answered_on(&WorkerId::new("w1"), stream, &hold("a1"));
+    arrivals.read(&WorkerId::new("w1"), stream, 4);
     assert!(
-        arrivals.never_started("w1", &hold("a1_1")),
+        arrivals.never_started(&WorkerId::new("w1"), &hold("a1_1")),
         "the moved cleanup's assignment is still known, and never started"
     );
 }
@@ -1338,7 +1587,9 @@ async fn a_cleanup_lost_during_itself_moves_at_once_and_during_its_task_waits() 
             start_method: pb::StartMethod::Spawn.into(),
             ..pb::Started::default()
         });
-        core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
+        core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+            .await
+            .unwrap();
         if task_ended {
             let ended = worker_message::Message::TaskEnded(pb::TaskEnded {
                 result: Some(pb::Finished {
@@ -1347,16 +1598,25 @@ async fn a_cleanup_lost_during_itself_moves_at_once_and_during_its_task_waits() 
                     ..pb::Finished::default()
                 }),
             });
-            core.handle_in_round("w1", ended, ts(NOW)).await.unwrap();
+            core.handle_in_round(&WorkerId::new("w1"), ended, ts(NOW))
+                .await
+                .unwrap();
         }
-        core.disconnected("w1", ts(NOW)).await.unwrap();
+        core.disconnected(&WorkerId::new("w1"), ts(NOW))
+            .await
+            .unwrap();
         core.tick(later(61)).await.unwrap();
         core.register(&register("w2", "i2", vec![]), later(62))
             .await
             .unwrap();
         // Just past the loss, before the cancel grace and the move wait.
         core.tick(later(63)).await.unwrap();
-        let moved = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+        let moved = core
+            .db
+            .attempt(&AttemptId::new(&attempt_id))
+            .await
+            .unwrap()
+            .unwrap();
         let expected = if task_ended { "w2" } else { "" };
         assert_eq!(
             moved.worker_id.as_str(),
@@ -1374,13 +1634,23 @@ async fn a_cleanup_lost_during_itself_moves_at_once_and_during_its_task_waits() 
             });
             // A round between: the cleanup isn't waiting then, so its due time is forgotten.
             core.tick(later(64)).await.unwrap();
-            core.handle_in_round("w2", given_back, later(65))
+            core.handle_in_round(&WorkerId::new("w2"), given_back, later(65))
                 .await
                 .unwrap();
-            let back = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+            let back = core
+                .db
+                .attempt(&AttemptId::new(&attempt_id))
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(back.worker_id, "");
             core.tick(later(66)).await.unwrap();
-            let again = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+            let again = core
+                .db
+                .attempt(&AttemptId::new(&attempt_id))
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(again.worker_id, "w2", "out again at once");
         }
     }

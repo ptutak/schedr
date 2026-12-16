@@ -5,6 +5,7 @@
 //! the event (the outbox, decision 410); [`sender`] delivers them. A body is filled here, when
 //! it is queued, from fixed values ([`Placeholder`]): nothing in it is code.
 
+use schedr_model::RunId;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -374,7 +375,7 @@ impl Notifications {
             let body = email_json(happened, event, vars);
             Budget::new(self.max_body).spend(json_len(&body))?;
             return Ok(NewNotification {
-                dag_id: dag.id.to_string(),
+                dag_id: dag.id.clone(),
                 channel: name.clone(),
                 kind: KIND_EMAIL.to_owned(),
                 url: None,
@@ -406,7 +407,7 @@ impl Notifications {
             body
         };
         Ok(NewNotification {
-            dag_id: dag.id.to_string(),
+            dag_id: dag.id.clone(),
             channel: channel.name().to_owned(),
             kind: KIND_WEBHOOK.to_owned(),
             url,
@@ -442,7 +443,7 @@ impl Notifications {
                 let task = if t.map_index >= 0 {
                     format!("{}[{}]", t.task_id, t.map_index)
                 } else {
-                    t.task_id.clone()
+                    t.task_id.as_str().to_owned()
                 };
                 json!({"task": task, "error": t.error})
             })
@@ -455,7 +456,7 @@ impl Notifications {
         BTreeMap::from([
             (Placeholder::Event, Value::String(name.to_owned())),
             (Placeholder::Dag, Value::String(event.dag.id.to_string())),
-            (Placeholder::Run, opt(event.run_id)),
+            (Placeholder::Run, opt(event.run_id.map(RunId::as_str))),
             (
                 Placeholder::PlannedFor,
                 event
@@ -485,7 +486,7 @@ pub struct Event<'a> {
     /// The DAG.
     pub dag: &'a Dag,
     /// The run, if any (not for a failing trigger).
-    pub run_id: Option<&'a str>,
+    pub run_id: Option<&'a RunId>,
     /// The run's planned time.
     pub planned_for: Option<Timestamp>,
     /// The run's or the task's state.
@@ -590,7 +591,7 @@ fn zone(dag: &Dag) -> &str {
 /// schedr's one-line summary of an event.
 fn summary(event: &Event<'_>, name: &str) -> String {
     let dag = &event.dag.id;
-    let run = event.run_id.unwrap_or("?");
+    let run = event.run_id.map_or("?", RunId::as_str);
     let task = event.task.unwrap_or("?");
     let error = event
         .error
@@ -605,7 +606,7 @@ fn summary(event: &Event<'_>, name: &str) -> String {
                 if t.map_index >= 0 {
                     format!("{}[{}]", t.task_id, t.map_index)
                 } else {
-                    t.task_id.clone()
+                    t.task_id.as_str().to_owned()
                 }
             })
             .collect();
@@ -910,7 +911,7 @@ fn email_json(happened: &Event<'_>, event: &str, vars: &Vars) -> Value {
     line("Event:", event);
     line("DAG:", happened.dag.id.as_str());
     if let Some(run) = happened.run_id {
-        line("Run:", run);
+        line("Run:", run.as_str());
     }
     let zone = zone(happened.dag);
     if let Some(planned) = happened.planned_for {
@@ -935,7 +936,7 @@ fn email_json(happened: &Event<'_>, event: &str, vars: &Vars) -> Value {
             let name = if task.map_index >= 0 {
                 format!("{}[{}]", task.task_id, task.map_index)
             } else {
-                task.task_id.clone()
+                task.task_id.as_str().to_owned()
             };
             let _ = writeln!(
                 text,

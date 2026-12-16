@@ -1,6 +1,7 @@
 //! Set-based writes and transactions cancelled while they start.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{RunId, WorkerId};
 
 use super::*;
 
@@ -27,7 +28,7 @@ async fn a_wide_runs_instances_are_all_created_on_postgres() {
     // Several runs read at once read as one does (M5.2cB4); an unknown one is left out.
     let unknown = "00000000-0000-4000-8000-000000000001".to_owned();
     assert_eq!(
-        db.runs_tasks(&[run_id.as_str(), unknown.as_str()])
+        db.runs_tasks(&[&RunId::new(run_id.as_str()), &RunId::new(unknown.as_str())])
             .await
             .unwrap(),
         BTreeMap::from([(run_id.clone(), run.clone())])
@@ -100,7 +101,7 @@ async fn waiting_reasons_are_set_together_on_postgres() {
         .collect();
     db.create_instances(&run_id, &tasks, ts(NOW)).await.unwrap();
     let instances = db.run_tasks(&run_id).await.unwrap().unwrap().instances;
-    let reasons: Vec<(String, String)> = instances
+    let reasons: Vec<(TaskInstanceId, String)> = instances
         .iter()
         .map(|i| {
             (
@@ -133,7 +134,8 @@ async fn a_write_cancelled_while_its_transaction_starts_leaves_no_open_transacti
         .await
         .unwrap();
     // Cancelled only once it waits for the lock in its start, not before it got there.
-    let mut write = Box::pin(fenced.worker_seen("w1", ts(NOW)));
+    let w1 = WorkerId::new("w1");
+    let mut write = Box::pin(fenced.worker_seen(&w1, ts(NOW)));
     let mut probe = sqlx::PgConnection::connect(&url).await.unwrap();
     let mut waits = 0;
     while waits == 0 {

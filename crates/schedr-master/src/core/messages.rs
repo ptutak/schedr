@@ -7,6 +7,7 @@ use super::{
     assign_parse, parse_connection_job_id, parsed_file_from_proto, pb, round, take_up_to,
     worker_message,
 };
+use schedr_model::{TriggerInstanceId, WorkerId};
 
 /// A turn's `Started`s and `Finished`s, each kind in its order (M4B.3): stored together by
 /// [`MasterCore::handle_group`].
@@ -60,7 +61,7 @@ pub(super) fn start_landed(
 /// (agy's sixth review of B304): an assignment undone is deleted; a moved cleanup's waits again,
 /// no longer this worker's; nothing to store for a hold that isn't the current one.
 pub(super) fn refusal_landed<'a>(
-    worker_id: &'a str,
+    worker_id: &'a WorkerId,
     hold: &'a HoldId,
 ) -> impl Fn(Option<&schedr_db::attempts::StoredAttempt>) -> bool + 'a {
     move |attempt| attempt.is_none_or(|a| a.hold() != *hold || a.worker_id != worker_id)
@@ -104,7 +105,7 @@ impl MasterCore {
     /// A worker is draining: its parsing moves to the others.
     pub(super) async fn worker_draining(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
         self.dispatcher.draining(worker_id);
@@ -120,7 +121,7 @@ impl MasterCore {
     pub(super) async fn task_ended(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         ended: pb::TaskEnded,
         now: Timestamp,
     ) -> Result<(), CoreError> {
@@ -141,7 +142,7 @@ impl MasterCore {
     }
 
     /// Any message is a sign of life.
-    pub(super) fn heard_from(&mut self, worker_id: &str, now: Timestamp) {
+    pub(super) fn heard_from(&mut self, worker_id: &WorkerId, now: Timestamp) {
         let heartbeat = SignedDuration::try_from(self.settings.heartbeat_interval)
             .unwrap_or(SignedDuration::MAX);
         let steady = (self.steady)(now);
@@ -160,7 +161,7 @@ impl MasterCore {
     /// for people, a failed write logged (the next heartbeat writes it).
     pub(super) async fn heard_of_usage(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         usage: pb::WorkerUsage,
         now: Timestamp,
     ) {
@@ -184,7 +185,9 @@ impl MasterCore {
             .map(|task| schedr_model::usage::TaskMemory {
                 // The attempt, as its pages name it: a moved cleanup runs under its hold's ID
                 // (decision 535; agy's sixth review of B304).
-                attempt_id: limits.cut(HoldId::parse(&task.attempt_id).attempt().to_owned()),
+                attempt_id: limits.cut(String::from(
+                    HoldId::parse(&task.attempt_id).attempt().to_owned(),
+                )),
                 dag_id: limits.cut(task.dag_id),
                 run_id: limits.cut(task.run_id),
                 task_id: limits.cut(task.task_id),
@@ -217,13 +220,13 @@ impl MasterCore {
             .await
         {
             Ok(()) => connection.usage_at = Some(now),
-            Err(error) => tracing::warn!(worker_id, %error, "what the worker uses not recorded"),
+            Err(error) => tracing::warn!(%worker_id, %error, "what the worker uses not recorded"),
         }
     }
 
     /// For people, like the last heartbeat: a failed write is logged, not the message's failure
     /// (the next heartbeat that differs from what was written writes it).
-    pub(super) fn heard_of_hosts(&mut self, worker_id: &str, hosts: Vec<pb::WatcherHost>) {
+    pub(super) fn heard_of_hosts(&mut self, worker_id: &WorkerId, hosts: Vec<pb::WatcherHost>) {
         let Some(connection) = self.connections.get_mut(worker_id) else {
             return;
         };
@@ -259,13 +262,13 @@ impl MasterCore {
     /// Handles an attempt registered.
     pub(super) async fn handles_added(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         added: &pb::HandlesAdded,
     ) -> Result<Vec<Outgoing>, CoreError> {
         match Box::pin(self.dispatcher.handles_added(worker_id, added)).await {
             // Refused for its data, it would end the stream on every reconnect.
             Err(error) if error.is_data_fault() => {
-                tracing::error!(worker_id, %error, "handles the database refuses");
+                tracing::error!(%worker_id, %error, "handles the database refuses");
             }
             handled => handled?,
         }
@@ -276,7 +279,7 @@ impl MasterCore {
     /// their writer, never waited on: decision 521), its usage, its triggers.
     pub(super) async fn heartbeat(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         beat: pb::Heartbeat,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
@@ -312,17 +315,22 @@ impl MasterCore {
         let slots = self
             .dispatcher
             .workers()
-            .get(worker_id)
+            .get(worker_id.as_str())
             .map_or(0, |worker| worker.watcher_slots);
         let most = limits.triggers(slots);
-        let running = take_up_to(worker_id, "running triggers", beat.running_triggers, most);
+        // Moved into their type: the same strings, no copy.
+        let running: Vec<TriggerInstanceId> =
+            take_up_to(worker_id, "running triggers", beat.running_triggers, most)
+                .into_iter()
+                .map(TriggerInstanceId::new)
+                .collect();
         let pokes = take_up_to(worker_id, "pokes", beat.pokes, most);
         self.heartbeat_triggers(worker_id, &running, &pokes, now)
             .await
     }
 
     /// A worker's warnings recorded, as many and as long as kept (B183).
-    pub(super) async fn worker_warnings(&self, worker_id: &str, reported: pb::Warnings) {
+    pub(super) async fn worker_warnings(&self, worker_id: &WorkerId, reported: pb::Warnings) {
         let limits = self.settings.worker_report;
         let warnings: Vec<WorkerWarning> = limits
             .take(worker_id, "warnings", reported.warnings)
@@ -334,7 +342,7 @@ impl MasterCore {
             })
             .collect();
         if let Err(error) = self.db.set_worker_warnings(worker_id, &warnings).await {
-            tracing::warn!(worker_id, %error, "worker's warnings not recorded");
+            tracing::warn!(%worker_id, %error, "worker's warnings not recorded");
         }
     }
 
@@ -346,7 +354,7 @@ impl MasterCore {
     /// enum values), or a database failure.
     pub async fn handle(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         message: worker_message::Message,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
@@ -359,7 +367,7 @@ impl MasterCore {
     pub(crate) async fn handle_in(
         &mut self,
         in_round: Option<&InRound>,
-        worker_id: &str,
+        worker_id: &WorkerId,
         message: worker_message::Message,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
@@ -469,7 +477,7 @@ impl MasterCore {
     /// A worker answered a connections job: its reports into the command's result.
     pub(super) async fn connection_job_done(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         done: pb::ConnectionJobDone,
     ) -> Result<(), CoreError> {
         let mut reports = Vec::with_capacity(done.report_json.len());
@@ -503,7 +511,7 @@ impl MasterCore {
     pub(super) async fn update_connection_job(
         &self,
         job_id: &str,
-        worker_id: &str,
+        worker_id: &WorkerId,
         update: impl FnOnce(&mut ConnectionJobResult),
     ) -> Result<(), CoreError> {
         let Some((command_id, root)) = parse_connection_job_id(job_id) else {
@@ -533,7 +541,7 @@ impl MasterCore {
     /// command finishes.
     pub(super) async fn connection_jobs_lost(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         why: &str,
     ) -> Result<(), CoreError> {
         let lost: Vec<String> = self
@@ -552,7 +560,7 @@ impl MasterCore {
     pub(super) async fn connection_job_lost(
         &mut self,
         job_id: &str,
-        worker_id: &str,
+        worker_id: &WorkerId,
         why: String,
     ) -> Result<(), CoreError> {
         self.update_connection_job(job_id, worker_id, |job| {
@@ -576,7 +584,7 @@ impl MasterCore {
         now: Timestamp,
     ) -> Result<(), CoreError> {
         let bad = |reason: String| CoreError::BadMessage {
-            worker_id: result.worker_id.clone(),
+            worker_id: WorkerId::new(result.worker_id.clone()),
             reason,
         };
         let root = result
@@ -596,7 +604,10 @@ impl MasterCore {
             content_hash: root.content_hash.clone(),
             schedr_version: result.schedr_version.clone(),
         };
-        if !self.discovery.may_upload(&result.worker_id, &key) {
+        if !self
+            .discovery
+            .may_upload(&WorkerId::new(result.worker_id.as_str()), &key)
+        {
             tracing::warn!(
                 worker_id = result.worker_id,
                 root = key.root,
@@ -611,12 +622,12 @@ impl MasterCore {
         self.discovery
             .parse_uploaded(
                 ParseUpload {
-                    worker_id: result.worker_id.clone(),
+                    worker_id: WorkerId::new(result.worker_id.clone()),
                     key,
                     files,
                     secret_storages: self
                         .connections
-                        .get(&result.worker_id)
+                        .get(result.worker_id.as_str())
                         .and_then(|c| c.secret_storages.clone()),
                     // What the live workers offer: one connecting later is told of by its
                     // own parse (decision 510).
@@ -640,8 +651,8 @@ impl MasterCore {
     /// # Errors
     ///
     /// [`CoreError::Dispatch`] if the database fails.
-    pub async fn inputs(&self, attempt_id: &str) -> Result<Option<Vec<u8>>, CoreError> {
-        Ok(self.dispatcher.attempt_inputs(attempt_id).await?)
+    pub async fn inputs(&self, hold: &HoldId) -> Result<Option<Vec<u8>>, CoreError> {
+        Ok(self.dispatcher.attempt_inputs(hold).await?)
     }
 
     /// A worker's `Finished`, handled in the round; one refused for its data stored as the
@@ -649,7 +660,7 @@ impl MasterCore {
     pub(super) async fn finished_message(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         finished: &pb::Finished,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
@@ -659,8 +670,8 @@ impl MasterCore {
             // failure instead, and acknowledged (B106).
             Err(error) if error.is_data_fault() => {
                 tracing::error!(
-                    worker_id,
-                    attempt_id = finished.attempt_id,
+                    %worker_id,
+                    attempt_id = %finished.attempt_id,
                     %error,
                     "a result the database refuses is stored as the attempt's failure"
                 );
@@ -688,7 +699,7 @@ impl MasterCore {
     pub(super) async fn finished(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         finished: &pb::Finished,
         now: Timestamp,
     ) -> Result<Option<Outgoing>, CoreError> {
@@ -715,7 +726,7 @@ impl MasterCore {
     pub(crate) async fn handle_group_in(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         group: Group,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, Group> {
@@ -753,7 +764,7 @@ impl MasterCore {
                 self.metrics.drop_staged();
                 self.dispatcher.undo(memory, &error);
                 tracing::warn!(
-                    worker_id,
+                    %worker_id,
                     %error,
                     messages = group.started.len() + group.finished.len(),
                     "a turn's group of messages failed: handled one by one"
@@ -781,9 +792,9 @@ impl MasterCore {
     pub(crate) async fn handle_results_in(
         &mut self,
         in_round: &InRound,
-        batch: Vec<(String, Group)>,
+        batch: Vec<(WorkerId, Group)>,
         now: Timestamp,
-    ) -> Result<Vec<Outgoing>, Vec<(String, Group)>> {
+    ) -> Result<Vec<Outgoing>, Vec<(WorkerId, Group)>> {
         let (db, memory) = (self.db.clone(), self.dispatcher.memory());
         self.metrics.stage();
         self.dispatcher.take_witnesses();
@@ -791,15 +802,15 @@ impl MasterCore {
         let mut out = Vec::new();
         // Every worker's `Started`s, then every worker's `Finished`s (each worker's in their
         // order), each kind in one set of statements (M5.2cB3).
-        let started: Vec<(&str, &[pb::Started])> = batch
+        let started: Vec<(&WorkerId, &[pb::Started])> = batch
             .iter()
             .filter(|(_, g)| !g.started.is_empty())
-            .map(|(w, g)| (w.as_str(), g.started.as_slice()))
+            .map(|(w, g)| (w, g.started.as_slice()))
             .collect();
-        let finished: Vec<(&str, &[pb::Finished])> = batch
+        let finished: Vec<(&WorkerId, &[pb::Finished])> = batch
             .iter()
             .filter(|(_, g)| !g.finished.is_empty())
-            .map(|(w, g)| (w.as_str(), g.finished.as_slice()))
+            .map(|(w, g)| (w, g.finished.as_slice()))
             .collect();
         let handled = Box::pin(db.atomically(async {
             if !started.is_empty() {
@@ -896,7 +907,7 @@ impl MasterCore {
 /// message is refused (the service never hands one to a turn).
 pub(super) fn for_the_round<'a>(
     in_round: Option<&'a round::InRound>,
-    worker_id: &str,
+    worker_id: &WorkerId,
 ) -> Result<&'a round::InRound, CoreError> {
     in_round.ok_or_else(|| CoreError::BadMessage {
         worker_id: worker_id.to_owned(),

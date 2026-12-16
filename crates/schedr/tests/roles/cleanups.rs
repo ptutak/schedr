@@ -45,8 +45,7 @@ fn a_killed_workers_cleanup_runs_on_another_with_cleanup_anywhere() {
     )
     .unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     cluster.start_with("master", &[("SCHEDR_CONFIG__MASTER__CANCEL_GRACE", "1s")]);
     for role in ["webserver", "worker"] {
         cluster.start(role);
@@ -95,8 +94,7 @@ fn a_restarted_agent_runs_the_cleanup_of_the_task_it_lost() {
     )
     .unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     // The restart comes before the worker's lease is up.
     cluster.start_with("master", &[("SCHEDR_HIDDEN__MASTER__LEASE_TIMEOUT", "60s")]);
     for role in ["webserver", "worker"] {
@@ -167,8 +165,7 @@ fn a_handle_registered_while_the_master_is_down_is_cleaned_up_after_its_restart(
     let mut cluster = Cluster::new(Some(postgres_database()), "100ms");
     std::fs::write(cluster.root().join("left_behind.py"), late).unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     cluster.start("master");
     cluster.start("webserver");
     cluster.start_with(
@@ -234,8 +231,7 @@ pub(super) fn handle_the_master_never_got(
     let mut cluster = Cluster::new(Some(postgres_database()), "100ms");
     std::fs::write(cluster.root().join("left_behind.py"), late).unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     let master_env = [
         ("SCHEDR_HIDDEN__MASTER__CLEANUP_MOVE_WAIT", move_wait),
         ("SCHEDR_CONFIG__MASTER__CANCEL_GRACE", "1s"),

@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::{DagId, RunId};
 use serde_json::json;
 
 use super::*;
@@ -594,7 +595,12 @@ async fn the_reads_of_events_take_what_the_table_says() {
             messages: &messages,
         };
         let found = db
-            .named_events_unseen(&wanted, "ship", ts("2026-12-02T09:00:00Z"), 10)
+            .named_events_unseen(
+                &wanted,
+                &DagId::new("ship").unwrap(),
+                ts("2026-12-02T09:00:00Z"),
+                10,
+            )
             .await
             .unwrap();
         let taken = ["k0", "k1", "k2", "k3"].map(|key| found.iter().any(|e| e.key == key));
@@ -798,7 +804,7 @@ async fn a_read_takes_one_copy_per_key_a_verified_one_first_by_its_deadline() {
         found.and_then(|e| e.origin.sender.clone())
     };
     let trigger = db
-        .named_events_unseen(&wanted, "ship", start, 1)
+        .named_events_unseen(&wanted, &DagId::new("ship").unwrap(), start, 1)
         .await
         .unwrap();
     assert_eq!(trigger.len(), 1);
@@ -822,7 +828,7 @@ async fn a_read_takes_one_copy_per_key_a_verified_one_first_by_its_deadline() {
         "the verified one came after its deadline"
     );
     let unpassed = db
-        .named_event_unpassed(&wanted, "ship", start)
+        .named_event_unpassed(&wanted, &DagId::new("ship").unwrap(), start)
         .await
         .unwrap();
     assert_eq!(sender(unpassed.as_ref()), Some("prod-eu".to_owned()));
@@ -918,7 +924,7 @@ async fn chosen_copies_come_in_the_order_they_were_posted() {
         messages: &anyone,
     };
     let found = db
-        .named_events_unseen(&wanted, "ship", start, 10)
+        .named_events_unseen(&wanted, &DagId::new("ship").unwrap(), start, 10)
         .await
         .unwrap();
     let read: Vec<(&str, bool)> = found
@@ -1113,7 +1119,7 @@ async fn a_message_acked_unheard_says_so_in_its_sending_runs_timeline() {
         0,
         "acked before"
     );
-    let lines = db.run_timeline(run, 10, None).await.unwrap();
+    let lines = db.run_timeline(&RunId::new(run), 10, None).await.unwrap();
     let shown: Vec<_> = lines
         .iter()
         .map(|l| {
@@ -1128,7 +1134,7 @@ async fn a_message_acked_unheard_says_so_in_its_sending_runs_timeline() {
         shown,
         [(
             crate::timeline::About::Run {
-                run_id: run.to_owned(),
+                run_id: RunId::new(run.to_owned()),
                 task: Some(("notify".to_owned(), Some(2))),
             },
             "warning",

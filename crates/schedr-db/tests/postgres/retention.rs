@@ -1,6 +1,7 @@
 //! Notification queues and retention.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{DagId, RunId};
 
 use super::*;
 
@@ -11,7 +12,7 @@ async fn notifications_are_queued_retried_and_deleted_with_what_their_messages_r
     let now = ts(NOW);
     db.queue_notifications(
         &[NewNotification {
-            dag_id: "sync".into(),
+            dag_id: DagId::new("sync").unwrap(),
             channel: "ops".into(),
             kind: "webhook".into(),
             url: None,
@@ -53,17 +54,25 @@ async fn notifications_are_queued_retried_and_deleted_with_what_their_messages_r
     assert_eq!(
         db.failed_tasks(&run_id, 20).await.unwrap(),
         [FailedTask {
-            task_id: "extract".into(),
+            task_id: TaskId::new("extract").unwrap(),
             map_index: -1,
             error: None
         }]
     );
     let instance = &db.run_tasks(&run_id).await.unwrap().unwrap().instances[0];
     assert_eq!(db.instance_error(&instance.id).await.unwrap(), None);
-    assert!(!db.previous_run_failed("sync", &run_id).await.unwrap());
+    assert!(
+        !db.previous_run_failed(&DagId::new("sync").unwrap(), &run_id)
+            .await
+            .unwrap()
+    );
     db.finish_run(&run_id, RunState::Failed, now).await.unwrap();
     let other = uuid::Uuid::now_v7().to_string();
-    assert!(db.previous_run_failed("sync", &other).await.unwrap());
+    assert!(
+        db.previous_run_failed(&DagId::new("sync").unwrap(), &RunId::new(&other))
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]

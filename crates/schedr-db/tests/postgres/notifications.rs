@@ -1,6 +1,7 @@
 //! Change notifications: announced, listened to, held, and what the pool does meanwhile.
 
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 
 use super::*;
 
@@ -92,7 +93,7 @@ async fn a_post_after_the_trigger_pass_took_its_looks_is_announced_and_its_look_
             root: "etl",
             content_hash: "sha256:h2",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &[],
         })
@@ -191,7 +192,7 @@ async fn writes_announce_what_changed_once_per_run_dag_and_the_workers() {
     db.set_paused(&sync(), true).await.unwrap();
     assert_eq!(next(&mut changes).await, [Change::Dag { dag_id: sync() }]);
     // A heartbeat of a worker not registered changes nothing: no notification.
-    db.worker_seen("w1", ts(NOW)).await.unwrap();
+    db.worker_seen(&WorkerId::new("w1"), ts(NOW)).await.unwrap();
     let quiet = tokio::time::timeout(std::time::Duration::from_secs(2), changes.next()).await;
     assert!(quiet.is_err(), "{quiet:?}");
     insert_worker(&db).await;

@@ -4,6 +4,7 @@ use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use pretty_assertions::assert_eq;
 use schedr_db::Database;
+use schedr_model::DagId;
 use serde_json::{Value as Json, json};
 use tower::ServiceExt;
 
@@ -28,7 +29,7 @@ async fn state(sender: Option<&str>, outbox_max: u64) -> ApiState {
         .await
         .unwrap();
     db.set_depot_readers(
-        "intake",
+        &DagId::new("intake").unwrap(),
         &[schedr_db::parcels::DepotReader {
             depot: "orders".to_owned(),
             senders: vec![schedr_model::parcels::SenderPattern::new("acme-us/*").unwrap()],

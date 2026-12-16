@@ -1,7 +1,7 @@
 use pretty_assertions::assert_eq;
 use schedr_db::dags::StoredDag;
 use schedr_db::parcels::ReadBy;
-use schedr_model::Dag;
+use schedr_model::{Dag, WorkerId};
 use serde_json::json;
 
 use super::*;
@@ -42,7 +42,7 @@ fn dag(id: &str, path: &str, max_active_runs: u32) -> Dag {
 
 fn upload(hash: &str, files: Vec<(&str, Vec<Dag>)>) -> ParseUpload {
     ParseUpload {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
         key: key(hash),
         secret_storages: None,
         extensions: None,
@@ -70,7 +70,7 @@ async fn a_new_hash_gets_a_parse_job_and_its_upload_defines_the_dags() {
     let wakes = crate::quiet::Wakes::default();
     discovery.set_wakes(wakes.clone());
     let job = discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap()
         .unwrap();
@@ -99,7 +99,7 @@ async fn a_new_hash_gets_a_parse_job_and_its_upload_defines_the_dags() {
 async fn a_hash_parsed_before_needs_no_job() {
     let mut discovery = discovery().await;
     discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap();
     discovery
@@ -110,7 +110,7 @@ async fn a_hash_parsed_before_needs_no_job() {
         .await
         .unwrap();
     discovery
-        .root_reported("w1", key("h2"), now())
+        .root_reported(&WorkerId::new("w1"), key("h2"), now())
         .await
         .unwrap();
     discovery
@@ -122,7 +122,7 @@ async fn a_hash_parsed_before_needs_no_job() {
     // Back to the first hash (e.g. a revert): its parse is reused and the DAG comes back.
     assert_eq!(
         discovery
-            .root_reported("w1", key("h1"), now())
+            .root_reported(&WorkerId::new("w1"), key("h1"), now())
             .await
             .unwrap(),
         None
@@ -136,7 +136,7 @@ async fn a_hash_parsed_before_needs_no_job() {
 async fn until_a_new_parse_is_stored_the_old_one_stays_in_use() {
     let mut discovery = discovery().await;
     discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap();
     let first = discovery
@@ -148,7 +148,7 @@ async fn until_a_new_parse_is_stored_the_old_one_stays_in_use() {
         .unwrap();
     assert!(
         discovery
-            .root_reported("w1", key("h2"), now())
+            .root_reported(&WorkerId::new("w1"), key("h2"), now())
             .await
             .unwrap()
             .is_some()
@@ -163,11 +163,11 @@ async fn until_a_new_parse_is_stored_the_old_one_stays_in_use() {
 async fn a_parse_of_a_hash_no_longer_reported_is_stored_but_not_used() {
     let mut discovery = discovery().await;
     discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap();
     discovery
-        .root_reported("w1", key("h2"), now())
+        .root_reported(&WorkerId::new("w1"), key("h2"), now())
         .await
         .unwrap();
     let late = discovery
@@ -189,7 +189,7 @@ async fn a_parse_of_a_hash_no_longer_reported_is_stored_but_not_used() {
 async fn an_invalid_dag_is_stored_as_an_import_error_and_keeps_the_last_good_version() {
     let mut discovery = discovery().await;
     discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap();
     let good = discovery
@@ -200,7 +200,7 @@ async fn an_invalid_dag_is_stored_as_an_import_error_and_keeps_the_last_good_ver
         .await
         .unwrap();
     discovery
-        .root_reported("w1", key("h2"), now())
+        .root_reported(&WorkerId::new("w1"), key("h2"), now())
         .await
         .unwrap();
     let bad = discovery
@@ -238,7 +238,7 @@ async fn refreshing_without_changes_stores_nothing() {
     let mut discovery = discovery().await;
     assert_eq!(discovery.refresh(now()).await.unwrap(), []);
     discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap();
     discovery
@@ -249,7 +249,9 @@ async fn refreshing_without_changes_stores_nothing() {
         .await
         .unwrap();
     assert_eq!(discovery.refresh(now()).await.unwrap(), []);
-    discovery.jobs_mut().worker_lost("w1", now());
+    discovery
+        .jobs_mut()
+        .worker_lost(&WorkerId::new("w1"), now());
 }
 
 fn key_of(hash: &str, version: &str) -> ParseKey {
@@ -280,7 +282,7 @@ fn etl(hash: &str) -> Vec<(String, String)> {
 async fn two_workers() -> Discovery {
     let mut discovery = discovery().await;
     discovery
-        .root_reported("w1", key("h1"), at("2026-10-21T08:00:00Z"))
+        .root_reported(&WorkerId::new("w1"), key("h1"), at("2026-10-21T08:00:00Z"))
         .await
         .unwrap();
     discovery
@@ -291,7 +293,7 @@ async fn two_workers() -> Discovery {
         .await
         .unwrap();
     discovery
-        .root_reported("w2", key("h2"), at("2026-10-21T08:10:00Z"))
+        .root_reported(&WorkerId::new("w2"), key("h2"), at("2026-10-21T08:10:00Z"))
         .await
         .unwrap();
     discovery
@@ -317,24 +319,24 @@ async fn the_newest_code_is_used_and_a_lagging_worker_changes_nothing() {
 
     // w1 reports its older code again (a reconnect): still h2.
     discovery
-        .root_reported("w1", key("h1"), at("2026-10-21T08:20:00Z"))
+        .root_reported(&WorkerId::new("w1"), key("h1"), at("2026-10-21T08:20:00Z"))
         .await
         .unwrap();
     assert_eq!(code(&discovery), etl("h2"));
 
     // w2 goes: only h1 is reported now.
     discovery
-        .worker_gone("w2", at("2026-10-21T08:30:00Z"))
+        .worker_gone(&WorkerId::new("w2"), at("2026-10-21T08:30:00Z"))
         .await
         .unwrap();
     assert_eq!(code(&discovery), etl("h1"));
     // Nobody reports the root any more: it keeps its parse and its DAGs.
     discovery
-        .worker_gone("w1", at("2026-10-21T08:40:00Z"))
+        .worker_gone(&WorkerId::new("w1"), at("2026-10-21T08:40:00Z"))
         .await
         .unwrap();
     discovery
-        .worker_gone("w1", at("2026-10-21T08:40:00Z"))
+        .worker_gone(&WorkerId::new("w1"), at("2026-10-21T08:40:00Z"))
         .await
         .unwrap();
     assert_eq!(code(&discovery), etl("h1"));
@@ -350,11 +352,11 @@ async fn a_restarted_master_decides_the_same_whatever_the_order_of_reports() {
         ParseJobs::new(PARSE_JOB_TIMEOUT),
     );
     restarted
-        .root_reported("w2", key("h2"), at("2026-10-21T09:00:00Z"))
+        .root_reported(&WorkerId::new("w2"), key("h2"), at("2026-10-21T09:00:00Z"))
         .await
         .unwrap();
     restarted
-        .root_reported("w1", key("h1"), at("2026-10-21T09:00:01Z"))
+        .root_reported(&WorkerId::new("w1"), key("h1"), at("2026-10-21T09:00:01Z"))
         .await
         .unwrap();
     assert_eq!(code(&restarted), etl("h2"));
@@ -364,7 +366,7 @@ async fn a_restarted_master_decides_the_same_whatever_the_order_of_reports() {
 async fn after_an_upgrade_the_new_parse_takes_over_once_stored() {
     let mut discovery = discovery().await;
     discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap();
     let old = discovery
@@ -375,7 +377,7 @@ async fn after_an_upgrade_the_new_parse_takes_over_once_stored() {
         .await
         .unwrap();
     let job = discovery
-        .root_reported("w2", key_of("h1", "1.1.0"), now())
+        .root_reported(&WorkerId::new("w2"), key_of("h1", "1.1.0"), now())
         .await
         .unwrap();
     assert!(job.is_some(), "a newer version parses the hash again");
@@ -388,7 +390,7 @@ async fn after_an_upgrade_the_new_parse_takes_over_once_stored() {
     let new = discovery
         .parse_uploaded(
             ParseUpload {
-                worker_id: "w2".to_owned(),
+                worker_id: WorkerId::new("w2".to_owned()),
                 key: key_of("h1", "1.1.0"),
                 ..upload("h1", vec![("a.py", vec![dag("a", "a.py", 1)])])
             },
@@ -398,7 +400,10 @@ async fn after_an_upgrade_the_new_parse_takes_over_once_stored() {
         .unwrap();
     assert_eq!(current_parse(&discovery).await, new);
     // Only the old worker left: the parse of its version is used again.
-    discovery.worker_gone("w2", now()).await.unwrap();
+    discovery
+        .worker_gone(&WorkerId::new("w2"), now())
+        .await
+        .unwrap();
     assert_eq!(current_parse(&discovery).await, old);
 }
 
@@ -415,7 +420,7 @@ async fn current_parse(discovery: &Discovery) -> String {
 async fn a_revert_is_a_switch_and_makes_the_earlier_code_newest() {
     let mut discovery = discovery().await;
     discovery
-        .root_reported("w1", key("h1"), at("2026-10-21T08:00:00Z"))
+        .root_reported(&WorkerId::new("w1"), key("h1"), at("2026-10-21T08:00:00Z"))
         .await
         .unwrap();
     discovery
@@ -426,7 +431,7 @@ async fn a_revert_is_a_switch_and_makes_the_earlier_code_newest() {
         .await
         .unwrap();
     discovery
-        .root_reported("w1", key("h2"), at("2026-10-21T08:10:00Z"))
+        .root_reported(&WorkerId::new("w1"), key("h2"), at("2026-10-21T08:10:00Z"))
         .await
         .unwrap();
     discovery
@@ -437,13 +442,13 @@ async fn a_revert_is_a_switch_and_makes_the_earlier_code_newest() {
         .await
         .unwrap();
     discovery
-        .root_reported("w2", key("h2"), at("2026-10-21T08:11:00Z"))
+        .root_reported(&WorkerId::new("w2"), key("h2"), at("2026-10-21T08:11:00Z"))
         .await
         .unwrap();
     assert_eq!(code(&discovery), etl("h2"));
     // w1 reverts; w2's git-sync is stuck on h2.
     discovery
-        .root_reported("w1", key("h1"), at("2026-10-21T08:20:00Z"))
+        .root_reported(&WorkerId::new("w1"), key("h1"), at("2026-10-21T08:20:00Z"))
         .await
         .unwrap();
     assert_eq!(code(&discovery), etl("h1"));
@@ -455,7 +460,7 @@ async fn a_worker_registering_again_reports_afresh() {
     assert_eq!(code(&discovery), etl("h2"));
     // w2 restarts without root `etl`: its h2 stops counting.
     let jobs = discovery
-        .registered("w2", vec![], at("2026-10-21T09:00:00Z"))
+        .registered(&WorkerId::new("w2"), vec![], at("2026-10-21T09:00:00Z"))
         .await
         .unwrap();
     assert_eq!(jobs, []);
@@ -479,7 +484,7 @@ async fn a_worker_catching_up_through_older_code_doesnt_roll_it_back() {
         step("w2", "h1", 30),
     ] {
         discovery
-            .root_reported(worker, key(hash), when)
+            .root_reported(&WorkerId::new(worker), key(hash), when)
             .await
             .unwrap();
         if parsed.insert(hash) {
@@ -499,7 +504,7 @@ async fn a_worker_catching_up_through_older_code_doesnt_roll_it_back() {
 async fn a_revert_made_while_disconnected_counts_when_the_worker_registers_again() {
     let mut discovery = discovery().await;
     discovery
-        .root_reported("w1", key("h1"), at("2026-10-21T08:00:00Z"))
+        .root_reported(&WorkerId::new("w1"), key("h1"), at("2026-10-21T08:00:00Z"))
         .await
         .unwrap();
     discovery
@@ -510,7 +515,7 @@ async fn a_revert_made_while_disconnected_counts_when_the_worker_registers_again
         .await
         .unwrap();
     discovery
-        .root_reported("w1", key("h2"), at("2026-10-21T08:10:00Z"))
+        .root_reported(&WorkerId::new("w1"), key("h2"), at("2026-10-21T08:10:00Z"))
         .await
         .unwrap();
     discovery
@@ -521,11 +526,15 @@ async fn a_revert_made_while_disconnected_counts_when_the_worker_registers_again
         .await
         .unwrap();
     discovery
-        .root_reported("w2", key("h2"), at("2026-10-21T08:11:00Z"))
+        .root_reported(&WorkerId::new("w2"), key("h2"), at("2026-10-21T08:11:00Z"))
         .await
         .unwrap();
     discovery
-        .registered("w1", vec![key("h1")], at("2026-10-21T08:30:00Z"))
+        .registered(
+            &WorkerId::new("w1"),
+            vec![key("h1")],
+            at("2026-10-21T08:30:00Z"),
+        )
         .await
         .unwrap();
     assert_eq!(code(&discovery), etl("h1"));
@@ -535,7 +544,7 @@ async fn a_revert_made_while_disconnected_counts_when_the_worker_registers_again
 async fn workers_on_newer_code_whose_parse_is_on_its_way_are_accepted_too() {
     let mut discovery = two_workers().await;
     discovery
-        .root_reported("w1", key("h3"), at("2026-10-21T08:20:00Z"))
+        .root_reported(&WorkerId::new("w1"), key("h3"), at("2026-10-21T08:20:00Z"))
         .await
         .unwrap();
     let (_, current, accepted, _) = discovery.current_code().next().unwrap();
@@ -550,43 +559,52 @@ async fn workers_on_newer_code_whose_parse_is_on_its_way_are_accepted_too() {
 async fn a_draining_worker_takes_no_parse_jobs_and_hands_its_own_over() {
     let mut discovery = discovery().await;
     let job = discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap();
     assert_eq!(job.unwrap().worker_id, "w1");
     discovery
-        .root_reported("w2", key("h1"), now())
+        .root_reported(&WorkerId::new("w2"), key("h1"), now())
         .await
         .unwrap();
-    let moved = discovery.stop_parsing("w1", now());
+    let moved = discovery.stop_parsing(&WorkerId::new("w1"), now());
     assert_eq!(moved.len(), 1);
     assert_eq!(moved[0].worker_id, "w2");
     // A new hash from the draining worker waits for another worker to report it.
     assert_eq!(
         discovery
-            .root_reported("w1", key("h2"), now())
+            .root_reported(&WorkerId::new("w1"), key("h2"), now())
             .await
             .unwrap(),
         None
     );
     let job = discovery
-        .root_reported("w2", key("h2"), now())
+        .root_reported(&WorkerId::new("w2"), key("h2"), now())
         .await
         .unwrap();
     assert_eq!(job.unwrap().worker_id, "w2");
     // Only w1 reports h3 while drained: nobody parses it until w1 is resumed.
     let job = discovery
-        .root_reported("w1", key("h3"), now())
+        .root_reported(&WorkerId::new("w1"), key("h3"), now())
         .await
         .unwrap();
     assert_eq!(job, None);
-    let jobs = discovery.allow_parsing("w1", now()).await.unwrap();
+    let jobs = discovery
+        .allow_parsing(&WorkerId::new("w1"), now())
+        .await
+        .unwrap();
     let assigned: Vec<(&str, &str)> = jobs
         .iter()
         .map(|j| (j.worker_id.as_str(), j.key.content_hash.as_str()))
         .collect();
     assert_eq!(assigned, [("w1", "h3")]);
-    assert_eq!(discovery.allow_parsing("w1", now()).await.unwrap(), []);
+    assert_eq!(
+        discovery
+            .allow_parsing(&WorkerId::new("w1"), now())
+            .await
+            .unwrap(),
+        []
+    );
 }
 
 /// `upload`, with `path` failing with `exception` instead.
@@ -615,7 +633,7 @@ async fn a_file_that_timed_out_is_parsed_again_and_only_its_result_replaced() {
     let mut discovery = discovery().await;
     for worker in ["w1", "w2"] {
         discovery
-            .root_reported(worker, key("h1"), now())
+            .root_reported(&WorkerId::new(worker), key("h1"), now())
             .await
             .unwrap();
     }
@@ -639,7 +657,7 @@ async fn a_file_that_timed_out_is_parsed_again_and_only_its_result_replaced() {
 
     // The retry: `b.py` loads, `a.py` timed out this time and keeps its earlier result.
     let mut again = upload("h1", vec![("b.py", vec![dag("b", "b.py", 1)])]);
-    again.worker_id = "w2".to_owned();
+    again.worker_id = WorkerId::new("w2".to_owned());
     let again = failing(again, "a.py", "ParseTimeout");
     assert_eq!(
         discovery.parse_uploaded(again, later(31)).await.unwrap(),
@@ -656,7 +674,7 @@ async fn a_file_that_timed_out_is_parsed_again_and_only_its_result_replaced() {
 async fn a_known_dag_keeps_its_version_through_a_timeout_and_a_restart_plans_the_retry() {
     let mut discovery = discovery().await;
     discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap();
     let good = discovery
@@ -667,7 +685,7 @@ async fn a_known_dag_keeps_its_version_through_a_timeout_and_a_restart_plans_the
         .await
         .unwrap();
     discovery
-        .root_reported("w1", key("h2"), now())
+        .root_reported(&WorkerId::new("w1"), key("h2"), now())
         .await
         .unwrap();
     discovery
@@ -690,7 +708,7 @@ async fn a_known_dag_keeps_its_version_through_a_timeout_and_a_restart_plans_the
     );
     assert_eq!(
         restarted
-            .registered("w1", vec![key("h2")], later(60))
+            .registered(&WorkerId::new("w1"), vec![key("h2")], later(60))
             .await
             .unwrap(),
         []
@@ -735,7 +753,7 @@ async fn max_active_runs(discovery: &Discovery) -> Option<u32> {
 async fn a_catalog_that_failed_to_refresh_is_refreshed_at_the_next_report() {
     let mut discovery = discovery().await;
     discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap();
     let first = upload("h1", vec![("a.py", vec![dag("a", "a.py", 1)])]);
@@ -748,7 +766,7 @@ async fn a_catalog_that_failed_to_refresh_is_refreshed_at_the_next_report() {
     )
     .await;
     discovery
-        .root_reported("w1", key("h2"), now())
+        .root_reported(&WorkerId::new("w1"), key("h2"), now())
         .await
         .unwrap();
     let second = upload("h2", vec![("a.py", vec![dag("a", "a.py", 2)])]);
@@ -757,7 +775,7 @@ async fn a_catalog_that_failed_to_refresh_is_refreshed_at_the_next_report() {
     // Once it can, the next report of the same code stores it.
     sqlite(&discovery, "DROP TRIGGER refuse_dags").await;
     discovery
-        .root_reported("w1", key("h2"), now())
+        .root_reported(&WorkerId::new("w1"), key("h2"), now())
         .await
         .unwrap();
     assert_eq!(max_active_runs(&discovery).await, Some(2));
@@ -768,7 +786,7 @@ async fn a_catalog_that_failed_to_refresh_after_a_retry_is_refreshed_at_the_next
     let mut discovery = discovery().await;
     for worker in ["w1", "w2"] {
         discovery
-            .root_reported(worker, key("h1"), now())
+            .root_reported(&WorkerId::new(worker), key("h1"), now())
             .await
             .unwrap();
     }
@@ -785,14 +803,14 @@ async fn a_catalog_that_failed_to_refresh_after_a_retry_is_refreshed_at_the_next
     )
     .await;
     let mut again = upload("h1", vec![("b.py", vec![dag("b", "b.py", 1)])]);
-    again.worker_id = "w2".to_owned();
+    again.worker_id = WorkerId::new("w2".to_owned());
     discovery
         .parse_uploaded(again, later(31))
         .await
         .unwrap_err();
     sqlite(&discovery, "DROP TRIGGER refuse_b").await;
     discovery
-        .root_reported("w1", key("h1"), later(32))
+        .root_reported(&WorkerId::new("w1"), key("h1"), later(32))
         .await
         .unwrap();
     let ids: Vec<String> = dags(&discovery)
@@ -810,7 +828,7 @@ async fn a_read_failing_after_a_retry_was_stored_doesnt_lose_its_catalog_update(
     let mut discovery = discovery().await;
     for worker in ["w1", "w2"] {
         discovery
-            .root_reported(worker, key("h1"), now())
+            .root_reported(&WorkerId::new(worker), key("h1"), now())
             .await
             .unwrap();
     }
@@ -834,7 +852,7 @@ async fn a_read_failing_after_a_retry_was_stored_doesnt_lose_its_catalog_update(
     }
     let retry = || {
         let mut again = upload("h1", vec![("b.py", vec![dag("b", "b.py", 1)])]);
-        again.worker_id = "w2".to_owned();
+        again.worker_id = WorkerId::new("w2".to_owned());
         again
     };
     discovery
@@ -864,7 +882,7 @@ async fn a_retry_stored_whose_acknowledgement_was_lost_still_updates_the_catalog
     let mut discovery = discovery().await;
     for worker in ["w1", "w2"] {
         discovery
-            .root_reported(worker, key("h1"), now())
+            .root_reported(&WorkerId::new(worker), key("h1"), now())
             .await
             .unwrap();
     }
@@ -874,7 +892,7 @@ async fn a_retry_stored_whose_acknowledgement_was_lost_still_updates_the_catalog
         .await
         .unwrap();
     let mut retry = upload("h1", vec![("b.py", vec![dag("b", "b.py", 1)])]);
-    retry.worker_id = "w2".to_owned();
+    retry.worker_id = WorkerId::new("w2".to_owned());
     // What the lost acknowledgement left: the retry's file stored, nothing else done.
     let stored = validate_files(
         "etl",
@@ -883,7 +901,7 @@ async fn a_retry_stored_whose_acknowledgement_was_lost_still_updates_the_catalog
     );
     discovery
         .db
-        .replace_parse_files(&parse_id, &stored, "w2", later(31))
+        .replace_parse_files(&parse_id, &stored, &WorkerId::new("w2"), later(31))
         .await
         .unwrap();
     discovery.parse_uploaded(retry, later(62)).await.unwrap();
@@ -899,13 +917,13 @@ async fn a_retry_stored_whose_acknowledgement_was_lost_still_updates_the_catalog
 async fn timed_out_on_h2() -> Discovery {
     let mut discovery = discovery().await;
     discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap();
     let first = upload("h1", vec![("a.py", vec![dag("a", "a.py", 1)])]);
     discovery.parse_uploaded(first, now()).await.unwrap();
     discovery
-        .root_reported("w1", key("h2"), now())
+        .root_reported(&WorkerId::new("w1"), key("h2"), now())
         .await
         .unwrap();
     let timed_out = failing(upload("h2", vec![]), "a.py", "ParseTimeout");
@@ -917,8 +935,11 @@ async fn timed_out_on_h2() -> Discovery {
 #[tokio::test]
 async fn a_retry_survives_its_only_worker_draining_and_goes_to_it_once_resumed() {
     let mut discovery = timed_out_on_h2().await;
-    assert_eq!(discovery.stop_parsing("w1", later(1)), []);
-    discovery.allow_parsing("w1", later(2)).await.unwrap();
+    assert_eq!(discovery.stop_parsing(&WorkerId::new("w1"), later(1)), []);
+    discovery
+        .allow_parsing(&WorkerId::new("w1"), later(2))
+        .await
+        .unwrap();
     let [retry] = discovery.jobs_mut().expire(later(30)).try_into().unwrap();
     assert_eq!((retry.worker_id.as_str(), retry.key), ("w1", key("h2")));
 }
@@ -932,13 +953,16 @@ async fn a_master_restarted_while_the_worker_drains_plans_the_retry_when_it_resu
         ParseJobs::new(PARSE_JOB_TIMEOUT),
     );
     // It registers drained (as `core` does it: parsing stopped first).
-    restarted.stop_parsing("w1", later(60));
+    restarted.stop_parsing(&WorkerId::new("w1"), later(60));
     restarted
-        .registered("w1", vec![key("h2")], later(60))
+        .registered(&WorkerId::new("w1"), vec![key("h2")], later(60))
         .await
         .unwrap();
     assert!(!restarted.jobs().has(&key("h2")));
-    restarted.allow_parsing("w1", later(61)).await.unwrap();
+    restarted
+        .allow_parsing(&WorkerId::new("w1"), later(61))
+        .await
+        .unwrap();
     assert!(restarted.jobs().has(&key("h2")), "planned once it resumes");
     let [retry] = restarted.jobs_mut().expire(later(91)).try_into().unwrap();
     assert_eq!(retry.worker_id, "w1");
@@ -949,7 +973,7 @@ async fn a_worker_moving_to_new_code_is_no_candidate_for_the_old_retry() {
     let mut discovery = discovery().await;
     for worker in ["w1", "w2"] {
         discovery
-            .root_reported(worker, key("h1"), now())
+            .root_reported(&WorkerId::new(worker), key("h1"), now())
             .await
             .unwrap();
     }
@@ -960,17 +984,20 @@ async fn a_worker_moving_to_new_code_is_no_candidate_for_the_old_retry() {
         .unwrap();
     // w2 (the one a retry would prefer: w1's parse failed) moves on to `h2`.
     discovery
-        .root_reported("w2", key("h2"), later(5))
+        .root_reported(&WorkerId::new("w2"), key("h2"), later(5))
         .await
         .unwrap();
-    let due: Vec<(String, ParseKey)> = discovery
+    let due: Vec<(WorkerId, ParseKey)> = discovery
         .jobs_mut()
         .expire(later(30))
         .into_iter()
         .map(|a| (a.worker_id, a.key))
         .collect();
-    assert!(due.contains(&("w1".to_owned(), key("h1"))), "{due:?}");
-    assert!(!due.contains(&("w2".to_owned(), key("h1"))), "{due:?}");
+    assert!(due.contains(&(WorkerId::new("w1"), key("h1"))), "{due:?}");
+    assert!(
+        !due.contains(&(WorkerId::new("w2".to_owned()), key("h1"))),
+        "{due:?}"
+    );
 }
 
 #[tokio::test]
@@ -978,7 +1005,7 @@ async fn a_restarted_master_still_avoids_the_worker_whose_parse_failed() {
     let mut discovery = discovery().await;
     for worker in ["w1", "w2"] {
         discovery
-            .root_reported(worker, key("h1"), now())
+            .root_reported(&WorkerId::new(worker), key("h1"), now())
             .await
             .unwrap();
     }
@@ -995,7 +1022,7 @@ async fn a_restarted_master_still_avoids_the_worker_whose_parse_failed() {
     // `w1` (whose parse timed out, as stored with the file) comes first in order.
     for worker in ["w2", "w1"] {
         restarted
-            .registered(worker, vec![key("h1")], later(60))
+            .registered(&WorkerId::new(worker), vec![key("h1")], later(60))
             .await
             .unwrap();
     }
@@ -1009,11 +1036,11 @@ async fn a_gone_worker_whose_decision_failed_is_decided_again_on_the_retry() {
     let mut discovery = discovery().await;
     for (worker, hash, runs) in [("w1", "h1", 1), ("w2", "h2", 2)] {
         discovery
-            .root_reported(worker, key(hash), now())
+            .root_reported(&WorkerId::new(worker), key(hash), now())
             .await
             .unwrap();
         let mut parsed = upload(hash, vec![("a.py", vec![dag("a", "a.py", runs)])]);
-        parsed.worker_id = worker.to_owned();
+        parsed.worker_id = WorkerId::new(worker.to_owned());
         discovery.parse_uploaded(parsed, now()).await.unwrap();
     }
     assert_eq!(max_active_runs(&discovery).await, Some(2));
@@ -1023,10 +1050,16 @@ async fn a_gone_worker_whose_decision_failed_is_decided_again_on_the_retry() {
          BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
     )
     .await;
-    discovery.worker_gone("w2", later(1)).await.unwrap_err();
+    discovery
+        .worker_gone(&WorkerId::new("w2"), later(1))
+        .await
+        .unwrap_err();
     sqlite(&discovery, "DROP TRIGGER refuse_dags").await;
     // The retry (the core's next lease check calls it again) decides again: h1's DAG.
-    discovery.worker_gone("w2", later(2)).await.unwrap();
+    discovery
+        .worker_gone(&WorkerId::new("w2"), later(2))
+        .await
+        .unwrap();
     assert_eq!(max_active_runs(&discovery).await, Some(1));
 }
 
@@ -1034,16 +1067,22 @@ async fn a_gone_worker_whose_decision_failed_is_decided_again_on_the_retry() {
 async fn a_resume_whose_read_failed_hands_out_its_jobs_when_tried_again() {
     // B96: the drained mark went before the reads; a retry found nothing to resume.
     let mut discovery = discovery().await;
-    discovery.stop_parsing("w1", now());
+    discovery.stop_parsing(&WorkerId::new("w1"), now());
     let job = discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap();
     assert_eq!(job, None);
     sqlite(&discovery, "ALTER TABLE parse_results RENAME TO hidden").await;
-    discovery.allow_parsing("w1", now()).await.unwrap_err();
+    discovery
+        .allow_parsing(&WorkerId::new("w1"), now())
+        .await
+        .unwrap_err();
     sqlite(&discovery, "ALTER TABLE hidden RENAME TO parse_results").await;
-    let jobs = discovery.allow_parsing("w1", now()).await.unwrap();
+    let jobs = discovery
+        .allow_parsing(&WorkerId::new("w1"), now())
+        .await
+        .unwrap();
     let assigned: Vec<(&str, &str)> = jobs
         .iter()
         .map(|j| (j.worker_id.as_str(), j.key.content_hash.as_str()))
@@ -1057,12 +1096,15 @@ async fn a_worker_registering_again_without_a_root_is_no_candidate_for_its_parse
     let mut discovery = discovery().await;
     for worker in ["w1", "w2", "w3"] {
         discovery
-            .root_reported(worker, key("h1"), now())
+            .root_reported(&WorkerId::new(worker), key("h1"), now())
             .await
             .unwrap();
     }
-    discovery.registered("w2", Vec::new(), now()).await.unwrap();
-    let moved = discovery.stop_parsing("w1", now());
+    discovery
+        .registered(&WorkerId::new("w2"), Vec::new(), now())
+        .await
+        .unwrap();
+    let moved = discovery.stop_parsing(&WorkerId::new("w1"), now());
     let workers: Vec<&str> = moved.iter().map(|j| j.worker_id.as_str()).collect();
     assert_eq!(workers, ["w3"]);
 }
@@ -1073,13 +1115,13 @@ async fn a_parse_whose_catalog_update_failed_is_parsed_again() {
     // the new version never took effect.
     let mut discovery = discovery().await;
     discovery
-        .root_reported("w1", key("h1"), now())
+        .root_reported(&WorkerId::new("w1"), key("h1"), now())
         .await
         .unwrap();
     let first = upload("h1", vec![("a.py", vec![dag("a", "a.py", 1)])]);
     discovery.parse_uploaded(first, now()).await.unwrap();
     discovery
-        .root_reported("w1", key("h2"), now())
+        .root_reported(&WorkerId::new("w1"), key("h2"), now())
         .await
         .unwrap();
     sqlite(
@@ -1113,7 +1155,11 @@ async fn new_code_reported_after_the_clock_stepped_back_is_still_the_newest() {
     let mut discovery = discovery().await;
     for worker in ["w1", "w2"] {
         discovery
-            .root_reported(worker, key("h1"), at("2026-10-21T08:01:40Z"))
+            .root_reported(
+                &WorkerId::new(worker),
+                key("h1"),
+                at("2026-10-21T08:01:40Z"),
+            )
             .await
             .unwrap();
     }
@@ -1124,7 +1170,7 @@ async fn new_code_reported_after_the_clock_stepped_back_is_still_the_newest() {
         .unwrap();
     // The clock steps back 10 s.
     discovery
-        .root_reported("w1", key("h2"), at("2026-10-21T08:01:30Z"))
+        .root_reported(&WorkerId::new("w1"), key("h2"), at("2026-10-21T08:01:30Z"))
         .await
         .unwrap();
     let second = upload("h2", vec![("a.py", vec![dag("a", "a.py", 2)])]);
@@ -1141,7 +1187,11 @@ async fn new_code_reported_after_the_clock_stepped_back_is_still_the_newest() {
     );
     for (worker, hash) in [("w2", "h1"), ("w1", "h2")] {
         restarted
-            .root_reported(worker, key(hash), at("2026-10-21T08:01:35Z"))
+            .root_reported(
+                &WorkerId::new(worker),
+                key(hash),
+                at("2026-10-21T08:01:35Z"),
+            )
             .await
             .unwrap();
     }
@@ -1153,7 +1203,7 @@ fn upload_in(worker: &str, root: &str, hash: &str, id: &str, path: &str) -> Pars
     let mut dag = dag(id, path, 1);
     root.clone_into(&mut dag.location.root);
     let mut upload = upload(hash, vec![(path, vec![dag])]);
-    worker.clone_into(&mut upload.worker_id);
+    upload.worker_id = WorkerId::new(worker);
     root.clone_into(&mut upload.key.root);
     upload
 }
@@ -1166,7 +1216,10 @@ async fn a_restarted_master_keeps_a_conflict_with_a_root_not_reported_yet() {
     for (worker, root, hash, path) in [("w1", "etl", "h1", "a.py"), ("w2", "ops", "h2", "b.py")] {
         let mut key = key(hash);
         root.clone_into(&mut key.root);
-        discovery.root_reported(worker, key, now()).await.unwrap();
+        discovery
+            .root_reported(&WorkerId::new(worker), key, now())
+            .await
+            .unwrap();
         discovery
             .parse_uploaded(upload_in(worker, root, hash, "d", path), now())
             .await
@@ -1179,7 +1232,7 @@ async fn a_restarted_master_keeps_a_conflict_with_a_root_not_reported_yet() {
         ParseJobs::new(PARSE_JOB_TIMEOUT),
     );
     restarted
-        .root_reported("w1", key("h1"), later(1))
+        .root_reported(&WorkerId::new("w1"), key("h1"), later(1))
         .await
         .unwrap();
     assert!(dags(&restarted).await[0].conflict.is_some());
@@ -1192,7 +1245,7 @@ async fn a_worker_catching_up_after_a_restart_doesnt_rank_older_code_newest() {
     let mut discovery = discovery().await;
     for (seconds, hash) in [(0, "h1"), (1, "h2"), (2, "h3")] {
         discovery
-            .root_reported("w1", key(hash), later(seconds))
+            .root_reported(&WorkerId::new("w1"), key(hash), later(seconds))
             .await
             .unwrap();
         let parsed = upload(hash, vec![("a.py", vec![dag("a", "a.py", 1)])]);
@@ -1210,7 +1263,7 @@ async fn a_worker_catching_up_after_a_restart_doesnt_rank_older_code_newest() {
     // w2, behind at h1, reconnects first and catches up to h2; then w1 is back, at h3.
     for (worker, seconds, hash) in [("w2", 3, "h1"), ("w2", 4, "h2"), ("w1", 5, "h3")] {
         restarted
-            .root_reported(worker, key(hash), later(seconds))
+            .root_reported(&WorkerId::new(worker), key(hash), later(seconds))
             .await
             .unwrap();
     }
@@ -1224,7 +1277,7 @@ async fn a_revert_after_the_newest_worker_left_is_a_switch() {
     let mut discovery = discovery().await;
     for (seconds, hash) in [(0, "h1"), (1, "h2"), (2, "h3")] {
         discovery
-            .root_reported("w3", key(hash), later(seconds))
+            .root_reported(&WorkerId::new("w3"), key(hash), later(seconds))
             .await
             .unwrap();
         let parsed = upload(hash, vec![("a.py", vec![dag("a", "a.py", 1)])]);
@@ -1235,14 +1288,17 @@ async fn a_revert_after_the_newest_worker_left_is_a_switch() {
     }
     for worker in ["w1", "w2"] {
         discovery
-            .root_reported(worker, key("h2"), later(3))
+            .root_reported(&WorkerId::new(worker), key("h2"), later(3))
             .await
             .unwrap();
     }
-    discovery.worker_gone("w3", later(4)).await.unwrap();
+    discovery
+        .worker_gone(&WorkerId::new("w3"), later(4))
+        .await
+        .unwrap();
     assert_eq!(code(&discovery), etl("h2"));
     discovery
-        .root_reported("w1", key("h1"), later(5))
+        .root_reported(&WorkerId::new("w1"), key("h1"), later(5))
         .await
         .unwrap();
     assert_eq!(code(&discovery), etl("h1"));
@@ -1300,7 +1356,7 @@ async fn a_depot_another_root_reads_another_way_is_taken() {
         let problems = crate::problems::Problems::default();
         discovery.set_problems(problems.clone());
         discovery
-            .root_reported("w1", key("h1"), now())
+            .root_reported(&WorkerId::new("w1"), key("h1"), now())
             .await
             .unwrap();
         discovery
@@ -1313,7 +1369,7 @@ async fn a_depot_another_root_reads_another_way_is_taken() {
         let mut billing = upload("h2", vec![("b.py", vec![reading("b", "billing", read_by)])]);
         billing.key.root = "billing".to_owned();
         discovery
-            .root_reported("w1", billing.key.clone(), now())
+            .root_reported(&WorkerId::new("w1"), billing.key.clone(), now())
             .await
             .unwrap();
         let parse_id = discovery.parse_uploaded(billing, now()).await.unwrap();

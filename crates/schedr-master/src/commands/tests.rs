@@ -1,6 +1,6 @@
 use pretty_assertions::assert_eq;
 use schedr_db::dags::{DagChange, NewParse};
-use schedr_model::{Dag, RunState, TaskId};
+use schedr_model::{Dag, DagId, RunId, RunState, TaskId, WorkerId};
 use schedr_proto::pb;
 use serde_json::Value as Json;
 use sqlx::AssertSqlSafe;
@@ -60,7 +60,7 @@ async fn world_of(dag: Dag) -> World {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &[],
         })
@@ -80,7 +80,7 @@ async fn world_of(dag: Dag) -> World {
     let mut dispatcher = Dispatcher::tested(db.clone())
         .with_set_aside(crate::dispatch::DEFAULT_SET_ASIDE, read_back);
     dispatcher
-        .register("w1", "i1", &[], 2, ts(NOW))
+        .register(&WorkerId::new("w1"), "i1", &[], 2, ts(NOW))
         .await
         .unwrap();
     World {
@@ -200,7 +200,7 @@ async fn commands_about_unknown_dags_and_runs_are_rejected() {
         .await;
     world
         .ask(&Command::CancelRun {
-            run_id: "0190a3e5-0000-7000-8000-000000000000".to_owned(),
+            run_id: RunId::new("0190a3e5-0000-7000-8000-000000000000".to_owned()),
         })
         .await;
     world
@@ -240,7 +240,13 @@ async fn a_trigger_creates_a_manual_run_by_the_requesting_user() {
         .unwrap()
         .to_owned();
     assert_eq!(
-        world.db.run_tasks(&run_id).await.unwrap().unwrap().state,
+        world
+            .db
+            .run_tasks(&RunId::new(&run_id))
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
         RunState::Running
     );
     let schedr_db::database::Pool::Sqlite(pool) = world.db.pool() else {
@@ -305,13 +311,13 @@ async fn cancelling_a_running_run_stops_its_attempts_and_a_finished_one_is_rejec
     };
     world
         .dispatcher
-        .started("w1", &started, ts(NOW))
+        .started(&WorkerId::new("w1"), &started, ts(NOW))
         .await
         .unwrap();
 
     world
         .ask(&Command::CancelRun {
-            run_id: run_id.clone(),
+            run_id: RunId::new(run_id.clone()),
         })
         .await;
     let applied = world.apply().await;
@@ -329,12 +335,17 @@ async fn cancelling_a_running_run_stops_its_attempts_and_a_finished_one_is_rejec
     };
     world
         .dispatcher
-        .finished(&InRound::for_tests(), "w1", &finished, ts(NOW))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &finished,
+            ts(NOW),
+        )
         .await
         .unwrap();
     world
         .ask(&Command::CancelRun {
-            run_id: run_id.clone(),
+            run_id: RunId::new(run_id.clone()),
         })
         .await;
     let applied = world.apply().await;
@@ -382,7 +393,13 @@ async fn pausing_with_cancel_cancels_the_runs_in_progress() {
     );
     for run_id in &runs {
         assert_eq!(
-            world.db.run_tasks(run_id).await.unwrap().unwrap().state,
+            world
+                .db
+                .run_tasks(&RunId::new(run_id))
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
             RunState::Cancelled
         );
     }
@@ -432,12 +449,12 @@ async fn a_task_is_cancelled_or_retried_and_impossible_requests_are_rejected() {
         .unwrap()
         .to_owned();
     let cancel = |task_id: &TaskId| Command::CancelTask {
-        run_id: run_id.clone(),
+        run_id: RunId::new(run_id.clone()),
         task_id: task_id.clone(),
         map_index: None,
     };
     let retry = |task_id: &TaskId| Command::RetryTask {
-        run_id: run_id.clone(),
+        run_id: RunId::new(run_id.clone()),
         task_id: task_id.clone(),
         map_index: None,
     };
@@ -446,7 +463,7 @@ async fn a_task_is_cancelled_or_retried_and_impossible_requests_are_rejected() {
     world.ask(&retry(&ghost)).await;
     world
         .ask(&Command::RetryTask {
-            run_id: unknown_run.clone(),
+            run_id: RunId::new(unknown_run.clone()),
             task_id: extract.clone(),
             map_index: None,
         })
@@ -501,7 +518,7 @@ async fn a_task_is_cancelled_or_retried_and_impossible_requests_are_rejected() {
     };
     world
         .dispatcher
-        .rejected(&round, "w1", &busy, ts(NOW))
+        .rejected(&round, &WorkerId::new("w1"), &busy, ts(NOW))
         .await
         .unwrap();
     world.ask(&cancel(&extract)).await;
@@ -550,7 +567,7 @@ async fn a_database_failure_leaves_a_task_command_pending() {
     .unwrap();
     world
         .ask(&Command::CancelTask {
-            run_id,
+            run_id: RunId::new(run_id),
             task_id: TaskId::new("extract").unwrap(),
             map_index: None,
         })
@@ -575,7 +592,7 @@ async fn a_worker_is_drained_and_resumed_and_unknown_ones_are_rejected() {
         .db
         .register_worker(
             &schedr_db::workers::WorkerRegistration {
-                id: "w1",
+                id: &WorkerId::new("w1"),
                 incarnation: "0190a0a0-0000-7000-8000-000000000001",
                 protocol_version: "1.0",
                 schedr_version: "1.0.0",
@@ -590,13 +607,13 @@ async fn a_worker_is_drained_and_resumed_and_unknown_ones_are_rejected() {
         .unwrap();
     for command in [
         Command::ResumeWorker {
-            worker_id: "w1".to_owned(),
+            worker_id: WorkerId::new("w1".to_owned()),
         },
         Command::DrainWorker {
-            worker_id: "w1".to_owned(),
+            worker_id: WorkerId::new("w1".to_owned()),
         },
         Command::DrainWorker {
-            worker_id: "w9".to_owned(),
+            worker_id: WorkerId::new("w9".to_owned()),
         },
     ] {
         world.ask(&command).await;
@@ -614,16 +631,16 @@ async fn a_worker_is_drained_and_resumed_and_unknown_ones_are_rejected() {
     );
     assert_eq!(applied.drained, [("w1".to_owned(), true)]);
     assert!(world.dispatcher.workers().get("w1").unwrap().drained);
-    assert!(world.db.worker_drained("w1").await.unwrap());
+    assert!(world.db.worker_drained(&WorkerId::new("w1")).await.unwrap());
 
     world
         .ask(&Command::ResumeWorker {
-            worker_id: "w1".to_owned(),
+            worker_id: WorkerId::new("w1".to_owned()),
         })
         .await;
     world
         .ask(&Command::ResumeWorker {
-            worker_id: "w9".to_owned(),
+            worker_id: WorkerId::new("w9".to_owned()),
         })
         .await;
     let applied = world.apply().await;
@@ -676,12 +693,19 @@ async fn a_repeated_command_is_applied_only_when_what_it_asks_for_holds() {
     // The first try made the run, then its round failed.
     world
         .scheduler
-        .trigger_as(Some(&id), &sync(), None, (None, None), "anna", ts(NOW))
+        .trigger_as(
+            Some(&RunId::new(&id)),
+            &sync(),
+            None,
+            (None, None),
+            "anna",
+            ts(NOW),
+        )
         .await
         .unwrap();
     let missing = world
         .ask(&Command::CancelTask {
-            run_id: id.clone(),
+            run_id: RunId::new(id.clone()),
             task_id: TaskId::new("no_such_task").unwrap(),
             map_index: None,
         })
@@ -748,13 +772,15 @@ fn with_connections(world: &mut World) {
     let current = std::collections::BTreeSet::from(["h1".to_owned()]);
     world.dispatcher.set_current_code("etl", &current, None);
     world.dispatcher.set_current_code("ml", &current, None);
-    world.dispatcher.report_root("w1", "etl", "h1");
+    world
+        .dispatcher
+        .report_root(&WorkerId::new("w1"), "etl", "h1");
 }
 
 async fn register(world: &mut World, worker: &str) {
     world
         .dispatcher
-        .register(worker, "i1", &[], 2, ts(NOW))
+        .register(&WorkerId::new(worker), "i1", &[], 2, ts(NOW))
         .await
         .unwrap();
 }
@@ -774,7 +800,7 @@ fn jobs_sent(applied: &Applied) -> Vec<(String, String, String, Option<pb::Conne
                     .cloned()
                     .collect();
                 Some((
-                    o.worker_id.clone(),
+                    o.worker_id.to_string(),
                     job.job_id.clone(),
                     format!(
                         "{}@{}: {}",
@@ -796,9 +822,15 @@ async fn a_check_goes_to_a_worker_with_each_roots_current_code() {
     register(&mut world, "w2").await;
     register(&mut world, "w3").await;
     with_connections(&mut world);
-    world.dispatcher.report_root("w2", "etl", "h1");
-    world.dispatcher.report_root("w2", "ml", "h1");
-    world.dispatcher.report_root("w3", "etl", "h0");
+    world
+        .dispatcher
+        .report_root(&WorkerId::new("w2"), "etl", "h1");
+    world
+        .dispatcher
+        .report_root(&WorkerId::new("w2"), "ml", "h1");
+    world
+        .dispatcher
+        .report_root(&WorkerId::new("w3"), "etl", "h0");
     let every = world
         .ask(&Command::CheckConnections {
             root: None,
@@ -810,7 +842,7 @@ async fn a_check_goes_to_a_worker_with_each_roots_current_code() {
         .ask(&Command::CheckConnections {
             root: Some("etl".to_owned()),
             name: Some("api".to_owned()),
-            worker: Some("w2".to_owned()),
+            worker: Some(WorkerId::new("w2".to_owned())),
         })
         .await;
     let applied = world.apply().await;
@@ -857,9 +889,9 @@ async fn a_check_goes_to_a_worker_with_each_roots_current_code() {
             .map(|job| (job.job_id.clone(), job.worker_id.clone(), job.allowed))
             .collect::<Vec<_>>(),
         [
-            (format!("{every}/etl"), "w1".to_owned(), check),
-            (format!("{every}/ml"), "w2".to_owned(), check),
-            (format!("{one}/etl"), "w2".to_owned(), check),
+            (format!("{every}/etl"), WorkerId::new("w1"), check),
+            (format!("{every}/ml"), WorkerId::new("w2"), check),
+            (format!("{one}/etl"), WorkerId::new("w2"), check),
         ]
     );
 }
@@ -896,22 +928,28 @@ async fn connections_commands_no_worker_or_root_can_take_are_rejected() {
     let mut world = world().await;
     register(&mut world, "w3").await;
     with_connections(&mut world);
-    world.dispatcher.report_root("w3", "etl", "h0");
+    world
+        .dispatcher
+        .report_root(&WorkerId::new("w3"), "etl", "h0");
     // Newer code, its parse on its way: tasks may go to it, connections jobs not (its
     // connections may differ from those sent).
     register(&mut world, "w4").await;
     let newer = std::collections::BTreeSet::from(["h1".to_owned(), "h2".to_owned()]);
     world.dispatcher.set_current_code("etl", &newer, None);
-    world.dispatcher.report_root("w4", "etl", "h2");
+    world
+        .dispatcher
+        .report_root(&WorkerId::new("w4"), "etl", "h2");
     // Drained for maintenance: no new work, named or not.
     register(&mut world, "w5").await;
-    world.dispatcher.report_root("w5", "etl", "h1");
-    world.dispatcher.drain("w5");
+    world
+        .dispatcher
+        .report_root(&WorkerId::new("w5"), "etl", "h1");
+    world.dispatcher.drain(&WorkerId::new("w5"));
     let test = |name: &str, root: Option<&str>, worker: Option<&str>, timeout_ms| {
         Command::TestConnection {
             name: name.to_owned(),
             root: root.map(str::to_owned),
-            worker: worker.map(str::to_owned),
+            worker: (worker.map(str::to_owned)).map(WorkerId::new),
             timeout_ms,
         }
     };
@@ -919,7 +957,7 @@ async fn connections_commands_no_worker_or_root_can_take_are_rejected() {
         |root: Option<&str>, name: Option<&str>, worker: Option<&str>| Command::CheckConnections {
             root: root.map(str::to_owned),
             name: name.map(str::to_owned),
-            worker: worker.map(str::to_owned),
+            worker: (worker.map(str::to_owned)).map(WorkerId::new),
         };
     for command in [
         test("db", None, None, 1_000),
@@ -1122,7 +1160,7 @@ async fn an_item_of_a_batch_run_again_is_a_batch_of_it_alone() {
     world
         .db
         .store_batch(
-            "0190a0a0-0000-7000-8000-0000000000c1",
+            &RunId::new("0190a0a0-0000-7000-8000-0000000000c1"),
             &new,
             "a",
             &[(item, raw.clone())],
@@ -1238,13 +1276,13 @@ async fn a_cancel_whose_transaction_fails_at_any_write_sends_nothing_and_keeps_i
     };
     world
         .dispatcher
-        .started("w1", &started, ts(NOW))
+        .started(&WorkerId::new("w1"), &started, ts(NOW))
         .await
         .unwrap();
     let free = world.dispatcher.workers().get("w1").unwrap().free_slots();
     world
         .ask(&Command::CancelRun {
-            run_id: run_id.clone(),
+            run_id: RunId::new(run_id.clone()),
         })
         .await;
     let failures = failing_at_each_write(&mut world, async |world, applied| {
@@ -1253,7 +1291,12 @@ async fn a_cancel_whose_transaction_fails_at_any_write_sends_nothing_and_keeps_i
             world.dispatcher.workers().get("w1").unwrap().free_slots(),
             free
         );
-        let run = world.db.run_tasks(&run_id).await.unwrap().unwrap();
+        let run = world
+            .db
+            .run_tasks(&RunId::new(&run_id))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(run.state, RunState::Running);
         assert!(!run.cancel_requested);
     })
@@ -1375,12 +1418,12 @@ async fn a_cancel_whose_commit_answer_is_lost_is_sent_only_if_it_landed() {
         };
         world
             .dispatcher
-            .started("w1", &started, ts(NOW))
+            .started(&WorkerId::new("w1"), &started, ts(NOW))
             .await
             .unwrap();
         world
             .ask(&Command::CancelRun {
-                run_id: run_id.clone(),
+                run_id: RunId::new(run_id.clone()),
             })
             .await;
         let (applied, failed) = applied_losing_commit(&mut world, landed).await;
@@ -1390,7 +1433,12 @@ async fn a_cancel_whose_commit_answer_is_lost_is_sent_only_if_it_landed() {
             usize::from(landed),
             "landed: {landed}"
         );
-        let run = world.db.run_tasks(&run_id).await.unwrap().unwrap();
+        let run = world
+            .db
+            .run_tasks(&RunId::new(&run_id))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(run.cancel_requested, landed);
         if !landed {
             let again = world.apply().await;
@@ -1455,13 +1503,19 @@ async fn a_run_a_command_finishes_is_counted_only_once_stored() {
             .unwrap()
             .to_owned();
         assert_eq!(
-            world.db.run_tasks(&queued).await.unwrap().unwrap().state,
+            world
+                .db
+                .run_tasks(&RunId::new(&queued))
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
             RunState::Queued,
             "`max_active_runs` 1 queues the second"
         );
         world
             .ask(&Command::CancelRun {
-                run_id: queued.clone(),
+                run_id: RunId::new(queued.clone()),
             })
             .await;
         applied_losing_commit(&mut world, landed).await;
@@ -1473,7 +1527,13 @@ async fn a_run_a_command_finishes_is_counted_only_once_stored() {
             })
             .get();
         assert_eq!(cancelled, u64::from(landed), "landed: {landed}");
-        let state = world.db.run_tasks(&queued).await.unwrap().unwrap().state;
+        let state = world
+            .db
+            .run_tasks(&RunId::new(&queued))
+            .await
+            .unwrap()
+            .unwrap()
+            .state;
         assert_eq!(state == RunState::Queued, !landed);
     }
 }
@@ -1524,7 +1584,7 @@ async fn an_event_run_again_keeps_its_origin_and_a_key_of_several_names_needs_on
     );
     let event = world
         .db
-        .stored_events_of("sync", "o-17", Some("orders.paid"))
+        .stored_events_of(&DagId::new("sync").unwrap(), "o-17", Some("orders.paid"))
         .await
         .unwrap()
         .remove(0);

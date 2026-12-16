@@ -1,5 +1,6 @@
 use pretty_assertions::assert_eq;
 use rstest::rstest;
+use schedr_model::{AttemptId, RunId};
 use serde_json::{Value as Json, json};
 
 use super::*;
@@ -39,9 +40,9 @@ fn dag_id(text: &str) -> DagId {
 
 fn open(attempt: &str, dag: &str, run: &str, task: &str) -> ActiveAttempt {
     ActiveAttempt {
-        attempt_id: attempt.to_owned(),
+        attempt_id: AttemptId::new(attempt.to_owned()),
         dag_id: dag_id(dag),
-        run_id: run.to_owned(),
+        run_id: RunId::new(run.to_owned()),
         task_id: id(task),
     }
 }
@@ -59,20 +60,20 @@ fn counts_follow_attempts_added_and_removed() {
     assert!(active.is_loaded());
     assert_eq!(active.of_dag(&dag_id("sync")), 3);
     assert_eq!(active.of_task(&dag_id("sync"), &id("a")), 3);
-    assert_eq!(active.of_run_task("r1", &id("a")), 2);
+    assert_eq!(active.of_run_task(&RunId::new("r1"), &id("a")), 2);
     // Added twice, counted once.
-    active.add("5", dag_id("sync"), "r1".into(), id("b"));
-    active.add("5", dag_id("sync"), "r1".into(), id("b"));
+    active.add(&AttemptId::new("5"), dag_id("sync"), "r1".into(), id("b"));
+    active.add(&AttemptId::new("5"), dag_id("sync"), "r1".into(), id("b"));
     assert_eq!(active.of_dag(&dag_id("sync")), 4);
     assert_eq!(active.of_task(&dag_id("sync"), &id("b")), 1);
     // Removed twice, or never counted: once.
-    active.remove("1");
-    active.remove("1");
-    active.remove("unknown");
-    assert_eq!(active.of_run_task("r1", &id("a")), 1);
+    active.remove(&AttemptId::new("1"));
+    active.remove(&AttemptId::new("1"));
+    active.remove(&AttemptId::new("unknown"));
+    assert_eq!(active.of_run_task(&RunId::new("r1"), &id("a")), 1);
     assert_eq!(active.of_dag(&dag_id("sync")), 3);
     for attempt in ["2", "3", "4", "5"] {
-        active.remove(attempt);
+        active.remove(&AttemptId::new(attempt));
     }
     // Nothing left behind: equal to a fresh load of nothing.
     let mut empty = Active::new();
@@ -83,7 +84,7 @@ fn counts_follow_attempts_added_and_removed() {
 #[test]
 fn a_load_replaces_what_was_counted() {
     let mut active = Active::new();
-    active.add("1", dag_id("sync"), "r1".into(), id("a"));
+    active.add(&AttemptId::new("1"), dag_id("sync"), "r1".into(), id("a"));
     active.load(vec![open("2", "sync", "r1", "b")]);
     assert_eq!(active.of_task(&dag_id("sync"), &id("a")), 0);
     assert_eq!(active.of_task(&dag_id("sync"), &id("b")), 1);
@@ -111,7 +112,7 @@ fn a_limit_is_reached_at_its_count(
         open("3", "sync", "r2", "a"),
     ]);
     let dag = dag(max_active_tasks, &a, &json!({}));
-    let reached = active.reached((&dag, &dag), "r1", &id("a"));
+    let reached = active.reached((&dag, &dag), &RunId::new("r1"), &id("a"));
     assert_eq!(reached.map(|r| (r.name, r.value)), expected);
 }
 
@@ -126,12 +127,15 @@ fn limits_across_runs_are_the_current_versions_and_per_run_the_runs_own() {
         &json!({"max_active": 10, "max_active_per_run": 1}),
         &json!({}),
     );
-    assert_eq!(active.reached((&current, &own), "r1", &id("a")), None);
+    assert_eq!(
+        active.reached((&current, &own), &RunId::new("r1"), &id("a")),
+        None
+    );
     // The run's own version's `max_active_per_run` holds, not the current one's.
     let own = dag(None, &json!({"max_active_per_run": 1}), &json!({}));
     let current = dag(None, &json!({}), &json!({}));
     assert_eq!(
-        active.reached((&current, &own), "r1", &id("a")),
+        active.reached((&current, &own), &RunId::new("r1"), &id("a")),
         Some(Reached {
             name: "max_active_per_run",
             value: 1
@@ -147,7 +151,7 @@ fn a_task_the_current_version_dropped_keeps_its_own_max_active() {
     let mut current = dag(None, &json!({}), &json!({}));
     current.tasks.retain(|t| t.id != id("b"));
     assert_eq!(
-        active.reached((&current, &own), "r2", &id("b")),
+        active.reached((&current, &own), &RunId::new("r2"), &id("b")),
         Some(Reached {
             name: "max_active",
             value: 1

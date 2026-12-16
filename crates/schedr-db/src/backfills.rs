@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
-use schedr_model::{DagId, RunState};
+use schedr_model::{DagId, RunId, RunState};
 
 use crate::database::{Database, DbError};
 use crate::query::{db_time, from_name, in_tx, on_pool, parse_time, sql};
@@ -246,10 +246,10 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the query fails.
-    pub async fn unfinished_backfill_runs(&self, id: &str) -> Result<Vec<String>, DbError> {
+    pub async fn unfinished_backfill_runs(&self, id: &str) -> Result<Vec<RunId>, DbError> {
         const UNFINISHED: &str = "SELECT id{text} FROM runs WHERE backfill_id = $1{uuid} \
             AND state IN ('queued', 'running') ORDER BY planned_for, id";
-        let rows: Vec<(String,)> = on_pool!(self, |pool, backend| {
+        let rows: Vec<(RunId,)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, UNFINISHED))
                 .bind(id)
                 .fetch_all(pool)

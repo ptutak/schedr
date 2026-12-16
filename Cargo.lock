@@ -4194,6 +4194,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sqlx",
  "thiserror",
 ]
 

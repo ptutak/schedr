@@ -2,6 +2,9 @@
 //! added; the reads the round makes for them and a cut-off commit read back.
 
 use super::*;
+use schedr_model::{AttemptId, DagId, RunId, WorkerId};
+
+use crate::workers::ExtensionRef;
 
 /// What a round's results part reads before the core lock (M5.2cB3, decision 505): the queued
 /// `Started`s' and `Finished`s' attempts and their runs. True until the batch writes, since only
@@ -10,8 +13,8 @@ use super::*;
 /// transaction is read after its own writes).
 #[derive(Debug, Default)]
 pub struct ResultsReads {
-    pub(super) attempts: BTreeMap<String, StoredAttempt>,
-    pub(super) runs: BTreeMap<String, RunTasks>,
+    pub(super) attempts: BTreeMap<AttemptId, StoredAttempt>,
+    pub(super) runs: BTreeMap<RunId, RunTasks>,
 }
 
 impl ResultsReads {
@@ -23,7 +26,7 @@ impl ResultsReads {
     pub async fn read(db: &Database, ids: &[&str]) -> Result<Self, DispatchError> {
         // By attempt: a hold's ID names its attempt (decision 535).
         let holds: Vec<HoldId> = ids.iter().map(|id| HoldId::parse(id)).collect();
-        let attempt_ids: Vec<&str> = holds.iter().map(HoldId::attempt).collect();
+        let attempt_ids: Vec<&AttemptId> = holds.iter().map(HoldId::attempt).collect();
         let ids = attempt_ids.as_slice();
         let mut reads = Self::default();
         if ids.is_empty() {
@@ -33,14 +36,17 @@ impl ResultsReads {
             reads.attempts.insert(attempt.id.clone(), attempt);
         }
         // Their runs in one read (M5.2cB4).
-        let runs: BTreeSet<&str> = reads.attempts.values().map(|a| a.run_id.as_str()).collect();
-        let runs: Vec<&str> = runs.into_iter().collect();
+        let runs: BTreeSet<&RunId> = reads.attempts.values().map(|a| &a.run_id).collect();
+        let runs: Vec<&RunId> = runs.into_iter().collect();
         reads.runs = db.runs_tasks(&runs).await?;
         Ok(reads)
     }
 
     /// The attempts of `ids`, if every one was read (one missing may have arrived since).
-    pub(super) fn attempts_of(&self, ids: &[&str]) -> Option<BTreeMap<String, StoredAttempt>> {
+    pub(super) fn attempts_of(
+        &self,
+        ids: &[&AttemptId],
+    ) -> Option<BTreeMap<AttemptId, StoredAttempt>> {
         ids.iter()
             .all(|id| self.attempts.contains_key(*id))
             .then(|| {
@@ -122,7 +128,11 @@ pub(super) fn start_method(started: &pb::Started) -> &'static str {
 /// Whether `finished` repeats this worker's result already stored for `attempt` (sent again
 /// before its acknowledgement came, M5.1d): acknowledged only, as [`Dispatcher::finished`]
 /// would end up doing, without its reads and writes.
-pub(super) fn is_repeat(attempt: &StoredAttempt, finished: &pb::Finished, worker_id: &str) -> bool {
+pub(super) fn is_repeat(
+    attempt: &StoredAttempt,
+    finished: &pb::Finished,
+    worker_id: &WorkerId,
+) -> bool {
     attempt.worker_id == worker_id
         && HoldId::parse(&finished.attempt_id) == attempt.hold()
         && attempt.status.is_some()
@@ -130,7 +140,11 @@ pub(super) fn is_repeat(attempt: &StoredAttempt, finished: &pb::Finished, worker
         && !finished.cleanup.as_ref().is_some_and(|c| c.rest)
 }
 
-pub(super) fn is_common(attempt: &StoredAttempt, finished: &pb::Finished, worker_id: &str) -> bool {
+pub(super) fn is_common(
+    attempt: &StoredAttempt,
+    finished: &pb::Finished,
+    worker_id: &WorkerId,
+) -> bool {
     attempt.worker_id == worker_id
         && HoldId::parse(&finished.attempt_id) == attempt.hold()
         && attempt.status.is_none()
@@ -188,7 +202,7 @@ pub(super) fn summary_of(finished: &pb::Finished) -> Option<String> {
 /// A `Finished`'s cleanup, read.
 pub(super) fn cleanup_end(
     cleanup: &pb::CleanupResult,
-    worker_id: &str,
+    worker_id: &WorkerId,
 ) -> Result<CleanupEnd, DispatchError> {
     Ok(CleanupEnd {
         result: cleanup_result_from_proto(cleanup.status).map_err(|e| {
@@ -245,7 +259,7 @@ impl Dispatcher {
     /// [`DispatchError::Db`] if the database fails.
     pub async fn started(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         started: &pb::Started,
         now: Timestamp,
     ) -> Result<Option<Outgoing>, DispatchError> {
@@ -280,7 +294,7 @@ impl Dispatcher {
     /// the messages are handled one by one.
     pub async fn started_group(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         group: &[pb::Started],
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, DispatchError> {
@@ -301,8 +315,8 @@ impl Dispatcher {
     /// `ids`' attempts: as read before the lock if every one was, else read now.
     pub(super) async fn batch_attempts(
         &self,
-        ids: &[&str],
-    ) -> Result<BTreeMap<String, StoredAttempt>, DispatchError> {
+        ids: &[&AttemptId],
+    ) -> Result<BTreeMap<AttemptId, StoredAttempt>, DispatchError> {
         if let Some(read) = self.results_reads.attempts_of(ids) {
             return Ok(read);
         }
@@ -325,7 +339,7 @@ impl Dispatcher {
     /// [`DispatchError::Db`] if the database fails: the caller's transaction rolls back.
     pub async fn started_batch(
         &mut self,
-        batch: &[(&str, &[pb::Started])],
+        batch: &[(&WorkerId, &[pb::Started])],
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, DispatchError> {
         // By attempt; each start counts only from its attempt's current hold (decision 535).
@@ -333,18 +347,18 @@ impl Dispatcher {
             .iter()
             .flat_map(|(_, group)| group.iter().map(|s| HoldId::parse(&s.attempt_id)))
             .collect();
-        let ids: Vec<&str> = holds.iter().map(HoldId::attempt).collect();
+        let ids: Vec<&AttemptId> = holds.iter().map(HoldId::attempt).collect();
         // Read under the lock, not before it (Codex's review of M5.2c): a registration's
         // adoption may have started one meanwhile, and a start's witness of the commit
         // (`Witness::Started`) must say what this write changed.
-        let attempts: BTreeMap<String, StoredAttempt> = self
+        let attempts: BTreeMap<AttemptId, StoredAttempt> = self
             .db
             .attempts_by_ids(&ids)
             .await?
             .into_iter()
             .map(|a| (a.id.clone(), a))
             .collect();
-        let theirs = |worker_id: &str, wire: &str| {
+        let theirs = |worker_id: &WorkerId, wire: &str| {
             let hold = HoldId::parse(wire);
             attempts
                 .get(hold.attempt())
@@ -352,13 +366,13 @@ impl Dispatcher {
         };
         // Each attempt's last start method, as one by one would leave it, and its first
         // `Started`'s time (a later one is kept by the database anyway).
-        let mut methods: BTreeMap<String, (&str, Timestamp)> = BTreeMap::new();
+        let mut methods: BTreeMap<AttemptId, (&str, Timestamp)> = BTreeMap::new();
         for &(worker_id, group) in batch {
             for started in group {
                 if theirs(worker_id, &started.attempt_id) {
                     let at = self.start_time(started, now);
                     methods
-                        .entry(HoldId::parse(&started.attempt_id).attempt().to_owned())
+                        .entry(HoldId::parse(&started.attempt_id).attempt().clone())
                         .and_modify(|(method, _)| *method = start_method(started))
                         .or_insert((start_method(started), at));
                 }
@@ -366,10 +380,10 @@ impl Dispatcher {
         }
         let mut running = BTreeSet::new();
         for method in ["fork", "spawn"] {
-            let of: Vec<(&str, Timestamp)> = methods
+            let of: Vec<(&AttemptId, Timestamp)> = methods
                 .iter()
                 .filter(|&(_, (m, _))| *m == method)
-                .map(|(id, (_, at))| (id.as_str(), *at))
+                .map(|(id, (_, at))| (id, *at))
                 .collect();
             running.extend(self.db.mark_started_many(&of, method).await?);
         }
@@ -400,7 +414,7 @@ impl Dispatcher {
 
     /// Whether `worker_id` surely never started `attempt_id`, as its messages' echo says
     /// ([`crate::core::Arrivals::never_started`], B240).
-    pub(super) fn never_started(&self, worker_id: &str, attempt: &StoredAttempt) -> bool {
+    pub(super) fn never_started(&self, worker_id: &WorkerId, attempt: &StoredAttempt) -> bool {
         // Its current hold: a moved cleanup's is assigned under its own ID (decision 535).
         self.trust_unknown || self.arrivals.never_started(worker_id, &attempt.hold())
     }
@@ -413,7 +427,7 @@ impl Dispatcher {
     pub async fn rejected(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         rejected: &pb::Rejected,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
@@ -445,7 +459,7 @@ impl Dispatcher {
             .rejections
             .get_or_create(&ReasonLabels { reason })
             .inc();
-        self.workers.release(&attempt.id);
+        self.workers.release(attempt.id.as_str());
         self.active.remove(&attempt.id);
         let run = self.db.run_tasks(&attempt.run_id).await?;
         let cancelling = run
@@ -467,7 +481,7 @@ impl Dispatcher {
         }
         // The workers that could run it: once each has rejected it, it is unschedulable.
         let task = run.as_ref().and_then(|run| run.dag.task(&attempt.task_id));
-        let eligible: Option<Vec<String>> = run.as_ref().zip(task).map(|(run, task)| {
+        let eligible: Option<Vec<WorkerId>> = run.as_ref().zip(task).map(|(run, task)| {
             let needs = Needs {
                 extension: extension_of(task),
                 services: &task.settings.services,
@@ -480,7 +494,10 @@ impl Dispatcher {
         // (decision 536); a name the task doesn't use is none.
         let extension = task.and_then(|task| refused_service(task, &rejected.detail));
         let wants = run.as_ref().zip(task).map(|(run, task)| Wants {
-            extension: extension_of(task).map(|(n, v)| (n.to_owned(), v.to_owned())),
+            extension: extension_of(task).map(|(name, version)| ExtensionRef {
+                name: name.to_owned(),
+                version: version.to_owned(),
+            }),
             services: task.settings.services.clone(),
             root: run.dag.location.root.clone(),
             queue: task.settings.queue.clone(),
@@ -518,7 +535,7 @@ impl Dispatcher {
     pub(super) fn note_given_back(
         &mut self,
         attempt: &StoredAttempt,
-        worker_id: &str,
+        worker_id: &WorkerId,
         detail: &str,
         now: Timestamp,
     ) {
@@ -549,7 +566,7 @@ impl Dispatcher {
     pub async fn task_ended(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         result: &pb::Finished,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
@@ -584,7 +601,7 @@ impl Dispatcher {
     pub async fn finished(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         finished: &pb::Finished,
         now: Timestamp,
     ) -> Result<Outgoing, DispatchError> {
@@ -609,7 +626,7 @@ impl Dispatcher {
                 && attempt.worker_id.is_empty()
                 && attempt.status.is_none()
                 && ran
-                && self.db.cleanup_moved_from(&attempt.id).await?.as_deref() == Some(worker_id);
+                && self.db.cleanup_moved_from(&attempt.id).await?.as_ref() == Some(worker_id);
             // The handles the master never got, cleaned by the worker its cleanup first moved
             // from (B169): added to the attempt's cleanup, ended or not. Said to be a rest, it
             // never counts as the whole cleanup, even from the attempt's worker now.
@@ -623,7 +640,7 @@ impl Dispatcher {
                 && ran
                 && hold.ran_the_task()
                 && let Some(rest) = &finished.cleanup
-                && self.db.rest_owed_by(&attempt.id).await?.as_deref() == Some(worker_id)
+                && self.db.rest_owed_by(&attempt.id).await?.as_ref() == Some(worker_id)
             {
                 let rest = cleanup_end(rest, worker_id)?;
                 if self.db.add_rest_cleanup(&attempt.id, &rest).await? {
@@ -640,7 +657,7 @@ impl Dispatcher {
                 // current holder (decision 534). Acknowledged so the sender stops resending,
                 // never stored, as `Started` is refused.
                 tracing::warn!(
-                    worker_id,
+                    %worker_id,
                     attempt_id = %finished.attempt_id,
                     owner = %attempt.worker_id,
                     "a worker reported the end of another worker's attempt; ignored"
@@ -687,7 +704,7 @@ impl Dispatcher {
     pub(super) async fn finish_common(
         &mut self,
         in_round: &InRound,
-        common: &[(&str, &StoredAttempt, &pb::Finished)],
+        common: &[(&WorkerId, &StoredAttempt, &pb::Finished)],
         now: Timestamp,
     ) -> Result<(), DispatchError> {
         if common.is_empty() {
@@ -699,7 +716,7 @@ impl Dispatcher {
         for &(worker_id, attempt, finished) in common {
             let status = attempt_status_from_proto(finished.status).map_err(|e| {
                 DispatchError::BadMessage {
-                    worker_id: worker_id.to_owned(),
+                    worker_id: WorkerId::new(worker_id.to_owned()),
                     reason: e.to_string(),
                 }
             })?;
@@ -720,24 +737,24 @@ impl Dispatcher {
                 .map(|c| cleanup_end(c, worker_id))
                 .transpose()?;
             let (end, result) = ended(finished, status, summary_of(finished), cleanup);
-            self.workers.release(&attempt.id);
+            self.workers.release(attempt.id.as_str());
             self.active.remove(&attempt.id);
             ends.push(end);
             results.push((attempt, result));
         }
-        let rows: Vec<(&str, &AttemptEnd)> = common
+        let rows: Vec<(&AttemptId, &AttemptEnd)> = common
             .iter()
             .zip(&ends)
-            .map(|((_, attempt, _), end)| (attempt.id.as_str(), end))
+            .map(|((_, attempt, _), end)| (&attempt.id, end))
             .collect();
         self.clear_wait_steps(&cleared).await?;
         let recorded = self.db.end_attempts(&rows, now).await?;
-        let mut by_run: BTreeMap<&str, Vec<(&TaskId, i32, &AttemptResult)>> = BTreeMap::new();
+        let mut by_run: BTreeMap<&RunId, Vec<(&TaskId, i32, &AttemptResult)>> = BTreeMap::new();
         for ((attempt, result), end) in results.iter().zip(&ends) {
             if recorded.contains(&attempt.id) {
                 self.witnesses.push((attempt.id.clone(), Witness::Ended));
                 self.metrics.attempt_ended(&end.status);
-                by_run.entry(attempt.run_id.as_str()).or_default().push((
+                by_run.entry(&attempt.run_id).or_default().push((
                     &attempt.task_id,
                     attempt.map_index,
                     result,
@@ -752,7 +769,7 @@ impl Dispatcher {
                 (run_id, results, read)
             })
             .collect();
-        let ids: Vec<&str> = runs.iter().map(|(run_id, _, _)| *run_id).collect();
+        let ids: Vec<&RunId> = runs.iter().map(|(run_id, _, _)| *run_id).collect();
         let done = self.execution.runs_finished(in_round, runs, now).await?;
         for (run_id, done) in ids.into_iter().zip(done) {
             self.stop(run_id, &done.stops).await?;
@@ -773,7 +790,7 @@ impl Dispatcher {
     pub async fn finished_group(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         group: &[pb::Finished],
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, DispatchError> {
@@ -794,7 +811,7 @@ impl Dispatcher {
     pub async fn finished_batch(
         &mut self,
         in_round: &InRound,
-        batch: &[(&str, &[pb::Finished])],
+        batch: &[(&WorkerId, &[pb::Finished])],
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, DispatchError> {
         // By attempt: a hold's ID names its attempt (decision 535).
@@ -802,7 +819,7 @@ impl Dispatcher {
             .iter()
             .flat_map(|(_, group)| group.iter().map(|f| HoldId::parse(&f.attempt_id)))
             .collect();
-        let ids: Vec<&str> = holds.iter().map(HoldId::attempt).collect();
+        let ids: Vec<&AttemptId> = holds.iter().map(HoldId::attempt).collect();
         let attempts = self.batch_attempts(&ids).await?;
         // A repeat is a worker's second `Finished` for an attempt; another worker's is its own
         // (a moved cleanup's rest).
@@ -854,10 +871,10 @@ impl Dispatcher {
         if succeeded.is_empty() {
             return Ok(());
         }
-        let runs: BTreeSet<&str> = succeeded.iter().map(|a| a.run_id.as_str()).collect();
-        let runs: Vec<&str> = runs.into_iter().collect();
+        let runs: BTreeSet<&RunId> = succeeded.iter().map(|a| &a.run_id).collect();
+        let runs: Vec<&RunId> = runs.into_iter().collect();
         let dags = self.db.run_dag_ids(&runs).await.unwrap_or_default();
-        let mut by_dag: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut by_dag: BTreeMap<&DagId, BTreeSet<&str>> = BTreeMap::new();
         for attempt in succeeded {
             if let Some(dag_id) = dags.get(&attempt.run_id) {
                 by_dag
@@ -890,7 +907,7 @@ impl Dispatcher {
         let Some(dag) = self.db.run_dag(&attempt.run_id).await.ok().flatten() else {
             return Ok(());
         };
-        let (dag_id, task_id) = (dag.id.as_str(), attempt.task_id.as_str());
+        let (dag_id, task_id) = (&dag.id, &attempt.task_id);
         if !finished.struck {
             self.db.clear_wait_step(dag_id, task_id).await?;
             return Ok(());
@@ -903,7 +920,7 @@ impl Dispatcher {
             .strike_wait_step((dag_id, task_id), limit, code, now)
             .await?
         {
-            tracing::warn!(dag_id, task_id, "a wait step was switched off");
+            tracing::warn!(%dag_id, %task_id, "a wait step was switched off");
         }
         Ok(())
     }
@@ -934,7 +951,7 @@ impl Dispatcher {
             .await?
         {
             tracing::error!(
-                dag_id,
+                %dag_id,
                 run_id = %attempt.run_id,
                 task_id = %attempt.task_id,
                 attempt_id = %attempt.id,
@@ -942,19 +959,14 @@ impl Dispatcher {
                 "a cleanup after the run's success failed: handles may be left behind; the run \
                  is a yellow success (late_cleanup_failed)"
             );
-            self.metrics.run_late_failed(&dag_id, LATE_CLEANUP_FAILED);
+            self.metrics
+                .run_late_failed(dag_id.as_str(), LATE_CLEANUP_FAILED);
             let error = rest
                 .error_summary
                 .as_deref()
                 .map(schedr_db::notifications::readable);
             self.execution
-                .late_cleanup_failed(
-                    in_round,
-                    &attempt.run_id,
-                    attempt.task_id.as_str(),
-                    error,
-                    now,
-                )
+                .late_cleanup_failed(in_round, &attempt.run_id, &attempt.task_id, error, now)
                 .await?;
         }
         Ok(())
@@ -969,7 +981,7 @@ impl Dispatcher {
     /// [`DispatchError`] if the database fails.
     pub async fn handles_added(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         added: &pb::HandlesAdded,
     ) -> Result<(), DispatchError> {
         let hold = HoldId::parse(&added.attempt_id);
@@ -991,8 +1003,8 @@ impl Dispatcher {
             .collect();
         let Some(handles) = handles else {
             tracing::warn!(
-                worker_id,
-                attempt_id = attempt.id,
+                %worker_id,
+                attempt_id = %attempt.id,
                 "a handle that doesn't read"
             );
             return Ok(());
@@ -1004,8 +1016,8 @@ impl Dispatcher {
             .await?;
         if !fitted {
             tracing::warn!(
-                worker_id,
-                attempt_id = attempt.id,
+                %worker_id,
+                attempt_id = %attempt.id,
                 "more handles than an attempt may hold"
             );
         }
@@ -1025,7 +1037,7 @@ impl Dispatcher {
             extension,
             wants,
         }: Missing,
-        eligible: Option<&[String]>,
+        eligible: Option<&[WorkerId]>,
         now: Timestamp,
     ) -> (TaskInstanceState, Option<Timestamp>, Option<String>) {
         let instance = &attempt.instance_id;
@@ -1066,13 +1078,13 @@ impl Dispatcher {
         }
         let specific = self.rejections.get(instance);
         let missing = self.code_missing.get(instance);
-        let said = |worker: &str| {
+        let said = |worker: &WorkerId| {
             specific.is_some_and(|r| r.contains_key(worker))
                 || missing.is_some_and(|m| m.by.contains_key(worker))
         };
         // No eligible worker at all (none synced yet, say) isn't every one rejecting it.
         let everyone =
-            eligible.is_none_or(|workers| !workers.is_empty() && workers.iter().all(|w| said(w)));
+            eligible.is_none_or(|workers| !workers.is_empty() && workers.iter().all(said));
         // On the steady clock (B228): a wall clock stepping doesn't skip or stretch the wait.
         let waited = missing.map(|m| (self.steady)(now).duration_since(m.since));
         let code_due = waited.is_none_or(|waited| waited >= self.code_wait);

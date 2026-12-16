@@ -15,4 +15,4 @@ leads.
 history = "JOURNAL.md#D478"
 step = "n/a"
 code = ["crates/schedr-master/src/dispatch/assign.rs::deadline", "crates/schedr-master/src/dispatch/assign.rs::fail_waiting_users"]
-checked = 2026-12-15
+checked = 2026-12-16

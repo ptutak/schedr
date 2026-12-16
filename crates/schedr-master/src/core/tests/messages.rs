@@ -1,6 +1,7 @@
 //! Tests of a worker's messages and the results.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{AttemptId, DagId, WorkerId};
 
 use super::*;
 
@@ -19,7 +20,9 @@ async fn a_finished_message_is_stored_whole_or_not_at_all() {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     });
-    core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+        .await
+        .unwrap();
     // The run's own write fails: the last of the `Finished`'s writes (and so does the run's
     // failure the master stores instead of a refused result, B106).
     refuse(&core, "runs", "NEW.state IN ('success', 'failed')").await;
@@ -29,8 +32,17 @@ async fn a_finished_message_is_stored_whole_or_not_at_all() {
         output_json: b"null".to_vec(),
         ..pb::Finished::default()
     });
-    assert!(core.handle_in_round("w1", finished, ts(NOW)).await.is_err());
-    let attempt = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    assert!(
+        core.handle_in_round(&WorkerId::new("w1"), finished, ts(NOW))
+            .await
+            .is_err()
+    );
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, None, "a part of the `Finished` was stored");
     // Nor in memory (code review): the attempt still runs, so its slot is still taken.
     let w1 = core.dispatcher().workers().get("w1").unwrap();
@@ -59,7 +71,10 @@ async fn a_result_the_database_refuses_is_stored_as_the_attempts_failure() {
         duration_ms: Some(1500),
         ..pb::Finished::default()
     });
-    let ack = core.handle_in_round("w1", finished, ts(NOW)).await.unwrap();
+    let ack = core
+        .handle_in_round(&WorkerId::new("w1"), finished, ts(NOW))
+        .await
+        .unwrap();
     assert!(matches!(
         message(&ack[0]),
         master_message::Message::FinishedAck(_)
@@ -111,12 +126,20 @@ async fn a_refused_results_failure_keeps_nothing_that_would_be_refused_again() {
         code_hash: "sha256-ab\0cd".to_owned(),
         ..pb::Finished::default()
     });
-    let ack = core.handle_in_round("w1", finished, ts(NOW)).await.unwrap();
+    let ack = core
+        .handle_in_round(&WorkerId::new("w1"), finished, ts(NOW))
+        .await
+        .unwrap();
     assert!(matches!(
         message(&ack[0]),
         master_message::Message::FinishedAck(_)
     ));
-    let attempt = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, Some(schedr_model::AttemptStatus::Failed));
 }
 
@@ -155,7 +178,7 @@ async fn what_a_worker_uses_is_kept_at_most_once_a_minute() {
             .clone()
             .expect("stored")
     };
-    core.handle_in_round("w1", beat(100, 1.5), later(1))
+    core.handle_in_round(&WorkerId::new("w1"), beat(100, 1.5), later(1))
         .await
         .unwrap();
     let first = stored(&core).await;
@@ -171,12 +194,12 @@ async fn what_a_worker_uses_is_kept_at_most_once_a_minute() {
     );
     assert_eq!(first.largest_tasks[0].task_id, "load");
     // Within the minute: kept as it was.
-    core.handle_in_round("w1", beat(200, 2.0), later(40))
+    core.handle_in_round(&WorkerId::new("w1"), beat(200, 2.0), later(40))
         .await
         .unwrap();
     assert_eq!(stored(&core).await.process.resident_bytes, 100);
     // A minute on: the latest; a figure that isn't one is stored as 0.
-    core.handle_in_round("w1", beat(300, f64::NAN), later(61))
+    core.handle_in_round(&WorkerId::new("w1"), beat(300, f64::NAN), later(61))
         .await
         .unwrap();
     let last = stored(&core).await;
@@ -186,7 +209,7 @@ async fn what_a_worker_uses_is_kept_at_most_once_a_minute() {
     );
     // A heartbeat without it (an older worker) changes nothing.
     core.handle_in_round(
-        "w1",
+        &WorkerId::new("w1"),
         worker_message::Message::Heartbeat(pb::Heartbeat::default()),
         later(200),
     )
@@ -212,7 +235,7 @@ async fn what_a_worker_says_of_its_hosts_is_kept_for_people() {
             ..pb::Heartbeat::default()
         })
     };
-    core.handle_in_round("w1", beat(vec![host.clone()]), later(1))
+    core.handle_in_round(&WorkerId::new("w1"), beat(vec![host.clone()]), later(1))
         .await
         .unwrap();
     // Written off the core's lock (decision note 64).
@@ -229,13 +252,17 @@ async fn what_a_worker_says_of_its_hosts_is_kept_for_people() {
         tied_threads: 99,
         ..host.clone()
     };
-    core.handle_in_round("w1", beat(vec![tied_past_its_threads]), later(2))
-        .await
-        .unwrap();
+    core.handle_in_round(
+        &WorkerId::new("w1"),
+        beat(vec![tied_past_its_threads]),
+        later(2),
+    )
+    .await
+    .unwrap();
     core.registry_flushed().await;
     let stored = core.db.workers().await.unwrap();
     assert_eq!(stored[0].watcher_hosts[0].tied_threads, 31);
-    core.handle_in_round("w1", beat(Vec::new()), later(3))
+    core.handle_in_round(&WorkerId::new("w1"), beat(Vec::new()), later(3))
         .await
         .unwrap();
     core.registry_flushed().await;
@@ -252,7 +279,7 @@ async fn rejections_heartbeats_and_draining_are_handled() {
     };
     let heartbeat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
     assert_eq!(
-        core.handle_in_round("w1", heartbeat, later(30))
+        core.handle_in_round(&WorkerId::new("w1"), heartbeat, later(30))
             .await
             .unwrap(),
         []
@@ -264,13 +291,13 @@ async fn rejections_heartbeats_and_draining_are_handled() {
         service_readies: 0,
     });
     assert_eq!(
-        core.handle_in_round("w1", rejected, later(30))
+        core.handle_in_round(&WorkerId::new("w1"), rejected, later(30))
             .await
             .unwrap(),
         []
     );
     let draining = worker_message::Message::Draining(pb::Draining {});
-    core.handle_in_round("w1", draining, later(30))
+    core.handle_in_round(&WorkerId::new("w1"), draining, later(30))
         .await
         .unwrap();
     assert_eq!(core.tick(later(31)).await.unwrap(), []);
@@ -292,7 +319,7 @@ async fn a_workers_warnings_replace_the_last_ones() {
         })
     };
     assert_eq!(
-        core.handle_in_round("w1", report(&["a", "b"]), later(1))
+        core.handle_in_round(&WorkerId::new("w1"), report(&["a", "b"]), later(1))
             .await
             .unwrap(),
         []
@@ -309,7 +336,7 @@ async fn a_workers_warnings_replace_the_last_ones() {
         }
     };
     assert_eq!(stored(&core).await, ["a", "b"]);
-    core.handle_in_round("w1", report(&[]), later(2))
+    core.handle_in_round(&WorkerId::new("w1"), report(&[]), later(2))
         .await
         .unwrap();
     assert_eq!(stored(&core).await, Vec::<String>::new());
@@ -324,11 +351,11 @@ async fn signs_of_life_are_written_at_most_once_per_heartbeat_interval() {
     }
     let mut core = with_dag().await;
     let heartbeat = || worker_message::Message::Heartbeat(pb::Heartbeat::default());
-    core.handle_in_round("w1", heartbeat(), later(5))
+    core.handle_in_round(&WorkerId::new("w1"), heartbeat(), later(5))
         .await
         .unwrap();
     assert_eq!(seen(&mut core).await, ts(NOW));
-    core.handle_in_round("w1", heartbeat(), later(10))
+    core.handle_in_round(&WorkerId::new("w1"), heartbeat(), later(10))
         .await
         .unwrap();
     assert_eq!(seen(&mut core).await, later(10));
@@ -348,9 +375,13 @@ async fn a_kept_result_the_database_refuses_doesnt_hold_its_worker_for_ever() {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     };
-    core.handle_in_round("w1", worker_message::Message::Started(started), ts(NOW))
-        .await
-        .unwrap();
+    core.handle_in_round(
+        &WorkerId::new("w1"),
+        worker_message::Message::Started(started),
+        ts(NOW),
+    )
+    .await
+    .unwrap();
     refuse(&core, "attempts", "instr(NEW.code_hash, char(0)) > 0").await;
     let ended = worker_message::Message::TaskEnded(pb::TaskEnded {
         result: Some(pb::Finished {
@@ -360,10 +391,19 @@ async fn a_kept_result_the_database_refuses_doesnt_hold_its_worker_for_ever() {
             ..pb::Finished::default()
         }),
     });
-    core.handle_in_round("w1", ended, ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), ended, ts(NOW))
+        .await
+        .unwrap();
     let gone = worker_message::Message::Deregister(pb::Deregister::default());
-    core.handle_in_round("w1", gone, ts(NOW)).await.unwrap();
-    let attempt = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), gone, ts(NOW))
+        .await
+        .unwrap();
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, Some(schedr_model::AttemptStatus::Failed));
 }
 
@@ -376,10 +416,13 @@ async fn a_task_end_cut_off_at_its_commit_counts_only_if_its_result_was_kept() {
         panic!("expected AssignTask, got {out:?}")
     };
     let id = assign.attempt_id.clone();
-    let open = core.db.attempt(&id).await.unwrap();
+    let open = core.db.attempt(&AttemptId::new(&id)).await.unwrap();
     assert!(!result_landed(open.as_ref()));
-    core.db.set_task_result(&id, b"kept").await.unwrap();
-    let kept = core.db.attempt(&id).await.unwrap();
+    core.db
+        .set_task_result(&AttemptId::new(&id), b"kept")
+        .await
+        .unwrap();
+    let kept = core.db.attempt(&AttemptId::new(&id)).await.unwrap();
     assert!(result_landed(kept.as_ref()));
     assert!(result_landed(None));
 }
@@ -394,8 +437,15 @@ async fn a_long_error_is_kept_short() {
         message: "x\0".repeat(1_000_000),
         ..pb::TriggerStopped::default()
     });
-    core.handle_in_round("w1", stopped, later(2)).await.unwrap();
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), stopped, later(2))
+        .await
+        .unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     let error = stored.last_error.unwrap();
     assert_eq!(error.chars().count(), 4096);
     assert!(!error.contains('\0'));
@@ -417,7 +467,9 @@ async fn what_a_worker_reports_for_people_is_kept_within_limits() {
         watcher_hosts: vec![host; 300],
         ..pb::Heartbeat::default()
     });
-    core.handle_in_round("w1", beat, later(1)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), beat, later(1))
+        .await
+        .unwrap();
     let warning = pb::WorkerWarning {
         kind: "fork_server_disabled".to_owned(),
         interpreter: "python".to_owned(),
@@ -426,7 +478,9 @@ async fn what_a_worker_reports_for_people_is_kept_within_limits() {
     let report = worker_message::Message::Warnings(pb::Warnings {
         warnings: vec![warning; 300],
     });
-    core.handle_in_round("w1", report, later(2)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), report, later(2))
+        .await
+        .unwrap();
     // The hosts written off the core's lock (decision note 64).
     core.registry_flushed().await;
     let workers = core.db.workers().await.unwrap();
@@ -457,7 +511,9 @@ async fn what_a_worker_reports_for_people_is_kept_within_limits() {
         services,
         ..pb::Heartbeat::default()
     });
-    core.handle_in_round("w1", beat, later(3)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), beat, later(3))
+        .await
+        .unwrap();
     let readies = &core.dispatcher.worker("w1").unwrap().service_readies;
     assert_eq!(readies.len(), 256);
     assert!(readies.keys().all(|name| name.chars().count() == 4096));

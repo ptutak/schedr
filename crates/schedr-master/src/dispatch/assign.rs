@@ -2,12 +2,13 @@
 //! goes to, what waits and why, and the assignment sent.
 
 use super::*;
+use schedr_model::{AttemptId, DagId, RunId, TaskId, TaskInstanceId, WorkerId};
 
 /// An assignment picked, before its claim is stored (decision 482).
 #[derive(Debug)]
 pub(super) struct Pick {
-    pub(super) worker_id: String,
-    pub(super) attempt_id: String,
+    pub(super) worker_id: WorkerId,
+    pub(super) attempt_id: AttemptId,
 }
 
 /// The reason shown for a ready task a round didn't reach (decision 481).
@@ -21,9 +22,9 @@ pub(super) fn pending_reason(most: usize) -> String {
 #[derive(Debug, Default)]
 pub(super) struct RoundReads {
     /// The wait steps switched off now, by DAG and task.
-    pub(super) switched_off: BTreeMap<(String, String), schedr_db::strikes::WaitStepStrikes>,
+    pub(super) switched_off: BTreeMap<(DagId, TaskId), schedr_db::strikes::WaitStepStrikes>,
     /// Each ready wait step's first start (`None`: never started).
-    pub(super) first_starts: BTreeMap<String, Option<Timestamp>>,
+    pub(super) first_starts: BTreeMap<TaskInstanceId, Option<Timestamp>>,
 }
 
 impl RoundReads {
@@ -31,14 +32,14 @@ impl RoundReads {
         db: &Database,
         ready: &[ReadyInstance],
     ) -> Result<Self, DispatchError> {
-        let waits: Vec<&str> = ready
+        let waits: Vec<&TaskInstanceId> = ready
             .iter()
             .filter(|r| {
                 r.dag
                     .task(&r.task_id)
                     .is_some_and(|t| matches!(t.kind, schedr_model::TaskKind::Sensor { .. }))
             })
-            .map(|r| r.instance_id.as_str())
+            .map(|r| &r.instance_id)
             .collect();
         if waits.is_empty() {
             return Ok(Self::default());
@@ -52,7 +53,7 @@ impl RoundReads {
         let started = db.first_starts(&waits).await?;
         let first_starts = waits
             .into_iter()
-            .map(|id| (id.to_owned(), started.get(id).copied()))
+            .map(|id| (id.clone(), started.get(id).copied()))
             .collect();
         Ok(Self {
             switched_off,
@@ -90,7 +91,7 @@ impl AssignReads {
                 upstream: mapping::Upstream::default(),
             });
         }
-        let wanted: BTreeSet<(String, TaskId)> = ready
+        let wanted: BTreeSet<(RunId, TaskId)> = ready
             .iter()
             .take(most)
             .filter_map(|one| Some((one, one.dag.task(&one.task_id)?)))
@@ -128,7 +129,9 @@ pub(super) fn extension_of(task: &schedr_model::Task) -> Option<(&str, &str)> {
 /// What a step's assignments count as they go.
 /// Waiting reasons found and not written yet, each `(instance ID, reason, its timeline line)`.
 #[derive(Debug, Default)]
-pub(crate) struct Waits(pub(super) Vec<(String, String, schedr_db::timeline::TimelineLine)>);
+pub(crate) struct Waits(
+    pub(super) Vec<(TaskInstanceId, String, schedr_db::timeline::TimelineLine)>,
+);
 
 impl Waits {
     /// `instance` waits for `reason` now, a change: kept with its timeline line, both stored by
@@ -140,11 +143,7 @@ impl Waits {
         } else {
             format!("waiting: {reason}")
         };
-        let task = (
-            instance.run_id.as_str(),
-            &instance.task_id,
-            instance.map_index,
-        );
+        let task = (&instance.run_id, &instance.task_id, instance.map_index);
         let line = crate::timeline::of_task(task, Level::Warning, line, now);
         self.0.push((instance.instance_id.clone(), reason, line));
     }
@@ -154,7 +153,7 @@ impl Waits {
     }
 
     /// The `(instance ID, reason)` pairs to write.
-    pub(super) fn pairs(&self) -> Vec<(String, String)> {
+    pub(super) fn pairs(&self) -> Vec<(TaskInstanceId, String)> {
         self.0
             .iter()
             .map(|(instance, reason, _)| (instance.clone(), reason.clone()))
@@ -208,12 +207,12 @@ impl Tally {
 #[derive(Debug, Clone)]
 pub(super) struct CodeMissing {
     pub(super) since: Timestamp,
-    pub(super) by: BTreeMap<String, String>,
+    pub(super) by: BTreeMap<WorkerId, String>,
     /// Those of `by` whose refusal was a service not ready (DN29), not code: the service it
     /// named (an extension task's, or one a Python task calls: decision 536; none, unnamed) and
     /// how many times it had become ready on that worker when it refused (DN37). Each worker's
     /// own: another's refusal changes nothing of it (agy's review of M5.3j).
-    pub(super) service: BTreeMap<String, (Option<String>, u64)>,
+    pub(super) service: BTreeMap<WorkerId, (Option<String>, u64)>,
 }
 
 /// A task's root, queue and parse's schedr version: what [`Dispatcher::needs`] reads.
@@ -223,7 +222,7 @@ pub(super) struct Wants {
     pub(super) queue: String,
     pub(super) parse_version: String,
     /// An extension task's extension and version (decision 527).
-    pub(super) extension: Option<(String, String)>,
+    pub(super) extension: Option<crate::workers::ExtensionRef>,
     /// The services it calls (decision 536).
     pub(super) services: Vec<schedr_model::task::ServiceUse>,
 }
@@ -272,7 +271,7 @@ pub(super) fn inputs_too_large() -> AttemptEnd {
 pub(super) async fn upstream_outcomes(
     db: &Database,
     dag: &schedr_model::Dag,
-    run_id: &str,
+    run_id: &RunId,
     task_id: &TaskId,
     read: Option<&mapping::Upstream>,
 ) -> Result<BTreeMap<String, String>, DispatchError> {
@@ -353,7 +352,7 @@ pub(super) fn decide(found: Option<&OtherRun>) -> Option<WaitEnd> {
 
 impl Dispatcher {
     /// Forgets every refusal of `worker_id`, and its new code: it is gone.
-    pub(super) fn forget_refusals_of(&mut self, worker_id: &str) {
+    pub(super) fn forget_refusals_of(&mut self, worker_id: &WorkerId) {
         self.code_missing.retain(|_, missing| {
             missing.by.remove(worker_id);
             missing.service.remove(worker_id);
@@ -372,7 +371,7 @@ impl Dispatcher {
     /// "service not ready" refusal once the worker's service has become ready since (its count
     /// past the refusal's); a "code missing" one once the worker has new code. Never one of a worker that refused
     /// the task for itself: it won't run it whatever comes back.
-    pub(super) fn answered_refusals(&self) -> Vec<(String, String)> {
+    pub(super) fn answered_refusals(&self) -> Vec<(TaskInstanceId, WorkerId)> {
         let mut answered = Vec::new();
         for (instance, missing) in &self.code_missing {
             let excluded = self.rejections.get(instance);
@@ -381,9 +380,10 @@ impl Dispatcher {
                     continue;
                 }
                 let able = match missing.service.get(worker) {
-                    Some((Some(extension), refused)) => self
-                        .workers
-                        .service_ready_since(worker, extension, *refused),
+                    Some((Some(extension), refused)) => {
+                        self.workers
+                            .service_ready_since(worker.as_str(), extension, *refused)
+                    }
                     Some((None, _)) => false,
                     None => self.new_code.contains(worker),
                 };
@@ -415,13 +415,13 @@ impl Dispatcher {
     }
 
     /// Whether `worker` is eligible now for a task that `wants` (as assignment reads it).
-    pub(super) fn eligible_for(&self, worker: &str, wants: &Wants) -> bool {
+    pub(super) fn eligible_for(&self, worker: &WorkerId, wants: &Wants) -> bool {
         let current = self.current_code.get(&wants.root);
         let needs = Needs {
             extension: wants
                 .extension
                 .as_ref()
-                .map(|(n, v)| (n.as_str(), v.as_str())),
+                .map(|e| (e.name.as_str(), e.version.as_str())),
             services: &wants.services,
             queue: &wants.queue,
             code: current.map(|(hashes, _)| (wants.root.as_str(), hashes)),
@@ -459,7 +459,7 @@ impl Dispatcher {
             self.prune_wants();
             return Ok(());
         }
-        let again: Vec<String> = answered
+        let again: Vec<TaskInstanceId> = answered
             .iter()
             .map(|(instance, _)| instance.clone())
             .collect::<BTreeSet<_>>()
@@ -490,7 +490,7 @@ impl Dispatcher {
     /// removed: B286), read from the database before memory changes. A moved cleanup's
     /// (`cleaning_up`) and one being assigned keep theirs.
     pub(super) async fn drop_refusals_not_waiting(&mut self) -> Result<(), DispatchError> {
-        let tracked: Vec<String> = self
+        let tracked: Vec<TaskInstanceId> = self
             .code_missing
             .keys()
             .chain(self.rejections.keys())
@@ -759,7 +759,7 @@ impl Dispatcher {
             match stopped {
                 Ok(stops) => outgoing.extend(stops),
                 Err(error) => {
-                    tracing::warn!(run_id, %error, "a removed DAG's run not wound down yet");
+                    tracing::warn!(%run_id, %error, "a removed DAG's run not wound down yet");
                 }
             }
         }
@@ -772,7 +772,7 @@ impl Dispatcher {
     pub(super) async fn cancel_unstarted(
         &mut self,
         in_round: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         open: &[schedr_db::attempts::StoredAttempt],
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, DispatchError> {
@@ -901,7 +901,7 @@ impl Dispatcher {
                 Ok(false) => {}
                 Err(error) => {
                     if let Unpark::These(ids) = &mut self.unpark {
-                        ids.insert(waiting.instance_id.clone());
+                        ids.insert(waiting.instance_id.as_str().to_owned());
                     }
                     return Err(error);
                 }
@@ -1057,7 +1057,8 @@ impl Dispatcher {
             .clone()
             .filter(|(handed, _)| wait.waited.as_ref().is_none_or(|(seen, _)| seen != handed));
         let found = match again {
-            Some(handed) => Some(handed),
+            // In a `RunOf` wait the run handed is a run's ID.
+            Some((handed, at)) => Some((RunId::new(handed), at)),
             None => self
                 .matching_run(
                     run_of,
@@ -1079,7 +1080,7 @@ impl Dispatcher {
                 schedr_config::masked::mask_data(output);
             }
             self.db
-                .hand_run(&waiting.instance_id, &run_id, ended)
+                .hand_run(&waiting.instance_id, run_id.as_str(), ended)
                 .await?;
             self.handing.insert(waiting.instance_id.clone(), result);
             return Ok(true);
@@ -1129,11 +1130,11 @@ impl Dispatcher {
             (None, Some((run, at))) => Some(Matching::EndedAfterRun(*at, run.clone())),
             (None, None) => Some(Matching::EndedAfter(since)),
         };
-        let task = run_of.task.as_ref().map(TaskId::as_str);
+        let task = run_of.task.as_ref();
         let Some(matching) = matching else {
             return Ok(None);
         };
-        let found = self.db.runs_of(run_of.dag.as_str(), task, matching).await?;
+        let found = self.db.runs_of(&run_of.dag, task, matching).await?;
         Ok(found
             .into_iter()
             .next()
@@ -1360,7 +1361,7 @@ impl Dispatcher {
             let until = now.checked_add(self.set_aside_for).unwrap_or(now);
             tracing::warn!(
                 %error,
-                run_id = one.run_id,
+                run_id = %one.run_id,
                 task_id = %one.task_id,
                 %until,
                 "a task's assignment failed on its own: set aside, the others go on"
@@ -1411,15 +1412,9 @@ impl Dispatcher {
                 picks.push((one, pick));
             }
         }
-        let claims: Vec<(&str, &str, &str)> = picks
+        let claims: Vec<(&TaskInstanceId, &WorkerId, &AttemptId)> = picks
             .iter()
-            .map(|(one, pick)| {
-                (
-                    one.instance_id.as_str(),
-                    pick.worker_id.as_str(),
-                    pick.attempt_id.as_str(),
-                )
-            })
+            .map(|(one, pick)| (&one.instance_id, &pick.worker_id, &pick.attempt_id))
             .collect();
         let tries = if claims.is_empty() {
             BTreeMap::new()
@@ -1429,7 +1424,7 @@ impl Dispatcher {
         let in_batch = picks.len() > 1;
         // The batch's upstream outcomes and outputs in one statement, not two or three a task
         // (M5.2a): each task's inputs and outcomes are built from it.
-        let wanted: BTreeSet<(String, TaskId)> = picks
+        let wanted: BTreeSet<(RunId, TaskId)> = picks
             .iter()
             .filter_map(|(one, _)| Some((one, one.dag.task(&one.task_id)?)))
             .flat_map(|(one, task)| {
@@ -1531,11 +1526,7 @@ impl Dispatcher {
         let Some(pick) = self.pick_one(in_round, now, ready, tally).await? else {
             return Ok(());
         };
-        let claim = [(
-            ready.instance_id.as_str(),
-            pick.worker_id.as_str(),
-            pick.attempt_id.as_str(),
-        )];
+        let claim = [(&ready.instance_id, &pick.worker_id, &pick.attempt_id)];
         let tries = self.db.claim_attempts(&claim, now).await?;
         let try_number = tries.get(&ready.instance_id).copied();
         self.build_one(
@@ -1573,7 +1564,7 @@ impl Dispatcher {
         if self.held_back(ready, task, tally, now).await? {
             return Ok(None);
         }
-        let excluded: BTreeSet<String> = self
+        let excluded: BTreeSet<WorkerId> = self
             .rejections
             .get(&ready.instance_id)
             .map(|r| r.keys().cloned().collect())
@@ -1601,7 +1592,7 @@ impl Dispatcher {
                         .or_else(|| self.workers.pick(needs, &excluded))
                 })?
             });
-        let Some(worker_id) = picked.map(str::to_owned) else {
+        let Some(worker_id) = picked.cloned() else {
             let (why, reason) = self.why_waiting(needs, &excluded);
             *tally.waiting.entry(why).or_default() += 1;
             if why == UNOFFERED {
@@ -1630,7 +1621,7 @@ impl Dispatcher {
             return Ok(None);
         };
         self.unoffered_since.remove(&ready.instance_id);
-        let attempt_id = uuid::Uuid::now_v7().to_string();
+        let attempt_id = AttemptId::new(uuid::Uuid::now_v7().to_string());
         self.take_slot(task, (&worker_id, &attempt_id), now);
         self.active.assigned(&attempt_id, ready);
         // Into a free slot, as a task given back must be: it may queue again later.
@@ -1741,8 +1732,8 @@ impl Dispatcher {
     }
 
     /// Gives back what [`Self::pick_one`] took for an assignment that doesn't go.
-    pub(super) fn unpick(&mut self, attempt_id: &str, tally: &mut Tally) {
-        self.workers.release(attempt_id);
+    pub(super) fn unpick(&mut self, attempt_id: &AttemptId, tally: &mut Tally) {
+        self.workers.release(attempt_id.as_str());
         self.active.remove(attempt_id);
         tally.assigned = tally.assigned.saturating_sub(1);
     }
@@ -1836,7 +1827,10 @@ impl Dispatcher {
         ready: &ReadyInstance,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
-        let Some((attempt_id, _)) = self.db.assign_attempt(&ready.instance_id, "", now).await?
+        let Some((attempt_id, _)) = self
+            .db
+            .assign_attempt(&ready.instance_id, &WorkerId::new(String::new()), now)
+            .await?
         else {
             return Ok(());
         };
@@ -1859,7 +1853,7 @@ impl Dispatcher {
         &mut self,
         in_round: &InRound,
         ready: &ReadyInstance,
-        attempt_id: &str,
+        attempt_id: &AttemptId,
         (assign, in_batch): (pb::AssignTask, bool),
         now: Timestamp,
     ) -> Result<Option<pb::MasterMessage>, DispatchError> {
@@ -1894,7 +1888,7 @@ impl Dispatcher {
     pub(super) fn take_slot(
         &mut self,
         task: &schedr_model::Task,
-        (worker, attempt): (&str, &str),
+        (worker, attempt): (&WorkerId, &AttemptId),
         now: Timestamp,
     ) {
         match task.kind {
@@ -1972,7 +1966,7 @@ impl Dispatcher {
         &mut self,
         in_round: &InRound,
         ready: &ReadyInstance,
-        attempt_id: &str,
+        attempt_id: &AttemptId,
         end: AttemptEnd,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
@@ -1988,7 +1982,7 @@ impl Dispatcher {
         &self,
         ready: &ReadyInstance,
     ) -> Result<Option<String>, DispatchError> {
-        let (dag, task) = (ready.dag.id.as_str(), ready.task_id.as_str());
+        let (dag, task) = (&ready.dag.id, &ready.task_id);
         if !self.is_switched_off(&ready.dag, task).await? {
             return Ok(None);
         }
@@ -2004,14 +1998,14 @@ impl Dispatcher {
     pub(crate) async fn is_switched_off(
         &self,
         dag: &schedr_model::Dag,
-        task: &str,
+        task: &TaskId,
     ) -> Result<bool, DispatchError> {
         let strikes = match &self.round_reads {
             Some(reads) => reads
                 .switched_off
-                .get(&(dag.id.to_string(), task.to_owned()))
+                .get(&(dag.id.clone(), task.clone()))
                 .cloned(),
-            None => self.db.wait_step_strikes(dag.id.as_str(), task).await?,
+            None => self.db.wait_step_strikes(&dag.id, task).await?,
         };
         let Some(strikes) = strikes else {
             return Ok(false);
@@ -2020,7 +2014,7 @@ impl Dispatcher {
             return Ok(false);
         }
         if self.code_is_gone(dag, strikes.off_code.as_deref().unwrap_or_default()) {
-            self.db.wait_step_on_new_code(dag.id.as_str(), task).await?;
+            self.db.wait_step_on_new_code(&dag.id, task).await?;
             return Ok(false);
         }
         Ok(true)
@@ -2065,7 +2059,7 @@ impl Dispatcher {
     pub(super) fn why_waiting(
         &self,
         needs: Needs<'_>,
-        excluded: &BTreeSet<String>,
+        excluded: &BTreeSet<WorkerId>,
     ) -> (&'static str, String) {
         let queue = needs.queue;
         let serving: Vec<_> = self.workers.serving(queue).collect();
@@ -2187,21 +2181,21 @@ impl Dispatcher {
     pub(super) fn assign_message(
         &self,
         ready: &ReadyInstance,
-        worker_id: &str,
-        attempt_id: &str,
+        worker_id: &WorkerId,
+        attempt_id: &AttemptId,
         try_number: u32,
         (inputs, outcomes, params): (Vec<u8>, BTreeMap<String, String>, Vec<u8>),
     ) -> pb::AssignTask {
         let task = ready.dag.task(&ready.task_id);
         let external = inputs.len() > INLINE_INPUTS_LIMIT;
         pb::AssignTask {
-            attempt_id: attempt_id.to_owned(),
+            attempt_id: attempt_id.as_str().to_owned(),
             task_id: ready.task_id.to_string(),
             map_index: ready.map_index,
             try_number,
             run: Some(pb::RunInfo {
                 params_json: params,
-                run_id: ready.run_id.clone(),
+                run_id: ready.run_id.as_str().to_owned(),
                 kind: run_kind_to_proto(ready.run_kind),
                 planned_for: Some(proto_time(ready.planned_for)),
                 since: Some(proto_time(ready.since)),
@@ -2223,7 +2217,7 @@ impl Dispatcher {
                 .get(&ready.dag.location.root)
                 .and_then(|_| {
                     self.workers
-                        .get(worker_id)?
+                        .get(worker_id.as_str())?
                         .roots
                         .get(&ready.dag.location.root)
                 })
@@ -2284,7 +2278,11 @@ impl Dispatcher {
         let Some(why) = self.switched_off(ready).await? else {
             return Ok(false);
         };
-        if let Some((attempt_id, _)) = self.db.assign_attempt(&ready.instance_id, "", now).await? {
+        if let Some((attempt_id, _)) = self
+            .db
+            .assign_attempt(&ready.instance_id, &WorkerId::new(String::new()), now)
+            .await?
+        {
             let end = failed_by_master(schedr_model::runner::SWITCHED_OFF, "SwitchedOff", &why);
             self.end_ready(in_round, ready, &attempt_id, end, now)
                 .await?;

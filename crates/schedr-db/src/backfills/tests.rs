@@ -1,5 +1,5 @@
 use pretty_assertions::assert_eq;
-use schedr_model::{Dag, RunKind};
+use schedr_model::{Dag, RunId, RunKind, WorkerId};
 use serde_json::json;
 
 use super::*;
@@ -23,7 +23,7 @@ async fn with_dag() -> (Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-10-01T00:00:00Z"),
             files: &[],
         })
@@ -71,7 +71,7 @@ async fn insert(
     (kind, state): (RunKind, RunState),
     planned_for: &str,
     backfill_id: Option<&str>,
-) -> String {
+) -> RunId {
     let dag_id = sync();
     db.insert_run(&NewRun {
         params: &crate::runs::NO_PARAMS,

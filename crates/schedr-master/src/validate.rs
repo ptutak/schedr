@@ -615,7 +615,7 @@ pub struct Checks<'a> {
     /// The extensions the connected workers offer, by name and version (decision 510): a DAG
     /// asking for one none offers is warned about, not refused (one may connect later); none
     /// when unknown (not checked).
-    pub extensions: Option<&'a BTreeSet<(String, String)>>,
+    pub extensions: Option<&'a BTreeSet<crate::workers::ExtensionRef>>,
     /// The names of `[parcels.contacts]` (decision 549): a `Parcel(to=Contact(...))` naming
     /// another is refused; none when unknown (not checked).
     pub contacts: Option<&'a BTreeSet<String>>,

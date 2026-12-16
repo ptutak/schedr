@@ -5,6 +5,8 @@
 //! (`WorkerClock.handled_sequence`) covers it as soon as it is handled, whatever task assignments
 //! before it wait in its queue.
 
+use schedr_model::TriggerInstanceId;
+use schedr_model::WorkerId;
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
@@ -75,12 +77,12 @@ impl StreamRead {
     }
 
     /// Whether a `TriggerStopped` of `instance` read on it waits to be handled.
-    fn stop_waits(&self, instance: &str) -> bool {
+    fn stop_waits(&self, instance: &TriggerInstanceId) -> bool {
         self.stops.get(instance).is_some_and(|n| *n > 0)
     }
 
     /// What it says of `instance` (see [`TriggerWord`]), a stop waiting aside (the caller's).
-    fn word(&self, instance: &str) -> TriggerWord {
+    fn word(&self, instance: &TriggerInstanceId) -> TriggerWord {
         let Some(sent) = self.triggers.get(instance) else {
             return TriggerWord::Unsettled;
         };
@@ -97,7 +99,10 @@ impl StreamRead {
     /// A heartbeat, having handled up to `handled`, listed `listed`: whether a trigger's word may
     /// have changed.
     fn report(&mut self, handled: u64, listed: &[String]) -> bool {
-        let listed: BTreeSet<String> = listed.iter().cloned().collect();
+        let listed: BTreeSet<TriggerInstanceId> = listed
+            .iter()
+            .map(|instance| TriggerInstanceId::new(instance.as_str()))
+            .collect();
         let news = self.triggers.iter().any(|(instance, sent)| {
             sent.first().is_some_and(|first| first <= handled) && !listed.contains(instance)
         });
@@ -118,8 +123,8 @@ impl Arrivals {
     /// loop, whichever side records first (agy's review of decision note 53).
     pub fn trigger_sent(
         &self,
-        (worker_id, stream): (&str, u64),
-        instance: &str,
+        (worker_id, stream): (&WorkerId, u64),
+        instance: &TriggerInstanceId,
         kind: TriggerMessage,
         (number, at): (u64, Timestamp),
     ) {
@@ -152,7 +157,7 @@ impl Arrivals {
     }
 
     /// `instance`'s assignment to `worker_id` was never sent: it never started there.
-    pub fn trigger_unsent(&self, worker_id: &str, instance: &str) {
+    pub fn trigger_unsent(&self, worker_id: &WorkerId, instance: &TriggerInstanceId) {
         let mut inner = self.inner();
         inner
             .triggers_unsent
@@ -165,7 +170,7 @@ impl Arrivals {
     /// `listed` as its running triggers.
     pub fn trigger_report(
         &self,
-        (worker_id, stream): (&str, u64),
+        (worker_id, stream): (&WorkerId, u64),
         handled: u64,
         listed: &[String],
     ) {
@@ -188,7 +193,7 @@ impl Arrivals {
     /// processed (a cancel it covers timed from `at`) and received.
     pub fn message_read(
         &self,
-        (worker_id, stream): (&str, u64),
+        (worker_id, stream): (&WorkerId, u64),
         message: &pb::WorkerMessage,
         at: Timestamp,
     ) {
@@ -206,7 +211,10 @@ impl Arrivals {
                 read.report(handled, &beat.running_triggers)
             }
             Some(worker_message::Message::TriggerStopped(stopped)) => {
-                *read.stops.entry(stopped.instance_id.clone()).or_insert(0) += 1;
+                *read
+                    .stops
+                    .entry(TriggerInstanceId::new(stopped.instance_id.clone()))
+                    .or_insert(0) += 1;
                 false
             }
             _ => false,
@@ -222,7 +230,11 @@ impl Arrivals {
 
     /// A `TriggerStopped` of `instance` was read on `worker_id`'s stream `stream`, to be
     /// handled.
-    pub fn trigger_stop_arrived(&self, (worker_id, stream): (&str, u64), instance: &str) {
+    pub fn trigger_stop_arrived(
+        &self,
+        (worker_id, stream): (&WorkerId, u64),
+        instance: &TriggerInstanceId,
+    ) {
         let mut inner = self.inner();
         if let Some(read) = inner
             .streams
@@ -235,7 +247,11 @@ impl Arrivals {
 
     /// The `TriggerStopped`s of `instances` read on `worker_id`'s stream `stream` were handled
     /// (or failed to be).
-    pub fn trigger_stops_handled(&self, (worker_id, stream): (&str, u64), instances: &[String]) {
+    pub fn trigger_stops_handled(
+        &self,
+        (worker_id, stream): (&WorkerId, u64),
+        instances: &[TriggerInstanceId],
+    ) {
         let mut inner = self.inner();
         let Some(read) = inner
             .streams
@@ -260,7 +276,12 @@ impl Arrivals {
     /// `its_process`'s, the process the run was given to (Codex's review: a cancel of an older
     /// process's run, delivered to the new one and handled there, says nothing of the older).
     #[must_use]
-    pub fn trigger_word(&self, worker_id: &str, instance: &str, its_process: bool) -> TriggerWord {
+    pub fn trigger_word(
+        &self,
+        worker_id: &WorkerId,
+        instance: &TriggerInstanceId,
+        its_process: bool,
+    ) -> TriggerWord {
         let inner = self.inner();
         let read = inner.streams.get(worker_id);
         // A stop waiting comes first, whoever's stream: it is that run's word.
@@ -295,7 +316,7 @@ impl Arrivals {
     /// A message of `worker_id`'s stream `stream`, arriving `at` (master time), said it had
     /// processed the master's messages up to `number` (unstarted assignments it holds included):
     /// a trigger's cancel it covers timed from `at` (decision note 53).
-    pub fn processed(&self, worker_id: &str, stream: u64, number: u64, at: Timestamp) {
+    pub fn processed(&self, worker_id: &WorkerId, stream: u64, number: u64, at: Timestamp) {
         let mut inner = self.inner();
         let Some(read) = inner
             .streams
@@ -311,7 +332,7 @@ impl Arrivals {
 
     /// A message of `worker_id`'s stream `stream` said it had received the master's messages up
     /// to `number`.
-    pub fn received(&self, worker_id: &str, stream: u64, number: u64) {
+    pub fn received(&self, worker_id: &WorkerId, stream: u64, number: u64) {
         if let Some(read) = self
             .inner()
             .streams
@@ -325,7 +346,7 @@ impl Arrivals {
     /// What `worker_id`'s stream `stream` last said it had processed and received of the
     /// master's messages, for a log.
     #[must_use]
-    pub fn processed_and_received(&self, worker_id: &str, stream: u64) -> Option<(u64, u64)> {
+    pub fn processed_and_received(&self, worker_id: &WorkerId, stream: u64) -> Option<(u64, u64)> {
         self.inner()
             .streams
             .get(worker_id)
@@ -359,12 +380,17 @@ mod tests {
     #[test]
     fn another_streams_facts_are_not_this_ones() {
         let arrivals = Arrivals::default();
-        let old = arrivals.new_stream("w1");
-        arrivals.trigger_sent(("w1", old), "t1", TriggerMessage::Cancel, (1, at(0)));
-        let new = arrivals.new_stream("w1");
-        arrivals.processed("w1", new, 1, at(40_001));
+        let old = arrivals.new_stream(&WorkerId::new("w1"));
+        arrivals.trigger_sent(
+            (&WorkerId::new("w1"), old),
+            &TriggerInstanceId::new("t1"),
+            TriggerMessage::Cancel,
+            (1, at(0)),
+        );
+        let new = arrivals.new_stream(&WorkerId::new("w1"));
+        arrivals.processed(&WorkerId::new("w1"), new, 1, at(40_001));
         assert_eq!(
-            arrivals.trigger_word("w1", "t1", true),
+            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
             TriggerWord::Unsettled
         );
     }
@@ -372,20 +398,30 @@ mod tests {
     #[test]
     fn a_cancel_is_timed_from_when_it_was_heard_handled_and_only_once() {
         let arrivals = Arrivals::default();
-        let stream = arrivals.new_stream("w1");
-        arrivals.trigger_sent(("w1", stream), "t1", TriggerMessage::Cancel, (3, at(0)));
-        arrivals.trigger_sent(("w1", stream), "t1", TriggerMessage::Cancel, (5, at(0)));
-        arrivals.processed("w1", stream, 3, at(1_000));
+        let stream = arrivals.new_stream(&WorkerId::new("w1"));
+        arrivals.trigger_sent(
+            (&WorkerId::new("w1"), stream),
+            &TriggerInstanceId::new("t1"),
+            TriggerMessage::Cancel,
+            (3, at(0)),
+        );
+        arrivals.trigger_sent(
+            (&WorkerId::new("w1"), stream),
+            &TriggerInstanceId::new("t1"),
+            TriggerMessage::Cancel,
+            (5, at(0)),
+        );
+        arrivals.processed(&WorkerId::new("w1"), stream, 3, at(1_000));
         assert!(arrivals.take_trigger_news());
-        arrivals.processed("w1", stream, 5, at(2_000));
+        arrivals.processed(&WorkerId::new("w1"), stream, 5, at(2_000));
         assert!(!arrivals.take_trigger_news(), "heard once");
         assert_eq!(
-            arrivals.trigger_word("w1", "t1", true),
+            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
             TriggerWord::CancelHandled(at(1_000))
         );
         arrivals.keep_triggers(&BTreeSet::new());
         assert_eq!(
-            arrivals.trigger_word("w1", "t1", true),
+            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
             TriggerWord::Unsettled
         );
     }
@@ -393,12 +429,17 @@ mod tests {
     #[test]
     fn a_report_read_late_doesnt_replace_a_later_one() {
         let arrivals = Arrivals::default();
-        let stream = arrivals.new_stream("w1");
-        arrivals.trigger_sent(("w1", stream), "t1", TriggerMessage::Assign, (3, at(0)));
-        arrivals.trigger_report(("w1", stream), 4, &["t1".to_owned()]);
-        arrivals.trigger_report(("w1", stream), 2, &[]);
+        let stream = arrivals.new_stream(&WorkerId::new("w1"));
+        arrivals.trigger_sent(
+            (&WorkerId::new("w1"), stream),
+            &TriggerInstanceId::new("t1"),
+            TriggerMessage::Assign,
+            (3, at(0)),
+        );
+        arrivals.trigger_report((&WorkerId::new("w1"), stream), 4, &["t1".to_owned()]);
+        arrivals.trigger_report((&WorkerId::new("w1"), stream), 2, &[]);
         assert_eq!(
-            arrivals.trigger_word("w1", "t1", true),
+            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
             TriggerWord::Unsettled
         );
     }
@@ -408,8 +449,13 @@ mod tests {
         // Codex's second review of decision note 53: one update for a `TriggerStopped`, its stop
         // waiting recorded with the clock that shows its cancel handled.
         let arrivals = Arrivals::default();
-        let stream = arrivals.new_stream("w1");
-        arrivals.trigger_sent(("w1", stream), "t1", TriggerMessage::Cancel, (3, at(0)));
+        let stream = arrivals.new_stream(&WorkerId::new("w1"));
+        arrivals.trigger_sent(
+            (&WorkerId::new("w1"), stream),
+            &TriggerInstanceId::new("t1"),
+            TriggerMessage::Cancel,
+            (3, at(0)),
+        );
         let stopped = pb::WorkerMessage {
             message: Some(worker_message::Message::TriggerStopped(
                 pb::TriggerStopped {
@@ -424,14 +470,17 @@ mod tests {
                 held_sequences: Vec::new(),
             }),
         };
-        arrivals.message_read(("w1", stream), &stopped, at(1_000));
+        arrivals.message_read((&WorkerId::new("w1"), stream), &stopped, at(1_000));
         assert_eq!(
-            arrivals.trigger_word("w1", "t1", true),
+            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
             TriggerWord::StopWaits
         );
-        arrivals.trigger_stops_handled(("w1", stream), &["t1".to_owned()]);
+        arrivals.trigger_stops_handled(
+            (&WorkerId::new("w1"), stream),
+            &[TriggerInstanceId::new("t1".to_owned())],
+        );
         assert_eq!(
-            arrivals.trigger_word("w1", "t1", true),
+            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
             TriggerWord::CancelHandled(at(1_000))
         );
     }
@@ -441,22 +490,32 @@ mod tests {
         // agy's review of decision note 53: the worker's answer read first, then delivery's
         // record of the cancel's number: handled all the same, and the loop woken.
         let arrivals = Arrivals::default();
-        let stream = arrivals.new_stream("w1");
-        arrivals.processed("w1", stream, 3, at(1_000));
+        let stream = arrivals.new_stream(&WorkerId::new("w1"));
+        arrivals.processed(&WorkerId::new("w1"), stream, 3, at(1_000));
         assert!(!arrivals.take_trigger_news());
-        arrivals.trigger_sent(("w1", stream), "t1", TriggerMessage::Cancel, (3, at(1_005)));
+        arrivals.trigger_sent(
+            (&WorkerId::new("w1"), stream),
+            &TriggerInstanceId::new("t1"),
+            TriggerMessage::Cancel,
+            (3, at(1_005)),
+        );
         assert_eq!(
-            arrivals.trigger_word("w1", "t1", true),
+            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
             TriggerWord::CancelHandled(at(1_005))
         );
         assert!(arrivals.take_trigger_news());
         // A report leaving an assignment out, read before its record: the loop woken too.
-        arrivals.trigger_report(("w1", stream), 4, &[]);
+        arrivals.trigger_report((&WorkerId::new("w1"), stream), 4, &[]);
         let _ = arrivals.take_trigger_news();
-        arrivals.trigger_sent(("w1", stream), "t2", TriggerMessage::Assign, (4, at(1_010)));
+        arrivals.trigger_sent(
+            (&WorkerId::new("w1"), stream),
+            &TriggerInstanceId::new("t2"),
+            TriggerMessage::Assign,
+            (4, at(1_010)),
+        );
         assert!(arrivals.take_trigger_news());
         assert_eq!(
-            arrivals.trigger_word("w1", "t2", true),
+            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t2"), true),
             TriggerWord::NotThere
         );
     }
@@ -464,7 +523,7 @@ mod tests {
     #[test]
     fn an_assignment_never_sent_wakes_the_loop() {
         let arrivals = Arrivals::default();
-        arrivals.trigger_unsent("w1", "t1");
+        arrivals.trigger_unsent(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"));
         assert!(arrivals.take_trigger_news());
         assert!(arrivals.has_trigger_facts());
         arrivals.keep_triggers(&BTreeSet::new());

@@ -66,7 +66,7 @@ impl RunView {
 impl From<&RunRecord> for RunView {
     fn from(run: &RunRecord) -> Self {
         Self {
-            run_id: run.id.clone(),
+            run_id: run.id.as_str().to_owned(),
             dag_id: run.dag_id.to_string(),
             kind: run.kind.to_string(),
             state: run.state.to_string(),
@@ -77,7 +77,7 @@ impl From<&RunRecord> for RunView {
             started_at: run.started_at,
             ended_at: run.ended_at,
             late_failure: run.late_failure.clone(),
-            parent_run_id: run.parent_run_id.clone(),
+            parent_run_id: run.parent_run_id.clone().map(String::from),
             backfill: run.backfill.as_ref().map(|b| RunBackfillView {
                 backfill_id: b.id.clone(),
                 index: b.index,

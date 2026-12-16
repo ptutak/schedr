@@ -53,8 +53,46 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 2 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 1 | B371: a heartbeat arriving while a worker's loss is being stored is still answered: the worker goes on with attempts that ended lost (Suspected) | 3 | high | rare | reliability |
+| 2 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 3 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 4 | B372: the federation UI test's standalone on SQLite was gone once in a loaded integration run (Suspected) | 1 | low | rare | tests |
+
+## B372: the federation UI test's standalone on SQLite was gone once in a loaded integration run (Suspected)
+
+- **Rating:** severity **low**, probability **rare**, tests (score 1): `one_ui_shows_a_federation_of_standalones_and_a_distributed_deployment` failed once under load: its SQLite standalone couldn't be reached.
+- **Found:** 2026-12-16, in one of five local integration runs of R1.5.2f (passed in the other
+  four): after 60 s the page still said `Unavailable: lite: can't reach the schedr server`, the
+  Postgres standalone and the distributed deployment shown.
+- **Suspected cause:** B368's. The test starts `standalone --migrate` itself, so the migration and
+  the first writes run on the tests' 2 s query limit and 6 s lease, and one write held up past it
+  ends the process (an hour before, `db migrate` in another test ended so, a write at 2.1 s). Not
+  shown: the standalone's log isn't printed when the test fails.
+- **To confirm:** print the three clusters' logs in the assertion; hold the SQLite file's write
+  lock for over 2 s as the standalone starts.
+- **A fix:** the standalones migrate through `Cluster::migrate` first, and the assertion prints
+  their logs.
+
+## B371: a heartbeat arriving while a worker's loss is being stored is still answered: the worker goes on with attempts that ended lost (Suspected)
+
+- **Rating:** severity **high**, probability **rare**, reliability (score 3): a silent worker heard again in the moment its loss is being stored is answered once more, and runs on (or starts what waited in its queue) though its attempts ended `lost`.
+- **Found:** 2026-12-16, by Claude, reading the service after the clock simulator's failure in
+  CI's Stress run 49808447276 (B370: there the simulator alone was wrong). `round_rest`
+  (`core/round_parts.rs`) lists the workers silent past their lease, then `forget`
+  (`core/cleanup.rs`) stores each one's loss in a transaction and takes its session out only
+  after it. Meanwhile the stream's reader, outside the core's lock, finds the session current,
+  notes the arrival and answers the heartbeat (`HeartbeatAcks::heard`): the answer moves the
+  worker's cutoff on, so it may start an attempt waiting in its queue, or not stop a task whose
+  cleanup is moving, until it sees its stream end. The window is the transaction's length
+  (milliseconds; up to the query timeout with a stalled database), and longer for the later
+  ones of several workers lost in one round.
+- **To confirm:** a core test with the database's write lock held by another connection while the
+  tick stores the loss: the worker's session is still current meanwhile.
+- **A fix:** the rule: a worker is judged lost only once nothing answers it any more. Its session
+  is taken out first (`not_live`), its last word read again after (an arrival is noted before its
+  answer is sent, so an answer given is always seen), and only if it is still silent past the
+  lease is the loss stored; heard since, it is a disconnected worker, which registers again.
+- **Planned:** right after R1.5.2f (the user, 2026-12-16).
 
 ## B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7)
 

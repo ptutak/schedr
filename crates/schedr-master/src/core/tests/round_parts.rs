@@ -1,6 +1,7 @@
 //! Tests of the round, its parts and commands.
 
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 
 use super::*;
 
@@ -18,7 +19,7 @@ async fn a_tick_applies_commands_and_assigns_the_task_which_then_runs_to_the_end
     );
     assert_eq!(assign.expected_code_hash, "h1");
     assert_eq!(
-        core.inputs(&assign.attempt_id).await.unwrap(),
+        core.inputs(&hold(&assign.attempt_id)).await.unwrap(),
         Some(b"{}".to_vec())
     );
 
@@ -28,7 +29,9 @@ async fn a_tick_applies_commands_and_assigns_the_task_which_then_runs_to_the_end
         ..pb::Started::default()
     });
     assert_eq!(
-        core.handle_in_round("w1", started, ts(NOW)).await.unwrap(),
+        core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+            .await
+            .unwrap(),
         []
     );
     let finished = worker_message::Message::Finished(pb::Finished {
@@ -37,12 +40,15 @@ async fn a_tick_applies_commands_and_assigns_the_task_which_then_runs_to_the_end
         output_json: b"null".to_vec(),
         ..pb::Finished::default()
     });
-    let ack = core.handle_in_round("w1", finished, ts(NOW)).await.unwrap();
+    let ack = core
+        .handle_in_round(&WorkerId::new("w1"), finished, ts(NOW))
+        .await
+        .unwrap();
     assert!(matches!(
         message(&ack[0]),
         master_message::Message::FinishedAck(_)
     ));
-    assert_eq!(core.inputs(&assign.attempt_id).await.unwrap(), None);
+    assert_eq!(core.inputs(&hold(&assign.attempt_id)).await.unwrap(), None);
     let runs = core
         .db
         .dag_runs(&DagId::new("sync").unwrap(), None, 10)
@@ -56,30 +62,30 @@ fn an_unsent_assignment_never_started_on_its_worker_until_it_is_sent() {
     // Grok's review of B240: a send that didn't leave is proof for that worker only, and a
     // later real send (to it again, a moved cleanup say) needs the echo once more.
     let arrivals = Arrivals::default();
-    arrivals.unsent("w1", &hold("a1"));
-    assert!(arrivals.never_started("w1", &hold("a1")));
+    arrivals.unsent(&WorkerId::new("w1"), &hold("a1"));
+    assert!(arrivals.never_started(&WorkerId::new("w1"), &hold("a1")));
     assert!(
-        !arrivals.never_started("w2", &hold("a1")),
+        !arrivals.never_started(&WorkerId::new("w2"), &hold("a1")),
         "another worker's"
     );
-    let stream = arrivals.new_stream("w1");
-    arrivals.assigned("w1", stream, &hold("a1"), 3);
+    let stream = arrivals.new_stream(&WorkerId::new("w1"));
+    arrivals.assigned(&WorkerId::new("w1"), stream, &hold("a1"), 3);
     assert!(
-        !arrivals.never_started("w1", &hold("a1")),
+        !arrivals.never_started(&WorkerId::new("w1"), &hold("a1")),
         "sent now: not handled yet"
     );
-    arrivals.read("w1", stream, 3);
-    assert!(arrivals.never_started("w1", &hold("a1")));
-    arrivals.unsent("w1", &hold("a2"));
-    arrivals.forget("w1");
+    arrivals.read(&WorkerId::new("w1"), stream, 3);
+    assert!(arrivals.never_started(&WorkerId::new("w1"), &hold("a1")));
+    arrivals.unsent(&WorkerId::new("w1"), &hold("a2"));
+    arrivals.forget(&WorkerId::new("w1"));
     assert!(
-        !arrivals.never_started("w1", &hold("a2")),
+        !arrivals.never_started(&WorkerId::new("w1"), &hold("a2")),
         "forgotten with its worker"
     );
-    arrivals.unsent("w1", &hold("a3"));
-    let _ = arrivals.new_stream("w1");
+    arrivals.unsent(&WorkerId::new("w1"), &hold("a3"));
+    let _ = arrivals.new_stream(&WorkerId::new("w1"));
     assert!(
-        !arrivals.never_started("w1", &hold("a3")),
+        !arrivals.never_started(&WorkerId::new("w1"), &hold("a3")),
         "its registration decided it"
     );
 }
@@ -159,12 +165,12 @@ async fn a_resume_whose_follow_up_failed_is_retried_in_later_rounds() {
         async move { db.insert_command(&command, "anna", ts(NOW)).await.unwrap() }
     };
     ask(schedr_model::commands::Command::DrainWorker {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
     })
     .await;
     core.tick(later(1)).await.unwrap();
     ask(schedr_model::commands::Command::ResumeWorker {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
     })
     .await;
     rename_table(&core, "parse_results", "parse_results_away").await;
@@ -204,7 +210,7 @@ async fn a_workers_answer_to_a_connections_job_fills_in_its_command() {
     };
     // Another worker's answer to it is dropped.
     core.handle_in_round(
-        "w9",
+        &WorkerId::new("w9"),
         worker_message::Message::ConnectionJobDone(done()),
         ts(NOW),
     )
@@ -212,7 +218,7 @@ async fn a_workers_answer_to_a_connections_job_fills_in_its_command() {
     .unwrap();
     assert_eq!(stored(&core, &id).await["jobs"][0]["state"], "running");
     core.handle_in_round(
-        "w1",
+        &WorkerId::new("w1"),
         worker_message::Message::ConnectionJobDone(done()),
         ts(NOW),
     )
@@ -230,7 +236,7 @@ async fn a_workers_answer_to_a_connections_job_fills_in_its_command() {
     };
     assert!(matches!(
         core.handle_in_round(
-            "w1",
+            &WorkerId::new("w1"),
             worker_message::Message::ConnectionJobDone(bad),
             ts(NOW)
         )
@@ -283,7 +289,7 @@ async fn a_turn_is_refused_what_the_round_handles() {
         worker_message::Message::Rejected(pb::Rejected::default()),
         worker_message::Message::Deregister(pb::Deregister {}),
     ] {
-        let refused = core.handle("w1", message, ts(NOW)).await;
+        let refused = core.handle(&WorkerId::new("w1"), message, ts(NOW)).await;
         assert!(
             matches!(refused, Err(CoreError::BadMessage { ref reason, .. }) if reason.contains("round")),
             "{refused:?}"

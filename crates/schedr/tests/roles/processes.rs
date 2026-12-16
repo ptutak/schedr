@@ -36,8 +36,7 @@ fn a_master_restarted_on_its_kept_port_waits_for_it_to_be_free() {
     // B257: between a master's kill and its restart, another process can be handed its kept
     // port; the test cluster starts it again until the port is free.
     let mut cluster = Cluster::new(None, "100ms");
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     cluster.start("master");
     let port = cluster.grpc_port.unwrap();
     cluster.kill("master");
@@ -154,8 +153,7 @@ fn a_worker_needs_its_master_url() {
 #[test]
 fn a_role_stops_on_sigterm() {
     let mut cluster = Cluster::new(None, "100ms");
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     cluster.start("webserver");
     cluster.wait("the API to answer", || {
         cluster.cli_json(&["dags", "list"]).is_some()
@@ -188,8 +186,7 @@ fn a_master_with_a_worker_attached_stops_on_sigterm() {
     // B200: the worker's stream used to keep the master's gRPC server, and so the master,
     // waiting for ever once its lease was given back.
     let mut cluster = Cluster::new(None, "100ms");
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     for role in ["master", "webserver", "worker"] {
         cluster.start(role);
     }

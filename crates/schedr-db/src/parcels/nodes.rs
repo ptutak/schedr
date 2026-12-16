@@ -3,10 +3,11 @@
 //! in between queues it once (`send_parcel` keeps one per ID); a retry takes the ID its first
 //! attempt recorded, so the receiving depot drops the repeat.
 
+use schedr_model::AttemptId;
+use schedr_model::{Dag, RunId, RunKind, TaskId, TaskInstanceId};
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use schedr_model::{Dag, RunKind, TaskId};
 use uuid::Uuid;
 
 use super::OutState;
@@ -25,11 +26,11 @@ pub(crate) use parcel_attempts_from;
 #[derive(Debug, Clone)]
 pub struct ParcelAttempt {
     /// The attempt's ID.
-    pub id: String,
+    pub id: AttemptId,
     /// Its task instance.
-    pub instance_id: String,
+    pub instance_id: TaskInstanceId,
     /// Its run.
-    pub run_id: String,
+    pub run_id: RunId,
     /// Its task.
     pub task_id: TaskId,
     /// Its instance's map index (-1: not mapped).
@@ -63,10 +64,10 @@ impl Database {
     /// [`DbError`] if a statement fails.
     pub async fn start_parcel_attempt(
         &self,
-        instance_id: &str,
+        instance_id: &TaskInstanceId,
         parcel_id: &str,
         now: Timestamp,
-    ) -> Result<Option<(String, u32, String)>, DbError> {
+    ) -> Result<Option<(AttemptId, u32, String)>, DbError> {
         const CLAIM: &str = "UPDATE task_instances SET state = 'running', \
             try_number = try_number + 1, ready_at = NULL, queued_reason = NULL, updated_at = $1{ts} \
             WHERE id = $2{uuid} AND state = 'queued'";
@@ -101,7 +102,8 @@ impl Database {
                 None
             }
         });
-        Ok(started.map(|(n, parcel_id)| (id, u32::try_from(n).unwrap_or(0), parcel_id)))
+        Ok(started
+            .map(|(n, parcel_id)| (AttemptId::new(id), u32::try_from(n).unwrap_or(0), parcel_id)))
     }
 
     /// The `Parcel` nodes' attempts still open, each with its Parcel's state in the outbox.
@@ -144,9 +146,9 @@ impl Database {
         let mut found = Vec::with_capacity(rows.len());
         for row in rows {
             found.push(ParcelAttempt {
-                id: row.0,
-                instance_id: row.1,
-                run_id: row.2,
+                id: row.0.into(),
+                instance_id: row.1.into(),
+                run_id: row.2.into(),
                 task_id: TaskId::new(&row.3).map_err(|e| DbError::InvalidData {
                     what: "task_instances.task_id",
                     reason: e.to_string(),
@@ -173,8 +175,8 @@ impl Database {
     /// [`DbError`] if the query fails.
     pub async fn parcel_id_of(
         &self,
-        run_id: &str,
-        task_id: &str,
+        run_id: &RunId,
+        task_id: &TaskId,
     ) -> Result<Option<String>, DbError> {
         const SENT: &str = "SELECT a.parcel_id{text} FROM attempts a \
             JOIN task_instances t ON t.id = a.task_instance_id \

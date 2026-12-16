@@ -2,6 +2,7 @@
 //! declares, by worker, and a row a minute per worker and series, rolled up per 15 minutes
 //! across workers as the processes' samples are (see [`crate::samples`]).
 
+use schedr_model::WorkerId;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
@@ -22,7 +23,7 @@ pub struct SeenVersion {
     /// Its version.
     pub version: String,
     /// The worker.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// Its declarations and series cap, when sent.
     pub declared: Option<(Declarations, u32)>,
 }
@@ -35,7 +36,7 @@ pub struct ExtensionVersion {
     /// Its version.
     pub version: String,
     /// The worker that ran it.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// Its metrics and page.
     pub declarations: Declarations,
     /// The most series each metric keeps.
@@ -206,7 +207,7 @@ pub struct ExtensionSample {
     /// Its version.
     pub version: String,
     /// The worker; empty in a rollup.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// The metric.
     pub metric: String,
     /// Its labels' values.
@@ -226,7 +227,7 @@ fn sample_of(row: SampleRow) -> Result<ExtensionSample, DbError> {
     Ok(ExtensionSample {
         name,
         version,
-        worker_id,
+        worker_id: worker_id.into(),
         metric,
         labels: from_json("extension_samples.labels", &labels)?,
         step_s: u32::try_from(step_s).unwrap_or(0),
@@ -246,7 +247,7 @@ impl Database {
         &self,
         name: &str,
         version: &str,
-        worker_id: &str,
+        worker_id: &WorkerId,
         declared: Option<(&Declarations, u32)>,
         now: Timestamp,
     ) -> Result<(), DbError> {
@@ -347,7 +348,7 @@ impl Database {
                     Ok(ExtensionVersion {
                         name,
                         version,
-                        worker_id,
+                        worker_id: worker_id.into(),
                         declarations: from_json("extension_versions.declarations", &declarations)?,
                         max_series: u32::try_from(max_series).unwrap_or(1),
                         seen_at: parse_time("extension_versions.seen_at", &seen_at)?,
@@ -369,7 +370,7 @@ impl Database {
         // primary key's first columns (agy's review: without `name`, a whole table's scan).
         const STORED: &str = "SELECT version, worker_id, metric, labels, data \
             FROM extension_samples WHERE name = $1 AND step_s = $2 AND at = $3{ts}";
-        type Key = (String, String, String, i64, String, String);
+        type Key = (String, String, WorkerId, i64, String, String);
         let mut merged: BTreeMap<Key, ExtensionSample> = BTreeMap::new();
         for sample in samples {
             let key = (
@@ -402,7 +403,7 @@ impl Database {
             let mut rows: Vec<ExtensionSample> = Vec::new();
             for (name, second) in &minutes {
                 let at = Timestamp::from_second(*second).unwrap_or(Timestamp::UNIX_EPOCH);
-                let stored: Vec<(String, String, String, String, String)> =
+                let stored: Vec<(String, WorkerId, String, String, String)> =
                     crate::query::query_as(sql(backend, STORED))
                         .bind(name)
                         .bind(i64::from(crate::samples::MINUTE))
@@ -572,13 +573,13 @@ impl Database {
     /// [`DbError`] if the database fails.
     pub async fn insert_extension_events(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         events: &[schedr_model::extension::ExtensionEvent],
         kept: usize,
     ) -> Result<(), DbError> {
-        let events: Vec<(String, schedr_model::extension::ExtensionEvent)> = events
+        let events: Vec<(WorkerId, schedr_model::extension::ExtensionEvent)> = events
             .iter()
-            .map(|e| (worker_id.to_owned(), e.clone()))
+            .map(|e| (worker_id.clone(), e.clone()))
             .collect();
         self.insert_workers_extension_events(&events, kept).await
     }
@@ -591,7 +592,7 @@ impl Database {
     /// [`DbError`] if the database fails.
     pub async fn insert_workers_extension_events(
         &self,
-        events: &[(String, schedr_model::extension::ExtensionEvent)],
+        events: &[(WorkerId, schedr_model::extension::ExtensionEvent)],
         kept: usize,
     ) -> Result<(), DbError> {
         // Past the newest kept: what is older than the KEPT-th newest goes.
@@ -606,7 +607,10 @@ impl Database {
         }
         let names: std::collections::BTreeSet<&str> =
             events.iter().map(|(_, e)| e.extension.as_str()).collect();
-        let queries: Vec<(String, &[(String, schedr_model::extension::ExtensionEvent)])> = events
+        let queries: Vec<(
+            String,
+            &[(WorkerId, schedr_model::extension::ExtensionEvent)],
+        )> = events
             .chunks(ROWS_PER_INSERT)
             .map(|chunk| (events_insert(chunk.len()), chunk))
             .collect();
@@ -703,7 +707,7 @@ impl Database {
         rows.into_iter()
             .map(|(worker_id, version, kind, at, message)| {
                 Ok(StoredEvent {
-                    worker_id,
+                    worker_id: worker_id.into(),
                     version,
                     kind: schedr_model::extension::EventKind::parse(&kind).ok_or_else(|| {
                         DbError::InvalidData {
@@ -740,7 +744,7 @@ impl Database {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredEvent {
     /// The worker it happened on.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// The extension's version; empty when not known.
     pub version: String,
     /// What happened.

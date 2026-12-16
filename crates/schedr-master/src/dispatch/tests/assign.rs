@@ -1,6 +1,7 @@
 //! Tests of the round's prepare and assign parts.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{AttemptId, DagId, RunId, TaskId, WorkerId};
 
 use super::*;
 
@@ -15,13 +16,13 @@ async fn a_batchs_tasks_get_their_inputs_and_outcomes_from_its_one_upstream_read
         .unwrap();
     let extract = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&extract), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&extract), ts(NOW))
         .await
         .unwrap();
     dispatcher
         .finished(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             &finished(&extract, pb::AttemptStatus::Success, &json!([1, 2])),
             ts(NOW),
         )
@@ -194,7 +195,7 @@ async fn a_task_that_always_fails_to_be_assigned_is_set_aside_and_the_rest_go_on
 async fn without_a_free_slot_nothing_is_assigned() {
     let (mut dispatcher, _db, _run_id) = with_run(dag(0)).await;
     dispatcher
-        .register("w1", "i2", &[], 0, ts(NOW))
+        .register(&WorkerId::new("w1"), "i2", &[], 0, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -205,10 +206,10 @@ async fn without_a_free_slot_nothing_is_assigned() {
         []
     );
     dispatcher
-        .register("w1", "i2", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w1"), "i2", &[], 1, ts(NOW))
         .await
         .unwrap();
-    dispatcher.draining("w1");
+    dispatcher.draining(&WorkerId::new("w1"));
     assert_eq!(
         dispatcher
             .step(&InRound::for_tests(), ts(NOW))
@@ -225,7 +226,7 @@ async fn a_batch_of_workers_judges_each_message_by_its_own_sender() {
     // its owner's own, later in the batch, still counts (not taken for a repeat).
     let (mut dispatcher, db, run_id) = with_run(dag(1)).await;
     dispatcher
-        .register("w2", "i2", &[], 2, ts(NOW))
+        .register(&WorkerId::new("w2"), "i2", &[], 2, ts(NOW))
         .await
         .unwrap();
     let round = InRound::for_tests();
@@ -235,26 +236,43 @@ async fn a_batch_of_workers_judges_each_message_by_its_own_sender() {
     let other = if owner == "w1" { "w2" } else { "w1" };
     let start = [started(&attempt)];
     let answers = dispatcher
-        .started_batch(&[(other, &start), (owner.as_str(), &start)], ts(NOW))
+        .started_batch(
+            &[(&WorkerId::new(other), &start), (&owner, &start)],
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(answers.len(), 1, "{answers:?}");
     assert_eq!(answers[0].worker_id, other);
     assert_eq!(cancelled_attempt(&answers[0]), attempt);
-    assert!(db.attempt(&attempt).await.unwrap().unwrap().started);
+    assert!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .started
+    );
     let done = [finished(&attempt, pb::AttemptStatus::Success, &json!([1]))];
     let acks = dispatcher
-        .finished_batch(&round, &[(other, &done), (owner.as_str(), &done)], ts(NOW))
+        .finished_batch(
+            &round,
+            &[(&WorkerId::new(other), &done), (&owner, &done)],
+            ts(NOW),
+        )
         .await
         .unwrap();
     let to: Vec<&str> = acks.iter().map(|a| a.worker_id.as_str()).collect();
     assert_eq!(to, [other, owner.as_str()]);
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::Success)
     );
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Success
     );
 }
@@ -272,7 +290,10 @@ async fn a_run_read_before_the_lock_serves_its_first_use_only() {
         assignment(&out[1]).attempt_id.clone(),
     );
     dispatcher
-        .started_batch(&[("w1", &[started(&a), started(&b)])], ts(NOW))
+        .started_batch(
+            &[(&WorkerId::new("w1"), &[started(&a), started(&b)])],
+            ts(NOW),
+        )
         .await
         .unwrap();
     let reads = ResultsReads::read(&db, &[a.as_str(), b.as_str()])
@@ -284,7 +305,11 @@ async fn a_run_read_before_the_lock_serves_its_first_use_only() {
     dispatcher
         .finished_batch(
             &round,
-            &[("w1", &first), ("w2", &second), ("w1", &second)],
+            &[
+                (&WorkerId::new("w1"), &first),
+                (&WorkerId::new("w2"), &second),
+                (&WorkerId::new("w1"), &second),
+            ],
             ts(NOW),
         )
         .await
@@ -306,10 +331,10 @@ async fn a_task_given_back_from_a_queue_waits_for_a_free_slot(
     let (mut dispatcher, _db, _run_id) = with_run(dag(0)).await;
     // w1's slots are none of them free; its queue has room.
     dispatcher
-        .register("w1", "i1", &[], 0, ts(NOW))
+        .register(&WorkerId::new("w1"), "i1", &[], 0, ts(NOW))
         .await
         .unwrap();
-    dispatcher.set_queue_depth("w1", 2);
+    dispatcher.set_queue_depth(&WorkerId::new("w1"), 2);
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await
@@ -319,7 +344,7 @@ async fn a_task_given_back_from_a_queue_waits_for_a_free_slot(
     dispatcher
         .rejected(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             &rejected(&attempt, reason, ""),
             ts(NOW),
         )
@@ -333,7 +358,7 @@ async fn a_task_given_back_from_a_queue_waits_for_a_free_slot(
     if !queued_again {
         // A worker with a free slot takes it.
         dispatcher
-            .register("w2", "i1", &[], 1, ts(NOW))
+            .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
             .await
             .unwrap();
         let out = dispatcher
@@ -358,7 +383,12 @@ async fn code_not_there_yet_waits_before_the_next_try() {
         "team/sync.py not found",
     );
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &missing, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &missing,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -385,10 +415,10 @@ async fn a_free_slot_on_a_worker_that_lacked_the_code_comes_before_a_queue() {
     let (mut dispatcher, _db, _run_id) = with_run(dag(0)).await;
     // w2: no free slot, room in its queue.
     dispatcher
-        .register("w2", "i1", &[], 0, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 0, ts(NOW))
         .await
         .unwrap();
-    dispatcher.set_queue_depth("w2", 2);
+    dispatcher.set_queue_depth(&WorkerId::new("w2"), 2);
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await
@@ -397,7 +427,12 @@ async fn a_free_slot_on_a_worker_that_lacked_the_code_comes_before_a_queue() {
     let attempt = assignment(&out[0]).attempt_id.clone();
     let missing = rejected(&attempt, pb::RejectReason::DagFileMissing, "not yet");
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &missing, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &missing,
+            ts(NOW),
+        )
         .await
         .unwrap();
     let out = dispatcher
@@ -412,7 +447,7 @@ async fn a_worker_without_a_stream_is_given_no_task_until_it_registers_again() {
     // Grok's review of B240: given one, its assignment was dropped unrecorded, and its loss a
     // lease later ended the attempt `lost`, using a retry, though it never left the master.
     let (mut dispatcher, _db, _run_id) = with_run(dag(0)).await;
-    dispatcher.worker_disconnected("w1");
+    dispatcher.worker_disconnected(&WorkerId::new("w1"));
     assert_eq!(
         dispatcher
             .step(&InRound::for_tests(), ts(NOW))
@@ -422,7 +457,7 @@ async fn a_worker_without_a_stream_is_given_no_task_until_it_registers_again() {
         0
     );
     dispatcher
-        .register("w1", "i1", &[], 2, later(1))
+        .register(&WorkerId::new("w1"), "i1", &[], 2, later(1))
         .await
         .unwrap();
     let out = dispatcher
@@ -449,7 +484,13 @@ async fn a_round_writes_at_most_so_many_waiting_reasons() {
     let (mut dispatcher, db, _run_id) = with_run(wide).await;
     // No worker serves the tasks' queue: every one waits, with a reason.
     dispatcher
-        .register("w1", "i2", &["large".to_owned()], 2, ts(NOW))
+        .register(
+            &WorkerId::new("w1"),
+            "i2",
+            &["large".to_owned()],
+            2,
+            ts(NOW),
+        )
         .await
         .unwrap();
     let schedr_db::Pool::Sqlite(pool) = db.pool() else {
@@ -483,7 +524,13 @@ async fn a_round_writes_at_most_so_many_waiting_reasons() {
 async fn a_task_that_waits_says_why() {
     let (mut dispatcher, db, run_id) = with_run(dag(0)).await;
     dispatcher
-        .register("w1", "i2", &["large".to_owned()], 2, ts(NOW))
+        .register(
+            &WorkerId::new("w1"),
+            "i2",
+            &["large".to_owned()],
+            2,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -494,11 +541,11 @@ async fn a_task_that_waits_says_why() {
         []
     );
     assert_eq!(
-        reason_of(&db, &run_id, "extract").await.as_deref(),
+        reason_of(&db, run_id.as_str(), "extract").await.as_deref(),
         Some("no active worker serves queue `default`")
     );
     dispatcher
-        .register("w2", "i1", &[], 0, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 0, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -509,11 +556,11 @@ async fn a_task_that_waits_says_why() {
         []
     );
     assert_eq!(
-        reason_of(&db, &run_id, "extract").await.as_deref(),
+        reason_of(&db, run_id.as_str(), "extract").await.as_deref(),
         Some("waiting for a free slot on the workers serving queue `default`")
     );
     dispatcher
-        .register("w2", "i2", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i2", &[], 1, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -521,7 +568,7 @@ async fn a_task_that_waits_says_why() {
         .await
         .unwrap();
     assert_eq!(out[0].worker_id, "w2");
-    assert_eq!(reason_of(&db, &run_id, "extract").await, None);
+    assert_eq!(reason_of(&db, run_id.as_str(), "extract").await, None);
 }
 
 #[tokio::test]
@@ -529,7 +576,7 @@ async fn code_missing_everywhere_for_the_code_wait_makes_the_task_unschedulable(
     let (dispatcher, db, run_id) = with_run(dag(0)).await;
     let mut dispatcher = dispatcher.with_code_wait(Duration::from_secs(60));
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     let missing = |a: &str| rejected(a, pb::RejectReason::DagFileMissing, "no team/sync.py");
@@ -551,17 +598,22 @@ async fn code_missing_everywhere_for_the_code_wait_makes_the_task_unschedulable(
             |o| assignment(o).attempt_id.clone(),
         );
         dispatcher
-            .rejected(&InRound::for_tests(), worker, &missing(&attempt), later(at))
+            .rejected(
+                &InRound::for_tests(),
+                &WorkerId::new(worker),
+                &missing(&attempt),
+                later(at),
+            )
             .await
             .unwrap();
         assert_eq!(
-            state_of(&db, &run_id, "extract").await.0,
+            state_of(&db, run_id.as_str(), "extract").await.0,
             expected,
             "{at} s"
         );
         at += 35;
     }
-    let reason = reason_of(&db, &run_id, "extract").await.unwrap();
+    let reason = reason_of(&db, run_id.as_str(), "extract").await.unwrap();
     assert_eq!(
         reason,
         "the code is missing on every eligible worker after 1 min \
@@ -580,7 +632,7 @@ async fn code_missing_everywhere_for_the_code_wait_makes_the_task_unschedulable(
         TaskRetry::Queued(_)
     ));
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Queued
     );
     assert_eq!(
@@ -618,19 +670,22 @@ async fn a_task_unschedulable_for_its_extensions_service_runs_once_a_service_is_
     let (dispatcher, db, run_id) = with_run(extension_dag()).await;
     let mut dispatcher = dispatcher.with_code_wait(Duration::from_secs(60));
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
-    dispatcher.set_extensions("w2", spark_offer());
+    dispatcher.set_extensions(&WorkerId::new("w2"), spark_offer());
     for worker in ["w1", "w2"] {
-        dispatcher.report_services(worker, BTreeMap::from([("spark".to_owned(), 0)]));
+        dispatcher.report_services(
+            &WorkerId::new(worker),
+            BTreeMap::from([("spark".to_owned(), 0)]),
+        );
     }
     let off = pb::RejectReason::ExtensionNotReady;
     let why = "extension `spark`: its service is turned off";
     let states = refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[("w1", off, why), ("w2", off, why), ("w1", off, why)],
     )
     .await;
@@ -644,7 +699,7 @@ async fn a_task_unschedulable_for_its_extensions_service_runs_once_a_service_is_
     );
     // Another extension back on w2, `spark` still where its refusal saw it: nothing.
     dispatcher.report_services(
-        "w2",
+        &WorkerId::new("w2"),
         BTreeMap::from([("spark".to_owned(), 0), ("other".to_owned(), 3)]),
     );
     let out = dispatcher
@@ -653,11 +708,14 @@ async fn a_task_unschedulable_for_its_extensions_service_runs_once_a_service_is_
         .unwrap();
     assert!(out.iter().all(|o| o.worker_id.is_empty()), "{out:?}");
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
     // `spark` ready again on w2: queued again, and w2 asked first (w1's refusal still holds).
-    dispatcher.report_services("w2", BTreeMap::from([("spark".to_owned(), 1)]));
+    dispatcher.report_services(
+        &WorkerId::new("w2"),
+        BTreeMap::from([("spark".to_owned(), 1)]),
+    );
     let out = dispatcher
         .step(&InRound::for_tests(), later(210))
         .await
@@ -665,7 +723,7 @@ async fn a_task_unschedulable_for_its_extensions_service_runs_once_a_service_is_
     let given: Vec<&str> = out.iter().map(|o| o.worker_id.as_str()).collect();
     assert_eq!(given, ["w2"], "{out:?}");
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Running
     );
 }
@@ -678,18 +736,18 @@ async fn a_task_unschedulable_for_missing_code_runs_once_a_worker_reports_new_co
     let (dispatcher, db, run_id) = with_run(dag(0)).await;
     let mut dispatcher = dispatcher.with_code_wait(Duration::from_secs(60));
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     for worker in ["w1", "w2"] {
-        dispatcher.report_root(worker, "etl", "h1");
+        dispatcher.report_root(&WorkerId::new(worker), "etl", "h1");
     }
     let missing = pb::RejectReason::DagFileMissing;
     let why = "no team/sync.py";
     let states = refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[
             ("w1", missing, why),
             ("w2", missing, why),
@@ -699,19 +757,22 @@ async fn a_task_unschedulable_for_missing_code_runs_once_a_worker_reports_new_co
     .await;
     assert_eq!(states.last(), Some(&TaskInstanceState::Unschedulable));
     // The same code reported again, or a service back: nothing.
-    dispatcher.report_root("w1", "etl", "h1");
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 1)]));
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h1");
+    dispatcher.report_services(
+        &WorkerId::new("w1"),
+        BTreeMap::from([("spark".to_owned(), 1)]),
+    );
     let out = dispatcher
         .step(&InRound::for_tests(), later(200))
         .await
         .unwrap();
     assert!(out.iter().all(|o| o.worker_id.is_empty()), "{out:?}");
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
     // New code on w1: queued again, and given to w1.
-    dispatcher.report_root("w1", "etl", "h2");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h2");
     let out = dispatcher
         .step(&InRound::for_tests(), later(210))
         .await
@@ -728,7 +789,7 @@ async fn a_task_every_worker_refused_for_itself_stays_unschedulable_when_one_is_
     let states = refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[(
             "w1",
             pb::RejectReason::InterpreterUndefined,
@@ -737,14 +798,17 @@ async fn a_task_every_worker_refused_for_itself_stays_unschedulable_when_one_is_
     )
     .await;
     assert_eq!(states, [TaskInstanceState::Unschedulable]);
-    dispatcher.report_root("w1", "etl", "h2");
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 1)]));
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h2");
+    dispatcher.report_services(
+        &WorkerId::new("w1"),
+        BTreeMap::from([("spark".to_owned(), 1)]),
+    );
     dispatcher
         .step(&InRound::for_tests(), later(200))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
 }
@@ -754,7 +818,10 @@ async fn a_task_every_worker_refused_for_itself_stays_unschedulable_when_one_is_
 #[tokio::test]
 async fn a_service_refusal_never_seen_in_a_heartbeat_is_answered_by_the_next_one() {
     let (mut dispatcher, db, run_id) = unschedulable_for_spark().await;
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 1)]));
+    dispatcher.report_services(
+        &WorkerId::new("w1"),
+        BTreeMap::from([("spark".to_owned(), 1)]),
+    );
     let out = dispatcher
         .step(&InRound::for_tests(), later(110))
         .await
@@ -762,7 +829,7 @@ async fn a_service_refusal_never_seen_in_a_heartbeat_is_answered_by_the_next_one
     let given: Vec<&str> = out.iter().map(|o| o.worker_id.as_str()).collect();
     assert_eq!(given, ["w1"], "{out:?}");
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Running
     );
 }
@@ -772,13 +839,16 @@ async fn a_service_refusal_never_seen_in_a_heartbeat_is_answered_by_the_next_one
 #[tokio::test]
 async fn a_count_the_refusal_saw_answers_nothing() {
     let (mut dispatcher, db, run_id) = unschedulable_for_spark().await;
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 0)]));
+    dispatcher.report_services(
+        &WorkerId::new("w1"),
+        BTreeMap::from([("spark".to_owned(), 0)]),
+    );
     dispatcher
         .step(&InRound::for_tests(), later(110))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
 }
@@ -788,7 +858,10 @@ async fn a_count_the_refusal_saw_answers_nothing() {
 #[tokio::test]
 async fn a_failed_requeue_leaves_the_refusals_for_the_next_round() {
     let (mut dispatcher, db, run_id) = unschedulable_for_spark().await;
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 1)]));
+    dispatcher.report_services(
+        &WorkerId::new("w1"),
+        BTreeMap::from([("spark".to_owned(), 1)]),
+    );
     db.fail_write(1);
     assert!(
         dispatcher
@@ -798,7 +871,7 @@ async fn a_failed_requeue_leaves_the_refusals_for_the_next_round() {
     );
     db.fail_write(0);
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
     let out = dispatcher
@@ -814,7 +887,10 @@ async fn a_failed_requeue_leaves_the_refusals_for_the_next_round() {
 #[tokio::test]
 async fn a_task_queued_again_waits_the_code_wait_anew() {
     let (mut dispatcher, db, run_id) = unschedulable_for_spark().await;
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 1)]));
+    dispatcher.report_services(
+        &WorkerId::new("w1"),
+        BTreeMap::from([("spark".to_owned(), 1)]),
+    );
     let out = dispatcher
         .step(&InRound::for_tests(), later(110))
         .await
@@ -824,7 +900,7 @@ async fn a_task_queued_again_waits_the_code_wait_anew() {
     dispatcher
         .rejected(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             &rejected(
                 &attempt,
                 off,
@@ -835,7 +911,7 @@ async fn a_task_queued_again_waits_the_code_wait_anew() {
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Queued
     );
 }
@@ -849,7 +925,7 @@ async fn a_worker_that_refused_for_itself_too_is_never_answered_by_new_code() {
     let states = refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[
             ("w1", pb::RejectReason::DagFileMissing, "no team/sync.py"),
             (
@@ -861,13 +937,13 @@ async fn a_worker_that_refused_for_itself_too_is_never_answered_by_new_code() {
     )
     .await;
     assert_eq!(states.last(), Some(&TaskInstanceState::Unschedulable));
-    dispatcher.report_root("w1", "etl", "h2");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h2");
     dispatcher
         .step(&InRound::for_tests(), later(200))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
 }
@@ -877,12 +953,12 @@ async fn a_worker_that_refused_for_itself_too_is_never_answered_by_new_code() {
 async fn a_reconnect_reporting_the_same_code_answers_nothing() {
     let (dispatcher, db, run_id) = with_run(dag(0)).await;
     let mut dispatcher = dispatcher.with_code_wait(Duration::from_secs(60));
-    dispatcher.report_root("w1", "etl", "h1");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h1");
     let missing = pb::RejectReason::DagFileMissing;
     let states = refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[
             ("w1", missing, "no team/sync.py"),
             ("w1", missing, "no team/sync.py"),
@@ -892,16 +968,16 @@ async fn a_reconnect_reporting_the_same_code_answers_nothing() {
     .await;
     assert_eq!(states.last(), Some(&TaskInstanceState::Unschedulable));
     dispatcher
-        .register("w1", "i1", &[], 2, later(150))
+        .register(&WorkerId::new("w1"), "i1", &[], 2, later(150))
         .await
         .unwrap();
-    dispatcher.report_root("w1", "etl", "h1");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h1");
     dispatcher
         .step(&InRound::for_tests(), later(160))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
 }
@@ -917,7 +993,7 @@ async fn a_registration_whose_requeue_fails_queues_them_when_retried() {
     let states = refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[
             ("w1", missing, why),
             ("w1", missing, why),
@@ -929,17 +1005,17 @@ async fn a_registration_whose_requeue_fails_queues_them_when_retried() {
     db.fail_write(1);
     assert!(
         dispatcher
-            .register("w1", "i2", &[], 2, later(150))
+            .register(&WorkerId::new("w1"), "i2", &[], 2, later(150))
             .await
             .is_err()
     );
     db.fail_write(0);
     dispatcher
-        .register("w1", "i2", &[], 2, later(151))
+        .register(&WorkerId::new("w1"), "i2", &[], 2, later(151))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Queued
     );
 }
@@ -950,13 +1026,13 @@ async fn a_registration_whose_requeue_fails_queues_them_when_retried() {
 async fn new_code_rolled_back_answers_nothing_until_reported_again() {
     let (dispatcher, db, run_id) = with_run(dag(0)).await;
     let mut dispatcher = dispatcher.with_code_wait(Duration::from_secs(60));
-    dispatcher.report_root("w1", "etl", "h1");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h1");
     let missing = pb::RejectReason::DagFileMissing;
     let why = "no team/sync.py";
     refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[
             ("w1", missing, why),
             ("w1", missing, why),
@@ -965,17 +1041,17 @@ async fn new_code_rolled_back_answers_nothing_until_reported_again() {
     )
     .await;
     let memory = dispatcher.memory();
-    dispatcher.report_root("w1", "etl", "h2");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h2");
     dispatcher.restore(memory);
     dispatcher
         .step(&InRound::for_tests(), later(150))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
-    dispatcher.report_root("w1", "etl", "h2");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h2");
     let out = dispatcher
         .step(&InRound::for_tests(), later(160))
         .await
@@ -993,7 +1069,7 @@ async fn a_worker_that_refused_for_itself_after_its_service_is_never_answered() 
     let states = refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[
             (
                 "w1",
@@ -1009,13 +1085,16 @@ async fn a_worker_that_refused_for_itself_after_its_service_is_never_answered() 
     )
     .await;
     assert_eq!(states.last(), Some(&TaskInstanceState::Unschedulable));
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 1)]));
+    dispatcher.report_services(
+        &WorkerId::new("w1"),
+        BTreeMap::from([("spark".to_owned(), 1)]),
+    );
     dispatcher
         .step(&InRound::for_tests(), later(200))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
 }
@@ -1037,23 +1116,34 @@ async fn a_refusal_is_answered_only_past_the_count_it_carried() {
     );
     refusal.service_readies = 3;
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &refusal, later(1))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &refusal,
+            later(1),
+        )
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 3)]));
+    dispatcher.report_services(
+        &WorkerId::new("w1"),
+        BTreeMap::from([("spark".to_owned(), 3)]),
+    );
     dispatcher
         .step(&InRound::for_tests(), later(10))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 4)]));
+    dispatcher.report_services(
+        &WorkerId::new("w1"),
+        BTreeMap::from([("spark".to_owned(), 4)]),
+    );
     let out = dispatcher
         .step(&InRound::for_tests(), later(20))
         .await
@@ -1069,18 +1159,18 @@ async fn a_worker_reaching_the_code_after_the_refusals_gets_the_task() {
     let (dispatcher, db, run_id) = with_run(dag(0)).await;
     let mut dispatcher = dispatcher.with_code_wait(Duration::from_secs(60));
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     dispatcher.set_current_code("etl", &BTreeSet::from(["h2".to_owned()]), None);
-    dispatcher.report_root("w1", "etl", "h2");
-    dispatcher.report_root("w2", "etl", "h1");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h2");
+    dispatcher.report_root(&WorkerId::new("w2"), "etl", "h1");
     let missing = pb::RejectReason::DagFileMissing;
     let why = "no team/sync.py";
     let states = refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[
             ("w1", missing, why),
             ("w1", missing, why),
@@ -1089,7 +1179,7 @@ async fn a_worker_reaching_the_code_after_the_refusals_gets_the_task() {
     )
     .await;
     assert_eq!(states.last(), Some(&TaskInstanceState::Unschedulable));
-    dispatcher.report_root("w2", "etl", "h2");
+    dispatcher.report_root(&WorkerId::new("w2"), "etl", "h2");
     let out = dispatcher
         .step(&InRound::for_tests(), later(200))
         .await
@@ -1107,21 +1197,21 @@ async fn new_code_on_a_worker_not_eligible_answers_nothing() {
         let mut dispatcher = dispatcher.with_code_wait(Duration::from_secs(60));
         let queues: &[String] = if drained { &[] } else { &["other".to_owned()] };
         dispatcher
-            .register("w2", "i1", queues, 1, ts(NOW))
+            .register(&WorkerId::new("w2"), "i1", queues, 1, ts(NOW))
             .await
             .unwrap();
         if drained {
-            dispatcher.set_drained("w2");
+            dispatcher.set_drained(&WorkerId::new("w2"));
         }
         dispatcher.set_current_code("etl", &BTreeSet::from(["h2".to_owned()]), None);
-        dispatcher.report_root("w1", "etl", "h2");
-        dispatcher.report_root("w2", "etl", "h1");
+        dispatcher.report_root(&WorkerId::new("w1"), "etl", "h2");
+        dispatcher.report_root(&WorkerId::new("w2"), "etl", "h1");
         let missing = pb::RejectReason::DagFileMissing;
         let why = "no team/sync.py";
         let states = refused_by(
             &mut dispatcher,
             &db,
-            &run_id,
+            run_id.as_str(),
             &[
                 ("w1", missing, why),
                 ("w1", missing, why),
@@ -1130,13 +1220,13 @@ async fn new_code_on_a_worker_not_eligible_answers_nothing() {
         )
         .await;
         assert_eq!(states.last(), Some(&TaskInstanceState::Unschedulable));
-        dispatcher.report_root("w2", "etl", "h2");
+        dispatcher.report_root(&WorkerId::new("w2"), "etl", "h2");
         dispatcher
             .step(&InRound::for_tests(), later(200))
             .await
             .unwrap();
         assert_eq!(
-            state_of(&db, &run_id, "extract").await.0,
+            state_of(&db, run_id.as_str(), "extract").await.0,
             TaskInstanceState::Unschedulable,
             "drained: {drained}"
         );
@@ -1149,7 +1239,10 @@ async fn new_code_on_a_worker_not_eligible_answers_nothing() {
 async fn a_refusal_behind_the_count_already_heard_is_answered() {
     let (dispatcher, db, run_id) = with_run(extension_dag()).await;
     let mut dispatcher = dispatcher.with_code_wait(Duration::from_secs(0));
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 2)]));
+    dispatcher.report_services(
+        &WorkerId::new("w1"),
+        BTreeMap::from([("spark".to_owned(), 2)]),
+    );
     let out = dispatcher
         .step(&InRound::for_tests(), later(0))
         .await
@@ -1162,11 +1255,16 @@ async fn a_refusal_behind_the_count_already_heard_is_answered() {
     );
     refusal.service_readies = 1;
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &refusal, later(2))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &refusal,
+            later(2),
+        )
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
     let out = dispatcher
@@ -1189,7 +1287,7 @@ async fn the_code_wait_runs_on_master_time() {
     let states = refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[
             ("w1", missing, why),
             ("w1", missing, why),
@@ -1206,16 +1304,16 @@ async fn the_code_wait_runs_on_master_time() {
 async fn a_worker_reaching_the_code_gets_a_task_the_others_refused_for_themselves() {
     let (mut dispatcher, db, run_id) = with_run(dag(0)).await;
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     dispatcher.set_current_code("etl", &BTreeSet::from(["h2".to_owned()]), None);
-    dispatcher.report_root("w1", "etl", "h2");
-    dispatcher.report_root("w2", "etl", "h1");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h2");
+    dispatcher.report_root(&WorkerId::new("w2"), "etl", "h1");
     let states = refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[(
             "w1",
             pb::RejectReason::InterpreterUndefined,
@@ -1224,7 +1322,7 @@ async fn a_worker_reaching_the_code_gets_a_task_the_others_refused_for_themselve
     )
     .await;
     assert_eq!(states, [TaskInstanceState::Unschedulable]);
-    dispatcher.report_root("w2", "etl", "h2");
+    dispatcher.report_root(&WorkerId::new("w2"), "etl", "h2");
     let out = dispatcher
         .step(&InRound::for_tests(), later(100))
         .await
@@ -1242,7 +1340,7 @@ async fn a_refused_task_started_elsewhere_keeps_nothing_of_its_refusals() {
     refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[(
             "w1",
             pb::RejectReason::InterpreterUndefined,
@@ -1252,10 +1350,10 @@ async fn a_refused_task_started_elsewhere_keeps_nothing_of_its_refusals() {
     .await;
     assert_eq!(dispatcher.refusals_kept(), 1);
     dispatcher
-        .register("w2", "i2", &[], 2, ts(NOW))
+        .register(&WorkerId::new("w2"), "i2", &[], 2, ts(NOW))
         .await
         .unwrap();
-    dispatcher.report_root("w2", "etl", "h1");
+    dispatcher.report_root(&WorkerId::new("w2"), "etl", "h1");
     let out = dispatcher
         .step(&InRound::for_tests(), later(5))
         .await
@@ -1268,7 +1366,7 @@ async fn a_refused_task_started_elsewhere_keeps_nothing_of_its_refusals() {
         })
         .expect("given to w2");
     dispatcher
-        .started("w2", &started(&assigned), later(6))
+        .started(&WorkerId::new("w2"), &started(&assigned), later(6))
         .await
         .unwrap();
     assert_eq!(
@@ -1302,12 +1400,12 @@ async fn an_expand_kwargs_element_that_isnt_a_dict_fails_its_instance_unretried(
         let attempt = assignment(assigned);
         assert_eq!(attempt.task_id, "nums");
         dispatcher
-            .started("w1", &started(&attempt.attempt_id), ts(NOW))
+            .started(&WorkerId::new("w1"), &started(&attempt.attempt_id), ts(NOW))
             .await
             .unwrap();
         let done = finished(&attempt.attempt_id, pb::AttemptStatus::Success, &value);
         dispatcher
-            .finished(&InRound::for_tests(), "w1", &done, ts(NOW))
+            .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, ts(NOW))
             .await
             .unwrap();
     }
@@ -1343,7 +1441,7 @@ async fn an_expand_kwargs_element_that_isnt_a_dict_fails_its_instance_unretried(
 #[tokio::test]
 async fn only_workers_with_the_newest_code_get_the_task_and_are_told_its_hash() {
     let (mut dispatcher, db, run_id) = with_run(dag(0)).await;
-    dispatcher.report_root("w1", "etl", "h1");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h1");
     dispatcher.set_current_code("etl", &BTreeSet::from(["h2".to_owned()]), None);
     assert_eq!(
         dispatcher
@@ -1353,14 +1451,14 @@ async fn only_workers_with_the_newest_code_get_the_task_and_are_told_its_hash() 
         []
     );
     assert_eq!(
-        reason_of(&db, &run_id, "extract").await.as_deref(),
+        reason_of(&db, run_id.as_str(), "extract").await.as_deref(),
         Some("waiting for workers serving queue `default` to have the newest code of root `etl`")
     );
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
-    dispatcher.report_root("w2", "etl", "h2");
+    dispatcher.report_root(&WorkerId::new("w2"), "etl", "h2");
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await
@@ -1372,7 +1470,7 @@ async fn only_workers_with_the_newest_code_get_the_task_and_are_told_its_hash() 
 #[tokio::test]
 async fn a_worker_older_than_the_parse_doesnt_get_the_task() {
     let (mut dispatcher, db, run_id) = with_run(dag(0)).await;
-    dispatcher.set_worker_version("w1", Some(SchedrVersion::new(0, 9)));
+    dispatcher.set_worker_version(&WorkerId::new("w1"), Some(SchedrVersion::new(0, 9)));
     assert_eq!(
         dispatcher
             .step(&InRound::for_tests(), ts(NOW))
@@ -1381,10 +1479,10 @@ async fn a_worker_older_than_the_parse_doesnt_get_the_task() {
         []
     );
     assert_eq!(
-        reason_of(&db, &run_id, "extract").await.as_deref(),
+        reason_of(&db, run_id.as_str(), "extract").await.as_deref(),
         Some("no worker with schedr ≥ 1.0 serves queue `default`")
     );
-    dispatcher.set_worker_version("w1", Some(SchedrVersion::new(1, 0)));
+    dispatcher.set_worker_version(&WorkerId::new("w1"), Some(SchedrVersion::new(1, 0)));
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await
@@ -1399,8 +1497,8 @@ async fn a_worker_older_than_the_parse_doesnt_get_the_task() {
 #[tokio::test]
 async fn the_current_codes_version_counts_too() {
     let (mut dispatcher, db, run_id) = with_run(dag(0)).await;
-    dispatcher.set_worker_version("w1", Some(SchedrVersion::new(1, 0)));
-    dispatcher.report_root("w1", "etl", "h2");
+    dispatcher.set_worker_version(&WorkerId::new("w1"), Some(SchedrVersion::new(1, 0)));
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h2");
     dispatcher.set_current_code(
         "etl",
         &BTreeSet::from(["h2".to_owned()]),
@@ -1414,7 +1512,7 @@ async fn the_current_codes_version_counts_too() {
         []
     );
     assert_eq!(
-        reason_of(&db, &run_id, "extract").await.as_deref(),
+        reason_of(&db, run_id.as_str(), "extract").await.as_deref(),
         Some("no worker with schedr ≥ 1.1 serves queue `default`")
     );
 }
@@ -1422,7 +1520,7 @@ async fn the_current_codes_version_counts_too() {
 #[tokio::test]
 async fn no_eligible_worker_left_isnt_everyone_rejecting_it() {
     let (mut dispatcher, db, run_id) = with_run(dag(0)).await;
-    dispatcher.report_root("w1", "etl", "h1");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h1");
     dispatcher.set_current_code("etl", &BTreeSet::from(["h1".to_owned()]), None);
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
@@ -1433,11 +1531,16 @@ async fn no_eligible_worker_left_isnt_everyone_rejecting_it() {
     dispatcher.set_current_code("etl", &BTreeSet::from(["h2".to_owned()]), None);
     let no_venv = rejected(&attempt, pb::RejectReason::InterpreterUndefined, "no venv");
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &no_venv, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &no_venv,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Queued
     );
 }
@@ -1459,11 +1562,11 @@ async fn a_dag_in_an_id_conflict_keeps_its_tasks_queued_until_it_is_resolved() {
         .unwrap();
     assert!(out.is_empty(), "{out:?}");
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Queued
     );
     assert_eq!(
-        reason_of(&db, &run_id, "extract").await.as_deref(),
+        reason_of(&db, run_id.as_str(), "extract").await.as_deref(),
         Some(DAG_IN_CONFLICT)
     );
     redefine(&db, dag(0)).await;
@@ -1477,7 +1580,7 @@ async fn a_dag_in_an_id_conflict_keeps_its_tasks_queued_until_it_is_resolved() {
 #[tokio::test]
 async fn a_worker_on_newer_code_whose_parse_is_on_its_way_gets_the_task() {
     let (mut dispatcher, _db, _run_id) = with_run(dag(0)).await;
-    dispatcher.report_root("w1", "etl", "h3");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h3");
     let accepted = BTreeSet::from(["h2".to_owned(), "h3".to_owned()]);
     dispatcher.set_current_code("etl", &accepted, None);
     let out = dispatcher
@@ -1501,17 +1604,25 @@ async fn resuming_a_worker_gives_unschedulable_tasks_another_chance() {
     let attempt = assignment(&out[0]).attempt_id.clone();
     let no_venv = rejected(&attempt, pb::RejectReason::InterpreterUndefined, "no venv");
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &no_venv, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &no_venv,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
-    dispatcher.drain("w1");
-    dispatcher.resume("w1", ts(NOW)).await.unwrap();
+    dispatcher.drain(&WorkerId::new("w1"));
+    dispatcher
+        .resume(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Queued
     );
 }
@@ -1519,7 +1630,7 @@ async fn resuming_a_worker_gives_unschedulable_tasks_another_chance() {
 #[tokio::test]
 async fn a_queue_whose_workers_are_drained_says_so() {
     let (mut dispatcher, db, run_id) = with_run(dag(0)).await;
-    dispatcher.drain("w1");
+    dispatcher.drain(&WorkerId::new("w1"));
     assert_eq!(
         dispatcher
             .step(&InRound::for_tests(), ts(NOW))
@@ -1528,7 +1639,7 @@ async fn a_queue_whose_workers_are_drained_says_so() {
         []
     );
     assert_eq!(
-        reason_of(&db, &run_id, "extract").await.as_deref(),
+        reason_of(&db, run_id.as_str(), "extract").await.as_deref(),
         Some("the workers serving queue `default` are drained (`schedr workers resume`)")
     );
 }
@@ -1542,7 +1653,7 @@ async fn the_pending_reason_names_the_configured_cap() {
         ..crate::core::RoundLimits::default()
     });
     dispatcher
-        .register("w1", "i1", &[], 4, ts(NOW))
+        .register(&WorkerId::new("w1"), "i1", &[], 4, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -1576,7 +1687,13 @@ async fn the_tasks_past_a_rounds_cap_show_pending_and_go_in_the_next() {
     let width = ASSIGNMENTS_PER_ROUND + 5;
     let (mut dispatcher, db, _run_id) = with_run(dag_with_tasks(width)).await;
     dispatcher
-        .register("w1", "i1", &[], u32::try_from(width * 2).unwrap(), ts(NOW))
+        .register(
+            &WorkerId::new("w1"),
+            "i1",
+            &[],
+            u32::try_from(width * 2).unwrap(),
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1623,7 +1740,7 @@ async fn a_batch_redone_one_at_a_time_still_stops_at_the_rounds_cap() {
     let mut dispatcher = dispatcher.with_max_message_size(64 * 1024);
     let slots = u32::try_from(ASSIGNMENTS_PER_ROUND * 2).unwrap();
     dispatcher
-        .register("w1", "i1", &[], slots, ts(NOW))
+        .register(&WorkerId::new("w1"), "i1", &[], slots, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -1632,7 +1749,7 @@ async fn a_batch_redone_one_at_a_time_still_stops_at_the_rounds_cap() {
         .unwrap();
     assert_eq!(out.len(), ASSIGNMENTS_PER_ROUND);
     assert_eq!(
-        state_of(&db, &run_id, "big").await.0,
+        state_of(&db, run_id.as_str(), "big").await.0,
         TaskInstanceState::Failed
     );
     let schedr_db::Pool::Sqlite(pool) = db.pool() else {
@@ -1682,7 +1799,7 @@ async fn max_active_per_run_holds_a_mapped_tasks_instances_back() {
     let (mut dispatcher, db, run_id) =
         with_run(limited(&json!({"max_active_per_run": 2}), &json!({}))).await;
     dispatcher
-        .register("w1", "i2", &[], 10, ts(NOW))
+        .register(&WorkerId::new("w1"), "i2", &[], 10, ts(NOW))
         .await
         .unwrap();
     let first = assigned(
@@ -1694,7 +1811,7 @@ async fn max_active_per_run_holds_a_mapped_tasks_instances_back() {
     assert_eq!(first.len(), 2);
     let waiting = Some("waiting: `max_active_per_run` (2) reached".to_owned());
     assert_eq!(
-        reasons_of(&db, &run_id, "fetch").await,
+        reasons_of(&db, run_id.as_str(), "fetch").await,
         [None, None, waiting.clone(), waiting]
     );
     // Nothing more while both run; one more once one ends.
@@ -1743,7 +1860,7 @@ async fn max_active_and_max_active_tasks_count_across_runs() {
     ] {
         let (mut dispatcher, db, run_id) = with_run(limited(&settings, &top)).await;
         dispatcher
-            .register("w1", "i2", &[], 10, ts(NOW))
+            .register(&WorkerId::new("w1"), "i2", &[], 10, ts(NOW))
             .await
             .unwrap();
         let second = another_run(&db).await;
@@ -1756,9 +1873,13 @@ async fn max_active_and_max_active_tasks_count_across_runs() {
         assert_eq!(out.len(), 3, "{name}");
         // Oldest ready first: three of the first run's, none of the second's.
         let reason = Some(format!("waiting: `{name}` (3) reached"));
-        assert_eq!(reasons_of(&db, &run_id, "fetch").await[3], reason, "{name}");
         assert_eq!(
-            reasons_of(&db, &second, "fetch").await,
+            reasons_of(&db, run_id.as_str(), "fetch").await[3],
+            reason,
+            "{name}"
+        );
+        assert_eq!(
+            reasons_of(&db, second.as_str(), "fetch").await,
             vec![reason.clone(); 4],
             "{name}"
         );
@@ -1778,7 +1899,7 @@ async fn a_limit_lowered_after_the_assign_reads_holds() {
     // version with a lower limit before the lock; the current versions are read under it.
     let (mut dispatcher, db, _run_id) = with_run(limited(&json!({}), &json!({}))).await;
     dispatcher
-        .register("w1", "i2", &[], 10, ts(NOW))
+        .register(&WorkerId::new("w1"), "i2", &[], 10, ts(NOW))
         .await
         .unwrap();
     let round = InRound::for_tests();
@@ -1805,7 +1926,7 @@ async fn limits_across_runs_are_the_current_versions() {
     ))
     .await;
     dispatcher
-        .register("w1", "i2", &[], 10, ts(NOW))
+        .register(&WorkerId::new("w1"), "i2", &[], 10, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -1894,7 +2015,7 @@ async fn a_resources_cleanup_goes_first_and_isnt_held_by_limits() {
     let (mut dispatcher, db, _run_id) =
         with_run(tmp_resource(false, &json!({"max_active_tasks": 1}))).await;
     dispatcher
-        .register("w1", "i2", &[], 10, ts(NOW))
+        .register(&WorkerId::new("w1"), "i2", &[], 10, ts(NOW))
         .await
         .unwrap();
     // Both ready together: the cleanup first, then `hold` waits for the DAG's limit.
@@ -1936,11 +2057,16 @@ async fn a_user_waiting_for_a_worker_past_the_timeout_fails_and_the_cleanup_runs
         "no etl-venv",
     );
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &no_venv, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &no_venv,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "hold").await.0,
+        state_of(&db, run_id.as_str(), "hold").await.0,
         TaskInstanceState::Unschedulable
     );
     // Not before the timeout: it may still get a worker.
@@ -1952,7 +2078,7 @@ async fn a_user_waiting_for_a_worker_past_the_timeout_fails_and_the_cleanup_runs
         []
     );
     assert_eq!(
-        state_of(&db, &run_id, "hold").await.0,
+        state_of(&db, run_id.as_str(), "hold").await.0,
         TaskInstanceState::Unschedulable
     );
     let out = dispatcher
@@ -2023,7 +2149,7 @@ async fn a_mapped_user_timing_out_stops_its_running_instances() {
     let running = assignment(&out[1]).attempt_id.clone();
     // Started, so its assignment doesn't expire meanwhile.
     dispatcher
-        .started("w1", &started(&running), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&running), ts(NOW))
         .await
         .unwrap();
     let no_venv = rejected(
@@ -2032,7 +2158,12 @@ async fn a_mapped_user_timing_out_stops_its_running_instances() {
         "no etl-venv",
     );
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &no_venv, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &no_venv,
+            ts(NOW),
+        )
         .await
         .unwrap();
     let out = dispatcher
@@ -2050,12 +2181,17 @@ async fn a_mapped_user_timing_out_stops_its_running_instances() {
     );
     // The cleanup waits for the instance still being stopped.
     assert_eq!(
-        state_of(&db, &run_id, "tmp.cleanup").await.0,
+        state_of(&db, run_id.as_str(), "tmp.cleanup").await.0,
         TaskInstanceState::Scheduled
     );
     let done = finished(&running, pb::AttemptStatus::Cancelled, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, later(60))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &done,
+            later(60),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -2076,7 +2212,7 @@ async fn a_switched_off_wait_step_fails_at_once_even_with_no_worker_to_take_it()
     dispatcher.set_current_code("etl", &accepted(&["h1"]), None);
     // No slot free anywhere.
     dispatcher
-        .register("w1", "i2", &[], 0, ts(NOW))
+        .register(&WorkerId::new("w1"), "i2", &[], 0, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -2085,7 +2221,7 @@ async fn a_switched_off_wait_step_fails_at_once_even_with_no_worker_to_take_it()
         .unwrap();
     assert_eq!(out.len(), 0);
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Failed
     );
 }
@@ -2102,10 +2238,10 @@ async fn a_switched_off_wait_step_past_the_rounds_cap_still_fails_that_round() {
     dispatcher.set_current_code("etl", &accepted(&["h1"]), None);
     let slots = u32::try_from(ASSIGNMENTS_PER_ROUND * 2).unwrap();
     dispatcher
-        .register("w1", "i2", &[], slots, ts(NOW))
+        .register(&WorkerId::new("w1"), "i2", &[], slots, ts(NOW))
         .await
         .unwrap();
-    dispatcher.report_root("w1", "etl", "h1");
+    dispatcher.report_root(&WorkerId::new("w1"), "etl", "h1");
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await
@@ -2113,7 +2249,7 @@ async fn a_switched_off_wait_step_past_the_rounds_cap_still_fails_that_round() {
     assert_eq!(out.len(), ASSIGNMENTS_PER_ROUND);
     assert!(out.iter().all(|o| assignment(o).task_id != "wait"));
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Failed
     );
 }
@@ -2134,7 +2270,7 @@ async fn while_its_code_can_still_run_it_stays_off() {
             "{known:?}"
         );
         assert_eq!(
-            state_of(&db, &run_id, "wait").await.0,
+            state_of(&db, run_id.as_str(), "wait").await.0,
             TaskInstanceState::Failed
         );
     }
@@ -2153,7 +2289,7 @@ async fn after_a_restart_with_no_code_known_it_stays_off() {
         0
     );
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Failed
     );
 }
@@ -2169,10 +2305,14 @@ async fn once_its_code_is_gone_it_has_one_chance() {
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Queued
     );
-    let on = db.wait_step_strikes("sync", "wait").await.unwrap().unwrap();
+    let on = db
+        .wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("wait").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((on.off_at, on.one_chance), (None, true));
 }
 
@@ -2180,7 +2320,7 @@ async fn once_its_code_is_gone_it_has_one_chance() {
 async fn a_wait_step_takes_a_watcher_slot_and_leaves_the_task_slots_alone() {
     let (mut dispatcher, _db, _) = with_run(sensor_dag()).await;
     dispatcher
-        .register("w1", "i2", &[], 0, ts(NOW))
+        .register(&WorkerId::new("w1"), "i2", &[], 0, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -2195,7 +2335,7 @@ async fn a_wait_step_takes_a_watcher_slot_and_leaves_the_task_slots_alone() {
 #[tokio::test]
 async fn with_no_free_watcher_slot_it_waits_saying_so() {
     let (mut dispatcher, db, run_id) = with_run(sensor_dag()).await;
-    dispatcher.set_watcher_slots("w1", 0);
+    dispatcher.set_watcher_slots(&WorkerId::new("w1"), 0);
     assert_eq!(
         dispatcher
             .step(&InRound::for_tests(), ts(NOW))
@@ -2204,7 +2344,7 @@ async fn with_no_free_watcher_slot_it_waits_saying_so() {
         []
     );
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Queued
     );
     let instances = db.run_instances(&run_id).await.unwrap();
@@ -2224,10 +2364,13 @@ async fn a_wait_step_adopted_holds_its_watcher_slot_once() {
         .await
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
-    dispatcher.adopt("w1", &attempt, ts(NOW)).await.unwrap();
+    dispatcher
+        .adopt(&WorkerId::new("w1"), &AttemptId::new(&attempt), ts(NOW))
+        .await
+        .unwrap();
     let worker = dispatcher.workers().get("w1").unwrap();
     assert_eq!((worker.attempts.len(), worker.wait_steps.len()), (0, 1));
-    assert!(dispatcher.is_poke("w1", &attempt));
+    assert!(dispatcher.is_poke(&WorkerId::new("w1"), &AttemptId::new(&attempt)));
 }
 
 #[tokio::test]
@@ -2244,15 +2387,20 @@ async fn out_of_time_while_waiting_to_run_again_it_times_out_with_no_worker_free
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     let failed = finished(&attempt, pb::AttemptStatus::Failed, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &failed, later(10))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &failed,
+            later(10),
+        )
         .await
         .unwrap();
-    dispatcher.set_watcher_slots("w1", 0);
+    dispatcher.set_watcher_slots(&WorkerId::new("w1"), 0);
     assert_eq!(
         dispatcher
             .step(&InRound::for_tests(), later(20))
@@ -2261,7 +2409,7 @@ async fn out_of_time_while_waiting_to_run_again_it_times_out_with_no_worker_free
         []
     );
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Queued
     );
     assert_eq!(
@@ -2286,9 +2434,9 @@ async fn a_wait_for_an_event_ends_with_the_first_of_its_key_posted_since_its_run
         .step_into(&InRound::for_tests(), later(1), &mut Vec::new())
         .await
         .unwrap();
-    let (state, _) = state_of(&db, &run_id, "wait").await;
+    let (state, _) = state_of(&db, run_id.as_str(), "wait").await;
     assert_eq!(state, TaskInstanceState::Queued);
-    let reason = reason_of(&db, &run_id, "wait").await;
+    let reason = reason_of(&db, run_id.as_str(), "wait").await;
     assert_eq!(
         reason.as_deref(),
         Some("waiting for event `paid` with key `o-1`")
@@ -2307,7 +2455,7 @@ async fn a_wait_for_an_event_ends_with_the_first_of_its_key_posted_since_its_run
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Queued,
         "another key"
     );
@@ -2317,11 +2465,11 @@ async fn a_wait_for_an_event_ends_with_the_first_of_its_key_posted_since_its_run
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Success
     );
     assert_eq!(
-        output_of(&db, &run_id, "wait").await,
+        output_of(&db, run_id.as_str(), "wait").await,
         json!({
             "key": "o-1",
             "data": {"amount": 40, "$date": "kept as written"},
@@ -2345,7 +2493,7 @@ async fn a_wait_for_an_event_resolves_its_key_in_its_run(
     #[case] ends: bool,
 ) {
     let (mut dispatcher, db, run_id) = with_run(event_waiting_dag(key.as_ref())).await;
-    post_paid(&db, &run_id, later(1)).await;
+    post_paid(&db, run_id.as_str(), later(1)).await;
     dispatcher
         .step_into(&InRound::for_tests(), later(2), &mut Vec::new())
         .await
@@ -2355,7 +2503,7 @@ async fn a_wait_for_an_event_resolves_its_key_in_its_run(
     } else {
         TaskInstanceState::Failed
     };
-    assert_eq!(state_of(&db, &run_id, "wait").await.0, want);
+    assert_eq!(state_of(&db, run_id.as_str(), "wait").await.0, want);
 }
 
 #[tokio::test]
@@ -2371,11 +2519,11 @@ async fn a_wait_for_an_event_that_doesnt_come_times_out() {
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Success
     );
     assert_eq!(
-        state_of(&db, &run_id, "after").await.0,
+        state_of(&db, run_id.as_str(), "after").await.0,
         TaskInstanceState::Skipped
     );
 }
@@ -2410,7 +2558,7 @@ async fn a_waiting_step_is_parked_until_a_run_of_its_dag_ends_or_its_time_runs_o
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Queued
     );
     assert!(!ready(later(2)).await, "parked again");
@@ -2426,11 +2574,11 @@ async fn a_wait_for_ends_with_the_run_it_waits_for_and_says_what_it_waits_for_me
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Queued
     );
     assert_eq!(
-        reason_of(&db, &run_id, "wait").await.as_deref(),
+        reason_of(&db, run_id.as_str(), "wait").await.as_deref(),
         Some("waiting for a run of `orders`; no DAG `orders` is loaded")
     );
     // Another day's run doesn't count; the one planned for the same moment does.
@@ -2440,7 +2588,7 @@ async fn a_wait_for_ends_with_the_run_it_waits_for_and_says_what_it_waits_for_me
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Queued
     );
     let theirs = orders_run(&db, ts(NOW), RunState::Success, later(3)).await;
@@ -2449,12 +2597,12 @@ async fn a_wait_for_ends_with_the_run_it_waits_for_and_says_what_it_waits_for_me
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Success
     );
-    assert_eq!(output_of(&db, &run_id, "wait").await, json!(theirs));
+    assert_eq!(output_of(&db, run_id.as_str(), "wait").await, json!(theirs));
     assert_ne!(
-        state_of(&db, &run_id, "after").await.0,
+        state_of(&db, run_id.as_str(), "after").await.0,
         TaskInstanceState::Scheduled
     );
 }
@@ -2473,21 +2621,21 @@ async fn a_failure_waited_for_fails_the_step_unless_the_dag_takes_it() {
             .step_into(&InRound::for_tests(), later(2), &mut Vec::new())
             .await
             .unwrap();
-        let (state, _) = state_of(&db, &run_id, "wait").await;
+        let (state, _) = state_of(&db, run_id.as_str(), "wait").await;
         if routed {
             assert_eq!(state, TaskInstanceState::Success);
             assert_eq!(
-                output_of(&db, &run_id, "wait").await,
+                output_of(&db, run_id.as_str(), "wait").await,
                 json!({"state": "failed", "run_id": theirs})
             );
             assert_eq!(
-                state_of(&db, &run_id, "after").await.0,
+                state_of(&db, run_id.as_str(), "after").await.0,
                 TaskInstanceState::Skipped
             );
         } else {
             assert_eq!(state, TaskInstanceState::Failed, "the run goes red");
             assert_eq!(
-                state_of(&db, &run_id, "after").await.0,
+                state_of(&db, run_id.as_str(), "after").await.0,
                 TaskInstanceState::UpstreamFailed
             );
         }
@@ -2510,7 +2658,7 @@ async fn a_wait_for_with_nothing_to_wait_for_times_out() {
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Queued
     );
     dispatcher
@@ -2518,11 +2666,11 @@ async fn a_wait_for_with_nothing_to_wait_for_times_out() {
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Success
     );
     assert_eq!(
-        state_of(&db, &run_id, "after").await.0,
+        state_of(&db, run_id.as_str(), "after").await.0,
         TaskInstanceState::Skipped
     );
 }
@@ -2538,7 +2686,7 @@ async fn a_task_waited_for_counts_once_it_ends_not_when_its_cleanup_reports() {
     let theirs = orders_run(&db, ts(NOW), RunState::Running, ts(NOW)).await;
     let load = TaskId::new("load").unwrap();
     db.create_instances(
-        &theirs,
+        &RunId::new(&theirs),
         &[(load.clone(), -1, TaskInstanceState::Scheduled)],
         ts(NOW),
     )
@@ -2554,14 +2702,19 @@ async fn a_task_waited_for_counts_once_it_ends_not_when_its_cleanup_reports() {
         reason: None,
         map_sizes: None,
     };
-    db.update_instances(&theirs, &[ended], ts("2026-10-21T07:59:00Z"))
+    db.update_instances(&RunId::new(&theirs), &[ended], ts("2026-10-21T07:59:00Z"))
         .await
         .unwrap();
     dispatcher
         .step_into(&InRound::for_tests(), ts(NOW), &mut Vec::new())
         .await
         .unwrap();
-    let instance = db.run_tasks(&theirs).await.unwrap().unwrap().instances[0]
+    let instance = db
+        .run_tasks(&RunId::new(&theirs))
+        .await
+        .unwrap()
+        .unwrap()
+        .instances[0]
         .id
         .clone();
     db.set_cleanup_result(&instance, schedr_model::CleanupResult::Ok, later(1))
@@ -2572,7 +2725,7 @@ async fn a_task_waited_for_counts_once_it_ends_not_when_its_cleanup_reports() {
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Queued
     );
 }
@@ -2587,7 +2740,7 @@ async fn a_rerun_on_its_way_is_waited_for() {
     let failed = orders_run(&db, ts(NOW), RunState::Running, ts(NOW)).await;
     let load = TaskId::new("load").unwrap();
     db.create_instances(
-        &failed,
+        &RunId::new(&failed),
         &[(load.clone(), -1, TaskInstanceState::Scheduled)],
         ts(NOW),
     )
@@ -2603,10 +2756,10 @@ async fn a_rerun_on_its_way_is_waited_for() {
         reason: None,
         map_sizes: None,
     };
-    db.update_instances(&failed, &[ended], ts(NOW))
+    db.update_instances(&RunId::new(&failed), &[ended], ts(NOW))
         .await
         .unwrap();
-    db.finish_run(&failed, RunState::Failed, ts(NOW))
+    db.finish_run(&RunId::new(&failed), RunState::Failed, ts(NOW))
         .await
         .unwrap();
     // A rerun for the same moment, queued: its tasks aren't made yet.
@@ -2625,7 +2778,7 @@ async fn a_rerun_on_its_way_is_waited_for() {
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Queued
     );
 }
@@ -2647,7 +2800,7 @@ async fn a_lag_past_the_times_there_are_matches_nothing() {
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Queued
     );
 }
@@ -2685,7 +2838,7 @@ async fn only_the_newest_run_for_the_moment_decides() {
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Queued,
         "the older success doesn't count while the newer one runs"
     );
@@ -2699,7 +2852,7 @@ async fn only_the_newest_run_for_the_moment_decides() {
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Failed,
         "the newer one failed: not routed, the step fails"
     );
@@ -2718,7 +2871,7 @@ async fn a_sensor_waiting_for_a_run_is_called_once_it_ends_and_then_for_a_newer_
             .len(),
         0
     );
-    let (state, _) = state_of(&db, &run_id, "wait").await;
+    let (state, _) = state_of(&db, run_id.as_str(), "wait").await;
     assert_eq!(state, TaskInstanceState::Queued);
     let failed = orders_run(&db, ts(NOW), RunState::Failed, later(1)).await;
     let out = dispatcher
@@ -2741,7 +2894,7 @@ async fn a_sensor_waiting_for_a_run_is_called_once_it_ends_and_then_for_a_newer_
     );
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(2))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(2))
         .await
         .unwrap();
     let not_yet = pb::Finished {
@@ -2749,7 +2902,12 @@ async fn a_sensor_waiting_for_a_run_is_called_once_it_ends_and_then_for_a_newer_
         ..finished(&attempt, pb::AttemptStatus::Success, &json!(null))
     };
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &not_yet, later(3))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &not_yet,
+            later(3),
+        )
         .await
         .unwrap();
     let tasks = db.run_tasks(&run_id).await.unwrap().unwrap();
@@ -2780,16 +2938,16 @@ async fn a_sensor_waiting_for_a_run_is_called_once_it_ends_and_then_for_a_newer_
     assert_eq!(handed_run(&out[0])["run_id"], json!(again));
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(6))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(6))
         .await
         .unwrap();
     let done = finished(&attempt, pb::AttemptStatus::Success, &json!("rows"));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, later(7))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, later(7))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Success
     );
 }
@@ -2850,12 +3008,17 @@ async fn a_sensor_retried_after_its_function_raised_gets_the_same_run() {
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(2))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(2))
         .await
         .unwrap();
     let raised = finished(&attempt, pb::AttemptStatus::Failed, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &raised, later(3))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &raised,
+            later(3),
+        )
         .await
         .unwrap();
     orders_run(&db, ts(NOW), RunState::Success, later(4)).await;
@@ -3046,14 +3209,14 @@ async fn inputs_under_the_inline_limit_that_take_the_assignment_over_go_separate
         .unwrap();
     let extract = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&extract), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&extract), ts(NOW))
         .await
         .unwrap();
     let big = json!("x".repeat(70 * 1024));
     dispatcher
         .finished(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             &finished(&extract, pb::AttemptStatus::Success, &big),
             ts(NOW),
         )
@@ -3067,10 +3230,10 @@ async fn inputs_under_the_inline_limit_that_take_the_assignment_over_go_separate
     assert_eq!(load.task_id, "load");
     assert!(load.inputs_external && load.inputs_json.is_empty());
     assert_ne!(
-        state_of(&db, &run_id, "load").await.0,
+        state_of(&db, run_id.as_str(), "load").await.0,
         TaskInstanceState::Failed
     );
-    let fetched = super::attempt_inputs(&db, &load.attempt_id)
+    let fetched = super::attempt_inputs(&db, &hold(&load.attempt_id))
         .await
         .unwrap()
         .unwrap();
@@ -3122,7 +3285,7 @@ async fn a_wait_s_key_from_a_parameter_reads_a_tuple_as_the_runner_does() {
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Success
     );
 }
@@ -3146,7 +3309,7 @@ async fn a_wait_s_key_from_a_field_named_as_a_secret_is_hidden_in_its_reason() {
         .step_into(&InRound::for_tests(), later(1), &mut Vec::new())
         .await
         .unwrap();
-    let reason = reason_of(&db, &run_id, "wait").await;
+    let reason = reason_of(&db, run_id.as_str(), "wait").await;
     assert_eq!(
         reason.as_deref(),
         Some("waiting for event `paid` with key `****`")
@@ -3180,7 +3343,7 @@ async fn a_sensor_waiting_for_an_event_is_called_with_it_and_then_with_a_later_o
     );
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(3))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(3))
         .await
         .unwrap();
     let not_yet = pb::Finished {
@@ -3188,7 +3351,12 @@ async fn a_sensor_waiting_for_an_event_is_called_with_it_and_then_with_a_later_o
         ..finished(&attempt, pb::AttemptStatus::Success, &json!(null))
     };
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &not_yet, later(4))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &not_yet,
+            later(4),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -3208,16 +3376,16 @@ async fn a_sensor_waiting_for_an_event_is_called_with_it_and_then_with_a_later_o
     assert_eq!(out.len(), 1, "a later one");
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(7))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(7))
         .await
         .unwrap();
     let done = finished(&attempt, pb::AttemptStatus::Success, &json!("rows"));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, later(8))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, later(8))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "wait").await.0,
+        state_of(&db, run_id.as_str(), "wait").await.0,
         TaskInstanceState::Success
     );
 }
@@ -3235,7 +3403,7 @@ async fn a_sensor_that_said_not_yet_still_sees_an_event_committed_late_with_an_e
     assert_eq!(out.len(), 1);
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(6))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(6))
         .await
         .unwrap();
     let not_yet = pb::Finished {
@@ -3243,7 +3411,12 @@ async fn a_sensor_that_said_not_yet_still_sees_an_event_committed_late_with_an_e
         ..finished(&attempt, pb::AttemptStatus::Success, &json!(null))
     };
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &not_yet, later(7))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &not_yet,
+            later(7),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -3264,13 +3437,13 @@ async fn a_sensor_that_said_not_yet_still_sees_an_event_committed_late_with_an_e
     assert_eq!(out.len(), 1, "the late one is handed");
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), later(9))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(9))
         .await
         .unwrap();
     dispatcher
         .finished(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             &not_yet_of(&attempt),
             later(10),
         )
@@ -3371,7 +3544,7 @@ async fn an_id_conflict_stored_after_the_assign_reads_holds_its_tasks() {
         .unwrap();
     assert!(out.is_empty(), "{out:?}");
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Queued
     );
 }
@@ -3384,7 +3557,12 @@ async fn a_not_needed_report_while_a_cleanup_waits_to_move_is_ignored() {
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     let mut not_needed = cleaned(&attempt);
@@ -3393,10 +3571,19 @@ async fn a_not_needed_report_while_a_cleanup_waits_to_move_is_ignored() {
         ..pb::CleanupResult::default()
     });
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &not_needed, ts(NOW))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &not_needed,
+            ts(NOW),
+        )
         .await
         .unwrap();
-    let stored = db.attempt(&attempt).await.unwrap().unwrap();
+    let stored = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (stored.status, stored.worker_id.as_str()),
         (None, ""),
@@ -3404,12 +3591,16 @@ async fn a_not_needed_report_while_a_cleanup_waits_to_move_is_ignored() {
     );
     // Nor taken as the rest of its handles (agy's review of B304): still owed by w1.
     assert_eq!(
-        db.rest_owed_by(&attempt).await.unwrap().as_deref(),
+        db.rest_owed_by(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .as_ref()
+            .map(schedr_model::WorkerId::as_str),
         Some("w1"),
         "the rest still owed"
     );
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -3429,13 +3620,13 @@ async fn only_the_current_hold_gets_its_attempts_inputs() {
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = moved_back_to_w1(&mut dispatcher).await;
     assert!(
-        attempt_inputs(&db, &format!("{attempt}_1"))
+        attempt_inputs(&db, &hold(&format!("{attempt}_1")))
             .await
             .unwrap()
             .is_some()
     );
     assert_eq!(
-        attempt_inputs(&db, &attempt).await.unwrap(),
+        attempt_inputs(&db, &hold(&attempt)).await.unwrap(),
         None,
         "hold 0 isn't current"
     );
@@ -3448,13 +3639,13 @@ async fn only_the_current_hold_gets_its_attempts_inputs() {
 async fn a_task_calling_a_service_goes_to_a_worker_offering_one_of_its_versions() {
     let (mut dispatcher, db, run_id) = with_run(service_dag()).await;
     // w1 offers nothing: the task waits, naming the service.
-    dispatcher.set_extensions("w1", BTreeSet::new());
+    dispatcher.set_extensions(&WorkerId::new("w1"), BTreeSet::new());
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
     assert!(out.is_empty(), "{out:?}");
-    let reason = reason_of(&db, &run_id, "extract").await;
+    let reason = reason_of(&db, run_id.as_str(), "extract").await;
     assert!(
         reason
             .as_deref()
@@ -3463,10 +3654,10 @@ async fn a_task_calling_a_service_goes_to_a_worker_offering_one_of_its_versions(
     );
     // w2 offers the older of its versions: it takes it.
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
-    dispatcher.set_extensions("w2", spark_offer());
+    dispatcher.set_extensions(&WorkerId::new("w2"), spark_offer());
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await
@@ -3484,19 +3675,22 @@ async fn a_service_refusal_stays_its_workers_whatever_another_worker_refused_for
     let (dispatcher, db, run_id) = with_run(service_dag()).await;
     let mut dispatcher = dispatcher.with_code_wait(Duration::from_secs(30));
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     for worker in ["w1", "w2"] {
-        dispatcher.set_extensions(worker, spark_offer());
-        dispatcher.report_services(worker, BTreeMap::from([("spark".to_owned(), 0)]));
+        dispatcher.set_extensions(&WorkerId::new(worker), spark_offer());
+        dispatcher.report_services(
+            &WorkerId::new(worker),
+            BTreeMap::from([("spark".to_owned(), 0)]),
+        );
     }
     let off = pb::RejectReason::ExtensionNotReady;
     let code = pb::RejectReason::CodeMismatch;
     let states = refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[
             ("w1", off, "extension `spark`: its service is starting"),
             // Last: on its own, it had set the task's one extension to none.
@@ -3509,7 +3703,10 @@ async fn a_service_refusal_stays_its_workers_whatever_another_worker_refused_for
         Some(&TaskInstanceState::Unschedulable),
         "{states:?}"
     );
-    dispatcher.report_services("w1", BTreeMap::from([("spark".to_owned(), 1)]));
+    dispatcher.report_services(
+        &WorkerId::new("w1"),
+        BTreeMap::from([("spark".to_owned(), 1)]),
+    );
     let out = dispatcher
         .step(&InRound::for_tests(), later(210))
         .await
@@ -3530,7 +3727,7 @@ async fn a_runs_timeline_says_what_happened_to_its_tasks_and_why() {
     dispatcher
         .rejected(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             &rejected(&first, pb::RejectReason::NoFreeSlot, "its slots are full"),
             ts(NOW),
         )
@@ -3540,7 +3737,7 @@ async fn a_runs_timeline_says_what_happened_to_its_tasks_and_why() {
         .attempt_id
         .clone();
     dispatcher
-        .started("w1", &started(&second), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&second), ts(NOW))
         .await
         .unwrap();
     let failed = pb::Finished {
@@ -3548,7 +3745,12 @@ async fn a_runs_timeline_says_what_happened_to_its_tasks_and_why() {
         ..finished(&second, pb::AttemptStatus::Failed, &json!(null))
     };
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &failed, ts(NOW))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &failed,
+            ts(NOW),
+        )
         .await
         .unwrap();
     let lines = dispatcher.take_timeline();
@@ -3628,7 +3830,7 @@ async fn a_waiting_reason_not_written_leaves_no_line() {
     dispatcher.store_waits(&waits, ts(NOW)).await.unwrap();
     let lines = dispatcher.take_timeline();
     assert_eq!(lines.len(), 1);
-    let stored = reasons_of(&db, &run_id, "fetch").await;
+    let stored = reasons_of(&db, run_id.as_str(), "fetch").await;
     assert!(
         stored.contains(&Some("waiting: a test".to_owned())),
         "{stored:?}"

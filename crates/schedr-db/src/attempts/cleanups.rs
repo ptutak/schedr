@@ -4,6 +4,7 @@ use super::{
     AttemptRow, BTreeSet, CleanupEnd, Database, DbError, ReadyInstance, ReadyRow, StoredAttempt,
     Timestamp, db_time, in_tx, on_pool, ready, sql, stored_attempt,
 };
+use schedr_model::{AttemptId, TaskInstanceId, WorkerId};
 
 pub(super) const UNSTARTED_CLEANUPS: &str = concat!(
     "SELECT a.id{text}, a.task_instance_id{text}, t.run_id{text}, \
@@ -27,7 +28,7 @@ impl Database {
     /// [`DbError`] if a statement fails.
     pub async fn add_cleanup_handles(
         &self,
-        attempt_id: &str,
+        attempt_id: &AttemptId,
         first: u32,
         handles: &[String],
         limit: usize,
@@ -78,7 +79,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails.
-    pub async fn cleanup_handles_unbroken(&self, attempt_id: &str) -> Result<u32, DbError> {
+    pub async fn cleanup_handles_unbroken(&self, attempt_id: &AttemptId) -> Result<u32, DbError> {
         const POSITIONS: &str = "SELECT position FROM cleanup_handles \
             WHERE attempt_id = $1{uuid} ORDER BY position";
         let rows: Vec<(i32,)> = on_pool!(self, |pool, backend| {
@@ -100,7 +101,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails.
-    pub async fn cleanup_handles(&self, attempt_id: &str) -> Result<Vec<String>, DbError> {
+    pub async fn cleanup_handles(&self, attempt_id: &AttemptId) -> Result<Vec<String>, DbError> {
         const HANDLES: &str = "SELECT handle FROM cleanup_handles WHERE attempt_id = $1{uuid} \
             ORDER BY position";
         let rows: Vec<(String,)> = on_pool!(self, |pool, backend| {
@@ -120,7 +121,7 @@ impl Database {
     /// [`DbError`] if the write fails.
     pub async fn move_cleanup(
         &self,
-        attempt_id: &str,
+        attempt_id: &AttemptId,
         result: &[u8],
         not_before: Timestamp,
     ) -> Result<(), DbError> {
@@ -150,8 +151,8 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn take_back_cleanup(
         &self,
-        attempt_id: &str,
-        worker_id: &str,
+        attempt_id: &AttemptId,
+        worker_id: &WorkerId,
         drop_result: bool,
     ) -> Result<bool, DbError> {
         const BACK: &str = "UPDATE attempts SET worker_id = $1, moved_from = NULL, \
@@ -189,10 +190,10 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the read fails.
-    pub async fn rest_owed_by(&self, attempt_id: &str) -> Result<Option<String>, DbError> {
+    pub async fn rest_owed_by(&self, attempt_id: &AttemptId) -> Result<Option<WorkerId>, DbError> {
         const FROM: &str = "SELECT cleanup_origin FROM attempts \
             WHERE id = $1{uuid} AND NOT rest_cleaned";
-        let row: Option<(Option<String>,)> = on_pool!(self, |pool, backend| {
+        let row: Option<(Option<WorkerId>,)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, FROM))
                 .bind(attempt_id)
                 .fetch_optional(pool)
@@ -207,10 +208,13 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the read fails.
-    pub async fn cleanup_moved_from(&self, attempt_id: &str) -> Result<Option<String>, DbError> {
+    pub async fn cleanup_moved_from(
+        &self,
+        attempt_id: &AttemptId,
+    ) -> Result<Option<WorkerId>, DbError> {
         const FROM: &str = "SELECT moved_from FROM attempts \
             WHERE id = $1{uuid} AND status IS NULL AND worker_id IS NULL";
-        let row: Option<(Option<String>,)> = on_pool!(self, |pool, backend| {
+        let row: Option<(Option<WorkerId>,)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, FROM))
                 .bind(attempt_id)
                 .fetch_optional(pool)
@@ -226,8 +230,8 @@ impl Database {
     /// [`DbError`] if the write fails.
     pub async fn assign_cleanup(
         &self,
-        attempt_id: &str,
-        worker_id: &str,
+        attempt_id: &AttemptId,
+        worker_id: &WorkerId,
         now: Timestamp,
     ) -> Result<bool, DbError> {
         // The next holder (decision 534): the earlier ones' reports no longer count.
@@ -262,7 +266,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the write fails.
-    pub async fn unassign_cleanup(&self, attempt_id: &str) -> Result<(), DbError> {
+    pub async fn unassign_cleanup(&self, attempt_id: &AttemptId) -> Result<(), DbError> {
         // Taken back, no worker runs it: no replaced incarnation's hold on it either.
         const BACK: &str = "UPDATE attempts SET worker_id = NULL, moved_at = NULL, \
             replaced_at = NULL WHERE id = $1{uuid} AND status IS NULL";
@@ -284,7 +288,7 @@ impl Database {
     pub async fn unstarted_cleanups(
         &self,
         cutoff: Timestamp,
-        except_workers: &[String],
+        except_workers: &[WorkerId],
         limit: u32,
     ) -> Result<Vec<StoredAttempt>, DbError> {
         if self.skipped(crate::probe::Check::UnstartedCleanups).await? {
@@ -312,7 +316,7 @@ impl Database {
     pub async fn waiting_cleanups(
         &self,
         now: Timestamp,
-    ) -> Result<Vec<(String, ReadyInstance)>, DbError> {
+    ) -> Result<Vec<(AttemptId, ReadyInstance)>, DbError> {
         const WAITING: &str = concat!(
             "SELECT t.id{text}, r.id{text}, t.task_id, t.try_number, r.kind, \
             {ts<}r.planned_for{>ts}, {ts<}r.since{>ts}, r.dag_version_id{text}, \
@@ -341,7 +345,7 @@ impl Database {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let ids: Vec<(String, String)> = on_pool!(self, |pool, backend| {
+        let ids: Vec<(AttemptId, TaskInstanceId)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, IDS))
                 .fetch_all(pool)
                 .await?
@@ -369,7 +373,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn add_rest_cleanup(
         &self,
-        attempt_id: &str,
+        attempt_id: &AttemptId,
         rest: &CleanupEnd,
     ) -> Result<bool, DbError> {
         const ADD: &str = "UPDATE attempts SET \

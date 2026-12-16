@@ -4,6 +4,7 @@ use super::{
     Applied, CONNECTION_ANSWER_MARGIN_MS, CoreError, Duration, InRound, MasterCore, Outgoing,
     SignedDuration, Timestamp, WorkerState, assign_parse, master_message, pb,
 };
+use schedr_model::WorkerId;
 
 /// A part of a round, in the order a round runs them (`master_round_part_seconds`). The service
 /// takes the core's lock for each on its own (decision 469).
@@ -59,7 +60,7 @@ impl MasterCore {
         &mut self,
         now: Timestamp,
     ) -> Result<(), CoreError> {
-        let overdue: Vec<(String, String)> = self
+        let overdue: Vec<(String, WorkerId)> = self
             .connection_jobs
             .iter()
             .filter(|(_, (_, deadline))| *deadline <= (self.steady)(now))
@@ -235,7 +236,7 @@ impl MasterCore {
         for (worker_id, drained) in std::mem::take(&mut applied.drained) {
             // The worker told, for its extensions' services (DN33).
             outgoing.push(Outgoing {
-                worker_id: worker_id.clone(),
+                worker_id: WorkerId::new(worker_id.clone()),
                 message: pb::MasterMessage {
                     message: Some(master_message::Message::MaintenanceDrained(
                         pb::MaintenanceDrained { drained },
@@ -244,7 +245,8 @@ impl MasterCore {
                 },
                 stream: None,
             });
-            self.follow_up(worker_id, drained, outgoing, now).await;
+            self.follow_up(worker_id.into(), drained, outgoing, now)
+                .await;
         }
         result.map_err(CoreError::from)
     }
@@ -266,7 +268,7 @@ impl MasterCore {
     /// given back to it.
     pub(super) async fn follow_up(
         &mut self,
-        worker_id: String,
+        worker_id: WorkerId,
         drained: bool,
         outgoing: &mut Vec<Outgoing>,
         now: Timestamp,
@@ -278,7 +280,7 @@ impl MasterCore {
         } else if self
             .dispatcher
             .workers()
-            .get(&worker_id)
+            .get(worker_id.as_str())
             .is_none_or(|w| w.state == crate::workers::WorkerState::Active)
         {
             // Not if the agent itself is draining (shutting down).
@@ -287,7 +289,7 @@ impl MasterCore {
                 Err(error) => {
                     // Logged, not failing the round: the rest of it doesn't depend on it.
                     tracing::error!(
-                        worker_id,
+                        %worker_id,
                         %error,
                         "resumed worker's parse jobs not found: tried again next round"
                     );
@@ -309,7 +311,7 @@ impl MasterCore {
         let lease = SignedDuration::try_from(self.settings.dispatch.lease_timeout)
             .unwrap_or(SignedDuration::MAX);
         let steady = (self.steady)(now);
-        let lost: Vec<String> = self
+        let lost: Vec<WorkerId> = self
             .connections
             .iter()
             .filter(|(id, c)| {

@@ -1,6 +1,7 @@
 //! Parses, runs, instances and attempts stored and read on Postgres.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{AttemptId, DagId, RunId, TaskId, TaskInstanceId, WorkerId};
 
 use super::*;
 
@@ -17,7 +18,7 @@ async fn parses_and_the_dag_list_are_stored() {
             root: "etl",
             content_hash: "sha256:h1",
             schedr_version: "1.0.0",
-            worker_id: "w2",
+            worker_id: &WorkerId::new("w2"),
             parsed_at: ts(NOW),
             files: &[],
         })
@@ -349,10 +350,10 @@ async fn a_runs_graph_output_and_commands_are_read() {
     let graph = db.run_dag_json(&run_id).await.unwrap().unwrap();
     assert_eq!(graph, serde_json::to_value(dag()).unwrap());
     let unknown = "0190a3e5-0000-7000-8000-000000000000";
-    assert_eq!(db.run_dag_json(unknown).await.unwrap(), None);
+    assert_eq!(db.run_dag_json(&RunId::new(unknown)).await.unwrap(), None);
     // Parsed, from the cache (B137); its mapped instances counted (none here).
     assert_eq!(*db.run_dag(&run_id).await.unwrap().unwrap(), dag());
-    assert!(db.run_dag(unknown).await.unwrap().is_none());
+    assert!(db.run_dag(&RunId::new(unknown)).await.unwrap().is_none());
     assert_eq!(
         db.mapped_instances(&run_id, &id("extract")).await.unwrap(),
         0
@@ -397,7 +398,7 @@ async fn a_runs_graph_output_and_commands_are_read() {
     let cancel = db
         .insert_command(
             &Command::CancelRun {
-                run_id: run_id.clone(),
+                run_id: RunId::new(String::from(run_id.clone())),
             },
             "anna",
             ts("2026-10-21T08:00:01Z"),
@@ -406,7 +407,7 @@ async fn a_runs_graph_output_and_commands_are_read() {
         .unwrap();
     db.insert_command(
         &Command::CancelRun {
-            run_id: older.clone(),
+            run_id: RunId::new(String::from(older.clone())),
         },
         "anna",
         ts(NOW),
@@ -444,7 +445,7 @@ async fn an_attempts_usage_and_core_dump_are_stored() {
     let (db, run_id) = with_instances().await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -475,7 +476,7 @@ async fn worker_text_holding_nul_is_stored_with_a_replacement_character() {
     let (db, run_id) = with_instances().await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -497,7 +498,7 @@ async fn worker_text_holding_nul_is_stored_with_a_replacement_character() {
 /// A worker that may come back is left out of the expiry's reads (F14's review), on
 /// Postgres's JSON list too: `w1` holds the only unstarted attempt.
 pub(super) async fn workers_that_may_come_back_are_left_out(db: &Database) {
-    let away = ["w1".to_owned()];
+    let away = [WorkerId::new("w1")];
     assert_eq!(
         db.unstarted_attempts(ts("2026-10-21T09:00:00Z"), &away, 100)
             .await
@@ -546,6 +547,10 @@ async fn upstream_of_runs_reads_outcomes_and_outputs_on_postgres() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "its steps, their typed IDs spelled out"
+)]
 async fn attempts_and_outputs_move_a_task_forward() {
     let (db, run_id) = with_instances().await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
@@ -554,12 +559,18 @@ async fn attempts_and_outputs_move_a_task_forward() {
         (1, "sha256:h1")
     );
     let (attempt_id, try_number) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(try_number, 1);
-    assert_eq!(db.open_attempts(Some("w1")).await.unwrap().len(), 1);
+    assert_eq!(
+        db.open_attempts(Some(&WorkerId::new("w1")))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(db.open_attempts(None).await.unwrap().len(), 1);
     assert_eq!(
         db.unstarted_attempts(ts("2026-10-21T09:00:00Z"), &[], 100)
@@ -581,7 +592,7 @@ async fn attempts_and_outputs_move_a_task_forward() {
     assert_eq!(db.attempt(&attempt_id).await.unwrap(), None);
 
     let (attempt_id, try_number) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -832,7 +843,7 @@ async fn a_groups_starts_dags_and_cleared_strikes_are_stored_on_postgres() {
     let (db, run_id) = with_instances().await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -842,9 +853,12 @@ async fn a_groups_starts_dags_and_cleared_strikes_are_stored_on_postgres() {
         .checked_sub(jiff::SignedDuration::from_hours(1))
         .unwrap();
     assert_eq!(
-        db.mark_started_many(&[(attempt_id.as_str(), before), (unknown, ts(NOW))], "fork")
-            .await
-            .unwrap(),
+        db.mark_started_many(
+            &[(&attempt_id, before), (&AttemptId::new(unknown), ts(NOW))],
+            "fork"
+        )
+        .await
+        .unwrap(),
         std::collections::BTreeSet::from([attempt_id.clone()])
     );
     assert!(db.attempt(&attempt_id).await.unwrap().unwrap().started);
@@ -858,21 +872,44 @@ async fn a_groups_starts_dags_and_cleared_strikes_are_stored_on_postgres() {
         "clamped to its assignment"
     );
     assert_eq!(
-        db.run_dag_ids(&[run_id.as_str(), unknown]).await.unwrap(),
-        BTreeMap::from([(run_id.clone(), "sync".to_owned())])
+        db.run_dag_ids(&[&run_id, &RunId::new(unknown)])
+            .await
+            .unwrap(),
+        BTreeMap::from([(run_id.clone(), DagId::new("sync").unwrap())])
     );
-    db.strike_wait_step(("sync", "extract"), 3, "sha256:h1", ts(NOW))
+    db.strike_wait_step(
+        (
+            &DagId::new("sync").unwrap(),
+            &TaskId::new("extract").unwrap(),
+        ),
+        3,
+        "sha256:h1",
+        ts(NOW),
+    )
+    .await
+    .unwrap();
+    db.strike_wait_step(
+        (&DagId::new("sync").unwrap(), &TaskId::new("load").unwrap()),
+        3,
+        "sha256:h1",
+        ts(NOW),
+    )
+    .await
+    .unwrap();
+    db.clear_wait_steps(&DagId::new("sync").unwrap(), &["extract", "other"])
         .await
         .unwrap();
-    db.strike_wait_step(("sync", "load"), 3, "sha256:h1", ts(NOW))
+    assert_eq!(
+        db.wait_step_strikes(
+            &DagId::new("sync").unwrap(),
+            &TaskId::new("extract").unwrap()
+        )
         .await
-        .unwrap();
-    db.clear_wait_steps("sync", &["extract", "other"])
-        .await
-        .unwrap();
-    assert_eq!(db.wait_step_strikes("sync", "extract").await.unwrap(), None);
+        .unwrap(),
+        None
+    );
     assert!(
-        db.wait_step_strikes("sync", "load")
+        db.wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("load").unwrap())
             .await
             .unwrap()
             .is_some()
@@ -887,7 +924,7 @@ async fn the_instances_not_final_are_told_apart() {
     let extract = ready[0].instance_id.clone();
     let gone = "01920000-0000-7000-8000-000000000000".to_owned();
     assert_eq!(
-        db.not_final(&[extract.clone(), gone.clone()])
+        db.not_final(&[extract.clone(), TaskInstanceId::new(gone.clone())])
             .await
             .unwrap(),
         std::collections::BTreeSet::from([extract.clone()])
@@ -910,7 +947,9 @@ async fn the_instances_not_final_are_told_apart() {
     .await
     .unwrap();
     assert_eq!(
-        db.not_final(&[extract, gone]).await.unwrap(),
+        db.not_final(&[extract, TaskInstanceId::new(gone)])
+            .await
+            .unwrap(),
         std::collections::BTreeSet::new()
     );
 }
@@ -920,7 +959,7 @@ async fn failures_retries_requeues_and_cancels_are_stored() {
     let (db, run_id) = with_instances().await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -975,7 +1014,7 @@ async fn failures_retries_requeues_and_cancels_are_stored() {
     // B284/B285: only the instances named, on Postgres's own query (UUIDs from JSON).
     let other = "01920000-0000-7000-8000-000000000000".to_owned();
     assert_eq!(
-        db.requeue_unschedulable_of(&[other], ts(NOW))
+        db.requeue_unschedulable_of(&[TaskInstanceId::new(other)], ts(NOW))
             .await
             .unwrap(),
         0

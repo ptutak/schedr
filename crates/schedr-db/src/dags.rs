@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use jiff::Timestamp;
 use schedr_model::connection::Registry;
 use schedr_model::runner::{ErrorSummary, ParsedFile};
-use schedr_model::{Dag, DagId, DagLocation};
+use schedr_model::{Dag, DagId, DagLocation, RunId, WorkerId};
 use uuid::Uuid;
 
 use crate::database::{Database, DbError};
@@ -53,7 +53,7 @@ pub struct NewParse<'a> {
     /// The schedr version of the runner that parsed it.
     pub schedr_version: &'a str,
     /// The worker that parsed it.
-    pub worker_id: &'a str,
+    pub worker_id: &'a WorkerId,
     /// When the master received it.
     pub parsed_at: Timestamp,
     /// Its files.
@@ -142,7 +142,7 @@ pub struct ImportErrorRecord {
     /// The schedr version of the worker that parsed it.
     pub schedr_version: String,
     /// The worker that parsed it.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// The master that stored it; `None` if not known.
     pub master_id: Option<String>,
     /// When the parse was stored.
@@ -348,7 +348,7 @@ impl Database {
         &self,
         parse_id: &str,
         files: &[ParsedFile],
-        worker_id: &str,
+        worker_id: &WorkerId,
         parsed_at: Timestamp,
     ) -> Result<(), DbError> {
         const DELETE: &str =
@@ -390,10 +390,10 @@ impl Database {
     pub async fn parse_file_workers(
         &self,
         parse_id: &str,
-    ) -> Result<BTreeMap<String, String>, DbError> {
+    ) -> Result<BTreeMap<String, WorkerId>, DbError> {
         const WORKERS: &str = "SELECT path, worker_id FROM parse_files \
             WHERE parse_result_id = $1{uuid}";
-        let rows: Vec<(String, String)> = on_pool!(self, |pool, backend| {
+        let rows: Vec<(String, WorkerId)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, WORKERS))
                 .bind(parse_id)
                 .fetch_all(pool)
@@ -542,7 +542,7 @@ impl Database {
                         root,
                         content_hash,
                         schedr_version,
-                        worker_id,
+                        worker_id: worker_id.into(),
                         master_id,
                         parsed_at: parse_time("parse_files.parsed_at", &parsed_at)?,
                         path,
@@ -599,7 +599,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the query fails.
-    pub async fn removed_dags_runs(&self) -> Result<Vec<String>, DbError> {
+    pub async fn removed_dags_runs(&self) -> Result<Vec<RunId>, DbError> {
         const RUNS: &str = concat!(
             "SELECT r.id{text} ",
             removed_dags_runs_from!(),

@@ -13,4 +13,4 @@ history = "archive/PROJECT.md#D118"
 step = "M4.3e"
 also = ["task-processes"]
 code = ["crates/schedr-master/src/mapping.rs::built_by_runner"]
-checked = 2026-11-09
+checked = 2026-12-16

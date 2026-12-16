@@ -12,6 +12,7 @@
 //! changed: the visit's own time while due runs wait (held, at `max_active_runs`, past the
 //! round's share), else its next fire time, [`NO_FIRE`] when it has none.
 
+use schedr_model::RunId;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -49,7 +50,7 @@ pub enum SchedulerError {
     NotRunnable(DagId),
     /// The DAG's file fails to import in its root's current parse (decision 72): no run is
     /// created until it imports again.
-    #[error("{}", held.reason(dag_id.as_str()))]
+    #[error("{}", held.reason(dag_id))]
     Held {
         /// The DAG.
         dag_id: DagId,
@@ -127,7 +128,7 @@ pub struct CreatedRun {
     /// The DAG.
     pub dag_id: DagId,
     /// The run's ID.
-    pub run_id: String,
+    pub run_id: RunId,
     /// Its kind.
     pub kind: RunKind,
     /// Its time and window.
@@ -140,7 +141,7 @@ pub struct Pass {
     /// Scheduled runs created.
     pub created: Vec<CreatedRun>,
     /// Queued runs started, by ID.
-    pub started: Vec<String>,
+    pub started: Vec<RunId>,
     /// DAGs skipped because their schedule can't be evaluated or their defaults are refused.
     pub skipped: Vec<SchedulerError>,
     /// Those of them logged by this pass: skipped for the first time, or for another reason
@@ -355,7 +356,7 @@ impl Scheduler {
                 pass.started
                     .extend(self.start_queued(queued, &plan, running, now).await?);
             }
-            let why = held.map(|h| h.reason(active.dag.id.as_str()));
+            let why = held.map(|h| h.reason(&active.dag.id));
             // When to visit it next, stored when it changed (decision 485): while due runs wait,
             // the first of them, and while it is held (to see the hold lift), a time come
             // already, so each round visits it again with no write; else its next fire time.
@@ -463,7 +464,7 @@ impl Scheduler {
     /// As [`Self::trigger`], and [`SchedulerError::Params`] for parameters refused.
     pub async fn trigger_as(
         &self,
-        run_id: Option<&str>,
+        run_id: Option<&RunId>,
         dag_id: &DagId,
         requested: Option<Timestamp>,
         (params, event): (
@@ -493,11 +494,11 @@ impl Scheduler {
     /// As [`Self::trigger_as`].
     pub async fn trigger_chained(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         dag_id: &DagId,
         planned_for: Timestamp,
         params: Option<&serde_json::Map<String, serde_json::Value>>,
-        (parent_run_id, parent_dag): (&str, &DagId),
+        (parent_run_id, parent_dag): (&RunId, &DagId),
         now: Timestamp,
     ) -> Result<CreatedRun, SchedulerError> {
         self.create_run(
@@ -507,7 +508,7 @@ impl Scheduler {
             (params, None),
             (
                 RunKind::Chained,
-                parent_run_id,
+                parent_run_id.as_str(),
                 Some((parent_run_id, parent_dag)),
             ),
             now,
@@ -517,14 +518,14 @@ impl Scheduler {
 
     async fn create_run(
         &self,
-        run_id: Option<&str>,
+        run_id: Option<&RunId>,
         dag_id: &DagId,
         requested: Option<Timestamp>,
         (params, event): (
             Option<&serde_json::Map<String, serde_json::Value>>,
             Option<&schedr_model::RunEvent>,
         ),
-        (kind, user, parent): (RunKind, &str, Option<(&str, &DagId)>),
+        (kind, user, parent): (RunKind, &str, Option<(&RunId, &DagId)>),
         now: Timestamp,
     ) -> Result<CreatedRun, SchedulerError> {
         // Its own DAG only, not every active one (decision 483).
@@ -585,7 +586,10 @@ impl Scheduler {
         self.wakes.wake(dag_id, WakeReason::RunQueued);
         // Only scheduled runs are unique per `planned_for`: a manual one is stored unless a
         // run with its given ID is there already, and then that one is it.
-        let run_id = run_id.map_or_else(|| uuid::Uuid::now_v7().to_string(), str::to_owned);
+        let run_id = run_id.map_or_else(
+            || RunId::new(uuid::Uuid::now_v7().to_string()),
+            RunId::clone,
+        );
         // Stored now, it joins the queue read above, in that read's order; one there already
         // (the command applied again) is in that read as it is.
         if self.db.insert_run_as(&run_id, &new).await?.is_some() {
@@ -617,7 +621,7 @@ impl Scheduler {
         event: &schedr_model::RunEvent,
         since: Option<Timestamp>,
         now: Timestamp,
-    ) -> Result<Option<String>, SchedulerError> {
+    ) -> Result<Option<RunId>, SchedulerError> {
         let planned_for = event.at.unwrap_or(now);
         // An event may be for a moment before the last one's (a late webhook, a backfill): its
         // window is then empty, never inverted (Grok's review of M4.11e).
@@ -628,15 +632,12 @@ impl Scheduler {
                 .unwrap_or(planned_for),
         };
         let params = run_params(active, None)?;
+        let parent = run_of_parent(active, event);
         let mut new = new_run(active, RunKind::Event, times, now, EVENT_USER, &params);
         new.state = RunState::Queued;
         new.event = Some(event);
-        // A `RunOf` trigger's run was caused by the run it names (its event's key): its parent,
-        // linked both ways as a chained run is.
-        if active.dag.trigger.is_run_of() {
-            new.parent_run_id = Some(&event.key);
-        }
-        let run_id = uuid::Uuid::now_v7().to_string();
+        new.parent_run_id = parent.as_ref();
+        let run_id = RunId::new(uuid::Uuid::now_v7().to_string());
         let stored = self.db.store_event(&run_id, &new, event).await?;
         if stored.is_some() {
             self.wakes.wake(&active.dag.id, WakeReason::RunQueued);
@@ -658,7 +659,7 @@ impl Scheduler {
         events: &[(schedr_model::RunEvent, bool)],
         mut since: Option<Timestamp>,
         now: Timestamp,
-    ) -> Result<Vec<Option<String>>, SchedulerError> {
+    ) -> Result<Vec<Option<RunId>>, SchedulerError> {
         self.event_runs_as(active, events, None, since.take(), now)
             .await
     }
@@ -673,15 +674,19 @@ impl Scheduler {
         &self,
         active: &ActiveDag,
         events: &[(schedr_model::RunEvent, bool)],
-        given: Option<&[String]>,
+        given: Option<&[RunId]>,
         mut since: Option<Timestamp>,
         now: Timestamp,
-    ) -> Result<Vec<Option<String>>, SchedulerError> {
+    ) -> Result<Vec<Option<RunId>>, SchedulerError> {
         let params = run_params(active, None)?;
         let mut ids = Vec::with_capacity(events.len());
         let mut runs = Vec::new();
         let mut given = given.unwrap_or_default().iter();
-        for (event, new) in events {
+        let parents: Vec<Option<RunId>> = events
+            .iter()
+            .map(|(event, new)| new.then(|| run_of_parent(active, event)).flatten())
+            .collect();
+        for ((event, new), parent) in events.iter().zip(&parents) {
             if !new {
                 ids.push(None);
                 continue;
@@ -697,21 +702,18 @@ impl Scheduler {
             let mut run = new_run(active, RunKind::Event, times, now, EVENT_USER, &params);
             run.state = RunState::Queued;
             run.event = Some(event);
-            if active.dag.trigger.is_run_of() {
-                run.parent_run_id = Some(&event.key);
-            }
+            run.parent_run_id = parent.as_ref();
             let run_id = given
                 .next()
                 .cloned()
-                .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+                .unwrap_or_else(|| RunId::new(uuid::Uuid::now_v7().to_string()));
             ids.push(Some(run_id.clone()));
             runs.push((run_id, run));
         }
         let found: Vec<&schedr_model::RunEvent> = events.iter().map(|(event, _)| event).collect();
-        let runs: Vec<(&str, &NewRun<'_>)> =
-            runs.iter().map(|(id, run)| (id.as_str(), run)).collect();
+        let runs: Vec<(&RunId, &NewRun<'_>)> = runs.iter().map(|(id, run)| (id, run)).collect();
         self.db
-            .store_events(active.dag.id.as_str(), &found, &runs, now)
+            .store_events(&active.dag.id, &found, &runs, now)
             .await?;
         if !runs.is_empty() {
             self.wakes.wake(&active.dag.id, WakeReason::RunQueued);
@@ -733,7 +735,7 @@ impl Scheduler {
         items: &[(schedr_model::RunEvent, serde_json::Value)],
         since: Option<Timestamp>,
         now: Timestamp,
-    ) -> Result<Option<String>, SchedulerError> {
+    ) -> Result<Option<RunId>, SchedulerError> {
         let planned_for = batch.at.unwrap_or(now);
         let times = RunTimes {
             planned_for,
@@ -744,7 +746,7 @@ impl Scheduler {
         let params = run_params(active, None)?;
         let mut new = new_run(active, RunKind::Event, times, now, EVENT_USER, &params);
         new.state = RunState::Queued;
-        let run_id = uuid::Uuid::now_v7().to_string();
+        let run_id = RunId::new(uuid::Uuid::now_v7().to_string());
         let stored = self
             .db
             .store_batch(&run_id, &new, &batch.key, items)
@@ -786,7 +788,7 @@ impl Scheduler {
         plan: &Plan<'_>,
         running: u32,
         now: Timestamp,
-    ) -> Result<Vec<String>, SchedulerError> {
+    ) -> Result<Vec<RunId>, SchedulerError> {
         let mut started = Vec::new();
         for run in runs_to_start(queued, plan.free_places(running)) {
             self.db.start_run(&run.id, now).await?;
@@ -796,7 +798,7 @@ impl Scheduler {
     }
 }
 
-fn created(active: &ActiveDag, run_id: String, kind: RunKind, times: RunTimes) -> CreatedRun {
+fn created(active: &ActiveDag, run_id: RunId, kind: RunKind, times: RunTimes) -> CreatedRun {
     CreatedRun {
         dag_id: active.dag.id.clone(),
         run_id,
@@ -820,6 +822,16 @@ fn run_params(
 
 /// Who an event's run was started by.
 const EVENT_USER: &str = "trigger";
+
+/// A `RunOf` trigger's run was caused by the run it names (its event's key): its parent, linked
+/// both ways as a chained run is. None for another trigger's.
+fn run_of_parent(active: &ActiveDag, event: &schedr_model::RunEvent) -> Option<RunId> {
+    active
+        .dag
+        .trigger
+        .is_run_of()
+        .then(|| RunId::new(event.key.as_str()))
+}
 
 fn new_run<'a>(
     active: &'a ActiveDag,

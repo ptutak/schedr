@@ -3,6 +3,7 @@
 //! histogram's new observations, a gauge's value), and 15-minute windows rolled up across
 //! workers.
 
+use schedr_model::WorkerId;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
@@ -117,7 +118,7 @@ pub fn checked_event(json: &[u8], now: Timestamp) -> Option<ExtensionEvent> {
 #[must_use]
 pub fn minute_samples(
     figures: &ExtensionFigures,
-    worker_id: &str,
+    worker_id: &WorkerId,
     at: Timestamp,
 ) -> Vec<ExtensionSample> {
     let mut samples = Vec::new();
@@ -301,7 +302,7 @@ pub fn rolled_up(minutes: &[ExtensionSample], at: Timestamp) -> Vec<ExtensionSam
             Some(ExtensionSample {
                 name,
                 version,
-                worker_id: String::new(),
+                worker_id: WorkerId::new(String::new()),
                 metric,
                 labels,
                 step_s: schedr_db::samples::ROLLUP,

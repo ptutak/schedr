@@ -127,7 +127,7 @@ impl Dispatcher {
             .filter(|(handed, _)| wait.waited.as_ref().is_none_or(|(seen, _)| seen != handed));
         let again_id = again.as_ref().map(|(id, _)| id.clone());
         let found = if let Some((id, _)) = again {
-            self.db.named_events_by_id(&id).await?
+            self.db.named_events_by_id(id.as_str()).await?
         } else {
             let Some(run) = self.db.run_record(&waiting.run_id).await? else {
                 return Ok(false);
@@ -138,7 +138,7 @@ impl Dispatcher {
                 // After one it said `NOT_YET` to: read back a lookback, those passed left out
                 // (B185).
                 Some((_, at)) => {
-                    let back = (self.event_lookback, waiting.instance_id.as_str());
+                    let back = (self.event_lookback, &waiting.instance_id);
                     self.db
                         .next_named_event_for(named, (run.triggered_at, deadline), *at, back)
                         .await?

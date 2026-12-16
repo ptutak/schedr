@@ -119,7 +119,7 @@ pub struct WarningView {
 impl From<&WorkerRecord> for WorkerView {
     fn from(worker: &WorkerRecord) -> Self {
         Self {
-            worker_id: worker.id.clone(),
+            worker_id: worker.id.as_str().to_owned(),
             state: worker.state.to_string(),
             incarnation_id: worker.incarnation.clone(),
             queues: worker.queues.clone(),

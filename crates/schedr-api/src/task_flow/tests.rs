@@ -1,3 +1,4 @@
+use schedr_model::WorkerId;
 use std::cell::Cell;
 
 use axum::body::Body;
@@ -38,7 +39,7 @@ async fn with_run() -> (Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-11-01T00:00:00Z"),
             files: &[],
         })

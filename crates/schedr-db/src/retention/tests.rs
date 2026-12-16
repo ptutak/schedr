@@ -1,5 +1,5 @@
 use pretty_assertions::assert_eq;
-use schedr_model::Dag;
+use schedr_model::{Dag, DagId, RunId, TriggerInstanceId, WorkerId};
 use serde_json::json;
 use sqlx::AssertSqlSafe;
 
@@ -19,7 +19,7 @@ async fn with_dag() -> (Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-01-01T00:00:00Z"),
             files: &[],
         })
@@ -217,7 +217,7 @@ async fn a_removed_dag_keeps_no_run_and_goes_with_its_last() {
         message: "a line".to_owned(),
     };
     let of_run = crate::timeline::About::Run {
-        run_id: "a".to_owned(),
+        run_id: RunId::new("a".to_owned()),
         task: None,
     };
     let lines = [
@@ -228,9 +228,9 @@ async fn a_removed_dag_keeps_no_run_and_goes_with_its_last() {
     db.add_timeline(&lines).await.unwrap();
     // A run of its trigger (B272): gone with it too (agy's review of M5.2k).
     db.trigger_assigned(
-        "sync",
-        "inst-1",
-        "w1",
+        &DagId::new("sync").unwrap(),
+        &TriggerInstanceId::new("inst-1"),
+        &WorkerId::new("w1"),
         "v1",
         "h1",
         ts("2026-01-02T00:00:00Z"),
@@ -528,7 +528,7 @@ async fn a_version_nothing_uses_goes_one_a_run_uses_stays() {
             root: "etl",
             content_hash: "h2",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-01-02T00:00:00Z"),
             files: &[],
         })

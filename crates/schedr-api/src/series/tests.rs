@@ -1,3 +1,4 @@
+use schedr_model::WorkerId;
 use std::collections::BTreeMap;
 
 use axum::body::Body;
@@ -207,7 +208,7 @@ async fn the_workers_list_carries_each_workers_memory_with_its_tasks() {
     for id in ["w1", "w2"] {
         db.register_worker(
             &schedr_db::workers::WorkerRegistration {
-                id,
+                id: &WorkerId::new(id),
                 incarnation: "0190a0a0-0000-7000-8000-000000000001",
                 protocol_version: "2.1",
                 schedr_version: "1.1.0",
@@ -222,7 +223,7 @@ async fn the_workers_list_carries_each_workers_memory_with_its_tasks() {
         .unwrap();
     }
     db.set_worker_usage(
-        "w1",
+        &WorkerId::new("w1"),
         &schedr_model::usage::WorkerUsage {
             process: schedr_model::usage::NodeUsage {
                 resident_bytes: 100,

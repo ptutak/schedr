@@ -1,6 +1,7 @@
 //! Tests of what workers report of their attempts.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{AttemptId, DagId, TaskId, WorkerId};
 
 use super::*;
 
@@ -42,7 +43,7 @@ async fn a_run_goes_through_assignment_start_and_finish() {
     let extract_attempt = assign.attempt_id.clone();
     assert_eq!(
         dispatcher
-            .started("w1", &started(&extract_attempt), ts(NOW))
+            .started(&WorkerId::new("w1"), &started(&extract_attempt), ts(NOW))
             .await
             .unwrap(),
         None
@@ -50,7 +51,7 @@ async fn a_run_goes_through_assignment_start_and_finish() {
     let ack = dispatcher
         .finished(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             &finished(&extract_attempt, pb::AttemptStatus::Success, &json!([1, 2])),
             ts(NOW),
         )
@@ -68,13 +69,13 @@ async fn a_run_goes_through_assignment_start_and_finish() {
     let inputs: Json = serde_json::from_slice(&load.inputs_json).unwrap();
     assert_eq!(inputs, json!({"extract": [1, 2]}));
     dispatcher
-        .started("w1", &started(&load.attempt_id), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&load.attempt_id), ts(NOW))
         .await
         .unwrap();
     dispatcher
         .finished(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             &finished(&load.attempt_id, pb::AttemptStatus::Success, &json!(null)),
             ts(NOW),
         )
@@ -96,7 +97,7 @@ async fn the_duration_is_the_workers_even_when_the_clock_steps_back() {
     let attempt = assignment(&out[0]).attempt_id.clone();
     let later = ts(NOW) + jiff::SignedDuration::from_secs(5);
     dispatcher
-        .started("w1", &started(&attempt), later)
+        .started(&WorkerId::new("w1"), &started(&attempt), later)
         .await
         .unwrap();
     let done = pb::Finished {
@@ -106,7 +107,12 @@ async fn the_duration_is_the_workers_even_when_the_clock_steps_back() {
     // The master's wall clock stepped back 4 s between `Started` and `Finished`.
     let stepped_back = later - jiff::SignedDuration::from_secs(4);
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, stepped_back)
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &done,
+            stepped_back,
+        )
         .await
         .unwrap();
     let attempts = db.task_attempts(&run_id, &id("extract")).await.unwrap();
@@ -127,7 +133,10 @@ async fn a_forked_start_is_stored_as_fork() {
         start_method: pb::StartMethod::Fork.into(),
         ..started(&attempt)
     };
-    dispatcher.started("w1", &forked, ts(NOW)).await.unwrap();
+    dispatcher
+        .started(&WorkerId::new("w1"), &forked, ts(NOW))
+        .await
+        .unwrap();
     let attempts = db.task_attempts(&run_id, &id("extract")).await.unwrap();
     assert_eq!(attempts[0].start_method.as_deref(), Some("fork"));
 }
@@ -157,7 +166,10 @@ async fn a_start_is_placed_by_the_wall_and_master_clocks_read_together() {
     let arrived = ts(NOW)
         .checked_add(jiff::SignedDuration::from_secs(5))
         .unwrap();
-    dispatcher.started("w1", &start, arrived).await.unwrap();
+    dispatcher
+        .started(&WorkerId::new("w1"), &start, arrived)
+        .await
+        .unwrap();
     let attempts = db.task_attempts(&run_id, &id("extract")).await.unwrap();
     assert_eq!(
         attempts[0].started_at,
@@ -203,7 +215,7 @@ async fn a_start_is_recorded_at_the_workers_time_on_this_masters_timeline() {
         let arrived = Timestamp::from_millisecond(at(5_000).unwrap()).unwrap();
         // One alone, and in a turn's group.
         dispatcher
-            .started_group("w1", &[start], arrived)
+            .started_group(&WorkerId::new("w1"), &[start], arrived)
             .await
             .unwrap();
         let attempts = db.task_attempts(&run_id, &id("extract")).await.unwrap();
@@ -225,7 +237,10 @@ async fn a_start_is_recorded_at_the_workers_time_on_this_masters_timeline() {
         ..started(&attempt)
     };
     let arrived = Timestamp::from_millisecond(at(5_000).unwrap()).unwrap();
-    dispatcher.started("w1", &start, arrived).await.unwrap();
+    dispatcher
+        .started(&WorkerId::new("w1"), &start, arrived)
+        .await
+        .unwrap();
     let attempts = db.task_attempts(&run_id, &id("extract")).await.unwrap();
     assert_eq!(
         attempts[0].started_at.map(Timestamp::as_millisecond),
@@ -242,20 +257,30 @@ async fn a_repeated_finish_is_acknowledged_and_changes_nothing() {
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     let failed = finished(&attempt, pb::AttemptStatus::Failed, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &failed, ts(NOW))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &failed,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::UpForRetry
     );
     let again = dispatcher
-        .finished(&InRound::for_tests(), "w1", &failed, ts(NOW))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &failed,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert!(matches!(
@@ -268,7 +293,12 @@ async fn a_repeated_finish_is_acknowledged_and_changes_nothing() {
         &json!(1),
     );
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &unknown, ts(NOW))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &unknown,
+            ts(NOW),
+        )
         .await
         .unwrap();
     let run = db.run_tasks(&run_id).await.unwrap().unwrap();
@@ -280,7 +310,7 @@ async fn a_finish_from_another_worker_is_acknowledged_but_not_stored() {
     // B46: `w2` knowing `w1`'s attempt ID can't end it, nor free `w1`'s slot.
     let (mut dispatcher, db, run_id) = with_run(dag(1)).await;
     dispatcher
-        .register("w2", "i2", &[], 2, ts(NOW))
+        .register(&WorkerId::new("w2"), "i2", &[], 2, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -296,7 +326,7 @@ async fn a_finish_from_another_worker_is_acknowledged_but_not_stored() {
         .unwrap();
     let done = finished(&attempt, pb::AttemptStatus::Success, &json!([1]));
     let answer = dispatcher
-        .finished(&InRound::for_tests(), other, &done, ts(NOW))
+        .finished(&InRound::for_tests(), &WorkerId::new(other), &done, ts(NOW))
         .await
         .unwrap();
     assert!(matches!(
@@ -304,9 +334,16 @@ async fn a_finish_from_another_worker_is_acknowledged_but_not_stored() {
         Some(Message::FinishedAck(_))
     ));
     assert_eq!(answer.worker_id, other);
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().status, None);
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        None
+    );
+    assert_eq!(
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Running
     );
     // Its own worker's finish still counts.
@@ -315,7 +352,7 @@ async fn a_finish_from_another_worker_is_acknowledged_but_not_stored() {
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Success
     );
 }
@@ -331,14 +368,14 @@ async fn temporary_rejections_queue_the_task_again_at_once() {
     dispatcher
         .rejected(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             &rejected(&attempt, pb::RejectReason::NoFreeSlot, ""),
             ts(NOW),
         )
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await,
+        state_of(&db, run_id.as_str(), "extract").await,
         (TaskInstanceState::Queued, 0)
     );
     let out = dispatcher
@@ -352,7 +389,7 @@ async fn temporary_rejections_queue_the_task_again_at_once() {
 async fn worker_specific_rejections_try_other_workers_then_make_the_task_unschedulable() {
     let (mut dispatcher, db, run_id) = with_run(dag(0)).await;
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -363,7 +400,12 @@ async fn worker_specific_rejections_try_other_workers_then_make_the_task_unsched
     assert_eq!(out[0].worker_id, "w1");
     let no_venv = |a: &str| rejected(a, pb::RejectReason::InterpreterUndefined, "no etl-venv");
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &no_venv(&first), ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &no_venv(&first),
+            ts(NOW),
+        )
         .await
         .unwrap();
     let out = dispatcher
@@ -373,11 +415,16 @@ async fn worker_specific_rejections_try_other_workers_then_make_the_task_unsched
     assert_eq!(out[0].worker_id, "w2");
     let second = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .rejected(&InRound::for_tests(), "w2", &no_venv(&second), ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w2"),
+            &no_venv(&second),
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Unschedulable
     );
     assert_eq!(
@@ -389,11 +436,11 @@ async fn worker_specific_rejections_try_other_workers_then_make_the_task_unsched
     );
     // A new worker gives it another chance.
     dispatcher
-        .register("w3", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w3"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Queued
     );
 }
@@ -408,15 +455,25 @@ async fn rejections_that_dont_match_an_open_assignment_are_ignored() {
     let attempt = assignment(&out[0]).attempt_id.clone();
     let reason = rejected(&attempt, pb::RejectReason::NoFreeSlot, "");
     dispatcher
-        .rejected(&InRound::for_tests(), "w2", &reason, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w2"),
+            &reason,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &reason, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &reason,
+            ts(NOW),
+        )
         .await
         .unwrap();
     let unknown = rejected(
@@ -425,11 +482,16 @@ async fn rejections_that_dont_match_an_open_assignment_are_ignored() {
         "",
     );
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &unknown, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &unknown,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Running
     );
 }
@@ -442,7 +504,7 @@ async fn messages_with_unknown_values_are_errors() {
         ..rejected("a", pb::RejectReason::NoFreeSlot, "")
     };
     let error = dispatcher
-        .rejected(&InRound::for_tests(), "w1", &bad, ts(NOW))
+        .rejected(&InRound::for_tests(), &WorkerId::new("w1"), &bad, ts(NOW))
         .await
         .unwrap_err();
     assert!(
@@ -455,7 +517,7 @@ async fn messages_with_unknown_values_are_errors() {
     };
     assert!(matches!(
         dispatcher
-            .finished(&InRound::for_tests(), "w1", &bad, ts(NOW))
+            .finished(&InRound::for_tests(), &WorkerId::new("w1"), &bad, ts(NOW))
             .await,
         Err(DispatchError::BadMessage { .. })
     ));
@@ -468,10 +530,22 @@ async fn handles_sent_again_count_once_so_the_new_ones_still_fit() {
     let big = |id: &str| json!({"handle_type": "Job", "value": id.repeat(600_000)});
     let small = json!({"handle_type": "Job", "value": "b".repeat(100_000)});
     let first = handles_of(&attempt, 0, &[big("a")]);
-    dispatcher.handles_added("w1", &first).await.unwrap();
+    dispatcher
+        .handles_added(&WorkerId::new("w1"), &first)
+        .await
+        .unwrap();
     let again = handles_of(&attempt, 0, &[big("a"), small]);
-    dispatcher.handles_added("w1", &again).await.unwrap();
-    assert_eq!(db.cleanup_handles(&attempt).await.unwrap().len(), 2);
+    dispatcher
+        .handles_added(&WorkerId::new("w1"), &again)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.cleanup_handles(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -481,13 +555,19 @@ async fn the_limit_on_handles_counts_bytes_and_any_first_place_is_safe() {
     let wide = json!({"handle_type": "Job", "value": "\u{1F600}".repeat(100_000)});
     for first in 0..5 {
         let one = handles_of(&attempt, first, std::slice::from_ref(&wide));
-        dispatcher.handles_added("w1", &one).await.unwrap();
+        dispatcher
+            .handles_added(&WorkerId::new("w1"), &one)
+            .await
+            .unwrap();
     }
-    let kept = db.cleanup_handles(&attempt).await.unwrap();
+    let kept = db.cleanup_handles(&AttemptId::new(&attempt)).await.unwrap();
     let bytes: usize = kept.iter().map(String::len).sum();
     assert!(bytes <= 1 << 20, "{bytes} bytes kept");
     let last = handles_of(&attempt, u32::MAX, &[job("a"), job("b")]);
-    dispatcher.handles_added("w1", &last).await.unwrap();
+    dispatcher
+        .handles_added(&WorkerId::new("w1"), &last)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -495,24 +575,45 @@ async fn handles_are_kept_once_for_the_attempts_own_worker_and_up_to_the_limit()
     let (mut dispatcher, db, _run_id) = with_run(dag_with_cleanup(1)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     let first = handles_of(&attempt, 0, &[job("j-1")]);
-    dispatcher.handles_added("w1", &first).await.unwrap();
+    dispatcher
+        .handles_added(&WorkerId::new("w1"), &first)
+        .await
+        .unwrap();
     // Sent again after a reconnect, with one more; another worker's are ignored.
     let again = handles_of(&attempt, 0, &[job("other"), job("j-2")]);
-    dispatcher.handles_added("w1", &again).await.unwrap();
+    dispatcher
+        .handles_added(&WorkerId::new("w1"), &again)
+        .await
+        .unwrap();
     let forged = handles_of(&attempt, 9, &[job("forged")]);
-    dispatcher.handles_added("w9", &forged).await.unwrap();
-    let kept = db.cleanup_handles(&attempt).await.unwrap();
+    dispatcher
+        .handles_added(&WorkerId::new("w9"), &forged)
+        .await
+        .unwrap();
+    let kept = db.cleanup_handles(&AttemptId::new(&attempt)).await.unwrap();
     assert_eq!(kept.len(), 2);
     assert!(
         kept[0].contains("j-1") && kept[1].contains("j-2"),
         "{kept:?}"
     );
     let not_a_handle = handles_of(&attempt, 5, &[json!(1)]);
-    dispatcher.handles_added("w1", &not_a_handle).await.unwrap();
+    dispatcher
+        .handles_added(&WorkerId::new("w1"), &not_a_handle)
+        .await
+        .unwrap();
     let huge = json!({"handle_type": "Job", "value": "x".repeat(2 << 20)});
     let too_much = handles_of(&attempt, 5, &[huge]);
-    dispatcher.handles_added("w1", &too_much).await.unwrap();
-    assert_eq!(db.cleanup_handles(&attempt).await.unwrap().len(), 2);
+    dispatcher
+        .handles_added(&WorkerId::new("w1"), &too_much)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.cleanup_handles(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -520,7 +621,7 @@ async fn worker_specific_and_code_rejections_together_make_the_task_unschedulabl
     let (dispatcher, db, run_id) = with_run(dag(0)).await;
     let mut dispatcher = dispatcher.with_code_wait(Duration::from_secs(60));
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     let mut at = 0;
@@ -555,21 +656,21 @@ async fn worker_specific_and_code_rejections_together_make_the_task_unschedulabl
         dispatcher
             .rejected(
                 &InRound::for_tests(),
-                worker,
+                &WorkerId::new(worker),
                 &rejected(&attempt, reason, "no"),
                 later(at),
             )
             .await
             .unwrap();
         assert_eq!(
-            state_of(&db, &run_id, "extract").await.0,
+            state_of(&db, run_id.as_str(), "extract").await.0,
             expected,
             "{at} s"
         );
         at += 35;
     }
     assert_eq!(
-        reason_of(&db, &run_id, "extract").await.as_deref(),
+        reason_of(&db, run_id.as_str(), "extract").await.as_deref(),
         Some("every eligible worker rejected it (w1: no; w2: no)")
     );
 }
@@ -585,7 +686,12 @@ async fn a_task_that_started_somewhere_forgets_who_rejected_it() {
         .unwrap();
     let first = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &missing(&first), ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &missing(&first),
+            ts(NOW),
+        )
         .await
         .unwrap();
     let out = dispatcher
@@ -594,12 +700,17 @@ async fn a_task_that_started_somewhere_forgets_who_rejected_it() {
         .unwrap();
     let second = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&second), later(35))
+        .started(&WorkerId::new("w1"), &started(&second), later(35))
         .await
         .unwrap();
     let failed = finished(&second, pb::AttemptStatus::Failed, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &failed, later(36))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &failed,
+            later(36),
+        )
         .await
         .unwrap();
     // The retry, long after the first rejection, meets missing code again: a fresh wait.
@@ -609,11 +720,16 @@ async fn a_task_that_started_somewhere_forgets_who_rejected_it() {
         .unwrap();
     let third = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &missing(&third), later(600))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &missing(&third),
+            later(600),
+        )
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Queued
     );
 }
@@ -622,7 +738,7 @@ async fn a_task_that_started_somewhere_forgets_who_rejected_it() {
 async fn a_task_every_remaining_worker_rejected_says_so() {
     let (mut dispatcher, db, run_id) = with_run(dag(0)).await;
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -632,11 +748,21 @@ async fn a_task_every_remaining_worker_rejected_says_so() {
     let attempt = assignment(&out[0]).attempt_id.clone();
     let no_venv = rejected(&attempt, pb::RejectReason::InterpreterUndefined, "no venv");
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &no_venv, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &no_venv,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w2", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w2"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -647,7 +773,7 @@ async fn a_task_every_remaining_worker_rejected_says_so() {
         []
     );
     assert_eq!(
-        reason_of(&db, &run_id, "extract").await.as_deref(),
+        reason_of(&db, run_id.as_str(), "extract").await.as_deref(),
         Some("every active worker serving queue `default` rejected it")
     );
 }
@@ -718,7 +844,7 @@ async fn a_removed_dags_running_task_finishes_and_nothing_after_it_starts() {
         .unwrap();
     let extract = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&extract), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&extract), ts(NOW))
         .await
         .unwrap();
     let gone = DagChange::Remove {
@@ -731,18 +857,18 @@ async fn a_removed_dags_running_task_finishes_and_nothing_after_it_starts() {
         .unwrap();
     assert!(out.is_empty(), "nothing assigned, nothing stopped: {out:?}");
     assert_eq!(
-        state_of(&db, &run_id, "load").await.0,
+        state_of(&db, run_id.as_str(), "load").await.0,
         TaskInstanceState::Cancelled
     );
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Running
     );
     redefine(&db, dag(0)).await;
     dispatcher
         .finished(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             &finished(&extract, pb::AttemptStatus::Success, &json!([1])),
             later(2),
         )
@@ -754,7 +880,7 @@ async fn a_removed_dags_running_task_finishes_and_nothing_after_it_starts() {
         .unwrap();
     assert!(out.is_empty(), "{out:?}");
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Success
     );
     let run = db.run_tasks(&run_id).await.unwrap().unwrap();
@@ -786,11 +912,13 @@ async fn a_start_after_an_adoption_meanwhile_is_no_witness_of_its_commit() {
     let out = dispatcher.step(&round, ts(NOW)).await.unwrap();
     let id = assignment(&out[0]).attempt_id.clone();
     let reads = ResultsReads::read(&db, &[id.as_str()]).await.unwrap();
-    db.mark_adopted(&id, ts(NOW)).await.unwrap();
+    db.mark_adopted(&AttemptId::new(&id), ts(NOW))
+        .await
+        .unwrap();
     dispatcher.give_results_reads(reads);
     dispatcher.take_witnesses();
     dispatcher
-        .started_batch(&[("w1", &[started(&id)])], ts(NOW))
+        .started_batch(&[(&WorkerId::new("w1"), &[started(&id)])], ts(NOW))
         .await
         .unwrap();
     assert!(
@@ -808,7 +936,7 @@ async fn the_counts_are_read_back_after_a_restart() {
     let (mut dispatcher, db, run_id) =
         with_run(limited(&json!({"max_active_per_run": 2}), &json!({}))).await;
     dispatcher
-        .register("w1", "i2", &[], 10, ts(NOW))
+        .register(&WorkerId::new("w1"), "i2", &[], 10, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -823,7 +951,7 @@ async fn the_counts_are_read_back_after_a_restart() {
     );
     let mut restarted = Dispatcher::tested(db.clone());
     restarted
-        .register("w2", "i1", &[], 10, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 10, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -854,14 +982,18 @@ async fn a_strike_is_of_the_code_the_attempt_ran_and_counted_once() {
     };
     let mut dispatcher = dispatcher.with_switch_off_after(1);
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, ts(NOW))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, ts(NOW))
         .await
         .unwrap();
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, ts(NOW))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, ts(NOW))
         .await
         .unwrap();
-    let off = db.wait_step_strikes("sync", "wait").await.unwrap().unwrap();
+    let off = db
+        .wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("wait").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(off.strikes, 1);
     assert_eq!(off.off_code.as_deref(), Some("h1"));
 }
@@ -870,9 +1002,14 @@ async fn a_strike_is_of_the_code_the_attempt_ran_and_counted_once() {
 async fn a_success_forgets_its_strikes() {
     let (mut dispatcher, db, _) = with_run(sensor_dag()).await;
     assert!(
-        !db.strike_wait_step(("sync", "wait"), 3, "h1", ts(NOW))
-            .await
-            .unwrap()
+        !db.strike_wait_step(
+            (&DagId::new("sync").unwrap(), &TaskId::new("wait").unwrap()),
+            3,
+            "h1",
+            ts(NOW)
+        )
+        .await
+        .unwrap()
     );
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
@@ -884,19 +1021,29 @@ async fn a_success_forgets_its_strikes() {
         ..finished(&attempt, pb::AttemptStatus::Success, &json!(1))
     };
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, ts(NOW))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, ts(NOW))
         .await
         .unwrap();
-    assert_eq!(db.wait_step_strikes("sync", "wait").await.unwrap(), None);
+    assert_eq!(
+        db.wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("wait").unwrap())
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
 async fn a_success_in_a_group_forgets_its_strikes() {
     // M5.1d: a group's wait steps cleared together, as `finished` clears each.
     let (mut dispatcher, db, _) = with_run(sensor_dag()).await;
-    db.strike_wait_step(("sync", "wait"), 3, "h1", ts(NOW))
-        .await
-        .unwrap();
+    db.strike_wait_step(
+        (&DagId::new("sync").unwrap(), &TaskId::new("wait").unwrap()),
+        3,
+        "h1",
+        ts(NOW),
+    )
+    .await
+    .unwrap();
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await
@@ -907,10 +1054,20 @@ async fn a_success_in_a_group_forgets_its_strikes() {
         ..finished(&attempt, pb::AttemptStatus::Success, &json!(1))
     };
     dispatcher
-        .finished_group(&InRound::for_tests(), "w1", &[done], ts(NOW))
+        .finished_group(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &[done],
+            ts(NOW),
+        )
         .await
         .unwrap();
-    assert_eq!(db.wait_step_strikes("sync", "wait").await.unwrap(), None);
+    assert_eq!(
+        db.wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("wait").unwrap())
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -934,7 +1091,7 @@ async fn a_strike_after_a_success_of_the_same_wait_step_in_a_group_stays() {
     );
     for attempt in [&first, &second] {
         dispatcher
-            .started("w1", &started(attempt), ts(NOW))
+            .started(&WorkerId::new("w1"), &started(attempt), ts(NOW))
             .await
             .unwrap();
     }
@@ -949,10 +1106,19 @@ async fn a_strike_after_a_success_of_the_same_wait_step_in_a_group_stays() {
         ..finished(&second, pb::AttemptStatus::Failed, &json!(null))
     };
     dispatcher
-        .finished_group(&InRound::for_tests(), "w1", &[success, struck], ts(NOW))
+        .finished_group(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &[success, struck],
+            ts(NOW),
+        )
         .await
         .unwrap();
-    let off = db.wait_step_strikes("sync", "wait").await.unwrap().unwrap();
+    let off = db
+        .wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("wait").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((off.strikes, off.off_code.as_deref()), (1, Some("h1")));
     assert!(off.off_at.is_some());
 }
@@ -974,13 +1140,13 @@ async fn its_time_runs_from_its_first_start_over_attempts_and_is_sent() {
     assert_eq!(assignment(&out[0]).first_started, None, "its own start");
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     let failed = finished(&attempt, pb::AttemptStatus::Failed, &json!(null));
     let at = later(20);
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &failed, at)
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &failed, at)
         .await
         .unwrap();
     let out = dispatcher.step(&InRound::for_tests(), at).await.unwrap();
@@ -1043,7 +1209,8 @@ async fn a_turns_starts_take_a_write_for_each_start_method_and_answer_as_one_by_
         group
     };
     let stored = |db: Database, attempts: Vec<String>| async move {
-        let refs: Vec<&str> = attempts.iter().map(String::as_str).collect();
+        let ids: Vec<AttemptId> = attempts.iter().map(AttemptId::new).collect();
+        let refs: Vec<&AttemptId> = ids.iter().collect();
         let mut rows: Vec<(usize, bool)> = db
             .attempts_by_ids(&refs)
             .await
@@ -1063,13 +1230,18 @@ async fn a_turns_starts_take_a_write_for_each_start_method_and_answer_as_one_by_
     alone_db.count_writes();
     let mut one_by_one = Vec::new();
     for started in group(&alone_attempts) {
-        one_by_one.extend(alone.started("w1", &started, ts(NOW)).await.unwrap());
+        one_by_one.extend(
+            alone
+                .started(&WorkerId::new("w1"), &started, ts(NOW))
+                .await
+                .unwrap(),
+        );
     }
     let alone_writes = alone_db.writes();
     let (mut together, db, _, attempts) = twenty_assigned().await;
     db.count_writes();
     let answered = together
-        .started_group("w1", &group(&attempts), ts(NOW))
+        .started_group(&WorkerId::new("w1"), &group(&attempts), ts(NOW))
         .await
         .unwrap();
     assert!(db.writes() <= 2, "{} writes together", db.writes());
@@ -1099,7 +1271,7 @@ async fn a_repeated_finish_in_a_later_group_is_acknowledged_without_a_write() {
     dispatcher
         .finished_group(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             std::slice::from_ref(&success),
             ts(NOW),
         )
@@ -1107,13 +1279,18 @@ async fn a_repeated_finish_in_a_later_group_is_acknowledged_without_a_write() {
         .unwrap();
     db.count_writes();
     let acks = dispatcher
-        .finished_group(&InRound::for_tests(), "w1", &[success], ts(NOW))
+        .finished_group(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &[success],
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(acks.len(), 1);
     assert_eq!(db.writes(), 0);
     assert_eq!(
-        state_of(&db, &run_id, "e0").await.0,
+        state_of(&db, run_id.as_str(), "e0").await.0,
         TaskInstanceState::Success
     );
 }
@@ -1129,7 +1306,7 @@ async fn a_turns_finishes_take_a_few_writes_not_a_few_each() {
         alone
             .finished(
                 &InRound::for_tests(),
-                "w1",
+                &WorkerId::new("w1"),
                 &finished(attempt, pb::AttemptStatus::Success, &json!(1)),
                 ts(NOW),
             )
@@ -1144,7 +1321,7 @@ async fn a_turns_finishes_take_a_few_writes_not_a_few_each() {
         .collect();
     db.count_writes();
     let acks = together
-        .finished_group(&InRound::for_tests(), "w1", &group, ts(NOW))
+        .finished_group(&InRound::for_tests(), &WorkerId::new("w1"), &group, ts(NOW))
         .await
         .unwrap();
     let grouped = db.writes();
@@ -1183,14 +1360,14 @@ async fn a_group_of_finishes_takes_the_uncommon_ones_alone_and_a_repeat_once() {
         success(&attempts[1]),
     ];
     let acks = dispatcher
-        .finished_group(&InRound::for_tests(), "w1", &group, ts(NOW))
+        .finished_group(&InRound::for_tests(), &WorkerId::new("w1"), &group, ts(NOW))
         .await
         .unwrap();
     assert_eq!(acks.len(), 3);
     let foreign = dispatcher
         .finished_group(
             &InRound::for_tests(),
-            "w2",
+            &WorkerId::new("w2"),
             &[success(&attempts[2])],
             ts(NOW),
         )
@@ -1198,19 +1375,22 @@ async fn a_group_of_finishes_takes_the_uncommon_ones_alone_and_a_repeat_once() {
         .unwrap();
     assert_eq!(foreign.len(), 1);
     assert_eq!(
-        state_of(&db, &run_id, "e0").await.0,
+        state_of(&db, run_id.as_str(), "e0").await.0,
         TaskInstanceState::Success
     );
     assert_eq!(
-        state_of(&db, &run_id, "e1").await.0,
+        state_of(&db, run_id.as_str(), "e1").await.0,
         TaskInstanceState::Success
     );
     assert_eq!(
-        state_of(&db, &run_id, "e2").await.0,
+        state_of(&db, run_id.as_str(), "e2").await.0,
         TaskInstanceState::Running
     );
     assert_eq!(
-        db.attempts_by_ids(&[attempts[2].as_str()]).await.unwrap()[0].status,
+        db.attempts_by_ids(&[&AttemptId::new(attempts[2].as_str())])
+            .await
+            .unwrap()[0]
+            .status,
         None
     );
 }
@@ -1238,13 +1418,14 @@ async fn an_uncommon_failure_before_a_siblings_success_isnt_undone_by_the_reads_
         .collect();
     for id in &ids {
         dispatcher
-            .started("w1", &started(id), ts(NOW))
+            .started(&WorkerId::new("w1"), &started(id), ts(NOW))
             .await
             .unwrap();
     }
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let by_index: BTreeMap<i32, String> = db
-        .attempts_by_ids(&refs)
+    let typed: Vec<AttemptId> = refs.iter().map(|id| AttemptId::new(*id)).collect();
+    let by_index: BTreeMap<i32, AttemptId> = db
+        .attempts_by_ids(&typed.iter().collect::<Vec<_>>())
         .await
         .unwrap()
         .into_iter()
@@ -1253,11 +1434,15 @@ async fn an_uncommon_failure_before_a_siblings_success_isnt_undone_by_the_reads_
     dispatcher.give_results_reads(ResultsReads::read(&db, &refs).await.unwrap());
     let gone = pb::Finished {
         error_kind: schedr_model::runner::TASK_NOT_FOUND.to_owned(),
-        ..finished(&by_index[&0], pb::AttemptStatus::Failed, &json!(null))
+        ..finished(
+            by_index[&0].as_str(),
+            pb::AttemptStatus::Failed,
+            &json!(null),
+        )
     };
-    let success = finished(&by_index[&1], pb::AttemptStatus::Success, &json!(7));
+    let success = finished(by_index[&1].as_str(), pb::AttemptStatus::Success, &json!(7));
     dispatcher
-        .finished_batch(&round, &[("w1", &[gone, success])], ts(NOW))
+        .finished_batch(&round, &[(&WorkerId::new("w1"), &[gone, success])], ts(NOW))
         .await
         .unwrap();
     let run = db.run_tasks(&run_id).await.unwrap().unwrap();
@@ -1290,25 +1475,35 @@ async fn an_uncommon_failure_after_a_mapped_siblings_success_leaves_the_success(
         .collect();
     for id in &ids {
         dispatcher
-            .started("w1", &started(id), ts(NOW))
+            .started(&WorkerId::new("w1"), &started(id), ts(NOW))
             .await
             .unwrap();
     }
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let by_index: BTreeMap<i32, String> = db
-        .attempts_by_ids(&refs)
+    let typed: Vec<AttemptId> = refs.iter().map(|id| AttemptId::new(*id)).collect();
+    let by_index: BTreeMap<i32, AttemptId> = db
+        .attempts_by_ids(&typed.iter().collect::<Vec<_>>())
         .await
         .unwrap()
         .into_iter()
         .map(|a| (a.map_index, a.id))
         .collect();
-    let success = finished(&by_index[&1], pb::AttemptStatus::Success, &json!(7));
+    let success = finished(by_index[&1].as_str(), pb::AttemptStatus::Success, &json!(7));
     let gone = pb::Finished {
         error_kind: schedr_model::runner::TASK_NOT_FOUND.to_owned(),
-        ..finished(&by_index[&0], pb::AttemptStatus::Failed, &json!(null))
+        ..finished(
+            by_index[&0].as_str(),
+            pb::AttemptStatus::Failed,
+            &json!(null),
+        )
     };
     dispatcher
-        .finished_group(&InRound::for_tests(), "w1", &[success, gone], ts(NOW))
+        .finished_group(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &[success, gone],
+            ts(NOW),
+        )
         .await
         .unwrap();
     let run = db.run_tasks(&run_id).await.unwrap().unwrap();
@@ -1335,10 +1530,14 @@ async fn a_stale_hold_and_the_current_one_in_one_batch_are_each_judged() {
     let current = held(cleaned(&attempt), 1);
     let group = [stale, current];
     dispatcher
-        .finished_batch(&InRound::for_tests(), &[("w1", &group)], later(601))
+        .finished_batch(
+            &InRound::for_tests(),
+            &[(&WorkerId::new("w1"), &group)],
+            later(601),
+        )
         .await
         .unwrap();
-    let extract = extract_instance(&db, &run_id).await;
+    let extract = extract_instance(&db, run_id.as_str()).await;
     assert_eq!(
         extract.cleanup_result,
         Some(CleanupResult::Ok),
@@ -1395,13 +1594,13 @@ async fn a_run_ended_by_its_last_attempt_says_so_in_its_timeline() {
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     // Failed with no retry: its downstream can't run, so the run ends.
     let done = finished(&attempt, pb::AttemptStatus::Failed, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, ts(NOW))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, ts(NOW))
         .await
         .unwrap();
     let lines = dispatcher.take_timeline();

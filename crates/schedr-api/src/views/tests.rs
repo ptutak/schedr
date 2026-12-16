@@ -1,7 +1,9 @@
 use pretty_assertions::assert_eq;
 use schedr_db::dags::CurrentVersion;
 use schedr_model::commands::CommandStatus;
-use schedr_model::{AttemptStatus, DagId, RunKind, RunState, TaskId, TaskInstanceState};
+use schedr_model::{
+    AttemptId, AttemptStatus, DagId, RunId, RunKind, RunState, TaskId, TaskInstanceState, WorkerId,
+};
 use serde_json::json;
 
 use super::*;
@@ -80,7 +82,7 @@ fn a_dag_shows_its_current_version_or_its_conflict() {
 #[test]
 fn runs_tasks_attempts_and_commands_use_model_names() {
     let run = RunRecord {
-        id: "r".to_owned(),
+        id: RunId::new("r".to_owned()),
         dag_id: DagId::new("sync").unwrap(),
         kind: RunKind::Event,
         state: RunState::Queued,
@@ -128,9 +130,9 @@ fn runs_tasks_attempts_and_commands_use_model_names() {
     );
 
     let attempt = AttemptView::from(&AttemptRecord {
-        id: "a".to_owned(),
+        id: AttemptId::new("a".to_owned()),
         try_number: 2,
-        worker_id: Some("w1".to_owned()),
+        worker_id: Some(WorkerId::new("w1".to_owned())),
         status: Some(AttemptStatus::TimedOut),
         exit_code: None,
         error_kind: None,
@@ -282,9 +284,9 @@ fn limits_are_counted_by_what_they_limit() {
     .unwrap();
     let id = |t: &str| TaskId::new(t).unwrap();
     let counts = [
-        ("r1".to_owned(), id("a"), 1),
-        ("r2".to_owned(), id("a"), 3),
-        ("r2".to_owned(), id("b"), 2),
+        (RunId::new("r1"), id("a"), 1),
+        (RunId::new("r2"), id("a"), 3),
+        (RunId::new("r2"), id("b"), 2),
     ];
     let shown: Vec<(String, Option<String>, u32, u32)> = LimitView::of(&dag, &counts)
         .into_iter()
@@ -302,7 +304,7 @@ fn limits_are_counted_by_what_they_limit() {
 
 fn sample_attempt() -> AttemptRecord {
     AttemptRecord {
-        id: "a".to_owned(),
+        id: AttemptId::new("a".to_owned()),
         try_number: 1,
         worker_id: None,
         status: None,

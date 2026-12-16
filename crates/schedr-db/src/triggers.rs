@@ -1,10 +1,11 @@
 //! Event-triggered DAGs' triggers and what they found (M4.11b): each new key starts a run, and the
 //! last key acted on is the bookmark a trigger starts again from.
 
+use schedr_model::DagId;
+use schedr_model::{RunEvent, RunId, TriggerInstanceId, WorkerId};
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
-use schedr_model::RunEvent;
 
 use crate::database::{Database, DbError};
 use crate::query::{db_time, in_tx, on_pool, optional_time, parse_time, sql, sql_text, to_json};
@@ -91,9 +92,9 @@ fn stored_event(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Poked<'a> {
     /// Its DAG.
-    pub dag_id: &'a str,
+    pub dag_id: &'a DagId,
     /// The trigger's run it is of: another's changes nothing.
-    pub instance_id: &'a str,
+    pub instance_id: &'a TriggerInstanceId,
     /// When its call ended.
     pub at: Timestamp,
     /// Why its last call failed; `None` when it went well.
@@ -102,15 +103,18 @@ pub struct Poked<'a> {
     pub failures: u32,
 }
 
+/// A `trigger_runs` row as a hold reads it: instance, DAG, worker, start, stopping, process.
+type HoldRow = (String, Option<DagId>, String, String, bool, Option<String>);
+
 /// A trigger run holding its worker's watcher slot ([`Database::trigger_holds`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerHold {
     /// The run.
-    pub instance_id: String,
-    /// Its DAG.
-    pub dag_id: String,
+    pub instance_id: TriggerInstanceId,
+    /// Its DAG; `None` when none is known (an instance of no DAG it remembers).
+    pub dag_id: Option<DagId>,
     /// The worker holding it.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// When it was given.
     pub started_at: Timestamp,
     /// Ended by the master, the worker told to stop it, its word not come yet.
@@ -121,14 +125,14 @@ pub struct TriggerHold {
 }
 
 /// A DAG's trigger.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerRecord {
     /// Its DAG.
-    pub dag_id: String,
+    pub dag_id: DagId,
     /// This run of it, while a worker has it.
-    pub instance_id: Option<String>,
+    pub instance_id: Option<TriggerInstanceId>,
     /// The worker that has it.
-    pub worker_id: Option<String>,
+    pub worker_id: Option<WorkerId>,
     /// The DAG version it runs: a new one starts it again.
     pub dag_version_id: Option<String>,
     /// The hash of the root it runs from: other code starts it again.
@@ -161,15 +165,41 @@ pub struct TriggerRecord {
     pub not_placed: Option<String>,
 }
 
+impl TriggerRecord {
+    /// `dag_id`'s trigger as it is before it ever ran: nothing recorded.
+    #[must_use]
+    pub const fn unrecorded(dag_id: DagId) -> Self {
+        Self {
+            dag_id,
+            instance_id: None,
+            worker_id: None,
+            dag_version_id: None,
+            code_hash: None,
+            bookmark: None,
+            last_planned_for: None,
+            last_error: None,
+            not_before: None,
+            stopped_why: None,
+            stopped_on: None,
+            started_at: None,
+            last_event_at: None,
+            last_restart_at: None,
+            last_poked_at: None,
+            not_placed: None,
+            failures: 0,
+        }
+    }
+}
+
 /// One run of a DAG's trigger on a worker (B272): where its log is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerRun {
     /// The instance the worker ran it as: its log file's name there.
-    pub instance_id: String,
+    pub instance_id: TriggerInstanceId,
     /// Its DAG.
-    pub dag_id: String,
+    pub dag_id: DagId,
     /// The worker that ran it.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// When it was given to the worker.
     pub started_at: Timestamp,
     /// When it ended; `None` while it runs.
@@ -190,9 +220,9 @@ type RunRow = (
 fn trigger_run(row: RunRow) -> Result<TriggerRun, DbError> {
     let (instance_id, dag_id, worker_id, started_at, ended_at, error) = row;
     Ok(TriggerRun {
-        instance_id,
-        dag_id,
-        worker_id,
+        instance_id: instance_id.into(),
+        dag_id: crate::runs::dag_id_of(dag_id)?,
+        worker_id: worker_id.into(),
         started_at: parse_time("trigger_runs.started_at", &started_at)?,
         ended_at: optional_time("trigger_runs.ended_at", ended_at)?,
         error,
@@ -211,8 +241,8 @@ pub const STOPPED_RETURNED: &str = "returned";
 /// A trigger run the master's release rule let go, its late word taken ([`Database::take_let_go`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LetGo {
-    /// Its DAG (empty: none known).
-    pub dag_id: String,
+    /// Its DAG; `None` when none is known.
+    pub dag_id: Option<DagId>,
     /// The run a `wait_for` call was handed.
     pub handed_run: Option<String>,
     /// Whether it was running when let go (not stopping).
@@ -234,9 +264,9 @@ pub enum TriggerEnd<'a> {
 /// A trigger's row, by the query's columns (more than a tuple reads).
 #[derive(sqlx::FromRow)]
 struct Row {
-    dag_id: String,
-    instance_id: Option<String>,
-    worker_id: Option<String>,
+    dag_id: DagId,
+    instance_id: Option<TriggerInstanceId>,
+    worker_id: Option<WorkerId>,
     dag_version_id: Option<String>,
     code_hash: Option<String>,
     bookmark: Option<String>,
@@ -308,7 +338,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn triggers_for(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         dag_ids: &[&str],
     ) -> Result<Vec<TriggerRecord>, DbError> {
         let some = format!(
@@ -331,7 +361,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or stored data doesn't read.
-    pub async fn trigger(&self, dag_id: &str) -> Result<Option<TriggerRecord>, DbError> {
+    pub async fn trigger(&self, dag_id: &DagId) -> Result<Option<TriggerRecord>, DbError> {
         let one = format!("SELECT {COLUMNS} WHERE dag_id = $1");
         let row: Option<Row> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql_text(backend, &one))
@@ -349,9 +379,9 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn trigger_assigned(
         &self,
-        dag_id: &str,
-        instance_id: &str,
-        worker_id: &str,
+        dag_id: &DagId,
+        instance_id: &TriggerInstanceId,
+        worker_id: &WorkerId,
         dag_version_id: &str,
         code_hash: &str,
         now: Timestamp,
@@ -369,9 +399,9 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn trigger_assigned_to(
         &self,
-        dag_id: &str,
-        instance_id: &str,
-        (worker_id, incarnation): (&str, Option<&str>),
+        dag_id: &DagId,
+        instance_id: &TriggerInstanceId,
+        (worker_id, incarnation): (&WorkerId, Option<&str>),
         (dag_version_id, code_hash): (&str, &str),
         now: Timestamp,
     ) -> Result<(), DbError> {
@@ -425,8 +455,8 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn trigger_ended(
         &self,
-        dag_id: &str,
-        instance_id: &str,
+        dag_id: Option<&DagId>,
+        instance_id: &TriggerInstanceId,
         end: TriggerEnd<'_>,
         not_before: Option<Timestamp>,
         (now, kept): (Timestamp, usize),
@@ -484,22 +514,21 @@ impl Database {
     ///
     /// [`DbError`] if the query fails or a stored time doesn't read.
     pub async fn trigger_holds(&self) -> Result<Vec<TriggerHold>, DbError> {
-        const READ: &str = "SELECT instance_id, COALESCE(dag_id, ''), worker_id, \
+        const READ: &str = "SELECT instance_id, dag_id, worker_id, \
             started_at{text}, ended_at IS NOT NULL, incarnation_id FROM trigger_runs WHERE released_at IS NULL";
-        let rows: Vec<(String, String, String, String, bool, Option<String>)> =
-            on_pool!(self, |pool, backend| {
-                crate::query::query_as(sql(backend, READ))
-                    .fetch_all(pool)
-                    .await?
-            });
+        let rows: Vec<HoldRow> = on_pool!(self, |pool, backend| {
+            crate::query::query_as(sql(backend, READ))
+                .fetch_all(pool)
+                .await?
+        });
         rows.into_iter()
             .map(
                 |(instance_id, dag_id, worker_id, started, stopping, incarnation)| {
                     Ok(TriggerHold {
                         started_at: parse_time("trigger_runs.started_at", &started)?,
-                        instance_id,
+                        instance_id: instance_id.into(),
                         dag_id,
-                        worker_id,
+                        worker_id: worker_id.into(),
                         stopping,
                         incarnation,
                     })
@@ -514,23 +543,25 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or a stored time doesn't read.
-    pub async fn trigger_hold(&self, instance_id: &str) -> Result<Option<TriggerHold>, DbError> {
-        const READ: &str = "SELECT instance_id, COALESCE(dag_id, ''), worker_id, \
+    pub async fn trigger_hold(
+        &self,
+        instance_id: &TriggerInstanceId,
+    ) -> Result<Option<TriggerHold>, DbError> {
+        const READ: &str = "SELECT instance_id, dag_id, worker_id, \
             started_at{text}, ended_at IS NOT NULL, incarnation_id FROM trigger_runs WHERE instance_id = $1 AND released_at IS NULL";
-        let row: Option<(String, String, String, String, bool, Option<String>)> =
-            on_pool!(self, |pool, backend| {
-                crate::query::query_as(sql(backend, READ))
-                    .bind(instance_id)
-                    .fetch_optional(pool)
-                    .await?
-            });
+        let row: Option<HoldRow> = on_pool!(self, |pool, backend| {
+            crate::query::query_as(sql(backend, READ))
+                .bind(instance_id)
+                .fetch_optional(pool)
+                .await?
+        });
         row.map(
             |(instance_id, dag_id, worker_id, started, stopping, incarnation)| {
                 Ok(TriggerHold {
                     started_at: parse_time("trigger_runs.started_at", &started)?,
-                    instance_id,
+                    instance_id: instance_id.into(),
                     dag_id,
-                    worker_id,
+                    worker_id: worker_id.into(),
                     stopping,
                     incarnation,
                 })
@@ -547,15 +578,15 @@ impl Database {
     /// [`DbError`] if the query fails.
     pub async fn held_among(
         &self,
-        instances: &[String],
-    ) -> Result<std::collections::BTreeSet<String>, DbError> {
+        instances: &[TriggerInstanceId],
+    ) -> Result<std::collections::BTreeSet<TriggerInstanceId>, DbError> {
         const READ: &str = "SELECT instance_id FROM trigger_runs WHERE released_at IS NULL \
             AND instance_id IN (SELECT value FROM {json_each}($1{json}))";
         if instances.is_empty() {
             return Ok(std::collections::BTreeSet::new());
         }
         let list = crate::query::to_json(&instances);
-        let held: Vec<String> = on_pool!(self, |pool, backend| {
+        let held: Vec<TriggerInstanceId> = on_pool!(self, |pool, backend| {
             crate::query::query_scalar(sql(backend, READ))
                 .bind(&list)
                 .fetch_all(pool)
@@ -569,24 +600,26 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or a stored time doesn't read.
-    pub async fn trigger_holds_of(&self, worker_id: &str) -> Result<Vec<TriggerHold>, DbError> {
-        const READ: &str = "SELECT instance_id, COALESCE(dag_id, ''), worker_id, \
+    pub async fn trigger_holds_of(
+        &self,
+        worker_id: &WorkerId,
+    ) -> Result<Vec<TriggerHold>, DbError> {
+        const READ: &str = "SELECT instance_id, dag_id, worker_id, \
             started_at{text}, ended_at IS NOT NULL, incarnation_id FROM trigger_runs WHERE worker_id = $1 AND released_at IS NULL";
-        let rows: Vec<(String, String, String, String, bool, Option<String>)> =
-            on_pool!(self, |pool, backend| {
-                crate::query::query_as(sql(backend, READ))
-                    .bind(worker_id)
-                    .fetch_all(pool)
-                    .await?
-            });
+        let rows: Vec<HoldRow> = on_pool!(self, |pool, backend| {
+            crate::query::query_as(sql(backend, READ))
+                .bind(worker_id)
+                .fetch_all(pool)
+                .await?
+        });
         rows.into_iter()
             .map(
                 |(instance_id, dag_id, worker_id, started, stopping, incarnation)| {
                     Ok(TriggerHold {
                         started_at: parse_time("trigger_runs.started_at", &started)?,
-                        instance_id,
+                        instance_id: instance_id.into(),
                         dag_id,
-                        worker_id,
+                        worker_id: worker_id.into(),
                         stopping,
                         incarnation,
                     })
@@ -603,7 +636,7 @@ impl Database {
     /// [`DbError`] if the statement fails.
     pub async fn release_trigger_runs(
         &self,
-        instances: &[String],
+        instances: &[TriggerInstanceId],
         now: Timestamp,
     ) -> Result<(), DbError> {
         const RELEASE: &str = "UPDATE trigger_runs SET released_at = $1{ts}, \
@@ -629,7 +662,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn trigger_let_go(
         &self,
-        instance: &str,
+        instance: &TriggerInstanceId,
         (now, running): (Timestamp, bool),
     ) -> Result<(), DbError> {
         const MARK: &str = "UPDATE trigger_runs SET let_go_at = $1{ts}, let_go_running = $3 \
@@ -652,7 +685,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn hold_trigger_back(&self, dag: &str, until: Timestamp) -> Result<(), DbError> {
+    pub async fn hold_trigger_back(&self, dag: &DagId, until: Timestamp) -> Result<(), DbError> {
         const HOLD: &str = "UPDATE trigger_progress SET not_before = $2{ts} WHERE dag_id = $1 \
             AND (not_before IS NULL OR not_before < $2{ts})";
         in_tx!(self, |tx, backend| {
@@ -671,7 +704,11 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn trigger_run_handed_to(&self, instance: &str, run: &str) -> Result<(), DbError> {
+    pub async fn trigger_run_handed_to(
+        &self,
+        instance: &TriggerInstanceId,
+        run: &str,
+    ) -> Result<(), DbError> {
         const HANDED: &str = "UPDATE trigger_runs SET handed_run = $2 WHERE instance_id = $1";
         in_tx!(self, |tx, backend| {
             crate::query::query(sql(backend, HANDED))
@@ -683,7 +720,7 @@ impl Database {
         Ok(())
     }
 
-    /// The DAG of `instance` (empty: none known) and the run it was handed, if the master's
+    /// The DAG of `instance` (`None`: none known) and the run it was handed, if the master's
     /// release rule let it go and the word about it comes from the process it was given
     /// (`worker_id`'s `incarnation`): taken, so a second word finds nothing (decision note 53).
     /// `None` otherwise.
@@ -693,14 +730,14 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn take_let_go(
         &self,
-        instance: &str,
-        (worker_id, incarnation): (&str, &str),
+        instance: &TriggerInstanceId,
+        (worker_id, incarnation): (&WorkerId, &str),
     ) -> Result<Option<LetGo>, DbError> {
         const TAKE: &str = "UPDATE trigger_runs SET let_go_at = NULL WHERE instance_id = $1 \
             AND worker_id = $2 AND incarnation_id = $3 AND let_go_at IS NOT NULL \
-            RETURNING COALESCE(dag_id, ''), handed_run, COALESCE(let_go_running, FALSE)";
+            RETURNING dag_id, handed_run, COALESCE(let_go_running, FALSE)";
         let dag = in_tx!(self, |tx, backend| {
-            crate::query::query_as::<_, (String, Option<String>, bool)>(sql(backend, TAKE))
+            crate::query::query_as::<_, (Option<DagId>, Option<String>, bool)>(sql(backend, TAKE))
                 .bind(instance)
                 .bind(worker_id)
                 .bind(incarnation)
@@ -723,7 +760,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn trigger_failed_late(
         &self,
-        dag: &str,
+        dag: &DagId,
         why: &str,
         not_before: Timestamp,
     ) -> Result<bool, DbError> {
@@ -769,8 +806,8 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn trigger_unknown(
         &self,
-        instance_id: &str,
-        (worker_id, incarnation): (&str, &str),
+        instance_id: &TriggerInstanceId,
+        (worker_id, incarnation): (&WorkerId, &str),
         now: Timestamp,
     ) -> Result<(), DbError> {
         const ADD: &str = "INSERT INTO trigger_runs (instance_id, dag_id, worker_id, started_at, \
@@ -795,7 +832,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn trigger_runs(
         &self,
-        dag_id: &str,
+        dag_id: &DagId,
         limit: usize,
     ) -> Result<Vec<TriggerRun>, DbError> {
         let query = format!(
@@ -820,8 +857,8 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn trigger_run(
         &self,
-        dag_id: &str,
-        instance_id: &str,
+        dag_id: &DagId,
+        instance_id: &TriggerInstanceId,
     ) -> Result<Option<TriggerRun>, DbError> {
         let query = format!("SELECT {RUN_COLUMNS} WHERE dag_id = $1 AND instance_id = $2");
         let row: Option<RunRow> = on_pool!(self, |pool, backend| {
@@ -843,10 +880,10 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails.
     pub async fn store_event(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         run: &NewRun<'_>,
         event: &RunEvent,
-    ) -> Result<Option<String>, DbError> {
+    ) -> Result<Option<RunId>, DbError> {
         const EVENT: &str = "INSERT INTO events (dag_id, key, data, at, received_at, name, message) \
             VALUES ($1, $2, $3{json}, $4{ts}, $5{ts}, $6, $7{json}) \
             ON CONFLICT (dag_id, name, key) DO NOTHING";
@@ -889,7 +926,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the query fails.
     pub async fn seen_event_keys(
         &self,
-        dag_id: &str,
+        dag_id: &DagId,
         keys: &[&str],
     ) -> Result<BTreeSet<String>, DbError> {
         const KEYS_PER_STATEMENT: usize = 500;
@@ -926,9 +963,9 @@ impl Database {
     /// fails.
     pub async fn store_events(
         &self,
-        dag_id: &str,
+        dag_id: &DagId,
         events: &[&RunEvent],
-        runs: &[(&str, &NewRun<'_>)],
+        runs: &[(&RunId, &NewRun<'_>)],
         now: Timestamp,
     ) -> Result<(), DbError> {
         const EVENTS_PER_STATEMENT: usize = 500;
@@ -1011,11 +1048,11 @@ impl Database {
     /// [`DbError::Sqlx`] if a statement fails.
     pub async fn store_batch(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         run: &NewRun<'_>,
         key: &str,
         items: &[(RunEvent, serde_json::Value)],
-    ) -> Result<Option<String>, DbError> {
+    ) -> Result<Option<RunId>, DbError> {
         const EVENT: &str = "INSERT INTO events (dag_id, key, data, at, received_at, name, message) \
             VALUES ($1, $2, $3{json}, $4{ts}, $5{ts}, $6, $7{json}) \
             ON CONFLICT (dag_id, name, key) DO NOTHING";
@@ -1082,7 +1119,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn set_trigger_stopped(
         &self,
-        dag_id: &str,
+        dag_id: &DagId,
         why: Option<(&str, &str)>,
     ) -> Result<(), DbError> {
         const SET: &str =
@@ -1103,7 +1140,11 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn trigger_idle_restart(&self, dag_id: &str, now: Timestamp) -> Result<(), DbError> {
+    pub async fn trigger_idle_restart(
+        &self,
+        dag_id: &DagId,
+        now: Timestamp,
+    ) -> Result<(), DbError> {
         const SET: &str = "UPDATE trigger_progress SET last_restart_at = $1{ts} WHERE dag_id = $2";
         in_tx!(self, |tx, backend| {
             crate::query::query(sql(backend, SET))
@@ -1173,8 +1214,8 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn trigger_poked(
         &self,
-        dag_id: &str,
-        instance_id: &str,
+        dag_id: &DagId,
+        instance_id: &TriggerInstanceId,
         at: Timestamp,
         error: Option<&str>,
         failures: u32,
@@ -1199,7 +1240,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the query fails.
-    pub async fn queued_event_runs(&self) -> Result<Vec<(String, i64)>, DbError> {
+    pub async fn queued_event_runs(&self) -> Result<Vec<(DagId, i64)>, DbError> {
         const COUNT: &str = concat!(
             "SELECT dag_id, COUNT(*) ",
             queued_event_from!(),
@@ -1208,7 +1249,7 @@ impl Database {
         if self.skipped(crate::probe::Check::QueuedEventRuns).await? {
             return Ok(Vec::new());
         }
-        let rows: Vec<(String, i64)> = on_pool!(self, |pool, backend| {
+        let rows: Vec<(DagId, i64)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, COUNT))
                 .fetch_all(pool)
                 .await?
@@ -1223,7 +1264,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn restart_trigger(&self, dag_id: &str) -> Result<(), DbError> {
+    pub async fn restart_trigger(&self, dag_id: &DagId) -> Result<(), DbError> {
         const SET: &str = "UPDATE trigger_progress SET stopped_why = NULL, stopped_on = NULL, \
             not_before = NULL, dag_version_id = NULL WHERE dag_id = $1";
         in_tx!(self, |tx, backend| {
@@ -1244,7 +1285,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn stored_events_of(
         &self,
-        dag_id: &str,
+        dag_id: &DagId,
         key: &str,
         name: Option<&str>,
     ) -> Result<Vec<RunEvent>, DbError> {
@@ -1273,7 +1314,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn events(
         &self,
-        dag_id: &str,
+        dag_id: &DagId,
         limit: u32,
         after: Option<(Timestamp, &str, Option<&str>)>,
     ) -> Result<Vec<StoredEvent>, DbError> {
@@ -1300,7 +1341,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the query fails.
-    pub async fn queued_event_runs_of(&self, dag_id: &str) -> Result<i64, DbError> {
+    pub async fn queued_event_runs_of(&self, dag_id: &DagId) -> Result<i64, DbError> {
         const COUNT: &str = "SELECT COUNT(*) FROM runs \
             WHERE state = 'queued' AND kind = 'event' AND dag_id = $1";
         let count: i64 = on_pool!(self, |pool, backend| {
@@ -1317,7 +1358,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or stored data doesn't read.
-    pub async fn run_event(&self, run_id: &str) -> Result<Option<RunEvent>, DbError> {
+    pub async fn run_event(&self, run_id: &RunId) -> Result<Option<RunEvent>, DbError> {
         const EVENT: &str = "SELECT event{text} FROM runs WHERE id = $1{uuid}";
         let text: Option<Option<String>> = on_pool!(self, |pool, backend| {
             crate::query::query_scalar(sql(backend, EVENT))

@@ -18,6 +18,8 @@ use schedr_db::parcels::{
 };
 use serde::{Deserialize, Serialize};
 
+use schedr_model::RunId;
+
 use crate::auth::User;
 use crate::error::ApiError;
 use crate::messages::{OutboxQuery, envelope_id, introduction};
@@ -184,7 +186,11 @@ async fn destination(
     Ok(match (&request.reply_to, &request.to, &request.depot) {
         (Some(reply_to), None, None) => {
             let answered = uuid_of("reply_to", reply_to)?;
-            let senders = state.db.received_parcel_senders(&answered, run).await?;
+            let run = run.map(RunId::new);
+            let senders = state
+                .db
+                .received_parcel_senders(&answered, run.as_ref())
+                .await?;
             let (federation, sender) = match <[(String, String); 1]>::try_from(senders) {
                 Ok([one]) => one,
                 Err(senders) if senders.is_empty() => {
@@ -290,6 +296,7 @@ pub async fn send_parcel(
     let (to, depot, in_reply_to) = destination(&state, &request, run).await?;
     let now = (state.clock)();
     let given = given.map(|Extension(task)| task);
+    let given_run = given.as_ref().map(|task| RunId::new(task.run_id.as_str()));
     let id = given
         .as_ref()
         .map_or_else(|| uuid::Uuid::now_v7().to_string(), |task| task.id.clone());
@@ -304,7 +311,7 @@ pub async fn send_parcel(
         deadline: now
             .checked_add(state.messages.outbox_max_age)
             .unwrap_or(jiff::Timestamp::MAX),
-        run_id: given.as_ref().map(|task| task.run_id.as_str()),
+        run_id: given_run.as_ref(),
         awaits,
     };
     let sent = state
@@ -475,7 +482,7 @@ pub async fn list_depots(State(state): State<ApiState>) -> Result<Json<Vec<Depot
                     .readers
                     .into_iter()
                     .map(|r| DepotReaderView {
-                        dag: r.dag_id,
+                        dag: String::from(r.dag_id),
                         read_by: r.read_by.as_str().to_owned(),
                         waiting: r.waiting,
                         unread: r.unread,
@@ -485,7 +492,7 @@ pub async fn list_depots(State(state): State<ApiState>) -> Result<Json<Vec<Depot
                             .map(|h| HeldCopyView {
                                 parcel: h.parcel_id,
                                 sender: h.sender,
-                                run: h.run_id,
+                                run: h.run_id.map(String::from),
                             })
                             .collect(),
                     })

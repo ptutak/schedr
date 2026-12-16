@@ -5,13 +5,14 @@ use super::{
     Extension, HashMap, Json, MasterView, NodeView, Path, ProblemView, RequestKey, State,
     Timestamp, User, WorkerList, WorkerNodeView, WorkerState, WorkerUsageView, WorkerView, submit,
 };
+use schedr_model::WorkerId;
 
 /// Every worker the master has seen, gone ones included.
 #[utoipa::path(get, path = "/api/v1/workers", tag = "workers",
     responses((status = 200, body = WorkerList)))]
 pub async fn list_workers(State(state): State<ApiState>) -> ApiResult<WorkerList> {
     let workers = state.db.workers().await?;
-    let mut nodes: HashMap<String, schedr_db::nodes::WorkerNode> = state
+    let mut nodes: HashMap<WorkerId, schedr_db::nodes::WorkerNode> = state
         .db
         .worker_nodes()
         .await?
@@ -52,9 +53,11 @@ pub async fn get_deployment(
     // The import errors of files each worker parsed: a warning on its node.
     let mut import_errors: HashMap<String, usize> = HashMap::new();
     for error in state.db.current_import_errors().await? {
-        *import_errors.entry(error.worker_id).or_default() += 1;
+        *import_errors
+            .entry(String::from(error.worker_id))
+            .or_default() += 1;
     }
-    let mut nodes: HashMap<String, schedr_db::nodes::WorkerNode> = state
+    let mut nodes: HashMap<WorkerId, schedr_db::nodes::WorkerNode> = state
         .db
         .worker_nodes()
         .await?
@@ -68,7 +71,7 @@ pub async fn get_deployment(
         .into_iter()
         .map(|worker| {
             let node = nodes.remove(&worker.id);
-            let problems = worker_problems(&worker, import_errors.get(&worker.id).copied());
+            let problems = worker_problems(&worker, import_errors.get(worker.id.as_str()).copied());
             WorkerNodeView {
                 problems,
                 queues: worker.queues.clone(),
@@ -85,7 +88,7 @@ pub async fn get_deployment(
                     .and_then(|n| n.usage.clone())
                     .map(WorkerUsageView::from),
                 config: node.and_then(|n| n.config),
-                worker_id: worker.id,
+                worker_id: String::from(worker.id),
             }
         })
         .collect();
@@ -214,7 +217,15 @@ pub async fn drain_worker(
     Extension(user): Extension<User>,
     key: RequestKey,
 ) -> Accepted {
-    submit(&state, &user, key, Command::DrainWorker { worker_id }).await
+    submit(
+        &state,
+        &user,
+        key,
+        Command::DrainWorker {
+            worker_id: WorkerId::new(worker_id),
+        },
+    )
+    .await
 }
 
 /// Let a drained worker take tasks again (`schedr workers resume`). Applied by the master;
@@ -229,5 +240,13 @@ pub async fn resume_worker(
     Extension(user): Extension<User>,
     key: RequestKey,
 ) -> Accepted {
-    submit(&state, &user, key, Command::ResumeWorker { worker_id }).await
+    submit(
+        &state,
+        &user,
+        key,
+        Command::ResumeWorker {
+            worker_id: WorkerId::new(worker_id),
+        },
+    )
+    .await
 }

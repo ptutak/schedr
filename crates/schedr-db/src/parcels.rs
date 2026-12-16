@@ -10,6 +10,7 @@
 //! (decision note 101), so a late repeat is never stored again.
 
 use jiff::{SignedDuration, Timestamp};
+use schedr_model::{RunId, TaskId};
 
 use crate::database::{Database, DbError};
 use crate::messages::Retry;
@@ -113,11 +114,11 @@ pub enum Sent<'a> {
 /// so the inbox drops the repeat. A version 8 UUID of SHA-256 over the parts, each ended by a
 /// zero byte (none holds one).
 #[must_use]
-pub fn parcel_id(run_id: &str, task_id: &str, map_index: i32, sent: SentFrom<'_>) -> String {
+pub fn parcel_id(run_id: &RunId, task_id: &TaskId, map_index: i32, sent: SentFrom<'_>) -> String {
     use sha2::Digest;
     let mut hash = sha2::Sha256::new();
     hash.update(b"schedr parcel id 2\0");
-    for part in [run_id, task_id] {
+    for part in [run_id.as_str(), task_id.as_str()] {
         hash.update(part.as_bytes());
         hash.update(b"\0");
     }
@@ -233,7 +234,7 @@ pub struct NewParcel<'a> {
     /// When its sender stops repeating it (decision note 101).
     pub deadline: Timestamp,
     /// The run whose reply box it opens, if a run sent it.
-    pub run_id: Option<&'a str>,
+    pub run_id: Option<&'a RunId>,
     /// The receipt that stops its repeats.
     pub awaits: Awaits,
 }
@@ -517,8 +518,9 @@ pub struct Receipt<'a> {
     pub said: Said,
     /// Why, for an `expired` or a hint.
     pub reason: Option<&'a str>,
-    /// The DAG whose copy it concerns: a `read` or `expired` of one copy, recorded only; none
-    /// for the Parcel's own state, which moves it (decision note 104).
+    /// The other deployment's DAG whose copy it concerns (its ID, as it says it): a `read` or
+    /// `expired` of one copy, recorded only; none for the Parcel's own state, which moves it
+    /// (decision note 104).
     pub dag: Option<&'a str>,
     /// Who said it: the receiving deployment's federation.
     pub federation: &'a str,

@@ -1,5 +1,5 @@
 use pretty_assertions::assert_eq;
-use schedr_model::DagId;
+use schedr_model::{DagId, RunId};
 use serde_json::json;
 use sqlx::AssertSqlSafe;
 
@@ -32,7 +32,7 @@ async fn commands_wait_as_pending_oldest_first() {
     let first = db
         .insert_command(
             &Command::CancelRun {
-                run_id: "r1".to_owned(),
+                run_id: RunId::new("r1".to_owned()),
             },
             "piotr",
             ts("2026-10-21T08:00:00Z"),
@@ -205,7 +205,7 @@ async fn a_runs_commands_are_those_naming_it_and_its_trigger() {
     let retry = db
         .insert_command(
             &Command::RetryTask {
-                run_id: run.to_owned(),
+                run_id: RunId::new(run.to_owned()),
                 task_id: schedr_model::TaskId::new("extract").unwrap(),
                 map_index: None,
             },
@@ -217,7 +217,7 @@ async fn a_runs_commands_are_those_naming_it_and_its_trigger() {
     let cancel = db
         .insert_command(
             &Command::CancelRun {
-                run_id: run.to_owned(),
+                run_id: RunId::new(run.to_owned()),
             },
             "piotr",
             ts("2026-10-21T08:00:02Z"),
@@ -226,7 +226,7 @@ async fn a_runs_commands_are_those_naming_it_and_its_trigger() {
         .unwrap();
     db.insert_command(
         &Command::CancelRun {
-            run_id: other.to_owned(),
+            run_id: RunId::new(other.to_owned()),
         },
         "piotr",
         ts("2026-10-21T08:00:02Z"),
@@ -258,7 +258,7 @@ async fn a_runs_commands_are_those_naming_it_and_its_trigger() {
     .await
     .unwrap();
 
-    let commands = db.run_commands(run).await.unwrap();
+    let commands = db.run_commands(&RunId::new(run)).await.unwrap();
     let ids: Vec<&str> = commands.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(
         ids,
@@ -271,9 +271,9 @@ async fn a_runs_commands_are_those_naming_it_and_its_trigger() {
     );
     assert_eq!(commands[0].result, Some(json!({"run_id": run})));
     assert_eq!(commands[0].status, CommandStatus::Applied);
-    assert_eq!(db.run_commands(other).await.unwrap().len(), 2);
+    assert_eq!(db.run_commands(&RunId::new(other)).await.unwrap().len(), 2);
     assert_eq!(
-        db.run_commands("0190a3e5-0000-7000-8000-000000000003")
+        db.run_commands(&RunId::new("0190a3e5-0000-7000-8000-000000000003"))
             .await
             .unwrap(),
         []
@@ -305,7 +305,7 @@ async fn a_command_sent_again_with_its_key_is_stored_once() {
         .unwrap();
     assert!(matches!(theirs, Submitted::New(id) if id != first));
     let cancel = Command::CancelRun {
-        run_id: "r1".to_owned(),
+        run_id: RunId::new("r1".to_owned()),
     };
     assert_eq!(
         db.submit_command(&cancel, "anna", Some("k1"), now)

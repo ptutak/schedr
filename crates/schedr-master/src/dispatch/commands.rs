@@ -1,8 +1,9 @@
 //! Commands on tasks and runs: cancel and retry.
 
 use super::*;
+use schedr_model::{RunId, WorkerId};
 
-pub(super) fn cancel(worker_id: &str, attempt_id: &str) -> Outgoing {
+pub(super) fn cancel(worker_id: &WorkerId, attempt_id: &str) -> Outgoing {
     Outgoing {
         worker_id: worker_id.to_owned(),
         message: pb::MasterMessage {
@@ -28,7 +29,7 @@ impl Dispatcher {
     pub async fn cancel_task(
         &mut self,
         in_round: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         (task_id, map_index): (&TaskId, Option<i32>),
         now: Timestamp,
     ) -> Result<(TaskCancel, Vec<Outgoing>), DispatchError> {
@@ -62,7 +63,7 @@ impl Dispatcher {
     pub async fn retry_task(
         &mut self,
         in_round: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         (task_id, map_index): (&TaskId, Option<i32>),
         now: Timestamp,
     ) -> Result<TaskRetry, DispatchError> {
@@ -71,9 +72,9 @@ impl Dispatcher {
             .retry_task(in_round, run_id, (task_id, map_index), now)
             .await?;
         if let TaskRetry::Queued(instance_id) = &retried {
-            self.rejections.remove(instance_id);
-            self.code_missing.remove(instance_id);
-            self.wants.remove(instance_id);
+            self.rejections.remove(instance_id.as_str());
+            self.code_missing.remove(instance_id.as_str());
+            self.wants.remove(instance_id.as_str());
         }
         Ok(retried)
     }
@@ -86,7 +87,7 @@ impl Dispatcher {
     pub async fn cancel_run(
         &mut self,
         in_round: &InRound,
-        run_id: &str,
+        run_id: &RunId,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, DispatchError> {
         let cancelled = self.execution.cancel_run(in_round, run_id, now).await?;

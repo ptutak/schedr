@@ -1,8 +1,7 @@
 use pretty_assertions::assert_eq;
-use schedr_model::DagId;
-use schedr_model::TaskInstanceState;
 use schedr_model::commands::CommandStatus;
 use schedr_model::runner::ParsedFile;
+use schedr_model::{AttemptId, DagId, TaskInstanceState};
 use schedr_proto::convert::parsed_file_to_proto;
 use serde_json::json;
 
@@ -218,10 +217,19 @@ async fn moved_away_from_w1() -> (MasterCore, String) {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     });
-    core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+        .await
+        .unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     core.tick(later(61)).await.unwrap();
-    let waiting = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let waiting = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((waiting.worker_id.as_str(), waiting.status), ("", None));
     (core, assign.attempt_id.clone())
 }
@@ -275,7 +283,7 @@ async fn may_start(
         rest,
     });
     let out = core
-        .handle_in_round(worker, start, later(129))
+        .handle_in_round(&WorkerId::new(worker), start, later(129))
         .await
         .unwrap();
     let [answer] = out.as_slice() else {
@@ -335,7 +343,9 @@ async fn started_attempt(core: &mut MasterCore) -> String {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     });
-    core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+        .await
+        .unwrap();
     assign.attempt_id.clone()
 }
 
@@ -365,7 +375,9 @@ mod faults {
                 start_method: pb::StartMethod::Spawn.into(),
                 ..pb::Started::default()
             });
-            core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
+            core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+                .await
+                .unwrap();
             let run_id = assign.run.as_ref().unwrap().run_id.clone();
             Self { core, run_id }
         }
@@ -475,7 +487,11 @@ mod faults {
                     self.failed.push(group);
                     continue;
                 }
-                if let Err(group) = self.core.handle_group("w1", group, ts(NOW)).await {
+                if let Err(group) = self
+                    .core
+                    .handle_group(&WorkerId::new("w1"), group, ts(NOW))
+                    .await
+                {
                     self.failed.push(group);
                 }
             }
@@ -484,7 +500,10 @@ mod faults {
         async fn recover(&mut self) {
             for group in std::mem::take(&mut self.failed) {
                 for message in group.into_messages() {
-                    let _ = self.core.handle_in_round("w1", message, ts(NOW)).await;
+                    let _ = self
+                        .core
+                        .handle_in_round(&WorkerId::new("w1"), message, ts(NOW))
+                        .await;
                 }
             }
         }
@@ -499,7 +518,12 @@ mod faults {
         }
         /// Redone, the attempt is stored ended, whichever write failed.
         async fn extra(&self) -> Vec<String> {
-            let attempt = self.core.db.attempt(&self.attempt_id).await.unwrap();
+            let attempt = self
+                .core
+                .db
+                .attempt(&AttemptId::new(&self.attempt_id))
+                .await
+                .unwrap();
             match attempt.and_then(|a| a.status) {
                 Some(_) => Vec::new(),
                 None => vec![format!("attempt `{}` left open", self.attempt_id)],
@@ -540,7 +564,10 @@ mod faults {
                 .clone();
             parcel_arrives(&core, "0193a000-0000-7000-8000-000000000002", later(4)).await;
             parcel_arrives(&core, "0193a000-0000-7000-8000-000000000003", later(4)).await;
-            Self { core, run_id }
+            Self {
+                core,
+                run_id: String::from(run_id),
+            }
         }
         async fn run(&mut self) {
             let _ = self.core.tick(later(5)).await;
@@ -786,7 +813,12 @@ async fn trigger_state(core: &MasterCore) -> Vec<String> {
         .into_iter()
         .map(|event| format!("event {event:?}")),
     );
-    let record = core.db.trigger("sync").await.unwrap().unwrap();
+    let record = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     state.push(format!(
         "trigger bookmark {:?} planned {:?} failures {} stopped {:?} error {:?} held {}",
         record.bookmark,
@@ -836,14 +868,14 @@ async fn together_as_alone(max_queued: u32, events: &[(&str, Option<i64>)]) {
             .collect()
     };
     let batch = together
-        .handle_triggers("w1", of(&assign), later(2))
+        .handle_triggers(&WorkerId::new("w1"), of(&assign), later(2))
         .await
         .unwrap();
     let mut one_by_one = Vec::new();
     for message in of(&assign_alone) {
         one_by_one.extend(
             alone
-                .handle_in_round("w1", message, later(2))
+                .handle_in_round(&WorkerId::new("w1"), message, later(2))
                 .await
                 .unwrap(),
         );
@@ -903,7 +935,7 @@ async fn orders_succeeded(core: &MasterCore, planned_for: Timestamp, ended: Time
         .finish_run(&run_id, schedr_model::RunState::Success, ended)
         .await
         .unwrap();
-    run_id
+    String::from(run_id)
 }
 
 async fn sync_runs(core: &MasterCore) -> Vec<(Timestamp, schedr_model::RunKind)> {
@@ -1023,7 +1055,7 @@ async fn held_for_the_larger_grace(trigger_grace: Option<Duration>) {
     while at < 3 + held - 1 {
         at = (at + 10).min(3 + held - 1);
         for worker in ["w1", "w2"] {
-            core.handle_in_round(worker, beat(), later(at))
+            core.handle_in_round(&WorkerId::new(worker), beat(), later(at))
                 .await
                 .unwrap();
         }
@@ -1034,7 +1066,7 @@ async fn held_for_the_larger_grace(trigger_grace: Option<Duration>) {
     }
     let past = 3 + held + 1;
     for worker in ["w1", "w2"] {
-        core.handle_in_round(worker, beat(), later(past))
+        core.handle_in_round(&WorkerId::new(worker), beat(), later(past))
             .await
             .unwrap();
     }
@@ -1126,18 +1158,27 @@ async fn moved_to_w2_and_refused() -> (MasterCore, String) {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     });
-    core.handle_in_round("w1", started, ts(NOW)).await.unwrap();
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), started, ts(NOW))
+        .await
+        .unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     core.tick(later(61)).await.unwrap();
     core.register(&register("w2", "i2", vec![]), later(62))
         .await
         .unwrap();
     let heartbeat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
-    core.handle_in_round("w2", heartbeat, later(100))
+    core.handle_in_round(&WorkerId::new("w2"), heartbeat, later(100))
         .await
         .unwrap();
     core.tick(later(125)).await.unwrap();
-    let given = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    let given = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((given.worker_id.as_str(), given.cleanup_holder), ("w2", 1));
     let (registered, _) = core
         .register(&register("w1", "i1", running(&attempt_id, 0)), later(126))
@@ -1154,11 +1195,16 @@ async fn moved_to_w2_and_refused() -> (MasterCore, String) {
         detail: String::new(),
         service_readies: 0,
     });
-    core.handle_in_round("w2", rejected, later(127))
+    core.handle_in_round(&WorkerId::new("w2"), rejected, later(127))
         .await
         .unwrap();
     core.tick(later(128)).await.unwrap();
-    let waiting = core.db.attempt(&attempt_id).await.unwrap().unwrap();
+    let waiting = core
+        .db
+        .attempt(&AttemptId::new(&attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((waiting.worker_id.as_str(), waiting.status), ("", None));
     (core, attempt_id)
 }
@@ -1178,7 +1224,7 @@ fn not_placed(assign: &pb::AssignTrigger, why: &str) -> worker_message::Message 
     })
 }
 
-fn assigned_to(outgoing: &[Outgoing]) -> Option<(String, pb::AssignTrigger)> {
+fn assigned_to(outgoing: &[Outgoing]) -> Option<(WorkerId, pb::AssignTrigger)> {
     outgoing.iter().find_map(|o| match message(o) {
         master_message::Message::AssignTrigger(assign) => {
             Some((o.worker_id.clone(), assign.clone()))
@@ -1202,16 +1248,16 @@ async fn trigger_to_place() -> MasterCore {
 async fn trigger_slots(
     core: &MasterCore,
 ) -> (
-    BTreeMap<String, BTreeSet<String>>,
-    BTreeMap<String, BTreeSet<String>>,
+    BTreeMap<WorkerId, BTreeSet<TriggerInstanceId>>,
+    BTreeMap<WorkerId, BTreeSet<TriggerInstanceId>>,
 ) {
     let mut memory = BTreeMap::new();
     for worker in ["w1", "w2"] {
         if let Some(w) = core.dispatcher.worker(worker) {
-            memory.insert(worker.to_owned(), w.triggers.clone());
+            memory.insert(WorkerId::new(worker), w.triggers.clone());
         }
     }
-    let mut stored: BTreeMap<String, BTreeSet<String>> = memory
+    let mut stored: BTreeMap<WorkerId, BTreeSet<TriggerInstanceId>> = memory
         .keys()
         .map(|w| (w.clone(), BTreeSet::new()))
         .collect();

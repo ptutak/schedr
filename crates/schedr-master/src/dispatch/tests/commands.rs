@@ -1,6 +1,7 @@
 //! Tests of cancel and retry.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{RunId, WorkerId};
 
 use super::*;
 
@@ -13,7 +14,7 @@ async fn cancelling_a_run_cancels_its_running_attempts() {
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -27,7 +28,7 @@ async fn cancelling_a_run_cancels_its_running_attempts() {
     );
     let done = finished(&attempt, pb::AttemptStatus::Cancelled, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, ts(NOW))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -45,7 +46,7 @@ async fn a_cancelled_runs_refusals_are_dropped() {
     refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[("w1", missing, "no team/sync.py")],
     )
     .await;
@@ -97,7 +98,7 @@ async fn retrying_needs_a_known_task_of_an_unfinished_run() {
         dispatcher
             .retry_task(
                 &InRound::for_tests(),
-                "0190a3e5-0000-7000-8000-000000000000",
+                &RunId::new("0190a3e5-0000-7000-8000-000000000000"),
                 (&id("extract"), None),
                 ts(NOW)
             )
@@ -142,7 +143,7 @@ async fn a_running_task_is_cancelled_through_its_worker() {
     assert_eq!(cancelled_attempt(&out[0]), attempt);
     let done = finished(&attempt, pb::AttemptStatus::Cancelled, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, ts(NOW))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -228,11 +229,11 @@ async fn a_rejected_assignment_of_a_task_being_cancelled_cancels_it() {
         }
         let busy = rejected(&attempt, pb::RejectReason::NoFreeSlot, "no free slot");
         dispatcher
-            .rejected(&InRound::for_tests(), "w1", &busy, ts(NOW))
+            .rejected(&InRound::for_tests(), &WorkerId::new("w1"), &busy, ts(NOW))
             .await
             .unwrap();
         assert_eq!(
-            state_of(&db, &run_id, "extract").await,
+            state_of(&db, run_id.as_str(), "extract").await,
             (TaskInstanceState::Cancelled, 0),
             "never a try (whole run: {whole_run})"
         );
@@ -265,7 +266,7 @@ async fn a_removed_dags_tasks_not_started_are_cancelled() {
         "{out:?}"
     );
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::Cancelled
     );
 }
@@ -322,7 +323,7 @@ async fn a_cancelled_run_still_runs_and_retries_its_resources_cleanup() {
     assert_eq!(cancelled_attempt(&stops[0]), hold);
     let done = finished(&hold, pb::AttemptStatus::Cancelled, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, ts(NOW))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, ts(NOW))
         .await
         .unwrap();
     // The user is done: the cleanup runs, and a failure of it is tried again.
@@ -334,11 +335,16 @@ async fn a_cancelled_run_still_runs_and_retries_its_resources_cleanup() {
     let first = assignment(&out[0]).attempt_id.clone();
     let failed = finished(&first, pb::AttemptStatus::Failed, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &failed, ts(NOW))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &failed,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "tmp.cleanup").await.0,
+        state_of(&db, run_id.as_str(), "tmp.cleanup").await.0,
         TaskInstanceState::UpForRetry
     );
     let out = dispatcher
@@ -386,11 +392,11 @@ async fn a_running_resource_cleanup_is_cancelled_and_its_run_ends_cancelled() {
     // Stopped, it reports so: cancelled, without a retry (it has one).
     let done = finished(&cleanup, pb::AttemptStatus::Cancelled, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, ts(NOW))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "tmp.cleanup").await.0,
+        state_of(&db, run_id.as_str(), "tmp.cleanup").await.0,
         TaskInstanceState::Cancelled
     );
     assert_eq!(
@@ -446,11 +452,16 @@ async fn a_resource_cleanup_waiting_for_its_users_or_a_retry_is_cancelled_at_onc
     let first = assignment(&out[0]).attempt_id.clone();
     let failed = finished(&first, pb::AttemptStatus::Failed, &json!(null));
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &failed, ts(NOW))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &failed,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        state_of(&db, &run_id, "tmp.cleanup").await.0,
+        state_of(&db, run_id.as_str(), "tmp.cleanup").await.0,
         TaskInstanceState::UpForRetry
     );
     let (cancelled, _) = dispatcher
@@ -512,7 +523,7 @@ async fn cancelling_a_blocking_cleanup_cancels_what_follows_its_group_a_non_bloc
             .step(&InRound::for_tests(), ts(NOW))
             .await
             .unwrap();
-        let after = state_of(&db, &run_id, "after").await.0;
+        let after = state_of(&db, run_id.as_str(), "after").await.0;
         if blocking {
             assert_eq!((after, out.len()), (TaskInstanceState::Cancelled, 0));
         } else {

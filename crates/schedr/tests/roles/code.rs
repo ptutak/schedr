@@ -15,8 +15,7 @@ fn the_newest_code_runs_and_a_worker_on_older_code_blocks_nothing() {
     let newer = cluster.dir.path().join("dags-newer/etl");
     std::fs::create_dir_all(&newer).unwrap();
     std::fs::write(newer.join("moved.py"), MOVING_NEW).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     for role in ["master", "webserver", "worker"] {
         cluster.start(role);
     }

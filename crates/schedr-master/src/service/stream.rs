@@ -6,6 +6,7 @@ use super::{
     ReceiverStream, Response, Session, Sessions, Status, Streaming, Timestamp, TriggerMessage,
     TurnEnd, fill_turn, master_message, mpsc, oneshot, pb, watch, worker_message,
 };
+use schedr_model::{TriggerInstanceId, WorkerId};
 
 /// Why a worker's stream ends when this master stops.
 pub(super) const STOPPING: &str = "this master is stopping: connect again";
@@ -127,7 +128,7 @@ impl HeartbeatAcks {
 /// Reads a worker's stream until it ends: records when each message arrived and queues it
 /// for handling.
 pub(super) async fn read_stream(
-    worker_id: String,
+    worker_id: WorkerId,
     mut inbound: Streaming<pb::WorkerMessage>,
     arrivals: Arrivals,
     queue: mpsc::UnboundedSender<worker_message::Message>,
@@ -204,9 +205,12 @@ pub(super) async fn read_stream(
 /// A worker's stream ended: by its own end (`None`), or failing, which is logged. The level it
 /// was logged at, if it was. Apart from the read loop so each way is tested, whichever a test's
 /// stop gives (B357).
-pub(super) fn stream_ended(worker_id: &str, failure: Option<&Status>) -> Option<tracing::Level> {
+pub(super) fn stream_ended(
+    worker_id: &WorkerId,
+    failure: Option<&Status>,
+) -> Option<tracing::Level> {
     let status = failure?;
-    tracing::warn!(worker_id, %status, "worker stream failed");
+    tracing::warn!(%worker_id, %status, "worker stream failed");
     Some(tracing::Level::WARN)
 }
 
@@ -238,12 +242,14 @@ impl Hub {
             };
             // A trigger's message, its number kept as a task assignment's (decision note 53).
             let trigger = match &message.message {
-                Some(master_message::Message::AssignTrigger(assign)) => {
-                    Some((assign.instance_id.clone(), TriggerMessage::Assign))
-                }
-                Some(master_message::Message::CancelTrigger(cancel)) => {
-                    Some((cancel.instance_id.clone(), TriggerMessage::Cancel))
-                }
+                Some(master_message::Message::AssignTrigger(assign)) => Some((
+                    TriggerInstanceId::new(assign.instance_id.as_str()),
+                    TriggerMessage::Assign,
+                )),
+                Some(master_message::Message::CancelTrigger(cancel)) => Some((
+                    TriggerInstanceId::new(cancel.instance_id.as_str()),
+                    TriggerMessage::Cancel,
+                )),
                 _ => None,
             };
             // An assignment that doesn't leave never started there (Grok's review of B240), a
@@ -257,12 +263,12 @@ impl Hub {
                 }
             };
             let Some(stream) = self.sessions.current(&worker_id) else {
-                tracing::warn!(worker_id, "no stream for worker; message dropped");
+                tracing::warn!(%worker_id, "no stream for worker; message dropped");
                 unsent(assigned.as_ref());
                 continue;
             };
             if decided_for.is_some_and(|id| id != stream.id()) {
-                tracing::info!(worker_id, "its stream changed since; message dropped");
+                tracing::info!(%worker_id, "its stream changed since; message dropped");
                 unsent(assigned.as_ref());
                 continue;
             }
@@ -297,7 +303,7 @@ impl Hub {
                         .processed_and_received(&worker_id, stream.id())
                         .unwrap_or_default();
                     tracing::error!(
-                        worker_id,
+                        %worker_id,
                         processed,
                         received,
                         "worker doesn't read its stream ({} messages waiting): \
@@ -310,7 +316,7 @@ impl Hub {
                 }
                 Err(mpsc::error::TrySendError::Closed(())) => {
                     unsent(assigned.as_ref());
-                    tracing::warn!(worker_id, "worker stream closed; message dropped");
+                    tracing::warn!(%worker_id, "worker stream closed; message dropped");
                 }
             }
         }
@@ -329,13 +335,13 @@ impl Hub {
     /// Takes out a worker's session found full (stuck, for not being read) and disconnects the
     /// worker, unless it has registered again since (another session, `id` no longer its). (Its
     /// stream's reader stops at its next message, which ends the worker's side.)
-    pub(super) async fn disconnect_stuck(self, worker_id: String, id: u64) {
+    pub(super) async fn disconnect_stuck(self, worker_id: WorkerId, id: u64) {
         let mut core = self.core_for("stream").await;
         if core.sessions_mut().remove(&worker_id, Some(id)).is_none() {
             return;
         }
         if let Err(error) = core.disconnected(&worker_id, (self.clock)()).await {
-            tracing::error!(worker_id, %error, "worker disconnect not recorded");
+            tracing::error!(%worker_id, %error, "worker disconnect not recorded");
         }
     }
 
@@ -344,7 +350,7 @@ impl Hub {
     pub(super) async fn stream_ended(
         &self,
         core: &mut MasterCore,
-        worker_id: &str,
+        worker_id: &WorkerId,
         stream: &Arc<Session>,
     ) {
         // Behind its results, under one look at the queue; closing, nothing queued and nothing
@@ -364,13 +370,13 @@ impl Hub {
             return;
         }
         if let Err(error) = core.disconnected(worker_id, (self.clock)()).await {
-            tracing::error!(worker_id, %error, "worker disconnect not recorded");
+            tracing::error!(%worker_id, %error, "worker disconnect not recorded");
         }
     }
 
     pub(super) async fn serve_stream(
         self,
-        worker_id: String,
+        worker_id: WorkerId,
         stream: Arc<Session>,
         inbound: Streaming<pb::WorkerMessage>,
         has_queue: bool,
@@ -428,7 +434,7 @@ impl Hub {
         if let Err(error) = reader.await
             && !error.is_cancelled()
         {
-            tracing::error!(worker_id, %error, "worker stream reader failed");
+            tracing::error!(%worker_id, %error, "worker stream reader failed");
         }
         // Only the worker's current stream ending disconnects it: a replaced one's end says
         // nothing of the newer stream (B44). Checked and removed under the core's lock, which
@@ -454,30 +460,24 @@ impl Hub {
         // Only a registration the core would accept (agy's review of M5.3g: a refused one tore the
         // live stream down). One look at the streams: present or gone, and the old one taken
         // out. Not while the master stops: its streams emptied then are no worker's gone stream.
+        // The worker's ID as the master holds it, from here on.
+        let worker = WorkerId::new(register.worker_id.as_str());
         let admissible = core.check(register).is_ok();
         // Refused, not registered after all, while the master stops (agy's third review of
         // M5.3g): its sessions are being closed.
         if !*self.leading.borrow() || *self.closing.borrow() || self.sessions.is_closing() {
             return Err(Status::unavailable(NOT_LEADING));
         }
-        let gone = !self.sessions.has(&register.worker_id);
-        let replacing =
-            admissible && core.is_live(&register.worker_id) && (core.replaces(register) || gone);
-        if replacing
-            && core
-                .sessions_mut()
-                .replace_out(&register.worker_id)
-                .is_some()
-        {
+        let gone = !self.sessions.has(&worker);
+        let replacing = admissible && core.is_live(&worker) && (core.replaces(register) || gone);
+        if replacing && core.sessions_mut().replace_out(&worker).is_some() {
             tracing::warn!(
                 worker_id = register.worker_id,
                 connection = register.connection,
                 "a newer connection of the worker replaces its stream"
             );
         }
-        if replacing
-            && let Err(error) = core.disconnected(&register.worker_id, (self.clock)()).await
-        {
+        if replacing && let Err(error) = core.disconnected(&worker, (self.clock)()).await {
             tracing::error!(worker_id = register.worker_id, %error, "worker disconnect not recorded");
         }
         Ok(())
@@ -491,6 +491,8 @@ impl Hub {
         inbound: Streaming<pb::WorkerMessage>,
         caller: oneshot::Sender<()>,
     ) -> Result<Response<ReceiverStream<Result<pb::MasterMessage, Status>>>, Status> {
+        // The worker's ID as the master holds it, from here on.
+        let worker = WorkerId::new(register.worker_id.as_str());
         // A sign of life as it arrives, before it waits for the lock (B6: a reconnect during
         // a stall), while it waits only (B267: a refused one renews nothing); and the attempts
         // its journal reports have started, so none is taken back for want of a `Started`
@@ -499,7 +501,7 @@ impl Hub {
         // Its journal's starts are the guard's own: refused or left, it takes them away, never a
         // stream's report of the same start (agy's third review of M5.3g).
         let waiting = self.arrivals.registering(
-            &register.worker_id,
+            &worker,
             (self.steady)((self.clock)()),
             register
                 .journal
@@ -527,11 +529,11 @@ impl Hub {
         // keeps anything, and one that would have replaced a live stream keeps its starts as
         // one beside no live stream does (agy's fourth review of M5.3g).
         if caller.is_closed() {
-            let gone = !self.sessions.has(&register.worker_id);
+            let gone = !self.sessions.has(&worker);
             // A worker this master doesn't know keeps nothing: nothing would ever forget it.
-            if core.knows(&register.worker_id)
+            if core.knows(&worker)
                 && core.check(&register).is_ok()
-                && (!core.is_live(&register.worker_id) || core.replaces(&register) || gone)
+                && (!core.is_live(&worker) || core.replaces(&register) || gone)
             {
                 waiting.keep();
             }
@@ -548,7 +550,7 @@ impl Hub {
         // from this registration, the master's last word to it, whatever the old process
         // still sends.
         // (Not live, it has no session: `MasterCore::not_live`.)
-        let before = core.before_registration(&register.worker_id);
+        let before = core.before_registration(&worker);
         let registered = core.register(&register, (self.clock)()).await;
         if core.dispatcher().takes_back() {
             // What it never started is the next round's to take back (M5.2cB).
@@ -561,7 +563,7 @@ impl Hub {
         // worker if it never comes back, by its lease).
         if let Err(error) = &registered
             && !matches!(error, CoreError::Refused(_))
-            && core.knows(&register.worker_id)
+            && core.knows(&worker)
         {
             waiting.keep();
         }
@@ -591,7 +593,7 @@ impl Hub {
             // a worker sending none locked out till its lease (agy's fourth review of M5.3g).
             // Undone in memory, as a restart leaves it; the database's word is the next
             // leader's.
-            core.registration_undone(&register.worker_id, &before);
+            core.registration_undone(&worker, &before);
             return Err(Status::unavailable(NOT_LEADING));
         }
         // Numbered only now, certain to be put in place, under the core's lock as the
@@ -599,8 +601,8 @@ impl Hub {
         // registration refused for not leading leaves the live stream current (agy's third
         // review of M5.3g). Its journal is the whole truth: older starts go with it.
         let stream = Arc::new(Session::new(
-            &register.worker_id,
-            self.arrivals.registered(&register.worker_id),
+            &worker,
+            self.arrivals.registered(&worker),
             sender,
         ));
         stream
@@ -608,7 +610,7 @@ impl Hub {
             .map_err(|_| Status::internal("the stream closed at once"))?;
         if core.sessions_mut().install(&stream).is_err() {
             // Closing began meanwhile: as above.
-            core.registration_undone(&register.worker_id, &before);
+            core.registration_undone(&worker, &before);
             return Err(Status::unavailable(NOT_LEADING));
         }
         // Its starts the reconciliation's now, under the core's lock.
@@ -616,7 +618,7 @@ impl Hub {
         drop(core);
         self.deliver(outgoing);
         tokio::spawn(self.clone().serve_stream(
-            register.worker_id,
+            WorkerId::new(register.worker_id),
             stream,
             inbound,
             register.queue_depth > 0,

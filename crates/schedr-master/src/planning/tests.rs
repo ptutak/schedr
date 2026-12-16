@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::RunId;
 use serde_json::{Value as Json, json};
 
 use super::*;
@@ -317,7 +318,7 @@ fn no_schedule_creates_no_scheduled_runs() {
 
 fn queued(id: &str, kind: RunKind, at: &str) -> QueuedRun {
     QueuedRun {
-        id: id.to_owned(),
+        id: RunId::new(id.to_owned()),
         kind,
         triggered_at: ts(at),
         planned_for: ts(at),

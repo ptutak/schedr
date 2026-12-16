@@ -4,11 +4,12 @@
 //! that crashes after creating one can't create it twice; manual, backfill, chained and event runs
 //! are exempt (see archive/PROJECT.md, Runs: manual runs, backfill and pausing).
 
+use schedr_model::RunId;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use schedr_model::{Dag, DagId, RunKind, RunState};
+use schedr_model::{Dag, DagId, RunKind, RunState, TaskId};
 use uuid::Uuid;
 
 use crate::database::{Database, DbError};
@@ -105,7 +106,7 @@ fn fold_overview(
                 let planned_for = d.ok_or_else(|| missing("runs.planned_for"))?;
                 touched.insert(dag.clone());
                 overview.queued.entry(dag).or_default().push(QueuedRun {
-                    id,
+                    id: id.into(),
                     kind: from_name("runs.kind", kind)?,
                     triggered_at: parse_time("runs.triggered_at", &triggered_at)?,
                     planned_for: parse_time("runs.planned_for", &planned_for)?,
@@ -127,6 +128,14 @@ fn fold_overview(
 pub(crate) fn dag_id_of(text: String) -> Result<DagId, DbError> {
     DagId::new(text).map_err(|e| DbError::InvalidData {
         what: "dag_id",
+        reason: e.to_string(),
+    })
+}
+
+/// A stored task ID, checked as it is read.
+pub(crate) fn stored_task_id(text: String) -> Result<TaskId, DbError> {
+    TaskId::new(text).map_err(|e| DbError::InvalidData {
+        what: "task_id",
         reason: e.to_string(),
     })
 }
@@ -156,7 +165,7 @@ pub struct NewRun<'a> {
     pub event: Option<&'a schedr_model::RunEvent>,
     /// The run whose `TriggerDagOperator` started it (a `chained` run), or whose success started
     /// it (a `RunOf` trigger's).
-    pub parent_run_id: Option<&'a str>,
+    pub parent_run_id: Option<&'a RunId>,
     /// The backfill it belongs to (a `backfill` run).
     pub backfill_id: Option<&'a str>,
 }
@@ -169,7 +178,7 @@ pub static NO_PARAMS: std::sync::LazyLock<serde_json::Value> =
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedRun {
     /// The run's ID.
-    pub id: String,
+    pub id: RunId,
     /// Its kind (which decides who gets a freed place first).
     pub kind: RunKind,
     /// When it was created.
@@ -246,7 +255,7 @@ impl Held {
     /// it is the DAG's **file** that failed, so every DAG of the file is held, and what to do
     /// about it (decisions 72, 72.3).
     #[must_use]
-    pub fn reason(&self, dag_id: &str) -> String {
+    pub fn reason(&self, dag_id: &DagId) -> String {
         use schedr_model::runner::{
             INVALID_DAG_EXCEPTION, INVALID_PATH_EXCEPTION, PARSE_RESULT_TOO_LARGE_EXCEPTION,
         };
@@ -313,8 +322,9 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn insert_run(&self, run: &NewRun<'_>) -> Result<Option<String>, DbError> {
-        self.insert_run_as(&Uuid::now_v7().to_string(), run).await
+    pub async fn insert_run(&self, run: &NewRun<'_>) -> Result<Option<RunId>, DbError> {
+        self.insert_run_as(&RunId::new(Uuid::now_v7().to_string()), run)
+            .await
     }
 
     /// As [`Self::insert_run`], with the run's ID given (a command's, so applying it again
@@ -325,9 +335,9 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn insert_run_as(
         &self,
-        id: &str,
+        id: &RunId,
         run: &NewRun<'_>,
-    ) -> Result<Option<String>, DbError> {
+    ) -> Result<Option<RunId>, DbError> {
         const INSERT: &str = "INSERT INTO runs \
             (id, dag_id, dag_version_id, kind, state, planned_for, since, triggered_at, \
              triggered_by, started_at, params, event, parent_run_id, backfill_id, announced) \
@@ -356,7 +366,7 @@ impl Database {
                 .await?
                 .rows_affected()
         });
-        Ok((inserted == 1).then(|| id.to_owned()))
+        Ok((inserted == 1).then(|| id.clone()))
     }
 
     /// [`Self::insert_run_as`] for many runs, a few statements for them all (M5.2h3); how many
@@ -365,7 +375,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if a statement fails.
-    pub async fn insert_runs_as(&self, runs: &[(&str, &NewRun<'_>)]) -> Result<u64, DbError> {
+    pub async fn insert_runs_as(&self, runs: &[(&RunId, &NewRun<'_>)]) -> Result<u64, DbError> {
         const RUNS_PER_STATEMENT: usize = 200;
         let mut inserted = 0;
         for chunk in runs.chunks(RUNS_PER_STATEMENT) {
@@ -434,7 +444,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or the stored JSON doesn't read.
-    pub async fn run_params(&self, run_id: &str) -> Result<Option<serde_json::Value>, DbError> {
+    pub async fn run_params(&self, run_id: &RunId) -> Result<Option<serde_json::Value>, DbError> {
         const PARAMS: &str = "SELECT params{text} FROM runs WHERE id = $1{uuid}";
         let text: Option<String> = on_pool!(self, |pool, backend| {
             crate::query::query_scalar(sql(backend, PARAMS))
@@ -523,7 +533,7 @@ impl Database {
         rows.into_iter()
             .map(|(id, kind, triggered_at, planned_for)| {
                 Ok(QueuedRun {
-                    id,
+                    id: id.into(),
                     kind: from_name("runs.kind", kind)?,
                     triggered_at: parse_time("runs.triggered_at", &triggered_at)?,
                     planned_for: parse_time("runs.planned_for", &planned_for)?,
@@ -625,10 +635,10 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the query fails.
-    pub async fn runs_in_progress(&self, dag_id: &DagId) -> Result<Vec<String>, DbError> {
+    pub async fn runs_in_progress(&self, dag_id: &DagId) -> Result<Vec<RunId>, DbError> {
         const IN_PROGRESS: &str = "SELECT id{text} FROM runs \
             WHERE dag_id = $1 AND state IN ('queued', 'running') ORDER BY triggered_at, id";
-        let ids: Vec<String> = on_pool!(self, |pool, backend| {
+        let ids: Vec<RunId> = on_pool!(self, |pool, backend| {
             crate::query::query_scalar(sql(backend, IN_PROGRESS))
                 .bind(dag_id.as_str())
                 .fetch_all(pool)
@@ -646,12 +656,12 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn mark_late_failure(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         reason: &str,
-    ) -> Result<Option<String>, DbError> {
+    ) -> Result<Option<DagId>, DbError> {
         const MARK: &str = "UPDATE runs SET late_failure = $1 \
             WHERE id = $2{uuid} AND state = 'success' AND late_failure IS NULL RETURNING dag_id";
-        let marked: Option<(String,)> = in_tx!(self, |tx, backend| {
+        let marked: Option<(DagId,)> = in_tx!(self, |tx, backend| {
             crate::query::query_as(sql(backend, MARK))
                 .bind(reason)
                 .bind(run_id)
@@ -666,7 +676,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn start_run(&self, run_id: &str, now: Timestamp) -> Result<(), DbError> {
+    pub async fn start_run(&self, run_id: &RunId, now: Timestamp) -> Result<(), DbError> {
         const START: &str = "UPDATE runs SET state = 'running', started_at = $1{ts} \
             WHERE id = $2{uuid} AND state = 'queued'";
         in_tx!(self, |tx, backend| {

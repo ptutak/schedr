@@ -1,6 +1,6 @@
 use pretty_assertions::assert_eq;
 use schedr_model::commands::Command;
-use schedr_model::{Dag, DagId, RunKind, RunState, TaskId, TaskInstanceState};
+use schedr_model::{Dag, DagId, RunId, RunKind, RunState, TaskId, TaskInstanceState, WorkerId};
 use serde_json::json;
 
 use super::*;
@@ -60,7 +60,7 @@ async fn define(db: &Database, dag: Dag) {
             root: "etl",
             content_hash: dag.id.as_str(),
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &[],
         })
@@ -74,7 +74,7 @@ async fn define(db: &Database, dag: Dag) {
     db.apply_dag_changes(&[change], ts(NOW)).await.unwrap();
 }
 
-async fn run(db: &Database, version_id: &str, state: RunState, planned_for: &str) -> String {
+async fn run(db: &Database, version_id: &str, state: RunState, planned_for: &str) -> RunId {
     db.insert_run(&NewRun {
         params: &crate::runs::NO_PARAMS,
         event: None,
@@ -237,7 +237,7 @@ async fn each_check_finds_what_its_read_finds() {
     let extract = db.ready_instances(now).await.unwrap()[0]
         .instance_id
         .clone();
-    db.assign_attempt(&extract, "w1", now)
+    db.assign_attempt(&extract, &WorkerId::new("w1"), now)
         .await
         .unwrap()
         .unwrap();
@@ -788,7 +788,7 @@ async fn a_handed_step_is_no_longer_parked_and_a_look_cleared_during_a_pass_stay
         .await
         .unwrap();
     assert_eq!(db.ready_instances(now).await.unwrap().len(), 0);
-    db.hand_run(&extract, &running, now).await.unwrap();
+    db.hand_run(&extract, running.as_str(), now).await.unwrap();
     assert_eq!(
         db.ready_instances(now).await.unwrap().len(),
         1,

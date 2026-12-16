@@ -2,6 +2,7 @@
 //! creates the run, and ends the attempt with it.
 
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 
 use super::*;
 use crate::core::round::InRound;
@@ -47,7 +48,7 @@ async fn define_orders(db: &Database, trigger: &Json) {
             root: "shop",
             content_hash: "h2",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &[],
         })
@@ -71,7 +72,7 @@ async fn define_orders(db: &Database, trigger: &Json) {
 }
 
 /// A dispatcher with a run of `dag` and DAG `orders` loaded, `trigger=Chained()`.
-async fn chaining(dag: Dag) -> (Dispatcher, Database, String) {
+async fn chaining(dag: Dag) -> (Dispatcher, Database, RunId) {
     let (dispatcher, db, run_id) = with_run(dag).await;
     define_orders(&db, &json!({"kind": "chained"})).await;
     (dispatcher, db, run_id)
@@ -94,18 +95,20 @@ async fn children(db: &Database, run_id: &str) -> Vec<schedr_db::reads::RunRecor
         .await
         .unwrap()
         .into_iter()
-        .filter(|r| r.parent_run_id.as_deref() == Some(run_id))
+        .filter(|r| r.parent_run_id.as_ref().map(schedr_model::RunId::as_str) == Some(run_id))
         .collect();
     runs.sort_by(|a, b| a.id.cmp(&b.id));
     runs
 }
 
 async fn start_attempts(db: &Database, run_id: &str) -> Vec<schedr_db::reads::AttemptRecord> {
-    db.task_attempts(run_id, &id("start")).await.unwrap()
+    db.task_attempts(&RunId::new(run_id), &id("start"))
+        .await
+        .unwrap()
 }
 
 async fn outcome_of(db: &Database, run_id: &str, task: &str) -> Option<String> {
-    let run = db.run_tasks(run_id).await.unwrap().unwrap();
+    let run = db.run_tasks(&RunId::new(run_id)).await.unwrap().unwrap();
     run.instances
         .iter()
         .find(|i| i.task_id == id(task))
@@ -121,10 +124,10 @@ async fn a_trigger_dag_starts_a_chained_run_and_ends_with_its_id() {
         "no worker is told"
     );
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Running
     );
-    let child = &children(&db, &run_id).await[0];
+    let child = &children(&db, run_id.as_str()).await[0];
     assert_eq!(
         (
             child.kind,
@@ -139,10 +142,13 @@ async fn a_trigger_dag_starts_a_chained_run_and_ends_with_its_id() {
             run_id.as_str()
         )
     );
-    let attempts = start_attempts(&db, &run_id).await;
+    let attempts = start_attempts(&db, run_id.as_str()).await;
     assert_eq!(attempts.len(), 1);
     assert_eq!(
-        attempts[0].chained_run_id.as_deref(),
+        attempts[0]
+            .chained_run_id
+            .as_ref()
+            .map(schedr_model::RunId::as_str),
         Some(child.id.as_str())
     );
     assert_eq!(attempts[0].worker_id, None);
@@ -150,12 +156,12 @@ async fn a_trigger_dag_starts_a_chained_run_and_ends_with_its_id() {
     assert_eq!(db.active_attempts().await.unwrap(), []);
     step(&mut dispatcher, later(11)).await;
     assert_eq!(
-        children(&db, &run_id).await.len(),
+        children(&db, run_id.as_str()).await.len(),
         1,
         "one run, whatever the rounds"
     );
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Running
     );
     db.finish_run(&child.id, RunState::Success, later(40))
@@ -163,12 +169,15 @@ async fn a_trigger_dag_starts_a_chained_run_and_ends_with_its_id() {
         .unwrap();
     step(&mut dispatcher, later(41)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Success
     );
-    assert_eq!(output_of(&db, &run_id, "start").await, json!(child.id));
     assert_eq!(
-        start_attempts(&db, &run_id).await[0].status,
+        output_of(&db, run_id.as_str(), "start").await,
+        json!(child.id)
+    );
+    assert_eq!(
+        start_attempts(&db, run_id.as_str()).await[0].status,
         Some(AttemptStatus::Success)
     );
 }
@@ -178,29 +187,29 @@ async fn a_failed_chained_run_fails_the_task_unless_the_dag_takes_it() {
     for routed in [false, true] {
         let (mut dispatcher, db, run_id) = chaining(chaining_dag(&json!({}), routed, 0)).await;
         step(&mut dispatcher, ts(NOW)).await;
-        let child = children(&db, &run_id).await.remove(0);
+        let child = children(&db, run_id.as_str()).await.remove(0);
         db.finish_run(&child.id, RunState::Cancelled, later(1))
             .await
             .unwrap();
         step(&mut dispatcher, later(2)).await;
-        let (state, _) = state_of(&db, &run_id, "start").await;
+        let (state, _) = state_of(&db, run_id.as_str(), "start").await;
         if routed {
             assert_eq!(state, TaskInstanceState::Success);
             assert_eq!(
-                outcome_of(&db, &run_id, "start").await.as_deref(),
+                outcome_of(&db, run_id.as_str(), "start").await.as_deref(),
                 Some("Failed")
             );
             assert_eq!(
-                output_of(&db, &run_id, "start").await,
+                output_of(&db, run_id.as_str(), "start").await,
                 json!({"state": "cancelled", "run_id": child.id})
             );
             assert_eq!(
-                state_of(&db, &run_id, "notify").await.0,
+                state_of(&db, run_id.as_str(), "notify").await.0,
                 TaskInstanceState::Queued
             );
         } else {
             assert_eq!(state, TaskInstanceState::Failed);
-            let attempt = start_attempts(&db, &run_id).await.remove(0);
+            let attempt = start_attempts(&db, run_id.as_str()).await.remove(0);
             assert_eq!(attempt.error_kind.as_deref(), Some(kinds::RUN_FAILED));
         }
     }
@@ -210,19 +219,19 @@ async fn a_failed_chained_run_fails_the_task_unless_the_dag_takes_it() {
 async fn a_retry_starts_a_new_run_only_after_a_failure() {
     let (mut dispatcher, db, run_id) = chaining(chaining_dag(&json!({}), false, 1)).await;
     step(&mut dispatcher, ts(NOW)).await;
-    let first = children(&db, &run_id).await.remove(0);
+    let first = children(&db, run_id.as_str()).await.remove(0);
     db.finish_run(&first.id, RunState::Failed, later(1))
         .await
         .unwrap();
     step(&mut dispatcher, later(2)).await;
     // `retry_delay` 0: queued again, and started again by the next round.
     step(&mut dispatcher, later(3)).await;
-    let runs = children(&db, &run_id).await;
+    let runs = children(&db, run_id.as_str()).await;
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[0].id, first.id);
     assert_eq!(runs[1].state, RunState::Running);
     assert_eq!(
-        state_of(&db, &run_id, "start").await,
+        state_of(&db, run_id.as_str(), "start").await,
         (TaskInstanceState::Running, 2)
     );
 }
@@ -232,13 +241,16 @@ async fn without_waiting_it_ends_once_the_run_is_created() {
     let extra = json!({"wait": false, "max_wait_ms": null});
     let (mut dispatcher, db, run_id) = chaining(chaining_dag(&extra, false, 0)).await;
     step(&mut dispatcher, ts(NOW)).await;
-    let child = children(&db, &run_id).await.remove(0);
+    let child = children(&db, run_id.as_str()).await.remove(0);
     assert_eq!(child.state, RunState::Running);
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Success
     );
-    assert_eq!(output_of(&db, &run_id, "start").await, json!(child.id));
+    assert_eq!(
+        output_of(&db, run_id.as_str(), "start").await,
+        json!(child.id)
+    );
 }
 
 #[tokio::test]
@@ -247,19 +259,22 @@ async fn past_its_max_wait_it_times_out_and_leaves_the_run_going() {
     step(&mut dispatcher, ts(NOW)).await;
     step(&mut dispatcher, later(59)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Running
     );
     step(&mut dispatcher, later(60)).await;
     assert_eq!(
-        state_of(&db, &run_id, "start").await.0,
+        state_of(&db, run_id.as_str(), "start").await.0,
         TaskInstanceState::Success
     );
     assert_eq!(
-        outcome_of(&db, &run_id, "start").await.as_deref(),
+        outcome_of(&db, run_id.as_str(), "start").await.as_deref(),
         Some("TimedOut")
     );
-    assert_eq!(children(&db, &run_id).await[0].state, RunState::Running);
+    assert_eq!(
+        children(&db, run_id.as_str()).await[0].state,
+        RunState::Running
+    );
 }
 
 #[tokio::test]
@@ -267,13 +282,13 @@ async fn a_run_that_ended_past_max_wait_seen_a_round_late_is_timed_out() {
     // Codex's review of M4.12a: as a `RunOf` wait, its end time decides, not when it is seen.
     let (mut dispatcher, db, run_id) = chaining(chaining_dag(&json!({}), false, 0)).await;
     step(&mut dispatcher, ts(NOW)).await;
-    let child = children(&db, &run_id).await.remove(0);
+    let child = children(&db, run_id.as_str()).await.remove(0);
     db.finish_run(&child.id, RunState::Success, later(61))
         .await
         .unwrap();
     step(&mut dispatcher, later(62)).await;
     assert_eq!(
-        outcome_of(&db, &run_id, "start").await.as_deref(),
+        outcome_of(&db, run_id.as_str(), "start").await.as_deref(),
         Some("TimedOut")
     );
 }
@@ -295,7 +310,7 @@ async fn cancelling_its_run_cancels_the_run_it_waits_for() {
         step(&mut dispatcher, later(2)).await;
         let run = db.run_record(&run_id).await.unwrap().unwrap();
         assert_eq!(run.state, RunState::Cancelled, "wait={wait}");
-        let child = children(&db, &run_id).await.remove(0);
+        let child = children(&db, run_id.as_str()).await.remove(0);
         let want = if wait {
             RunState::Cancelled
         } else {
@@ -304,7 +319,7 @@ async fn cancelling_its_run_cancels_the_run_it_waits_for() {
         assert_eq!(child.state, want, "wait={wait}");
         if wait {
             assert_eq!(
-                start_attempts(&db, &run_id).await[0].status,
+                start_attempts(&db, run_id.as_str()).await[0].status,
                 Some(AttemptStatus::Cancelled)
             );
         }
@@ -328,12 +343,12 @@ async fn a_master_stopped_before_creating_the_run_creates_it_by_its_recorded_id(
         .unwrap();
     assert_eq!(instance.state, TaskInstanceState::Queued);
     let chosen = uuid::Uuid::now_v7().to_string();
-    db.start_chained_attempt(&instance.id, &chosen, ts(NOW))
+    db.start_chained_attempt(&instance.id, &RunId::new(&chosen), ts(NOW))
         .await
         .unwrap()
         .unwrap();
     step(&mut dispatcher, later(1)).await;
-    let runs = children(&db, &run_id).await;
+    let runs = children(&db, run_id.as_str()).await;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].id, chosen);
 }
@@ -372,10 +387,10 @@ async fn a_run_that_cant_be_created_fails_the_task_retried_only_when_it_may_work
         with_run(dag).await
     };
     step(&mut dispatcher, ts(NOW)).await;
-    assert_eq!(state_of(&db, &run_id, "start").await.0, state);
-    let attempt = start_attempts(&db, &run_id).await.remove(0);
+    assert_eq!(state_of(&db, run_id.as_str(), "start").await.0, state);
+    let attempt = start_attempts(&db, run_id.as_str()).await.remove(0);
     assert_eq!(attempt.error_kind.as_deref(), Some(kind));
-    assert_eq!(children(&db, &run_id).await, Vec::new());
+    assert_eq!(children(&db, run_id.as_str()).await, Vec::new());
 }
 
 #[rstest::rstest]
@@ -407,10 +422,10 @@ async fn only_a_chained_target_letting_the_dag_in_and_not_paused_is_started(
         db.set_paused(&orders, true).await.unwrap();
     }
     step(&mut dispatcher, ts(NOW)).await;
-    assert_eq!(state_of(&db, &run_id, "start").await.0, state);
-    let attempt = start_attempts(&db, &run_id).await.remove(0);
+    assert_eq!(state_of(&db, run_id.as_str(), "start").await.0, state);
+    let attempt = start_attempts(&db, run_id.as_str()).await.remove(0);
     assert_eq!(attempt.error_kind.as_deref(), Some(kind));
-    assert_eq!(children(&db, &run_id).await, Vec::new());
+    assert_eq!(children(&db, run_id.as_str()).await, Vec::new());
 }
 
 #[tokio::test]
@@ -418,7 +433,7 @@ async fn a_chained_target_naming_the_dag_is_started() {
     let (mut dispatcher, db, run_id) = with_run(chaining_dag(&json!({}), false, 0)).await;
     define_orders(&db, &json!({"kind": "chained", "by": ["other", "sync"]})).await;
     step(&mut dispatcher, ts(NOW)).await;
-    assert_eq!(children(&db, &run_id).await.len(), 1);
+    assert_eq!(children(&db, run_id.as_str()).await.len(), 1);
 }
 
 #[tokio::test]
@@ -427,7 +442,7 @@ async fn a_run_planned_for_a_reference_is_planned_for_its_value() {
     let (mut dispatcher, db, run_id) = chaining(chaining_dag(&extra, false, 0)).await;
     step(&mut dispatcher, ts(NOW)).await;
     let since = db.run_record(&run_id).await.unwrap().unwrap().since;
-    assert_eq!(children(&db, &run_id).await[0].planned_for, since);
+    assert_eq!(children(&db, run_id.as_str()).await[0].planned_for, since);
 }
 
 #[tokio::test]
@@ -483,17 +498,17 @@ async fn dags_may_start_each_other_in_a_cycle() {
             planned_for: later(5),
             since: ts(NOW),
             triggered_at: ts(NOW),
-            triggered_by: &parent,
-            parent_run_id: Some(&parent),
+            triggered_by: parent.as_str(),
+            parent_run_id: Some(&RunId::new(parent.as_str())),
             backfill_id: None,
         })
         .await
         .unwrap()
         .unwrap();
     step(&mut dispatcher, later(6)).await;
-    assert_eq!(children(&db, &run_id).await.len(), 1);
+    assert_eq!(children(&db, run_id.as_str()).await.len(), 1);
     assert_eq!(
-        start_attempts(&db, &run_id).await[0].error_kind,
+        start_attempts(&db, run_id.as_str()).await[0].error_kind,
         None,
         "no error"
     );
@@ -501,7 +516,7 @@ async fn dags_may_start_each_other_in_a_cycle() {
 
 /// Each instance of mapped `start` (by map index): its state and outcome.
 async fn instances_of(db: &Database, run_id: &str) -> Vec<(TaskInstanceState, Option<String>)> {
-    let run = db.run_tasks(run_id).await.unwrap().unwrap();
+    let run = db.run_tasks(&RunId::new(run_id)).await.unwrap().unwrap();
     let mut found: Vec<_> = run
         .instances
         .iter()
@@ -524,7 +539,7 @@ async fn a_mapped_trigger_dag_starts_a_run_per_element_each_ending_its_own_way()
     let (mut dispatcher, db, run_id) = chaining(chaining_dag(&mapped, true, 0)).await;
     step(&mut dispatcher, ts(NOW)).await;
     step(&mut dispatcher, later(1)).await;
-    let runs = children(&db, &run_id).await;
+    let runs = children(&db, run_id.as_str()).await;
     let mut planned: Vec<Timestamp> = runs.iter().map(|r| r.planned_for).collect();
     planned.sort();
     assert_eq!(
@@ -547,7 +562,7 @@ async fn a_mapped_trigger_dag_starts_a_run_per_element_each_ending_its_own_way()
         .unwrap();
     step(&mut dispatcher, later(3)).await;
     assert_eq!(
-        instances_of(&db, &run_id).await,
+        instances_of(&db, run_id.as_str()).await,
         [
             (TaskInstanceState::Success, Some("SUCCESS".to_owned())),
             (TaskInstanceState::Success, Some("Failed".to_owned())),
@@ -570,8 +585,8 @@ async fn a_mapped_trigger_dag_s_element_the_target_refuses_fails_only_its_instan
     let (mut dispatcher, db, run_id) = chaining(chaining_dag(&mapped, false, 0)).await;
     step(&mut dispatcher, ts(NOW)).await;
     step(&mut dispatcher, later(1)).await;
-    assert_eq!(children(&db, &run_id).await.len(), 1);
-    let states: Vec<TaskInstanceState> = instances_of(&db, &run_id)
+    assert_eq!(children(&db, run_id.as_str()).await.len(), 1);
+    let states: Vec<TaskInstanceState> = instances_of(&db, run_id.as_str())
         .await
         .into_iter()
         .map(|(s, _)| s)
@@ -611,12 +626,12 @@ async fn extract_gives(dispatcher: &mut Dispatcher, output: &Json) {
     let out = step(dispatcher, ts(NOW)).await;
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     let done = finished(&attempt, pb::AttemptStatus::Success, output);
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &done, ts(NOW))
+        .finished(&InRound::for_tests(), &WorkerId::new("w1"), &done, ts(NOW))
         .await
         .unwrap();
     step(dispatcher, later(1)).await;
@@ -640,7 +655,7 @@ async fn dicts_from_an_upstream_output_are_checked_when_each_run_is_created() {
     ] {
         let (mut dispatcher, db, run_id) = chaining(fed_by_extract(&fields)).await;
         extract_gives(&mut dispatcher, &json!([element])).await;
-        assert_eq!(children(&db, &run_id).await.len(), 0, "{why}");
+        assert_eq!(children(&db, run_id.as_str()).await.len(), 0, "{why}");
         let attempt = db
             .instance_attempts(&run_id, &id("start"), 0)
             .await
@@ -663,11 +678,11 @@ async fn an_instance_a_sibling_s_failure_cancelled_starts_no_run() {
     step(&mut dispatcher, later(1)).await;
     step(&mut dispatcher, later(2)).await;
     assert_eq!(
-        children(&db, &run_id).await.len(),
+        children(&db, run_id.as_str()).await.len(),
         0,
         "the cancelled one started none"
     );
-    let states: Vec<TaskInstanceState> = instances_of(&db, &run_id)
+    let states: Vec<TaskInstanceState> = instances_of(&db, run_id.as_str())
         .await
         .into_iter()
         .map(|(s, _)| s)
@@ -691,7 +706,7 @@ impl Scenario for Chaining {
         Self {
             dispatcher,
             db,
-            run_id,
+            run_id: String::from(run_id),
         }
     }
     async fn run(&mut self) {

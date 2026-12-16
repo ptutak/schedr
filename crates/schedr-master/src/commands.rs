@@ -6,6 +6,7 @@
 //! records what it produced (the run a trigger created, the runs a pause cancelled). A database
 //! failure leaves the command pending: the next pass tries again.
 
+use schedr_model::{RunId, WorkerId};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -90,7 +91,7 @@ pub struct SentJob {
     /// Its ID.
     pub job_id: String,
     /// Its worker.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// How long its worker has to do it (an answer may take a margin more).
     pub allowed: Duration,
 }
@@ -370,7 +371,7 @@ impl Commander {
             Some(AskedEvent::Stored { key, name }) => {
                 let mut found = self
                     .db
-                    .stored_events_of(dag_id.as_str(), key, name.as_deref())
+                    .stored_events_of(dag_id, key, name.as_deref())
                     .await?;
                 let batches = self.db.stored_dag(dag_id).await?.is_some_and(|dag| {
                     dag.current
@@ -475,7 +476,7 @@ impl Commander {
                 "DAG `{dag_id}` has no event trigger"
             )));
         }
-        self.db.restart_trigger(dag_id.as_str()).await?;
+        self.db.restart_trigger(dag_id).await?;
         Ok(Outcome::Applied(json!({})))
     }
 
@@ -505,7 +506,7 @@ impl Commander {
             Err(refused) => {
                 // Applied in a round that failed before its decision was stored (Codex's
                 // review): what it passed is the trigger's last error.
-                let record = self.db.trigger(dag_id.as_str()).await?;
+                let record = self.db.trigger(dag_id).await?;
                 let done = record
                     .and_then(|r| r.last_error)
                     .filter(|_| pending.applying)
@@ -543,9 +544,7 @@ impl Commander {
                 "no wait step `{sensor}` in DAG `{dag_id}`"
             )));
         }
-        self.db
-            .clear_wait_step(dag_id.as_str(), sensor.as_str())
-            .await?;
+        self.db.clear_wait_step(dag_id, sensor).await?;
         Ok(Outcome::Applied(json!({})))
     }
 
@@ -659,11 +658,11 @@ impl Commander {
                     return Ok(no_worker(worker_id));
                 }
                 outgoing.extend(dispatcher.drain(worker_id));
-                applied.drained.push((worker_id.clone(), true));
+                applied.drained.push((worker_id.as_str().to_owned(), true));
                 let running = dispatcher
                     .workers()
-                    .get(worker_id)
-                    .map_or(0, |w| w.attempts.len() + w.wait_steps.len());
+                    .get(worker_id.as_str())
+                    .map_or(0, |w| w.attempts.len() + w.watched());
                 Ok(Outcome::Applied(json!({"running": running})))
             }
             Command::ResumeWorker { worker_id } => {
@@ -688,7 +687,11 @@ fn connections_command(
         Command::CheckConnections { root, name, worker } => check_connections(
             dispatcher,
             command_id,
-            (root.as_deref(), name.as_deref(), worker.as_deref()),
+            (
+                root.as_deref(),
+                name.as_deref(),
+                worker.as_ref().map(WorkerId::as_str),
+            ),
             applied,
         ),
         Command::TestConnection {
@@ -699,7 +702,12 @@ fn connections_command(
         } => test_connection(
             dispatcher,
             command_id,
-            (name, root.as_deref(), worker.as_deref(), *timeout_ms),
+            (
+                name,
+                root.as_deref(),
+                worker.as_ref().map(WorkerId::as_str),
+                *timeout_ms,
+            ),
             applied,
         ),
         _ => Outcome::Rejected(format!("`{}` isn't a connections command", command.kind())),
@@ -849,7 +857,7 @@ fn job_id(outgoing: &Outgoing) -> String {
 fn connection_job(
     command_id: &str,
     root: &str,
-    worker: &str,
+    worker: &WorkerId,
     hash: &str,
     registry: &schedr_model::connection::Registry,
     test: Option<pb::ConnectionTest>,
@@ -866,7 +874,7 @@ fn connection_job(
     };
     (
         Outgoing {
-            worker_id: worker.to_owned(),
+            worker_id: WorkerId::new(worker.to_owned()),
             message: pb::MasterMessage {
                 message: Some(master_message::Message::ConnectionJob(message)),
                 clock: None,
@@ -875,7 +883,7 @@ fn connection_job(
         },
         ConnectionJobResult {
             root: root.to_owned(),
-            worker: worker.to_owned(),
+            worker: WorkerId::new(worker.to_owned()),
             state: JobState::Running,
             reason: None,
             connections: Vec::new(),
@@ -899,7 +907,13 @@ impl Commander {
         ),
         now: Timestamp,
     ) -> Result<Outcome, CommandError> {
-        if pending.applying && self.db.run_tasks(&pending.id).await?.is_some() {
+        if pending.applying
+            && self
+                .db
+                .run_tasks(&RunId::new(pending.id.as_str()))
+                .await?
+                .is_some()
+        {
             return Ok(Outcome::Applied(json!({"run_id": pending.id})));
         }
         let event = match self.asked_event(dag_id, asked).await? {
@@ -908,7 +922,7 @@ impl Commander {
         };
         let created = scheduler
             .trigger_as(
-                Some(&pending.id),
+                Some(&RunId::new(pending.id.as_str())),
                 dag_id,
                 planned_for,
                 (params, event.as_ref()),
@@ -971,7 +985,7 @@ impl Commander {
         &self,
         in_round: &InRound,
         pending: &PendingCommand,
-        run_id: &str,
+        run_id: &RunId,
         (dispatcher, outgoing): (&mut Dispatcher, &mut Vec<Outgoing>),
         now: Timestamp,
     ) -> Result<Outcome, CommandError> {
@@ -1026,7 +1040,7 @@ impl Commander {
     async fn resume(
         &self,
         pending: &PendingCommand,
-        worker_id: &str,
+        worker_id: &WorkerId,
         dispatcher: &mut Dispatcher,
         applied: &mut Applied,
         now: Timestamp,
@@ -1038,7 +1052,7 @@ impl Commander {
             ))),
             Some(_) => {
                 dispatcher.resume(worker_id, now).await?;
-                applied.drained.push((worker_id.to_owned(), false));
+                applied.drained.push((worker_id.as_str().to_owned(), false));
                 Ok(Outcome::Applied(json!({})))
             }
         }
@@ -1052,7 +1066,7 @@ async fn cancel_task(
     in_round: &InRound,
     dispatcher: &mut Dispatcher,
     pending: &PendingCommand,
-    run_id: &str,
+    run_id: &RunId,
     (task_id, map_index): (&TaskId, Option<i32>),
     outgoing: &mut Vec<Outgoing>,
     now: Timestamp,
@@ -1102,7 +1116,7 @@ async fn retry_task(
     in_round: &InRound,
     dispatcher: &mut Dispatcher,
     pending: &PendingCommand,
-    run_id: &str,
+    run_id: &RunId,
     (task_id, map_index): (&TaskId, Option<i32>),
     now: Timestamp,
 ) -> Result<Outcome, CommandError> {
@@ -1140,7 +1154,7 @@ async fn retry_task(
 async fn cancel(
     in_round: &InRound,
     dispatcher: &mut Dispatcher,
-    run_id: &str,
+    run_id: &RunId,
     outgoing: &mut Vec<Outgoing>,
     now: Timestamp,
 ) -> Result<usize, CommandError> {
@@ -1155,7 +1169,7 @@ async fn cancel(
     }
 }
 
-fn no_worker(worker_id: &str) -> Outcome {
+fn no_worker(worker_id: &WorkerId) -> Outcome {
     Outcome::Rejected(format!(
         "no worker `{worker_id}` (`schedr workers list` shows the workers the master has seen)"
     ))
@@ -1228,35 +1242,29 @@ fn asked_line(
             format!("retry asked by {by}{done}"),
             now,
         ),
-        Command::TriggerRun { dag_id, .. } => of_dag(
-            dag_id.as_str(),
-            level,
-            format!("a run asked for by {by}{done}"),
-            now,
-        ),
+        Command::TriggerRun { dag_id, .. } => {
+            of_dag(dag_id, level, format!("a run asked for by {by}{done}"), now)
+        }
         Command::RestartTrigger { dag_id } => of_dag(
-            dag_id.as_str(),
+            dag_id,
             level,
             format!("the trigger restarted by {by}{done}"),
             now,
         ),
         Command::SkipTriggerRun { dag_id } => of_dag(
-            dag_id.as_str(),
+            dag_id,
             level,
             format!("the trigger's run skipped by {by}{done}"),
             now,
         ),
         Command::PauseDag { dag_id, .. } => {
-            of_dag(dag_id.as_str(), level, format!("paused by {by}{done}"), now)
+            of_dag(dag_id, level, format!("paused by {by}{done}"), now)
         }
-        Command::UnpauseDag { dag_id } => of_dag(
-            dag_id.as_str(),
-            level,
-            format!("unpaused by {by}{done}"),
-            now,
-        ),
+        Command::UnpauseDag { dag_id } => {
+            of_dag(dag_id, level, format!("unpaused by {by}{done}"), now)
+        }
         Command::SwitchOnSensor { dag_id, sensor } => of_dag(
-            dag_id.as_str(),
+            dag_id,
             level,
             format!("wait step {sensor} switched on by {by}{done}"),
             now,

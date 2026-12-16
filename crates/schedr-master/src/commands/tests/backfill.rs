@@ -390,7 +390,7 @@ impl Scenario for Backfilling {
         let _ = world.scheduler.pass(ts(NOW)).await;
         let mut runs = world.db.dag_runs(&sync(), None, 10).await.unwrap();
         runs.sort_by_key(|r| r.planned_for);
-        self.run_id = runs.first().map(|r| r.id.clone()).unwrap_or_default();
+        self.run_id = runs.first().map(|r| r.id.to_string()).unwrap_or_default();
     }
     async fn extra(&self) -> Vec<String> {
         let mut found = Vec::new();

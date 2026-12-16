@@ -15,7 +15,7 @@ async fn db() -> Database {
 
 fn notification(channel: &str, url: Option<&str>) -> NewNotification {
     NewNotification {
-        dag_id: "etl".into(),
+        dag_id: DagId::new("etl").unwrap(),
         channel: channel.into(),
         kind: "webhook".into(),
         url: url.map(Into::into),

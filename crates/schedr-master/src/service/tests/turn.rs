@@ -1,6 +1,7 @@
 //! Tests of a worker's turn and the results queue.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{AttemptId, TriggerInstanceId, WorkerId};
 
 use super::*;
 
@@ -87,17 +88,20 @@ async fn a_round_checks_a_queued_messages_stream_as_a_turn_did() {
     drop(busy);
     // Between the turn queueing them and the round.
     let mut between = core.lock().await;
-    between.disconnected("w1", fixed_now()).await.unwrap();
+    between
+        .disconnected(&WorkerId::new("w1"), fixed_now())
+        .await
+        .unwrap();
     drop(between);
     results_handled(&hub).await;
     // The round found its stream no longer served and let it go (Grok's review: a sleep alone
     // would pass on a `Finished` stored late).
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while hub.sessions.has("w1") {
+    while hub.sessions.has(&WorkerId::new("w1")) {
         assert!(std::time::Instant::now() < deadline, "the stream is let go");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let attempt = db.attempt(id).await.unwrap().unwrap();
+    let attempt = db.attempt(&AttemptId::new(id)).await.unwrap().unwrap();
     assert_eq!(
         attempt.status, None,
         "the `Finished` of a stream no longer served"
@@ -122,7 +126,7 @@ async fn a_turns_starts_and_finishes_are_one_transaction_of_the_round() {
     ];
     let commits = in_one_turn(&hub, &db, &to_master, turn, || {}).await;
     assert_eq!(commits, 1);
-    let attempt = db.attempt(id).await.unwrap().unwrap();
+    let attempt = db.attempt(&AttemptId::new(id)).await.unwrap().unwrap();
     assert_eq!(attempt.status, Some(schedr_model::AttemptStatus::Success));
     assert_eq!(successes(&hub), 1);
     // Each result acknowledged.
@@ -186,7 +190,10 @@ async fn a_turns_message_whose_statement_ran_past_its_limit_is_tried_once_more()
         assert!(std::time::Instant::now() < deadline, "still {state:?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(hub.core().lock().await.is_live("w1"), "still connected");
+    assert!(
+        hub.core().lock().await.is_live(&WorkerId::new("w1")),
+        "still connected"
+    );
 }
 
 /// B263, the round's path: a `Deregister` whose statement runs past `query_timeout` (a master
@@ -246,7 +253,7 @@ async fn a_queued_message_that_cant_be_handled_ends_the_stream_and_drops_what_ca
     // worker before what it sent is sorted out.
     let (hub, db, mut client) = connected().await;
     let (_to_master, _stream, _assign) = assigned_one(&hub, &db, &mut client).await;
-    let outbound = hub.sessions.current("w1").unwrap();
+    let outbound = hub.sessions.current(&WorkerId::new("w1")).unwrap();
     let mut messages = vec![
         worker_message::Message::Rejected(pb::Rejected {
             attempt_id: "01a00000-0000-7000-8000-000000000001".to_owned(),
@@ -255,9 +262,9 @@ async fn a_queued_message_that_cant_be_handled_ends_the_stream_and_drops_what_ca
         }),
         worker_message::Message::Deregister(pb::Deregister {}),
     ];
-    hub.queue_results("w1", &outbound, &mut messages);
+    hub.queue_results(&WorkerId::new("w1"), &outbound, &mut messages);
     Box::pin(hub.round_results((hub.clock)())).await.unwrap();
-    assert!(!hub.sessions.has("w1"), "the stream let go");
+    assert!(!hub.sessions.has(&WorkerId::new("w1")), "the stream let go");
     assert_eq!(
         db.workers().await.unwrap()[0].state,
         schedr_model::WorkerState::Disconnected,
@@ -271,7 +278,7 @@ async fn nothing_of_a_worker_counts_in_the_round_after_its_message_ended_its_str
     // worker's stream; its `Deregister` after it must not then forget the worker.
     let (hub, db, mut client) = connected().await;
     let (_to_master, _stream, assign) = assigned_one(&hub, &db, &mut client).await;
-    let outbound = hub.sessions.current("w1").unwrap();
+    let outbound = hub.sessions.current(&WorkerId::new("w1")).unwrap();
     let mut messages = vec![
         worker_message::Message::Finished(pb::Finished {
             attempt_id: assign.attempt_id.clone(),
@@ -280,7 +287,7 @@ async fn nothing_of_a_worker_counts_in_the_round_after_its_message_ended_its_str
         }),
         worker_message::Message::Deregister(pb::Deregister {}),
     ];
-    hub.queue_results("w1", &outbound, &mut messages);
+    hub.queue_results(&WorkerId::new("w1"), &outbound, &mut messages);
     Box::pin(hub.round_results((hub.clock)())).await.unwrap();
     assert_eq!(
         db.workers().await.unwrap()[0].state,
@@ -296,14 +303,21 @@ async fn a_queued_message_of_a_replaced_stream_is_dropped_once_the_newer_one_end
     // must not count (it would forget the worker the newer stream belongs to).
     let (hub, db, mut client) = connected().await;
     let (_to_master, _stream, _assign) = assigned_one(&hub, &db, &mut client).await;
-    let old = hub.sessions.current("w1").unwrap();
+    let old = hub.sessions.current(&WorkerId::new("w1")).unwrap();
     // A newer registration's stream, ended since.
-    let _newer = hub.arrivals.new_stream("w1");
-    hub.core.lock().await.sessions_mut().remove("w1", None);
+    let _newer = hub.arrivals.new_stream(&WorkerId::new("w1"));
+    hub.core
+        .lock()
+        .await
+        .sessions_mut()
+        .remove(&WorkerId::new("w1"), None);
     let mut messages = vec![worker_message::Message::Deregister(pb::Deregister {})];
-    hub.queue_results("w1", &old, &mut messages);
+    hub.queue_results(&WorkerId::new("w1"), &old, &mut messages);
     Box::pin(hub.round_results((hub.clock)())).await.unwrap();
-    assert!(hub.core().lock().await.is_live("w1"), "not forgotten");
+    assert!(
+        hub.core().lock().await.is_live(&WorkerId::new("w1")),
+        "not forgotten"
+    );
 }
 
 #[tokio::test]
@@ -312,9 +326,13 @@ async fn a_closing_master_queues_nothing_more_for_the_round() {
     // keep its stream's sender, and so the stream, open with no round left to take it.
     let (hub, db, mut client) = connected().await;
     let (_to_master, _stream, assign) = assigned_one(&hub, &db, &mut client).await;
-    let outbound = hub.sessions.current("w1").unwrap();
+    let outbound = hub.sessions.current(&WorkerId::new("w1")).unwrap();
     hub.close_streams();
-    hub.queue_results("w1", &outbound, &mut vec![finished_msg(&assign.attempt_id)]);
+    hub.queue_results(
+        &WorkerId::new("w1"),
+        &outbound,
+        &mut vec![finished_msg(&assign.attempt_id)],
+    );
     assert!(hub.queued_results().is_empty());
 }
 
@@ -330,7 +348,7 @@ async fn a_result_counted_in_a_failed_group_isnt_counted_again_when_redone() {
         db.fail_write(2);
     })
     .await;
-    let attempt = db.attempt(id).await.unwrap().unwrap();
+    let attempt = db.attempt(&AttemptId::new(id)).await.unwrap().unwrap();
     assert_eq!(attempt.status, Some(schedr_model::AttemptStatus::Success));
     assert_eq!(
         db.writes(),
@@ -368,7 +386,7 @@ async fn a_group_cut_off_unstored_isnt_taken_as_stored_by_a_message_that_changed
     let (to_master, _stream, ended, load) = one_ended_one_started(&hub, &db, &mut client).await;
     let turn = vec![finished_msg(&load), finished_msg(&ended)];
     in_one_turn(&hub, &db, &to_master, turn, || db.lose_commit_unstored()).await;
-    let attempt = db.attempt(&load).await.unwrap().unwrap();
+    let attempt = db.attempt(&AttemptId::new(&load)).await.unwrap().unwrap();
     assert_eq!(
         attempt.status,
         Some(schedr_model::AttemptStatus::Success),
@@ -462,7 +480,7 @@ async fn a_round_handles_at_most_ten_messages_alone_and_leaves_the_rest_in_order
     // transaction, hold the lock; past ten a round, the rest wait at the queue's front.
     let (hub, db, mut client) = connected().await;
     let (_to_master, _stream, _assign) = assigned_one(&hub, &db, &mut client).await;
-    let outbound = hub.sessions.current("w1").unwrap();
+    let outbound = hub.sessions.current(&WorkerId::new("w1")).unwrap();
     let rejected = |n: u32| {
         worker_message::Message::Rejected(pb::Rejected {
             attempt_id: format!("01a00000-0000-7000-8000-0000000000{n:02}"),
@@ -471,7 +489,7 @@ async fn a_round_handles_at_most_ten_messages_alone_and_leaves_the_rest_in_order
         })
     };
     let mut messages: Vec<_> = (0..12).map(rejected).collect();
-    hub.queue_results("w1", &outbound, &mut messages);
+    hub.queue_results(&WorkerId::new("w1"), &outbound, &mut messages);
     Box::pin(hub.round_results((hub.clock)())).await.unwrap();
     let left: Vec<String> = hub
         .queued_results()
@@ -516,18 +534,23 @@ fn trigger_messages_are_told_apart() {
 async fn a_stream_ending_while_the_master_closes_queues_nothing() {
     let (hub, _db, mut client) = connected().await;
     let (_live, _stream) = live_w1(&mut client).await;
-    let session = hub.sessions.current("w1").unwrap();
-    hub.queue_results("w1", &session, &mut vec![finished_msg("a1")]);
+    let session = hub.sessions.current(&WorkerId::new("w1")).unwrap();
+    hub.queue_results(
+        &WorkerId::new("w1"),
+        &session,
+        &mut vec![finished_msg("a1")],
+    );
     hub.close_streams();
     let core = hub.core();
     let mut core = core.lock().await;
     // As `serve_stream` would, its results still waiting: here, the queue emptied by closing.
     hub.queued_results().push(QueuedResult {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
         stream: Arc::clone(&session),
         message: Some(finished_msg("a2")),
     });
-    hub.stream_ended(&mut core, "w1", &session).await;
+    hub.stream_ended(&mut core, &WorkerId::new("w1"), &session)
+        .await;
     assert!(
         hub.queued_results().iter().all(|r| r.message.is_some()),
         "no end queued while closing"
@@ -553,7 +576,7 @@ async fn a_cancel_processed_behind_a_held_assignment_counts_and_the_held_one_sta
         master_message::Message::Registered(_)
     ));
     hub.deliver(vec![Outgoing {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
         message: pb::MasterMessage {
             message: Some(master_message::Message::CancelTrigger(pb::CancelTrigger {
                 instance_id: "t1".to_owned(),
@@ -572,9 +595,10 @@ async fn a_cancel_processed_behind_a_held_assignment_counts_and_the_held_one_sta
         }
     };
     // As if an assignment had gone out just before the cancel, and waits in the worker's queue.
-    let session = hub.arrivals.latest_stream("w1").unwrap();
+    let session = hub.arrivals.latest_stream(&WorkerId::new("w1")).unwrap();
     let queued = HoldId::parse("a1_1");
-    hub.arrivals.assigned("w1", session, &queued, number - 1);
+    hub.arrivals
+        .assigned(&WorkerId::new("w1"), session, &queued, number - 1);
     to_master
         .send(pb::WorkerMessage {
             message: Some(worker_message::Message::Heartbeat(pb::Heartbeat {
@@ -592,7 +616,8 @@ async fn a_cancel_processed_behind_a_held_assignment_counts_and_the_held_one_sta
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !matches!(
-            hub.arrivals.trigger_word("w1", "t1", true),
+            hub.arrivals
+                .trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
             TriggerWord::CancelHandled(_)
         ) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -601,7 +626,7 @@ async fn a_cancel_processed_behind_a_held_assignment_counts_and_the_held_one_sta
     .await
     .expect("the cancel processed behind the held assignment counts");
     assert!(
-        !hub.arrivals.never_started("w1", &queued),
+        !hub.arrivals.never_started(&WorkerId::new("w1"), &queued),
         "held, it may still start"
     );
 }
@@ -631,7 +656,11 @@ async fn a_stop_read_on_a_stream_waits_until_its_turn_handles_it() {
     });
     to_master.send(numbered(stopped, 1, 1)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while hub.arrivals.trigger_word("w1", "t1", true) != TriggerWord::StopWaits {
+        while hub
+            .arrivals
+            .trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true)
+            != TriggerWord::StopWaits
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -639,7 +668,11 @@ async fn a_stop_read_on_a_stream_waits_until_its_turn_handles_it() {
     .expect("read, waiting to be handled");
     drop(busy);
     tokio::time::timeout(Duration::from_secs(5), async {
-        while hub.arrivals.trigger_word("w1", "t1", true) == TriggerWord::StopWaits {
+        while hub
+            .arrivals
+            .trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true)
+            == TriggerWord::StopWaits
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -654,11 +687,15 @@ async fn a_stop_read_on_a_stream_waits_until_its_turn_handles_it() {
 async fn a_message_behind_waiting_results_is_queued_after_them() {
     let (hub, _db, mut client) = connected().await;
     let (_live, _stream) = live_w1(&mut client).await;
-    let session = hub.sessions.current("w1").unwrap();
-    hub.queue_results("w1", &session, &mut vec![finished_msg("a1")]);
+    let session = hub.sessions.current(&WorkerId::new("w1")).unwrap();
+    hub.queue_results(
+        &WorkerId::new("w1"),
+        &session,
+        &mut vec![finished_msg("a1")],
+    );
     let (end, took) = hub
         .alone_served(
-            "w1",
+            &WorkerId::new("w1"),
             &session,
             worker_message::Message::Deregister(pb::Deregister {}),
         )

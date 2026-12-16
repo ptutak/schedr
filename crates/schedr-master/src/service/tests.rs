@@ -1,8 +1,8 @@
+use schedr_model::{AttemptId, DagId, WorkerId};
 use std::time::Duration;
 
 use pretty_assertions::assert_eq;
 use schedr_db::Database;
-use schedr_model::DagId;
 use schedr_model::runner::ParsedFile;
 use schedr_proto::PROTOCOL_VERSION;
 use schedr_proto::convert::{parse_upload_parts, parsed_file_to_proto};
@@ -300,7 +300,7 @@ async fn define_unpaused(db: &Database, id: &str, trigger: serde_json::Value) {
             root: "etl",
             content_hash: id,
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: fixed_now(),
             files: &[],
         })
@@ -576,7 +576,7 @@ async fn in_one_turn(
 
 /// Whether the attempt `id` is stored started (`ended`: and ended).
 async fn stored(db: &Database, id: &str, ended: bool) -> bool {
-    let attempt = db.attempt(id).await.unwrap().unwrap();
+    let attempt = db.attempt(&AttemptId::new(id)).await.unwrap().unwrap();
     attempt.started && (!ended || attempt.status.is_some())
 }
 
@@ -670,7 +670,11 @@ async fn a_cleanup_at_its_barrier_may_start_only_while_its_attempt_is_open_and_t
     // Handled by a round (M5.2cB), once the turn has queued it.
     for _ in 0..100 {
         hub.tick().await.unwrap();
-        let attempt = db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+        let attempt = db
+            .attempt(&AttemptId::new(&assign.attempt_id))
+            .await
+            .unwrap()
+            .unwrap();
         if attempt.status.is_some() {
             break;
         }
@@ -870,7 +874,10 @@ async fn left_while_waiting(
     })
     .await;
     drop(busy);
-    until("handled", || hub.arrivals.registrations_waiting("w1") == 0).await;
+    until("handled", || {
+        hub.arrivals.registrations_waiting(&WorkerId::new("w1")) == 0
+    })
+    .await;
 }
 
 /// `w1` registered and live on a stream numbered high: its stream, and the way to it.

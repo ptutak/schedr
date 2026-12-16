@@ -3,6 +3,7 @@
 ## database
 
 - `state/database/nul` [built] (D114): The database layer replaces NUL with U+FFFD in every string and key of JSON it writes.
+- `state/database/ids-checked` [built] (D558): A stored DAG or task ID is checked as it is read; one that isn't valid is an error of the data, as any other stored value that doesn't read.
 - `state/database/waits-at-start` [built] (D496): A master, webserver or standalone that can't reach its database at start waits for it, trying every `SCHEDR_HIDDEN__WEBSERVER__SCHEMA_RETRY` (5 s), `/readyz` "starting", warning where it looks and why (never the user or password) at once and each minute; a wrong password, TLS setting or URL exits at once.
 - `state/database/prepared` [built] (D503): `[database] prepared_statements` (on): on Postgres each query is prepared once per connection and kept (at most 100); off, each is an unnamed statement, for a transaction-mode pooler.
 - `state/database/instance-reason` [built] (D78): `task_instances.reason` records a failure without an attempt (`max_instances` exceeded, a non-list expanded).

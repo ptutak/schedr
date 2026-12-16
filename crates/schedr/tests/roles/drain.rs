@@ -35,8 +35,7 @@ fn a_worker_stopped_with_sigterm_drains_and_its_interrupted_task_runs_again_with
     )
     .unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     for role in ["master", "webserver", "worker"] {
         cluster.start(role);
     }
@@ -98,8 +97,7 @@ fn a_drained_worker_gets_no_tasks_until_resumed_even_across_a_master_restart() {
     let mut cluster = Cluster::new(Some(postgres_database()), "100ms");
     std::fs::write(cluster.root().join("pause.py"), "from schedr import Dag, task\n\n@task\ndef pause() -> int:\n    return 1\n\nwith Dag(\"pause\"):\n    pause()\n").unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     for role in ["master", "webserver", "worker"] {
         cluster.start(role);
     }

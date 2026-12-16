@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::{DagId, TaskId, WorkerId};
 use serde_json::json;
 
 use super::*;
@@ -34,7 +35,7 @@ async fn with_dag() -> (Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-11-01T00:00:00Z"),
             files: &[],
         })
@@ -178,7 +179,12 @@ async fn a_tasks_last_attempts_are_read_oldest_first_across_runs_and_instances()
     )
     .await;
     let peaks = db
-        .task_attempt_peaks("sync", "extract", 30, PEAKS_PER_TASK)
+        .task_attempt_peaks(
+            &DagId::new("sync").unwrap(),
+            &TaskId::new("extract").unwrap(),
+            30,
+            PEAKS_PER_TASK,
+        )
         .await
         .unwrap();
     let seen: Vec<_> = peaks
@@ -206,7 +212,12 @@ async fn a_tasks_last_attempts_are_read_oldest_first_across_runs_and_instances()
     assert_eq!(peaks[1].ended_at, ts("2026-11-14T10:03:00Z"));
     // The newest `count`, still oldest first.
     let last = db
-        .task_attempt_peaks("sync", "extract", 2, PEAKS_PER_TASK)
+        .task_attempt_peaks(
+            &DagId::new("sync").unwrap(),
+            &TaskId::new("extract").unwrap(),
+            2,
+            PEAKS_PER_TASK,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -214,9 +225,14 @@ async fn a_tasks_last_attempts_are_read_oldest_first_across_runs_and_instances()
         [Some(0), Some(1)]
     );
     assert_eq!(
-        db.task_attempt_peaks("other", "extract", 30, PEAKS_PER_TASK)
-            .await
-            .unwrap(),
+        db.task_attempt_peaks(
+            &DagId::new("other").unwrap(),
+            &TaskId::new("extract").unwrap(),
+            30,
+            PEAKS_PER_TASK
+        )
+        .await
+        .unwrap(),
         []
     );
 }
@@ -237,7 +253,11 @@ async fn a_dags_peaks_are_by_task_since_a_time_with_a_peak_and_capped() {
     });
     seed(&db, &version, &attempts).await;
     let tasks = db
-        .dag_task_peaks("sync", ts("2026-11-14T10:00:00Z"), PEAKS_PER_TASK)
+        .dag_task_peaks(
+            &DagId::new("sync").unwrap(),
+            ts("2026-11-14T10:00:00Z"),
+            PEAKS_PER_TASK,
+        )
         .await
         .unwrap();
     assert_eq!(tasks.len(), 2);
@@ -255,11 +275,15 @@ async fn a_dags_peaks_are_by_task_since_a_time_with_a_peak_and_capped() {
     assert_eq!(load.peaks.iter().min(), Some(&3));
     // Only attempts ended since: run 0's ended at 10:02.
     let later = db
-        .dag_task_peaks("sync", ts("2026-11-14T10:08:00Z"), PEAKS_PER_TASK)
+        .dag_task_peaks(
+            &DagId::new("sync").unwrap(),
+            ts("2026-11-14T10:08:00Z"),
+            PEAKS_PER_TASK,
+        )
         .await
         .unwrap();
     assert_eq!(later.len(), 1);
-    assert_eq!(later[0].task_id, "load");
+    assert_eq!(later[0].task_id.as_str(), "load");
 }
 
 #[tokio::test]
@@ -280,7 +304,12 @@ async fn the_last_attempts_are_the_last_to_end_whatever_their_runs_order() {
     )
     .await;
     let peaks = db
-        .task_attempt_peaks("sync", "extract", 2, PEAKS_PER_TASK)
+        .task_attempt_peaks(
+            &DagId::new("sync").unwrap(),
+            &TaskId::new("extract").unwrap(),
+            2,
+            PEAKS_PER_TASK,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -310,7 +339,11 @@ async fn a_backfill_of_old_moments_ending_now_counts_in_the_dags_peaks() {
     )
     .await;
     let tasks = db
-        .dag_task_peaks("sync", ts("2026-11-14T00:00:00Z"), PEAKS_PER_TASK)
+        .dag_task_peaks(
+            &DagId::new("sync").unwrap(),
+            ts("2026-11-14T00:00:00Z"),
+            PEAKS_PER_TASK,
+        )
         .await
         .unwrap();
     let mut peaks = tasks[0].peaks.clone();

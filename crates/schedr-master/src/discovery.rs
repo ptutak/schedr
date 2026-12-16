@@ -18,6 +18,7 @@
 //! runs (tasks go to workers on the current hash), so a worker on older code can't put a DAG
 //! in conflict (see archive/PROJECT.md, DAG ID conflicts).
 
+use schedr_model::WorkerId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -41,7 +42,7 @@ mod tests;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseUpload {
     /// The worker that parsed it.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// What was parsed.
     pub key: ParseKey,
     /// Its files.
@@ -49,7 +50,23 @@ pub struct ParseUpload {
     /// The secret storages the worker has configured; none when unknown (nothing checked).
     pub secret_storages: Option<crate::validate::WorkerStorages>,
     /// The extensions the connected workers offer, by name and version; none when unknown.
-    pub extensions: Option<BTreeSet<(String, String)>>,
+    pub extensions: Option<BTreeSet<crate::workers::ExtensionRef>>,
+}
+
+/// A root's code at a content hash, whose parses are kept by it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct CodeRef {
+    root: String,
+    content_hash: String,
+}
+
+impl CodeRef {
+    fn new(root: &str, content_hash: &str) -> Self {
+        Self {
+            root: root.to_owned(),
+            content_hash: content_hash.to_owned(),
+        }
+    }
 }
 
 /// The master's view of DAG discovery.
@@ -71,7 +88,7 @@ pub struct Discovery {
     depots_warned: Option<String>,
     jobs: ParseJobs,
     /// What each alive worker last reported for each root.
-    reports: BTreeMap<String, BTreeMap<String, ParseKey>>,
+    reports: BTreeMap<WorkerId, BTreeMap<String, ParseKey>>,
     /// Each root's current parse.
     current: BTreeMap<String, Current>,
     /// The hashes reported for each root when it was last decided (for the mixed-code
@@ -81,12 +98,12 @@ pub struct Discovery {
     switches: BTreeMap<String, BTreeMap<String, Timestamp>>,
     /// The stored parses of each (root, hash) (read once, dropped when one is stored or no
     /// worker reports the hash any more).
-    parses: BTreeMap<(String, String), Vec<StoredParse>>,
+    parses: BTreeMap<CodeRef, Vec<StoredParse>>,
     /// Each root's hashes whose workers may run its tasks: the current one, and newer ones
     /// whose parse is on its way.
     accepted: BTreeMap<String, BTreeSet<String>>,
     /// Workers that take no parse jobs (draining or drained).
-    no_parse: BTreeSet<String>,
+    no_parse: BTreeSet<WorkerId>,
     /// Each root's connections from its current parse (decision 174); a task's assignment
     /// carries those it declares.
     registries: BTreeMap<String, Arc<Registry>>,
@@ -103,13 +120,13 @@ pub type ScriptUses = BTreeMap<String, BTreeSet<String>>;
 #[derive(Debug, Clone)]
 pub struct Memory {
     jobs: ParseJobs,
-    reports: BTreeMap<String, BTreeMap<String, ParseKey>>,
+    reports: BTreeMap<WorkerId, BTreeMap<String, ParseKey>>,
     current: BTreeMap<String, Current>,
     hashes: BTreeMap<String, BTreeSet<String>>,
     switches: BTreeMap<String, BTreeMap<String, Timestamp>>,
-    parses: BTreeMap<(String, String), Vec<StoredParse>>,
+    parses: BTreeMap<CodeRef, Vec<StoredParse>>,
     accepted: BTreeMap<String, BTreeSet<String>>,
-    no_parse: BTreeSet<String>,
+    no_parse: BTreeSet<WorkerId>,
     registries: BTreeMap<String, Arc<Registry>>,
     script_uses: ScriptUses,
 }
@@ -231,13 +248,13 @@ impl Discovery {
 
     /// A worker drains (or is drained): it gets no parse jobs, and its unfinished ones go to
     /// other workers that reported the same hash. Returns those assignments.
-    pub fn stop_parsing(&mut self, worker_id: &str, now: Timestamp) -> Vec<ParseAssignment> {
+    pub fn stop_parsing(&mut self, worker_id: &WorkerId, now: Timestamp) -> Vec<ParseAssignment> {
         self.no_parse.insert(worker_id.to_owned());
         self.jobs.worker_lost(worker_id, now)
     }
 
     /// A worker registers anew: its parse jobs are released ([`ParseJobs::release`]).
-    pub fn release_jobs(&mut self, worker_id: &str) -> Vec<ParseKey> {
+    pub fn release_jobs(&mut self, worker_id: &WorkerId) -> Vec<ParseKey> {
         self.jobs.release(worker_id)
     }
 
@@ -254,7 +271,7 @@ impl Discovery {
     /// [`DbError`] if reading fails.
     pub async fn allow_parsing(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         now: Timestamp,
     ) -> Result<Vec<ParseAssignment>, DbError> {
         if !self.no_parse.remove(worker_id) {
@@ -272,7 +289,7 @@ impl Discovery {
     /// The parse jobs of what `worker_id` reports, now that it takes them again.
     async fn resume_parsing(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         now: Timestamp,
     ) -> Result<Vec<ParseAssignment>, DbError> {
         let keys: Vec<ParseKey> = self
@@ -337,7 +354,7 @@ impl Discovery {
     /// [`DbError`] if reading or storing fails.
     pub async fn registered(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         keys: Vec<ParseKey>,
         now: Timestamp,
     ) -> Result<Vec<ParseAssignment>, DbError> {
@@ -371,7 +388,7 @@ impl Discovery {
     /// [`DbError`] if reading or storing fails.
     pub async fn root_withdrawn(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         root: &str,
         now: Timestamp,
     ) -> Result<(), DbError> {
@@ -394,7 +411,7 @@ impl Discovery {
     /// [`DbError`] if reading or storing fails.
     pub async fn root_reported(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         key: ParseKey,
         now: Timestamp,
     ) -> Result<Option<ParseAssignment>, DbError> {
@@ -413,7 +430,7 @@ impl Discovery {
     /// parse job it needs, if any.
     async fn report(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         previous: Option<&ParseKey>,
         key: ParseKey,
         now: Timestamp,
@@ -470,7 +487,11 @@ impl Discovery {
     /// # Errors
     ///
     /// [`DbError`] if reading or storing fails.
-    pub async fn worker_gone(&mut self, worker_id: &str, now: Timestamp) -> Result<(), DbError> {
+    pub async fn worker_gone(
+        &mut self,
+        worker_id: &WorkerId,
+        now: Timestamp,
+    ) -> Result<(), DbError> {
         let Some(roots) = self.reports.remove(worker_id) else {
             return Ok(());
         };
@@ -502,13 +523,13 @@ impl Discovery {
         };
         let workers = self.db.parse_file_workers(parse_id).await?;
         let candidates = self.candidates(&key);
-        let failed_on = workers.get(&failed.path).map(String::as_str);
+        let failed_on = workers.get(&failed.path);
         self.jobs.retry(key, candidates, failed_on, now);
         Ok(())
     }
 
     /// The workers that report `key` and take parse jobs.
-    fn candidates(&self, key: &ParseKey) -> BTreeSet<String> {
+    fn candidates(&self, key: &ParseKey) -> BTreeSet<WorkerId> {
         self.reports
             .iter()
             .filter(|(worker, roots)| {
@@ -523,7 +544,7 @@ impl Discovery {
     /// candidate of. Another's would define DAGs, their commands among them, for code it
     /// doesn't hold.
     #[must_use]
-    pub fn may_upload(&self, worker_id: &str, key: &ParseKey) -> bool {
+    pub fn may_upload(&self, worker_id: &WorkerId, key: &ParseKey) -> bool {
         self.reports
             .get(worker_id)
             .and_then(|roots| roots.get(&key.root))
@@ -610,7 +631,7 @@ impl Discovery {
     async fn publish(
         &mut self,
         key: &ParseKey,
-        worker_id: &str,
+        worker_id: &WorkerId,
         parse_id: &str,
         files: Option<Vec<ParsedFile>>,
         retry: bool,
@@ -632,7 +653,7 @@ impl Discovery {
             tracing::warn!(
                 root = key.root.as_str(),
                 content_hash = key.content_hash.as_str(),
-                worker_id,
+                %worker_id,
                 files = failed.join(", "),
                 "files failed to import transiently (a timeout or a runner that died): parsed \
                  again later; their DAGs keep their last good version meanwhile, so a file \
@@ -640,7 +661,7 @@ impl Discovery {
             );
         }
         self.parses
-            .remove(&(key.root.clone(), key.content_hash.clone()));
+            .remove(&CodeRef::new(&key.root, &key.content_hash));
         self.decide(&key.root, now).await?;
         // A retry changes the files of a parse that may already be current: `decide` sees no
         // new parse then.
@@ -798,7 +819,7 @@ impl Discovery {
 
     /// The stored parses of (root, hash).
     async fn parses_of(&mut self, root: &str, hash: &str) -> Result<&Vec<StoredParse>, DbError> {
-        let key = (root.to_owned(), hash.to_owned());
+        let key = CodeRef::new(root, hash);
         if !self.parses.contains_key(&key) {
             let stored = self.db.parses_of(root, hash).await?;
             self.parses.insert(key.clone(), stored);
@@ -818,7 +839,10 @@ impl Discovery {
                     .entry(&key.content_hash)
                     .or_default()
                     .insert(key.schedr_version.parse().ok());
-                by_hash.entry(&key.content_hash).or_default().push(worker);
+                by_hash
+                    .entry(&key.content_hash)
+                    .or_default()
+                    .push(worker.as_str());
             }
         }
         if reported.is_empty() {
@@ -859,8 +883,9 @@ impl Discovery {
             }
         }
         // Parses of hashes nobody reports any more aren't needed.
-        self.parses
-            .retain(|(r, h), _| r != root || reported.iter().any(|(reported, _)| reported == h));
+        self.parses.retain(|code, _| {
+            code.root != root || reported.iter().any(|(hash, _)| *hash == code.content_hash)
+        });
         let Some((at, hash, parse)) = newest else {
             return Ok(());
         };

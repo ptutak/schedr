@@ -1,6 +1,7 @@
 //! Tests of triggers: placement, calls, events and runs they start, stops and holds.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{AttemptId, DagId, TaskId, TriggerInstanceId, WorkerId};
 
 use super::*;
 
@@ -19,7 +20,7 @@ async fn another_workers_attempt_reported_as_a_trigger_stays_its_own() {
         core.dispatcher()
             .workers()
             .get("w1")
-            .is_some_and(|w| w.attempts.contains(&attempt))
+            .is_some_and(|w| w.attempts.contains(attempt.as_str()))
     };
     assert!(holds(&core));
     let mut w2 = register("w2", "i2", vec![]);
@@ -29,14 +30,17 @@ async fn another_workers_attempt_reported_as_a_trigger_stays_its_own() {
         instance_id: attempt.clone(),
         ..pb::TriggerStopped::default()
     });
-    core.handle_in_round("w2", stopped, ts(NOW)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w2"), stopped, ts(NOW))
+        .await
+        .unwrap();
     assert!(holds(&core), "w2 freed w1's slot");
     assert!(
         !core
             .dispatcher()
             .workers()
             .get("w2")
-            .is_some_and(|w| w.wait_steps.contains(&attempt)),
+            .is_some_and(|w| w.wait_steps.contains(attempt.as_str())
+                || w.triggers.contains(attempt.as_str())),
         "w2 keeps a slot for it"
     );
 }
@@ -62,9 +66,14 @@ async fn a_poke_that_missed_its_workers_drain_is_moved_when_it_comes_back() {
         panic!("expected AssignTask")
     };
     let attempt = assign.attempt_id.clone();
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     // Drained while it was away: no message could reach it.
-    core.db.set_worker_drained("w1", true).await.unwrap();
+    core.db
+        .set_worker_drained(&WorkerId::new("w1"), true)
+        .await
+        .unwrap();
     let journal = vec![pb::JournalEntry {
         handles: 0,
         attempt_id: attempt.clone(),
@@ -99,7 +108,7 @@ async fn a_new_key_queues_a_run_and_a_repeat_only_moves_the_bookmark() {
     assert_eq!(assign.dag_id, "sync");
     for (seq, key) in [(1, "a"), (2, "b"), (3, "a")] {
         let answer = core
-            .handle_in_round("w1", found(&assign, seq, key), later(2))
+            .handle_in_round(&WorkerId::new("w1"), found(&assign, seq, key), later(2))
             .await
             .unwrap();
         assert_eq!(ack_of(&answer), Some(seq), "acknowledged once stored");
@@ -110,7 +119,12 @@ async fn a_new_key_queues_a_run_and_a_repeat_only_moves_the_bookmark() {
         .await
         .unwrap();
     assert_eq!(runs.len(), 2, "{runs:?}");
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.bookmark.as_deref(), Some("a"));
 }
 
@@ -124,7 +138,7 @@ async fn a_turns_trigger_messages_together_store_what_each_would_alone() {
         .map(|(seq, key)| found(&assign, seq, key))
         .collect();
     let answer = core
-        .handle_triggers("w1", messages, later(2))
+        .handle_triggers(&WorkerId::new("w1"), messages, later(2))
         .await
         .unwrap();
     let acks: Vec<u64> = answer
@@ -141,7 +155,12 @@ async fn a_turns_trigger_messages_together_store_what_each_would_alone() {
         .await
         .unwrap();
     assert_eq!(runs.len(), 2, "{runs:?}");
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.bookmark.as_deref(), Some("a"));
 }
 
@@ -161,25 +180,34 @@ async fn trigger_messages_together_that_fail_store_nothing_and_come_back() {
     .execute(&pool)
     .await
     .unwrap();
-    let slots = core.dispatcher.worker("w1").unwrap().wait_steps.clone();
+    let slots = core.dispatcher.worker("w1").unwrap().triggers.clone();
+    assert_eq!(slots.len(), 1);
     let messages = vec![found(&assign, 1, "a"), found(&assign, 2, "b")];
-    let Err(super::TriggersFailed::Again(back)) =
-        core.handle_triggers("w1", messages.clone(), later(2)).await
+    let Err(super::TriggersFailed::Again(back)) = core
+        .handle_triggers(&WorkerId::new("w1"), messages.clone(), later(2))
+        .await
     else {
         panic!("a group rolled back is handed back");
     };
     assert_eq!(back, messages);
     let dag = DagId::new("sync").unwrap();
     assert_eq!(core.db.queued_runs(&dag).await.unwrap(), []);
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.bookmark, None);
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps, slots);
+    assert_eq!(core.dispatcher.worker("w1").unwrap().triggers, slots);
     sqlx::query("DROP TRIGGER refuse_second_run")
         .execute(&pool)
         .await
         .unwrap();
     for message in back {
-        core.handle_in_round("w1", message, later(2)).await.unwrap();
+        core.handle_in_round(&WorkerId::new("w1"), message, later(2))
+            .await
+            .unwrap();
     }
     assert_eq!(core.db.queued_runs(&dag).await.unwrap().len(), 2);
 }
@@ -189,7 +217,7 @@ async fn what_an_old_instance_found_is_acknowledged_and_not_stored() {
     let (mut core, mut assign) = Box::pin(with_trigger()).await;
     assign.instance_id = "someone-else".to_owned();
     let answer = core
-        .handle_in_round("w1", found(&assign, 1, "a"), later(2))
+        .handle_in_round(&WorkerId::new("w1"), found(&assign, 1, "a"), later(2))
         .await
         .unwrap();
     assert_eq!(ack_of(&answer), Some(1));
@@ -204,7 +232,7 @@ async fn what_an_old_instance_found_is_acknowledged_and_not_stored() {
 #[tokio::test]
 async fn pausing_stops_a_trigger_and_it_comes_back_from_its_bookmark() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
-    core.handle_in_round("w1", found(&assign, 1, "a"), later(2))
+    core.handle_in_round(&WorkerId::new("w1"), found(&assign, 1, "a"), later(2))
         .await
         .unwrap();
     let dag = DagId::new("sync").unwrap();
@@ -223,8 +251,10 @@ async fn pausing_stops_a_trigger_and_it_comes_back_from_its_bookmark() {
         instance_id: assign.instance_id.clone(),
         ..pb::TriggerStopped::default()
     });
-    core.handle_in_round("w1", ended, later(3)).await.unwrap();
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 0);
+    core.handle_in_round(&WorkerId::new("w1"), ended, later(3))
+        .await
+        .unwrap();
+    assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 0);
     core.db.set_paused(&dag, false).await.unwrap();
     let again = assign_of(&core.tick(later(4)).await.unwrap()).unwrap();
     assert_ne!(again.instance_id, assign.instance_id);
@@ -241,14 +271,21 @@ async fn a_failed_trigger_starts_again_only_after_its_wait() {
         message: "ValueError: no".to_owned(),
         ..pb::TriggerStopped::default()
     });
-    core.handle_in_round("w1", stopped, later(2)).await.unwrap();
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), stopped, later(2))
+        .await
+        .unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.failures, 1);
     assert_eq!(
         stored.last_error.as_deref(),
         Some("trigger_failed: ValueError: no")
     );
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 0);
+    assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 0);
     assert_eq!(assign_of(&core.tick(later(3)).await.unwrap()), None);
     assert!(assign_of(&core.tick(later(8)).await.unwrap()).is_some());
 }
@@ -260,18 +297,28 @@ async fn a_lost_worker_gives_up_its_trigger_and_one_it_reports_late_is_stopped()
         .await
         .unwrap();
     // `w1` comes back with nothing: what it had has ended.
-    core.disconnected("w1", later(3)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(3))
+        .await
+        .unwrap();
     core.register(&register("w1", "i1", vec![]), later(3))
         .await
         .unwrap();
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.instance_id, None);
     // A trigger the master doesn't count as running there.
     let beat = worker_message::Message::Heartbeat(pb::Heartbeat {
         running_triggers: vec![assign.instance_id.clone()],
         ..pb::Heartbeat::default()
     });
-    let told = core.handle_in_round("w1", beat, later(4)).await.unwrap();
+    let told = core
+        .handle_in_round(&WorkerId::new("w1"), beat, later(4))
+        .await
+        .unwrap();
     assert!(
         told.iter().any(|o| matches!(
             message(o),
@@ -285,17 +332,27 @@ async fn a_lost_worker_gives_up_its_trigger_and_one_it_reports_late_is_stopped()
 #[tokio::test]
 async fn a_worker_coming_back_with_its_trigger_keeps_it() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
-    core.disconnected("w1", later(2)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(2))
+        .await
+        .unwrap();
     let mut back = register("w1", "i1", vec![]);
     back.running_triggers = vec![assign.instance_id.clone()];
     core.register(&back, later(3)).await.unwrap();
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        stored.instance_id.as_deref(),
+        stored
+            .instance_id
+            .as_ref()
+            .map(schedr_model::TriggerInstanceId::as_str),
         Some(assign.instance_id.as_str())
     );
     assert_eq!(assign_of(&core.tick(later(4)).await.unwrap()), None);
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 1);
+    assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 1);
 }
 
 #[tokio::test]
@@ -327,7 +384,7 @@ async fn a_trigger_given_nowhere_keeps_no_slot() {
     .await
     .unwrap();
     assert!(core.tick(later(1)).await.is_err());
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 0);
+    assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 0);
 }
 
 /// The user, 2026-11-24, on Grok's review of M5.2k: a lost worker's trigger runs on there until
@@ -355,7 +412,9 @@ async fn a_lost_workers_trigger_goes_elsewhere_only_after_the_cancel_grace() {
     let mut at = 1;
     while at < 1 + lease + grace + 20 {
         at += 5;
-        core.handle_in_round("w2", beat(), later(at)).await.unwrap();
+        core.handle_in_round(&WorkerId::new("w2"), beat(), later(at))
+            .await
+            .unwrap();
         let given = assign_of(&core.tick(later(at)).await.unwrap());
         if let Some(given) = given {
             assert!(
@@ -370,8 +429,13 @@ async fn a_lost_workers_trigger_goes_elsewhere_only_after_the_cancel_grace() {
             return;
         }
         assert_eq!(
-            core.db.trigger("sync").await.unwrap().unwrap().instance_id,
-            Some(assign.instance_id.clone()),
+            core.db
+                .trigger(&DagId::new("sync").unwrap())
+                .await
+                .unwrap()
+                .unwrap()
+                .instance_id,
+            Some(TriggerInstanceId::new(assign.instance_id.as_str())),
             "the old run stands until it is let go, at {at} s"
         );
     }
@@ -389,13 +453,18 @@ async fn what_a_trigger_of_an_older_version_found_starts_nothing() {
         .await
         .unwrap();
     let answer = core
-        .handle_in_round("w1", found(&assign, 1, "a"), later(2))
+        .handle_in_round(&WorkerId::new("w1"), found(&assign, 1, "a"), later(2))
         .await
         .unwrap();
     assert_eq!(ack_of(&answer), Some(1));
     let dag = DagId::new("sync").unwrap();
     assert_eq!(core.db.queued_runs(&dag).await.unwrap().len(), 0);
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.bookmark, None);
 }
 
@@ -420,7 +489,7 @@ async fn new_code_or_a_withdrawn_root_stops_a_trigger_also_under_a_new_master() 
         "{told:?}"
     );
     core.db
-        .trigger("sync")
+        .trigger(&DagId::new("sync").unwrap())
         .await
         .unwrap()
         .filter(|r| r.instance_id.is_none())
@@ -434,7 +503,7 @@ async fn only_the_worker_that_has_a_trigger_speaks_for_it() {
         .await
         .unwrap();
     let answer = core
-        .handle_in_round("w2", found(&assign, 1, "planted"), later(3))
+        .handle_in_round(&WorkerId::new("w2"), found(&assign, 1, "planted"), later(3))
         .await
         .unwrap();
     assert_eq!(ack_of(&answer), Some(1));
@@ -447,10 +516,20 @@ async fn only_the_worker_that_has_a_trigger_speaks_for_it() {
         message: "planted".to_owned(),
         ..pb::TriggerStopped::default()
     });
-    core.handle_in_round("w2", stopped, later(3)).await.unwrap();
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    core.handle_in_round(&WorkerId::new("w2"), stopped, later(3))
+        .await
+        .unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        stored.instance_id.as_deref(),
+        stored
+            .instance_id
+            .as_ref()
+            .map(schedr_model::TriggerInstanceId::as_str),
         Some(assign.instance_id.as_str())
     );
     assert_eq!(stored.last_error, None);
@@ -462,8 +541,10 @@ async fn only_the_worker_that_has_a_trigger_speaks_for_it() {
         message: String::new(),
         ..pb::TriggerStopped::default()
     });
-    core.handle_in_round("w2", stopped, later(3)).await.unwrap();
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 1);
+    core.handle_in_round(&WorkerId::new("w2"), stopped, later(3))
+        .await
+        .unwrap();
+    assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 1);
 }
 
 #[tokio::test]
@@ -509,7 +590,11 @@ async fn what_cant_be_an_event_fails_the_trigger_and_stores_nothing() {
             ..bad
         };
         let answer = core
-            .handle_in_round("w1", worker_message::Message::TriggerEvent(event), later(2))
+            .handle_in_round(
+                &WorkerId::new("w1"),
+                worker_message::Message::TriggerEvent(event),
+                later(2),
+            )
             .await
             .unwrap();
         assert_eq!(ack_of(&answer), None);
@@ -518,7 +603,12 @@ async fn what_cant_be_an_event_fails_the_trigger_and_stores_nothing() {
             master_message::Message::CancelTrigger(_)
         ));
         assert_eq!(core.db.queued_runs(&dag).await.unwrap().len(), 0);
-        let stored = core.db.trigger("sync").await.unwrap().unwrap();
+        let stored = core
+            .db
+            .trigger(&DagId::new("sync").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(stored.instance_id, None);
         assert!(
             stored.last_error.unwrap().starts_with("event_refused"),
@@ -532,13 +622,18 @@ async fn what_cant_be_an_event_fails_the_trigger_and_stores_nothing() {
 async fn a_generator_that_returned_stays_stopped_until_new_code() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
     core.handle_in_round(
-        "w1",
+        &WorkerId::new("w1"),
         stopped_with(&assign, "trigger_returned", false),
         later(2),
     )
     .await
     .unwrap();
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.stopped_why.as_deref(), Some("returned"));
     assert_eq!(assign_of(&core.tick(later(30)).await.unwrap()), None);
     let schedr_db::Pool::Sqlite(pool) = core.db.pool() else {
@@ -550,7 +645,12 @@ async fn a_generator_that_returned_stays_stopped_until_new_code() {
         .unwrap();
     let again = assign_of(&core.tick(later(31)).await.unwrap());
     assert!(again.is_some(), "a new version starts it");
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.stopped_why, None);
 }
 
@@ -577,7 +677,7 @@ async fn too_many_queued_runs_stop_a_trigger_until_they_have_started() {
     core.db.set_paused(&dag, false).await.unwrap();
     let assign = assign_of(&core.tick(later(1)).await.unwrap()).unwrap();
     for (seq, key) in [(1, "a"), (2, "b")] {
-        core.handle_in_round("w1", found(&assign, seq, key), later(2))
+        core.handle_in_round(&WorkerId::new("w1"), found(&assign, seq, key), later(2))
             .await
             .unwrap();
     }
@@ -596,7 +696,12 @@ async fn too_many_queued_runs_stop_a_trigger_until_they_have_started() {
         message(&told[0]),
         master_message::Message::CancelTrigger(_)
     ));
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.stopped_why.as_deref(), Some("back_pressure"));
     assert_eq!(stored.instance_id, None);
     sqlx::query("UPDATE runs SET state = 'running' WHERE rowid = (SELECT MIN(rowid) FROM runs)")
@@ -621,7 +726,7 @@ async fn a_trigger_that_keeps_blocking_is_switched_off_until_new_code() {
     let mut given = assign;
     for at in [2, 100, 200] {
         core.handle_in_round(
-            "w1",
+            &WorkerId::new("w1"),
             stopped_with(&given, "blocked_event_loop", true),
             later(at),
         )
@@ -634,9 +739,16 @@ async fn a_trigger_that_keeps_blocking_is_switched_off_until_new_code() {
             given = next.unwrap();
         }
     }
-    let strikes = core.db.wait_step_strikes("sync", "found").await.unwrap();
+    let strikes = core
+        .db
+        .wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("found").unwrap())
+        .await
+        .unwrap();
     assert!(strikes.unwrap().off_at.is_some());
-    core.db.clear_wait_step("sync", "found").await.unwrap();
+    core.db
+        .clear_wait_step(&DagId::new("sync").unwrap(), &TaskId::new("found").unwrap())
+        .await
+        .unwrap();
     assert!(assign_of(&core.tick(later(1000)).await.unwrap()).is_some());
 }
 
@@ -644,7 +756,12 @@ async fn a_trigger_that_keeps_blocking_is_switched_off_until_new_code() {
 async fn a_poke_report_is_kept_and_a_call_that_went_well_clears_it() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
     core.db
-        .strike_wait_step(("sync", "found"), 3, "h1", later(1))
+        .strike_wait_step(
+            (&DagId::new("sync").unwrap(), &TaskId::new("found").unwrap()),
+            3,
+            "h1",
+            later(1),
+        )
         .await
         .unwrap();
     let poked = |error: &str, failures| {
@@ -656,26 +773,42 @@ async fn a_poke_report_is_kept_and_a_call_that_went_well_clears_it() {
             failures,
         })
     };
-    core.handle_in_round("w1", poked("ValueError: no", 2), later(2))
+    core.handle_in_round(&WorkerId::new("w1"), poked("ValueError: no", 2), later(2))
         .await
         .unwrap();
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.failures, 2);
     assert_eq!(stored.last_error.as_deref(), Some("ValueError: no"));
     assert_eq!(stored.last_poked_at, Some(later(2)));
     assert_eq!(
-        stored.instance_id.as_deref(),
+        stored
+            .instance_id
+            .as_ref()
+            .map(schedr_model::TriggerInstanceId::as_str),
         Some(assign.instance_id.as_str()),
         "it goes on"
     );
-    core.handle_in_round("w1", poked("", 0), later(3))
+    core.handle_in_round(&WorkerId::new("w1"), poked("", 0), later(3))
         .await
         .unwrap();
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.failures, 0);
     assert_eq!(stored.last_error, None);
     assert_eq!(
-        core.db.wait_step_strikes("sync", "found").await.unwrap(),
+        core.db
+            .wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("found").unwrap())
+            .await
+            .unwrap(),
         None
     );
 }
@@ -686,7 +819,12 @@ async fn a_heartbeats_poke_reports_are_kept_together_and_a_call_that_went_well_c
     // `TriggerPoked` stores each; one of another run of the trigger changes nothing.
     let (mut core, assign) = Box::pin(with_trigger()).await;
     core.db
-        .strike_wait_step(("sync", "found"), 3, "h1", later(1))
+        .strike_wait_step(
+            (&DagId::new("sync").unwrap(), &TaskId::new("found").unwrap()),
+            3,
+            "h1",
+            later(1),
+        )
         .await
         .unwrap();
     let beat = |pokes: Vec<pb::TriggerPoked>| {
@@ -705,7 +843,7 @@ async fn a_heartbeats_poke_reports_are_kept_together_and_a_call_that_went_well_c
     };
     let told = core
         .handle(
-            "w1",
+            &WorkerId::new("w1"),
             beat(vec![
                 poked(&assign.instance_id, "ValueError: no", 2),
                 poked("another", "", 0),
@@ -715,30 +853,43 @@ async fn a_heartbeats_poke_reports_are_kept_together_and_a_call_that_went_well_c
         .await
         .unwrap();
     assert!(told.is_empty(), "its trigger runs there: {told:?}");
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.failures, 2);
     assert_eq!(stored.last_error.as_deref(), Some("ValueError: no"));
     assert_eq!(stored.last_poked_at, Some(later(2)));
     assert!(
         core.db
-            .wait_step_strikes("sync", "found")
+            .wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("found").unwrap())
             .await
             .unwrap()
             .is_some(),
         "a failed call keeps its strikes"
     );
     core.handle(
-        "w1",
+        &WorkerId::new("w1"),
         beat(vec![poked(&assign.instance_id, "", 0)]),
         later(3),
     )
     .await
     .unwrap();
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((stored.failures, stored.last_error), (0, None));
     assert_eq!(stored.last_poked_at, Some(later(3)));
     assert_eq!(
-        core.db.wait_step_strikes("sync", "found").await.unwrap(),
+        core.db
+            .wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("found").unwrap())
+            .await
+            .unwrap(),
         None
     );
 }
@@ -753,7 +904,7 @@ async fn a_trigger_message_wakes_the_trigger_loop_though_it_writes_nothing() {
     // The pass that gave the trigger out freed nothing; drop any wake from before.
     let _ = tokio::time::timeout(Duration::from_millis(10), wake.notified()).await;
     core.handle_in_round(
-        "w1",
+        &WorkerId::new("w1"),
         worker_message::Message::TriggerPoked(pb::TriggerPoked {
             dag_id: assign.dag_id.clone(),
             instance_id: assign.instance_id.clone(),
@@ -823,7 +974,7 @@ async fn a_generator_finding_nothing_for_its_idle_time_starts_again() {
     let first = assign_of(&core.tick(later(1)).await.unwrap()).unwrap();
     assert_eq!(look(&core).await, Some(later(61)), "60 s after its start");
     assert_eq!(assign_of(&core.tick(later(30)).await.unwrap()), None);
-    core.handle_in_round("w1", found(&first, 1, "a"), later(40))
+    core.handle_in_round(&WorkerId::new("w1"), found(&first, 1, "a"), later(40))
         .await
         .unwrap();
     assert_eq!(
@@ -837,7 +988,9 @@ async fn a_generator_finding_nothing_for_its_idle_time_starts_again() {
         running_triggers: vec![first.instance_id.clone()],
         ..pb::Heartbeat::default()
     });
-    core.handle_in_round("w1", beat, later(110)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), beat, later(110))
+        .await
+        .unwrap();
     let told = core.tick(later(120)).await.unwrap();
     assert_eq!(
         look(&core).await,
@@ -848,7 +1001,12 @@ async fn a_generator_finding_nothing_for_its_idle_time_starts_again() {
         told.iter()
             .any(|o| matches!(message(o), master_message::Message::CancelTrigger(_)))
     );
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.last_restart_at, Some(later(120)));
     let again = assign_of(&told).expect("from its bookmark, at once");
     assert_eq!(again.after.as_deref(), Some("a"));
@@ -861,7 +1019,7 @@ async fn a_trigger_told_to_stop_keeps_its_slot_and_its_strike_counts() {
     core.db.set_paused(&dag, true).await.unwrap();
     core.tick(later(2)).await.unwrap();
     assert_eq!(
-        core.dispatcher.worker("w1").unwrap().wait_steps.len(),
+        core.dispatcher.worker("w1").unwrap().watched(),
         1,
         "its worker counts it until it has ended"
     );
@@ -870,9 +1028,15 @@ async fn a_trigger_told_to_stop_keeps_its_slot_and_its_strike_counts() {
         unreachable!()
     };
     one.code_hash = String::new();
-    core.handle_in_round("w1", stopped, later(3)).await.unwrap();
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 0);
-    let strikes = core.db.wait_step_strikes("sync", "found").await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), stopped, later(3))
+        .await
+        .unwrap();
+    assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 0);
+    let strikes = core
+        .db
+        .wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("found").unwrap())
+        .await
+        .unwrap();
     assert_eq!(strikes.unwrap().strikes, 1);
 }
 
@@ -892,15 +1056,15 @@ async fn a_stop_stored_whose_commit_answer_is_lost_is_not_handled_twice() {
     one.code_hash = String::new();
     core.db.lose_commit_answer();
     let failed = core
-        .handle_triggers("w1", vec![stopped.clone()], later(3))
+        .handle_triggers(&WorkerId::new("w1"), vec![stopped.clone()], later(3))
         .await;
     assert!(matches!(failed, Err(super::TriggersFailed::Unknown(_))));
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 0);
+    assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 0);
     let db = core.db.clone();
     let strikes = || {
         let db = db.clone();
         async move {
-            db.wait_step_strikes("sync", "found")
+            db.wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("found").unwrap())
                 .await
                 .unwrap()
                 .unwrap()
@@ -908,9 +1072,11 @@ async fn a_stop_stored_whose_commit_answer_is_lost_is_not_handled_twice() {
         }
     };
     assert_eq!(strikes().await, 1);
-    core.handle_in_round("w1", stopped, later(4)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), stopped, later(4))
+        .await
+        .unwrap();
     assert_eq!(strikes().await, 1, "the resend counts no second strike");
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 0);
+    assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 0);
 }
 
 #[tokio::test]
@@ -937,13 +1103,13 @@ async fn events_past_the_queue_limit_stop_the_trigger_at_once() {
     let assign = assign_of(&core.tick(later(1)).await.unwrap()).unwrap();
     for (seq, key) in [(1, "a"), (2, "b")] {
         let answer = core
-            .handle_in_round("w1", found(&assign, seq, key), later(2))
+            .handle_in_round(&WorkerId::new("w1"), found(&assign, seq, key), later(2))
             .await
             .unwrap();
         assert_eq!(ack_of(&answer), Some(seq));
     }
     let answer = core
-        .handle_in_round("w1", found(&assign, 3, "c"), later(2))
+        .handle_in_round(&WorkerId::new("w1"), found(&assign, 3, "c"), later(2))
         .await
         .unwrap();
     assert_eq!(ack_of(&answer), None);
@@ -952,7 +1118,12 @@ async fn events_past_the_queue_limit_stop_the_trigger_at_once() {
         master_message::Message::CancelTrigger(_)
     ));
     assert_eq!(core.db.queued_runs(&dag).await.unwrap().len(), 2);
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.bookmark.as_deref(), Some("b"));
     assert_eq!(stored.stopped_why.as_deref(), Some("back_pressure"));
 }
@@ -987,7 +1158,7 @@ async fn events_together_past_the_queue_limit_stop_the_trigger_where_alone_they_
         .map(|(seq, key)| found(&assign, seq, key))
         .collect();
     let answer = core
-        .handle_triggers("w1", messages, later(2))
+        .handle_triggers(&WorkerId::new("w1"), messages, later(2))
         .await
         .unwrap();
     let acks: Vec<u64> = answer
@@ -1004,7 +1175,12 @@ async fn events_together_past_the_queue_limit_stop_the_trigger_where_alone_they_
             .any(|o| matches!(message(o), master_message::Message::CancelTrigger(_)))
     );
     assert_eq!(core.db.queued_runs(&dag).await.unwrap().len(), 2);
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.bookmark.as_deref(), Some("b"));
     assert_eq!(stored.stopped_why.as_deref(), Some("back_pressure"));
 }
@@ -1028,12 +1204,12 @@ async fn an_instances_events_naming_two_dags_are_stored_as_one_by_one() {
                 .collect::<Vec<_>>()
         };
         together
-            .handle_triggers("w1", of(&assign), later(2))
+            .handle_triggers(&WorkerId::new("w1"), of(&assign), later(2))
             .await
             .unwrap();
         for message in of(&assign_alone) {
             alone
-                .handle_in_round("w1", message, later(2))
+                .handle_in_round(&WorkerId::new("w1"), message, later(2))
                 .await
                 .unwrap();
         }
@@ -1108,7 +1284,13 @@ async fn a_dag_started_by_runs_of_another_starts_once_for_each_that_succeeds_whi
     assert_eq!(runs.len(), 1, "once, however many passes see it");
     // The run that started it is its parent, linked both ways.
     let started = core.db.dag_runs(&sync, None, 1).await.unwrap().remove(0);
-    assert_eq!(started.parent_run_id.as_deref(), Some(theirs.as_str()));
+    assert_eq!(
+        started
+            .parent_run_id
+            .as_ref()
+            .map(schedr_model::RunId::as_str),
+        Some(theirs.as_str())
+    );
     assert_eq!(
         runs[0].0,
         ts("2026-10-21T01:00:00Z"),
@@ -1147,7 +1329,7 @@ async fn a_dag_started_by_named_events_starts_once_per_key_posted_while_live() {
     );
     let event = core
         .db
-        .stored_events_of("sync", "o-1", None)
+        .stored_events_of(&DagId::new("sync").unwrap(), "o-1", None)
         .await
         .unwrap()
         .remove(0);
@@ -1335,16 +1517,16 @@ async fn a_trigger_waiting_for_runs_is_called_once_for_each_that_ends_with_it() 
     );
     // Its event, keyed by the run, then a clean end: the next call gets the next run.
     let answer = core
-        .handle_in_round("w1", found(&assign, 1, &first), later(6))
+        .handle_in_round(&WorkerId::new("w1"), found(&assign, 1, &first), later(6))
         .await
         .unwrap();
     assert_eq!(ack_of(&answer), Some(1));
-    core.handle_in_round("w1", returned(&assign), later(6))
+    core.handle_in_round(&WorkerId::new("w1"), returned(&assign), later(6))
         .await
         .unwrap();
     let next = assign_of(&core.tick(later(7)).await.unwrap()).unwrap();
     assert_eq!(handed_run(&next), second);
-    core.handle_in_round("w1", returned(&next), later(7))
+    core.handle_in_round(&WorkerId::new("w1"), returned(&next), later(7))
         .await
         .unwrap();
     assert!(assign_of(&core.tick(later(8)).await.unwrap()).is_none());
@@ -1353,11 +1535,20 @@ async fn a_trigger_waiting_for_runs_is_called_once_for_each_that_ends_with_it() 
         1,
         "the second call started none"
     );
-    let record = core.db.trigger("sync").await.unwrap().unwrap();
+    let record = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(record.failures, 0);
     // Each call's run ended, passed or not (agy's review of M5.2k: a passed one stayed
     // "running", never pruned).
-    let runs = core.db.trigger_runs("sync", 10).await.unwrap();
+    let runs = core
+        .db
+        .trigger_runs(&DagId::new("sync").unwrap(), 10)
+        .await
+        .unwrap();
     assert_eq!(runs.len(), 2);
     assert!(runs.iter().all(|r| r.ended_at.is_some()), "{runs:?}");
 }
@@ -1370,7 +1561,7 @@ async fn a_trigger_waiting_for_runs_gets_the_same_run_after_failing_until_its_re
     let assign = assign_of(&core.tick(later(3)).await.unwrap()).unwrap();
     assert_eq!(handed_run(&assign), first);
     core.handle_in_round(
-        "w1",
+        &WorkerId::new("w1"),
         stopped_with(&assign, "trigger_failed", false),
         later(3),
     )
@@ -1383,13 +1574,18 @@ async fn a_trigger_waiting_for_runs_gets_the_same_run_after_failing_until_its_re
     let again = assign_of(&core.tick(later(60)).await.unwrap()).unwrap();
     assert_eq!(handed_run(&again), first, "the same run, tried again");
     core.handle_in_round(
-        "w1",
+        &WorkerId::new("w1"),
         stopped_with(&again, "trigger_failed", false),
         later(60),
     )
     .await
     .unwrap();
-    let record = core.db.trigger("sync").await.unwrap().unwrap();
+    let record = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     let error = record.last_error.unwrap();
     assert!(
         error.contains(&format!("passed run {first}")) && error.contains("failed 2 times"),
@@ -1399,7 +1595,11 @@ async fn a_trigger_waiting_for_runs_gets_the_same_run_after_failing_until_its_re
     let next = assign_of(&core.tick(later(61)).await.unwrap()).unwrap();
     assert_eq!(handed_run(&next), second, "passed: the next at once");
     // The passed call's run ended with why; the new one runs, the only one open.
-    let runs = core.db.trigger_runs("sync", 10).await.unwrap();
+    let runs = core
+        .db
+        .trigger_runs(&DagId::new("sync").unwrap(), 10)
+        .await
+        .unwrap();
     let open: Vec<&str> = runs
         .iter()
         .filter(|r| r.ended_at.is_none())
@@ -1446,7 +1646,7 @@ async fn skip_passes_the_run_a_trigger_keeps_failing_on_but_not_while_it_is_call
         record.reason
     );
     core.handle_in_round(
-        "w1",
+        &WorkerId::new("w1"),
         stopped_with(&assign, "trigger_failed", false),
         later(4),
     )
@@ -1457,7 +1657,7 @@ async fn skip_passes_the_run_a_trigger_keeps_failing_on_but_not_while_it_is_call
         let call = assign_of(&core.tick(later(at)).await.unwrap()).unwrap();
         assert_eq!(handed_run(&call), first, "never passed by itself");
         core.handle_in_round(
-            "w1",
+            &WorkerId::new("w1"),
             stopped_with(&call, "trigger_failed", false),
             later(at),
         )
@@ -1478,7 +1678,12 @@ async fn skip_passes_the_run_a_trigger_keeps_failing_on_but_not_while_it_is_call
         (record.status, record.result),
         (CommandStatus::Applied, Some(json!({"run_id": first})))
     );
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert!(stored.last_error.unwrap().starts_with(&format!(
         "passed run {first}: skipped by anna (command {skipped})"
     )));
@@ -1491,9 +1696,13 @@ async fn a_waiting_trigger_interrupted_or_cancelled_keeps_its_run() {
     let first = orders_succeeded(&core, ts("2026-10-21T00:00:00Z"), later(2)).await;
     let assign = assign_of(&core.tick(later(3)).await.unwrap()).unwrap();
     // Asked to stop by its worker (draining): no error, but not done.
-    core.handle_in_round("w1", stopped_with(&assign, "", false), later(3))
-        .await
-        .unwrap();
+    core.handle_in_round(
+        &WorkerId::new("w1"),
+        stopped_with(&assign, "", false),
+        later(3),
+    )
+    .await
+    .unwrap();
     let again = assign_of(&core.tick(later(4)).await.unwrap()).unwrap();
     assert_eq!(handed_run(&again), first, "not passed");
 }
@@ -1506,17 +1715,25 @@ async fn a_waiting_trigger_s_call_ends_with_its_run_passed_or_not_at_all() {
     let assign = assign_of(&core.tick(later(3)).await.unwrap()).unwrap();
     core.db.fail_write(1);
     assert!(
-        core.handle_in_round("w1", returned(&assign), later(3))
+        core.handle_in_round(&WorkerId::new("w1"), returned(&assign), later(3))
             .await
             .is_err()
     );
-    let record = core.db.trigger("sync").await.unwrap().unwrap();
+    let record = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        record.instance_id.as_deref(),
+        record
+            .instance_id
+            .as_ref()
+            .map(schedr_model::TriggerInstanceId::as_str),
         Some(assign.instance_id.as_str()),
         "the call is still held, so its end can come again"
     );
-    core.handle_in_round("w1", returned(&assign), later(4))
+    core.handle_in_round(&WorkerId::new("w1"), returned(&assign), later(4))
         .await
         .unwrap();
     let next = assign_of(&core.tick(later(5)).await.unwrap()).unwrap();
@@ -1529,7 +1746,7 @@ async fn a_new_run_after_a_pause_has_its_own_retries_and_a_return_clears_strikes
     orders_succeeded(&core, ts("2026-10-21T00:00:00Z"), later(2)).await;
     let assign = assign_of(&core.tick(later(3)).await.unwrap()).unwrap();
     core.handle_in_round(
-        "w1",
+        &WorkerId::new("w1"),
         stopped_with(&assign, "trigger_failed", true),
         later(3),
     )
@@ -1548,7 +1765,7 @@ async fn a_new_run_after_a_pause_has_its_own_retries_and_a_return_clears_strikes
     );
     assert_eq!(call.failures, 0, "the dropped run's failures aren't its");
     core.handle_in_round(
-        "w1",
+        &WorkerId::new("w1"),
         stopped_with(&call, "trigger_failed", false),
         later(10),
     )
@@ -1556,12 +1773,15 @@ async fn a_new_run_after_a_pause_has_its_own_retries_and_a_return_clears_strikes
     .unwrap();
     let retried = assign_of(&core.tick(later(20)).await.unwrap()).unwrap();
     assert_eq!(handed_run(&retried), fresh, "its one retry");
-    core.handle_in_round("w1", returned(&retried), later(20))
+    core.handle_in_round(&WorkerId::new("w1"), returned(&retried), later(20))
         .await
         .unwrap();
     let strikes = core
         .db
-        .wait_step_strikes("sync", "on_orders")
+        .wait_step_strikes(
+            &DagId::new("sync").unwrap(),
+            &TaskId::new("on_orders").unwrap(),
+        )
         .await
         .unwrap();
     assert!(
@@ -1576,7 +1796,7 @@ async fn a_skip_applied_before_its_decision_was_stored_is_applied_again() {
     let first = orders_succeeded(&core, ts("2026-10-21T00:00:00Z"), later(2)).await;
     let assign = assign_of(&core.tick(later(3)).await.unwrap()).unwrap();
     core.handle_in_round(
-        "w1",
+        &WorkerId::new("w1"),
         stopped_with(&assign, "trigger_failed", false),
         later(3),
     )
@@ -1619,7 +1839,7 @@ async fn a_call_being_stopped_is_not_made_again_until_it_has_ended() {
         .await
         .unwrap();
     let drain = schedr_model::commands::Command::DrainWorker {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
     };
     core.db
         .insert_command(&drain, "anna", later(4))
@@ -1640,9 +1860,13 @@ async fn a_call_being_stopped_is_not_made_again_until_it_has_ended() {
     );
     assert!(assign_of(&core.tick(later(5)).await.unwrap()).is_none());
     // Its end, cancelled: the run, kept, is called on the other worker.
-    core.handle_in_round("w1", stopped_with(&assign, "", false), later(5))
-        .await
-        .unwrap();
+    core.handle_in_round(
+        &WorkerId::new("w1"),
+        stopped_with(&assign, "", false),
+        later(5),
+    )
+    .await
+    .unwrap();
     let again = core.tick(later(6)).await.unwrap();
     let call = assign_of(&again).unwrap();
     assert_eq!(handed_run(&call), first);
@@ -1676,13 +1900,17 @@ async fn a_worker_being_stopped_cant_pass_another_dags_run() {
     let (sync, report) = (of("sync"), of("report"));
     // `report`'s call fails: between calls, its run handed.
     core.handle_in_round(
-        "w1",
+        &WorkerId::new("w1"),
         stopped_with(&report, "trigger_failed", false),
         later(3),
     )
     .await
     .unwrap();
-    let handed = core.db.trigger_run_handed("report").await.unwrap();
+    let handed = core
+        .db
+        .trigger_run_handed(&DagId::new("report").unwrap())
+        .await
+        .unwrap();
     assert!(handed.is_some());
     core.db
         .set_paused_at(&DagId::new("sync").unwrap(), true, later(4))
@@ -1696,9 +1924,14 @@ async fn a_worker_being_stopped_cant_pass_another_dags_run() {
         done: true,
         ..pb::TriggerStopped::default()
     });
-    core.handle_in_round("w1", lie, later(5)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), lie, later(5))
+        .await
+        .unwrap();
     assert_eq!(
-        core.db.trigger_run_handed("report").await.unwrap(),
+        core.db
+            .trigger_run_handed(&DagId::new("report").unwrap())
+            .await
+            .unwrap(),
         handed,
         "another DAG's run stays"
     );
@@ -1751,10 +1984,19 @@ async fn a_run_too_big_to_send_is_a_failed_call_that_run_retries_pass() {
             assign_of(&told).is_none(),
             "never sent: it would end the stream"
         );
-        let record = core.db.trigger("sync").await.unwrap().unwrap();
+        let record = core
+            .db
+            .trigger(&DagId::new("sync").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
         let error = record.last_error.unwrap_or_default();
         assert!(error.contains("a worker takes"), "{error}");
-        let handed = core.db.trigger_run_handed("sync").await.unwrap();
+        let handed = core
+            .db
+            .trigger_run_handed(&DagId::new("sync").unwrap())
+            .await
+            .unwrap();
         if passed {
             assert_eq!(handed, None, "run_retries=0: passed at once");
             assert!(error.starts_with(&format!("passed run {first}")), "{error}");
@@ -1789,7 +2031,9 @@ async fn a_call_a_restarted_master_doesnt_know_holds_back_waiting_triggers_until
         instance_id: "from-before".to_owned(),
         ..pb::TriggerStopped::default()
     });
-    core.handle_in_round("w2", ended, later(4)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w2"), ended, later(4))
+        .await
+        .unwrap();
     let call = assign_of(&core.tick(later(5)).await.unwrap()).unwrap();
     assert_eq!(handed_run(&call), first);
 }
@@ -1831,7 +2075,7 @@ async fn an_unknown_call_held_from_its_first_report_whatever_reconnects_came_bet
     let mut at = 3;
     while at < 3 + lease + 5 {
         at += 10;
-        core.handle_in_round("w1", beat(vec![]), later(at))
+        core.handle_in_round(&WorkerId::new("w1"), beat(vec![]), later(at))
             .await
             .unwrap();
         assert!(
@@ -1848,9 +2092,13 @@ async fn an_unknown_call_held_from_its_first_report_whatever_reconnects_came_bet
     );
     let past = 3 + held + 1;
     for worker in ["w1", "w2"] {
-        core.handle_in_round(worker, beat(vec!["from-before".to_owned()]), later(past))
-            .await
-            .unwrap();
+        core.handle_in_round(
+            &WorkerId::new(worker),
+            beat(vec!["from-before".to_owned()]),
+            later(past),
+        )
+        .await
+        .unwrap();
     }
     let call =
         assign_of(&core.tick(later(past)).await.unwrap()).expect("held from its first report");
@@ -1912,7 +2160,7 @@ async fn an_event_s_data_shaped_like_a_tag_reaches_its_run_as_posted() {
     core.tick(later(3)).await.unwrap();
     let stored = core
         .db
-        .stored_events_of("sync", "o-1", None)
+        .stored_events_of(&DagId::new("sync").unwrap(), "o-1", None)
         .await
         .unwrap()
         .remove(0);
@@ -1961,11 +2209,11 @@ async fn a_call_s_event_the_master_didn_t_store_hands_its_item_again() {
         .await
         .unwrap();
     let answer = core
-        .handle_in_round("w1", found(&assign, 1, "o-1"), later(4))
+        .handle_in_round(&WorkerId::new("w1"), found(&assign, 1, "o-1"), later(4))
         .await
         .unwrap();
     assert_eq!(ack_of(&answer), Some(1), "acknowledged, not stored");
-    core.handle_in_round("w1", returned_with_event(&assign), later(4))
+    core.handle_in_round(&WorkerId::new("w1"), returned_with_event(&assign), later(4))
         .await
         .unwrap();
     assert_eq!(
@@ -1975,10 +2223,10 @@ async fn a_call_s_event_the_master_didn_t_store_hands_its_item_again() {
     );
     let again = assign_of(&core.tick(later(5)).await.unwrap()).expect("handed again");
     assert_eq!(handed_event(&again)["key"], json!("o-1"));
-    core.handle_in_round("w1", found(&again, 1, "o-1"), later(6))
+    core.handle_in_round(&WorkerId::new("w1"), found(&again, 1, "o-1"), later(6))
         .await
         .unwrap();
-    core.handle_in_round("w1", returned_with_event(&again), later(6))
+    core.handle_in_round(&WorkerId::new("w1"), returned_with_event(&again), later(6))
         .await
         .unwrap();
     assert_eq!(core.db.queued_runs(&sync).await.unwrap().len(), 1, "stored");
@@ -2008,7 +2256,7 @@ async fn a_trigger_waiting_for_events_is_called_once_for_each_posted_while_live(
         (&event["key"], &event["data"]["amount"]),
         (&json!("o-1"), &json!(40))
     );
-    core.handle_in_round("w1", returned(&assign), later(5))
+    core.handle_in_round(&WorkerId::new("w1"), returned(&assign), later(5))
         .await
         .unwrap();
     let next = assign_of(&core.tick(later(6)).await.unwrap()).unwrap();
@@ -2018,7 +2266,7 @@ async fn a_trigger_waiting_for_events_is_called_once_for_each_posted_while_live(
         "each post is an event"
     );
     assert_ne!(next.instance_id, assign.instance_id);
-    core.handle_in_round("w1", returned(&next), later(6))
+    core.handle_in_round(&WorkerId::new("w1"), returned(&next), later(6))
         .await
         .unwrap();
     assert!(assign_of(&core.tick(later(7)).await.unwrap()).is_none());
@@ -2035,13 +2283,13 @@ async fn a_trigger_waiting_for_events_is_called_for_one_stored_behind_the_last_o
     post(&core, "o-2", later(5), later(5)).await;
     let assign = assign_of(&core.tick(later(6)).await.unwrap()).unwrap();
     assert_eq!(handed_event(&assign)["key"], json!("o-2"));
-    core.handle_in_round("w1", returned(&assign), later(6))
+    core.handle_in_round(&WorkerId::new("w1"), returned(&assign), later(6))
         .await
         .unwrap();
     post(&core, "o-1", later(3), later(3)).await;
     let late = assign_of(&core.tick(later(7)).await.unwrap()).unwrap();
     assert_eq!(handed_event(&late)["key"], json!("o-1"), "the late one too");
-    core.handle_in_round("w1", returned(&late), later(7))
+    core.handle_in_round(&WorkerId::new("w1"), returned(&late), later(7))
         .await
         .unwrap();
     assert!(
@@ -2065,7 +2313,7 @@ async fn only_named_events_are_kept_as_passed_and_a_removed_dag_s_are_forgotten(
     let mut core = Box::pin(with_waiting_trigger(None)).await;
     orders_succeeded(&core, ts("2026-10-21T00:00:00Z"), later(2)).await;
     let assign = assign_of(&core.tick(later(3)).await.unwrap()).unwrap();
-    core.handle_in_round("w1", returned(&assign), later(3))
+    core.handle_in_round(&WorkerId::new("w1"), returned(&assign), later(3))
         .await
         .unwrap();
     assert_eq!(count(&core).await, 0, "a run of another DAG isn't kept");
@@ -2075,7 +2323,7 @@ async fn only_named_events_are_kept_as_passed_and_a_removed_dag_s_are_forgotten(
     core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
     post(&core, "o-1", later(2), later(2)).await;
     let assign = assign_of(&core.tick(later(3)).await.unwrap()).unwrap();
-    core.handle_in_round("w1", returned(&assign), later(3))
+    core.handle_in_round(&WorkerId::new("w1"), returned(&assign), later(3))
         .await
         .unwrap();
     assert_eq!(count(&core).await, 1, "a named event is");
@@ -2100,7 +2348,7 @@ async fn an_event_passed_isn_t_handed_again_after_a_late_one_and_the_pruning() {
     core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
     let call = async |core: &mut MasterCore, at: i64| -> Option<serde_json::Value> {
         let assign = assign_of(&core.tick(later(at)).await.unwrap())?;
-        core.handle_in_round("w1", returned(&assign), later(at))
+        core.handle_in_round(&WorkerId::new("w1"), returned(&assign), later(at))
             .await
             .unwrap();
         Some(handed_event(&assign)["key"].clone())
@@ -2125,7 +2373,7 @@ async fn a_lookback_raised_after_the_pruning_hands_nothing_passed_again() {
     core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
     let call = async |core: &mut MasterCore, at: i64| -> Option<serde_json::Value> {
         let assign = assign_of(&core.tick(later(at)).await.unwrap())?;
-        core.handle_in_round("w1", returned(&assign), later(at))
+        core.handle_in_round(&WorkerId::new("w1"), returned(&assign), later(at))
             .await
             .unwrap();
         Some(handed_event(&assign)["key"].clone())
@@ -2175,13 +2423,17 @@ async fn a_tasks_api_call_runs_as_the_task_only_from_its_worker_on_a_listed_rout
     };
     let attempt = assign.attempt_id.as_str();
     let posted = core
-        .handle_in_round("w1", call(attempt, "post", "/api/v1/events"), ts(NOW))
+        .handle_in_round(
+            &WorkerId::new("w1"),
+            call(attempt, "post", "/api/v1/events"),
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(status(&posted), 201);
     let off_list = core
         .handle_in_round(
-            "w1",
+            &WorkerId::new("w1"),
             call(attempt, "POST", "/api/v1/dags/sync/pause"),
             ts(NOW),
         )
@@ -2189,12 +2441,20 @@ async fn a_tasks_api_call_runs_as_the_task_only_from_its_worker_on_a_listed_rout
         .unwrap();
     assert_eq!(status(&off_list), 403);
     let another_worker = core
-        .handle_in_round("w2", call(attempt, "POST", "/api/v1/events"), ts(NOW))
+        .handle_in_round(
+            &WorkerId::new("w2"),
+            call(attempt, "POST", "/api/v1/events"),
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(status(&another_worker), 403);
     let unknown = core
-        .handle_in_round("w1", call("nope", "POST", "/api/v1/events"), ts(NOW))
+        .handle_in_round(
+            &WorkerId::new("w1"),
+            call("nope", "POST", "/api/v1/events"),
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(status(&unknown), 403);
@@ -2246,7 +2506,7 @@ async fn a_tasks_parcel_reaches_the_api_with_its_computed_id_and_run() {
     };
     let sent = core
         .handle_in_round(
-            "w1",
+            &WorkerId::new("w1"),
             call(r#"{"to": "acme/eu", "depot": "inbox", "data": 1, "sent": 2}"#),
             ts(NOW),
         )
@@ -2255,7 +2515,7 @@ async fn a_tasks_parcel_reaches_the_api_with_its_computed_id_and_run() {
     assert_eq!(status(&sent), 201);
     let unnumbered = core
         .handle_in_round(
-            "w1",
+            &WorkerId::new("w1"),
             call(r#"{"to": "acme/eu", "depot": "inbox", "data": 1}"#),
             ts(NOW),
         )
@@ -2274,7 +2534,7 @@ async fn a_tasks_parcel_reaches_the_api_with_its_computed_id_and_run() {
         Some(task_api::TaskParcel {
             id: schedr_db::parcels::parcel_id(
                 &run.id,
-                "extract",
+                &TaskId::new("extract").unwrap(),
                 -1,
                 schedr_db::parcels::SentFrom::Code(schedr_db::parcels::Sent::Content(
                     &serde_json::to_string(&json!({"to": "acme/eu", "depot": "inbox", "data": 1}))
@@ -2338,7 +2598,7 @@ async fn a_poke_trigger_crossing_failing_after_tells_its_channels_once() {
         async move { db.due_notifications(later(10_000), 10).await.unwrap() }
     };
     for (failures, expected) in [(4, 0), (5, 1), (6, 1)] {
-        core.handle_in_round("w1", poked(failures), later(2))
+        core.handle_in_round(&WorkerId::new("w1"), poked(failures), later(2))
             .await
             .unwrap();
         assert_eq!(
@@ -2391,7 +2651,10 @@ async fn a_notification_is_queued_by_its_job_not_by_the_cores_turn() {
         idempotency_key: "a".to_owned(),
         ..pb::ApiCall::default()
     };
-    let plan = core.plan_api_call("w1", call, ts(NOW)).await.unwrap();
+    let plan = core
+        .plan_api_call(&WorkerId::new("w1"), call, ts(NOW))
+        .await
+        .unwrap();
     let crate::core::task_api::ApiCallPlan::Notify(job) = plan else {
         panic!("expected a job to run away from the core, got {plan:?}")
     };
@@ -2428,14 +2691,17 @@ async fn a_notification_is_queued_by_its_job_not_by_the_cores_turn() {
         idempotency_key: "b".to_owned(),
         ..pb::ApiCall::default()
     };
-    let plan = core.plan_api_call("w1", again, ts(NOW)).await.unwrap();
+    let plan = core
+        .plan_api_call(&WorkerId::new("w1"), again, ts(NOW))
+        .await
+        .unwrap();
     let crate::core::task_api::ApiCallPlan::Notify(job) = plan else {
         panic!("expected a job, got {plan:?}")
     };
     let lost = schedr_db::attempts::AttemptEnd::by_master(schedr_model::AttemptStatus::Lost);
     assert!(
         core.db
-            .end_attempt(&assign.attempt_id, &lost, ts(NOW))
+            .end_attempt(&AttemptId::new(&assign.attempt_id), &lost, ts(NOW))
             .await
             .unwrap()
     );
@@ -2522,7 +2788,7 @@ async fn a_tasks_notification_is_queued_once_per_call_within_its_quota() {
         ("w2", "f", ok),
     ] {
         let out = core
-            .handle_in_round(worker, call(key, body), ts(NOW))
+            .handle_in_round(&WorkerId::new(worker), call(key, body), ts(NOW))
             .await
             .unwrap();
         statuses.push(answer(&out));
@@ -2562,15 +2828,23 @@ async fn a_trigger_not_placed_counts_no_failure_and_goes_to_another_worker() {
         .await
         .unwrap();
     let why = "extension `spark`: its service is starting";
-    core.handle_in_round("w1", not_placed(&assign, why), later(2))
+    core.handle_in_round(&WorkerId::new("w1"), not_placed(&assign, why), later(2))
         .await
         .unwrap();
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((stored.failures, stored.last_error), (0, None));
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 0);
+    assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 0);
     let run = core
         .db
-        .trigger_run("sync", &assign.instance_id)
+        .trigger_run(
+            &DagId::new("sync").unwrap(),
+            &TriggerInstanceId::new(&assign.instance_id),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -2588,16 +2862,25 @@ async fn a_trigger_not_placed_counts_no_failure_and_goes_to_another_worker() {
 #[tokio::test]
 async fn a_trigger_its_only_worker_refused_waits_unplaced_for_the_refusal_then_goes_back() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
-    core.handle_in_round("w1", not_placed(&assign, "no free watcher slot"), later(2))
-        .await
-        .unwrap();
+    core.handle_in_round(
+        &WorkerId::new("w1"),
+        not_placed(&assign, "no free watcher slot"),
+        later(2),
+    )
+    .await
+    .unwrap();
     // No other worker: it waits, counting nothing, until the refusal's time (the restart
     // backoff's first wait, 5 s) is up.
     assert_eq!(assigned_to(&core.tick(later(3)).await.unwrap()), None);
     for _ in 0..3 {
         assert_eq!(assigned_to(&core.tick(later(4)).await.unwrap()), None);
     }
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.failures, 0);
     let (worker, _) = assigned_to(&core.tick(later(8)).await.unwrap()).unwrap();
     assert_eq!(worker, "w1");
@@ -2630,21 +2913,38 @@ async fn a_waiting_trigger_not_placed_keeps_its_run_and_uses_no_retry() {
     }
     let first = orders_succeeded(&core, ts("2026-10-21T00:00:00Z"), later(2)).await;
     let (_, assign) = assigned_to(&core.tick(later(3)).await.unwrap()).unwrap();
-    core.handle_in_round("w1", not_placed(&assign, "code_mismatch"), later(4))
+    core.handle_in_round(
+        &WorkerId::new("w1"),
+        not_placed(&assign, "code_mismatch"),
+        later(4),
+    )
+    .await
+    .unwrap();
+    let handed = core
+        .db
+        .trigger_run_handed(&DagId::new("sync").unwrap())
         .await
         .unwrap();
-    let handed = core.db.trigger_run_handed("sync").await.unwrap();
     assert_eq!(
         handed.map(|h| h.run),
         Some(first.clone()),
         "kept, not passed"
     );
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.failures, 0);
     // Placed again once the refusal is up, with the same run.
     let (_, again) = assigned_to(&core.tick(later(10)).await.unwrap()).unwrap();
     assert_ne!(again.instance_id, assign.instance_id);
-    let handed = core.db.trigger_run_handed("sync").await.unwrap();
+    let handed = core
+        .db
+        .trigger_run_handed(&DagId::new("sync").unwrap())
+        .await
+        .unwrap();
     assert_eq!(handed.map(|h| h.run), Some(first));
 }
 
@@ -2653,13 +2953,22 @@ async fn a_waiting_trigger_not_placed_keeps_its_run_and_uses_no_retry() {
 #[tokio::test]
 async fn a_trigger_its_only_worker_refused_is_looked_at_again_when_its_wait_ends() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
-    core.handle_in_round("w1", not_placed(&assign, "no free watcher slot"), later(2))
-        .await
-        .unwrap();
+    core.handle_in_round(
+        &WorkerId::new("w1"),
+        not_placed(&assign, "no free watcher slot"),
+        later(2),
+    )
+    .await
+    .unwrap();
     assert_eq!(assigned_to(&core.tick(later(3)).await.unwrap()), None);
     let next = core.db.next_fires().await.unwrap()[&DagId::new("sync").unwrap()];
     assert_eq!(next, Some(later(7)), "the wait's end, not never");
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((stored.failures, stored.not_before), (0, Some(later(7))));
 }
 
@@ -2669,20 +2978,32 @@ async fn a_trigger_not_placed_whose_write_fails_keeps_its_slot_and_no_refusal() 
     let (mut core, assign) = Box::pin(with_trigger()).await;
     core.db.fail_write(1);
     let failed = core
-        .handle("w1", not_placed(&assign, "no free watcher slot"), later(2))
+        .handle(
+            &WorkerId::new("w1"),
+            not_placed(&assign, "no free watcher slot"),
+            later(2),
+        )
         .await;
     assert!(failed.is_err(), "{failed:?}");
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 1);
-    assert_eq!(core.dispatcher.trigger_refusers("sync"), None);
+    assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 1);
+    assert_eq!(
+        core.dispatcher
+            .trigger_refusers(&DagId::new("sync").unwrap()),
+        None
+    );
 }
 
 /// M5.3k: a DAG's own timeline says where its trigger went, and why it wasn't placed.
 #[tokio::test]
 async fn a_dags_timeline_says_where_its_trigger_went_and_why_not() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
-    core.handle_in_round("w1", not_placed(&assign, "no free watcher slot"), later(2))
-        .await
-        .unwrap();
+    core.handle_in_round(
+        &WorkerId::new("w1"),
+        not_placed(&assign, "no free watcher slot"),
+        later(2),
+    )
+    .await
+    .unwrap();
     let lines = core.dispatcher.take_timeline();
     let said: Vec<(&str, &str)> = lines
         .iter()
@@ -2720,12 +3041,25 @@ async fn a_stop_whose_write_fails_is_kept_for_its_next_handling() {
         })
     };
     core.db.fail_write(1);
-    assert!(core.handle("w1", ended(), later(4)).await.is_err());
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 1);
-    assert!(core.stopping_triggers.contains_key(&assign.instance_id));
-    core.handle("w1", ended(), later(5)).await.unwrap();
-    assert_eq!(core.dispatcher.worker("w1").unwrap().wait_steps.len(), 0);
-    assert!(!core.stopping_triggers.contains_key(&assign.instance_id));
+    assert!(
+        core.handle(&WorkerId::new("w1"), ended(), later(4))
+            .await
+            .is_err()
+    );
+    assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 1);
+    assert!(
+        core.stopping_triggers
+            .contains_key(assign.instance_id.as_str())
+    );
+    core.handle(&WorkerId::new("w1"), ended(), later(5))
+        .await
+        .unwrap();
+    assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 0);
+    assert!(
+        !core
+            .stopping_triggers
+            .contains_key(assign.instance_id.as_str())
+    );
 }
 
 /// agy's fifth review of M5.3j: refusers stay refusers until the trigger has run somewhere, so a
@@ -2743,23 +3077,24 @@ async fn a_trigger_two_workers_refused_goes_to_a_third_then_starts_the_round_aga
     };
     core.register(&small, later(2)).await.unwrap();
     let why = "extension `spark`: its service is starting";
-    core.handle_in_round("w1", not_placed(&assign, why), later(2))
+    core.handle_in_round(&WorkerId::new("w1"), not_placed(&assign, why), later(2))
         .await
         .unwrap();
     let (worker, second) = assigned_to(&core.tick(later(8)).await.unwrap()).unwrap();
     assert_eq!(worker, "w2");
-    core.handle_in_round("w2", not_placed(&second, why), later(9))
+    core.handle_in_round(&WorkerId::new("w2"), not_placed(&second, why), later(9))
         .await
         .unwrap();
     let (worker, third) = assigned_to(&core.tick(later(15)).await.unwrap()).unwrap();
     assert_eq!(worker, "w3", "both refusers tried last");
-    core.handle_in_round("w3", not_placed(&third, why), later(16))
+    core.handle_in_round(&WorkerId::new("w3"), not_placed(&third, why), later(16))
         .await
         .unwrap();
     let (worker, _) = assigned_to(&core.tick(later(22)).await.unwrap()).unwrap();
     assert_eq!(worker, "w1", "every worker refused: the one with most room");
     assert_eq!(
-        core.dispatcher.trigger_refusers("sync"),
+        core.dispatcher
+            .trigger_refusers(&DagId::new("sync").unwrap()),
         None,
         "a new round"
     );
@@ -2781,13 +3116,19 @@ async fn a_stop_handled_alone_is_one_transaction_whichever_write_fails() {
     };
     let (mut clean, assign) = Box::pin(with_trigger()).await;
     clean.db.count_writes();
-    clean.handle("w1", stop(&assign), later(4)).await.unwrap();
+    clean
+        .handle(&WorkerId::new("w1"), stop(&assign), later(4))
+        .await
+        .unwrap();
     let writes = clean.db.writes();
     assert!(writes > 1, "{writes} writes: nothing to cut between");
     let strikes = |core: &MasterCore| {
         let db = core.db.clone();
         async move {
-            let read = db.wait_step_strikes("sync", "found").await.unwrap();
+            let read = db
+                .wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("found").unwrap())
+                .await
+                .unwrap();
             read.map(|s| s.strikes)
         }
     };
@@ -2797,14 +3138,24 @@ async fn a_stop_handled_alone_is_one_transaction_whichever_write_fails() {
         let (mut core, assign) = Box::pin(with_trigger()).await;
         core.db.fail_write(nth);
         assert!(
-            core.handle("w1", stop(&assign), later(4)).await.is_err(),
+            core.handle(&WorkerId::new("w1"), stop(&assign), later(4))
+                .await
+                .is_err(),
             "write {nth}"
         );
-        core.handle("w1", stop(&assign), later(5)).await.unwrap();
-        let slots = core.dispatcher.worker("w1").unwrap().wait_steps.len();
+        core.handle(&WorkerId::new("w1"), stop(&assign), later(5))
+            .await
+            .unwrap();
+        let slots = core.dispatcher.worker("w1").unwrap().watched();
         assert_eq!(slots, 0, "write {nth} failing: the slot kept");
         assert_eq!(strikes(&core).await, expected, "write {nth} failing");
-        let run = core.db.trigger_run("sync", &assign.instance_id).await;
+        let run = core
+            .db
+            .trigger_run(
+                &DagId::new("sync").unwrap(),
+                &TriggerInstanceId::new(&assign.instance_id),
+            )
+            .await;
         assert!(
             run.unwrap().unwrap().ended_at.is_some(),
             "write {nth} failing"
@@ -2847,12 +3198,16 @@ async fn a_placement_stored_and_its_answer_lost_is_settled_by_the_heartbeat() {
     assert_eq!(stored["w1"].len(), 1, "stored: its slot held");
     let beat = || worker_message::Message::Heartbeat(pb::Heartbeat::default());
     // Within an assignment's time to arrive, left as it is.
-    core.handle("w1", beat(), later(2)).await.unwrap();
+    core.handle(&WorkerId::new("w1"), beat(), later(2))
+        .await
+        .unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap().len(), 1);
     // Past the hold, its worker's report not listing it: the release rule lets it go (decision
     // note 52), at the trigger loop's next look, never at the heartbeat.
     let late = later(2) + core.unknown_hold();
-    core.handle("w1", beat(), late).await.unwrap();
+    core.handle(&WorkerId::new("w1"), beat(), late)
+        .await
+        .unwrap();
     assert_eq!(
         core.db.trigger_holds().await.unwrap().len(),
         1,
@@ -2864,7 +3219,12 @@ async fn a_placement_stored_and_its_answer_lost_is_settled_by_the_heartbeat() {
         core.dispatcher.worker("w1").unwrap().triggers,
         BTreeSet::new()
     );
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (stored.failures, stored.instance_id),
         (0, None),
@@ -2897,9 +3257,13 @@ async fn a_stopping_triggers_refusal_keeps_its_dags_refusers() {
     core.register(&register("w2", "i2", vec![]), later(2))
         .await
         .unwrap();
-    core.handle_in_round("w1", not_placed(&assign, "a service not ready"), later(2))
-        .await
-        .unwrap();
+    core.handle_in_round(
+        &WorkerId::new("w1"),
+        not_placed(&assign, "a service not ready"),
+        later(2),
+    )
+    .await
+    .unwrap();
     let (worker, second) = assigned_to(&core.tick(later(8)).await.unwrap()).unwrap();
     assert_eq!(worker, "w2");
     core.db
@@ -2907,13 +3271,27 @@ async fn a_stopping_triggers_refusal_keeps_its_dags_refusers() {
         .await
         .unwrap();
     core.tick(later(9)).await.unwrap();
-    assert!(core.stopping_triggers.contains_key(&second.instance_id));
-    core.handle_in_round("w2", not_placed(&second, "a service not ready"), later(10))
-        .await
-        .unwrap();
-    let refusers = core.dispatcher.trigger_refusers("sync").cloned();
-    assert_eq!(refusers, Some(["w1".to_owned()].into()));
-    assert!(!core.stopping_triggers.contains_key(&second.instance_id));
+    assert!(
+        core.stopping_triggers
+            .contains_key(second.instance_id.as_str())
+    );
+    core.handle_in_round(
+        &WorkerId::new("w2"),
+        not_placed(&second, "a service not ready"),
+        later(10),
+    )
+    .await
+    .unwrap();
+    let refusers = core
+        .dispatcher
+        .trigger_refusers(&DagId::new("sync").unwrap())
+        .cloned();
+    assert_eq!(refusers, Some([WorkerId::new("w1")].into()));
+    assert!(
+        !core
+            .stopping_triggers
+            .contains_key(second.instance_id.as_str())
+    );
 }
 
 /// agy's sixth review of M5.3j, the user's A: whichever write of stopping a trigger fails,
@@ -2941,7 +3319,8 @@ async fn a_stop_whose_write_fails_leaves_memory_as_the_database_holds_it() {
         let holds = core.db.trigger_holds().await.unwrap();
         let stopping = holds.iter().any(|h| h.stopping);
         assert_eq!(
-            core.stopping_triggers.contains_key(&assign.instance_id),
+            core.stopping_triggers
+                .contains_key(assign.instance_id.as_str()),
             stopping,
             "write {nth} failing"
         );
@@ -2975,7 +3354,7 @@ async fn a_stop_made_earlier_in_a_batch_is_seen_by_its_trigger_stopped() {
         .unwrap();
     let assign = assign_of(&core.tick(later(1)).await.unwrap()).unwrap();
     for (seq, key) in [(1, "a"), (2, "b")] {
-        core.handle_in_round("w1", found(&assign, seq, key), later(2))
+        core.handle_in_round(&WorkerId::new("w1"), found(&assign, seq, key), later(2))
             .await
             .unwrap();
     }
@@ -2993,9 +3372,13 @@ async fn a_stop_made_earlier_in_a_batch_is_seen_by_its_trigger_stopped() {
         done: true,
         ..pb::TriggerStopped::default()
     });
-    core.handle_triggers("w1", vec![found(&assign, 3, "c"), ended], later(3))
-        .await
-        .unwrap();
+    core.handle_triggers(
+        &WorkerId::new("w1"),
+        vec![found(&assign, 3, "c"), ended],
+        later(3),
+    )
+    .await
+    .unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
     assert!(core.stopping_triggers.is_empty());
 }
@@ -3011,13 +3394,20 @@ async fn a_gone_worker_holds_no_run_and_an_unreported_stop_waits_the_grace() {
         .await
         .unwrap();
     core.tick(later(3)).await.unwrap();
-    assert!(core.stopping_triggers.contains_key(&assign.instance_id));
+    assert!(
+        core.stopping_triggers
+            .contains_key(assign.instance_id.as_str())
+    );
     let beat = || worker_message::Message::Heartbeat(pb::Heartbeat::default());
     // A heartbeat sent before the stop arrived: within the grace, still held.
-    core.handle("w1", beat(), later(4)).await.unwrap();
+    core.handle(&WorkerId::new("w1"), beat(), later(4))
+        .await
+        .unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap().len(), 1);
     let late = later(4) + core.unknown_hold();
-    core.handle("w1", beat(), late).await.unwrap();
+    core.handle(&WorkerId::new("w1"), beat(), late)
+        .await
+        .unwrap();
     core.release_due(late).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
 
@@ -3025,16 +3415,56 @@ async fn a_gone_worker_holds_no_run_and_an_unreported_stop_waits_the_grace() {
     // silent for the hold (B290, decision note 52), never at the loss itself (agy's eighth
     // review: released at the loss, its progress pointed at a released run).
     let (mut core, assign) = Box::pin(with_trigger()).await;
-    core.disconnected("w1", later(2)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(2))
+        .await
+        .unwrap();
     core.tick(later(200)).await.unwrap();
     core.tick(later(201)).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_ne!(
         stored.instance_id,
-        Some(assign.instance_id),
+        Some(TriggerInstanceId::new(assign.instance_id)),
         "its progress let go too"
     );
+}
+
+/// R1.5.2f: a message whose DAG ID isn't one is taken as one naming an unknown DAG: an event is
+/// acknowledged and not stored, and the trigger the worker runs goes on.
+#[tokio::test]
+async fn a_message_with_an_invalid_dag_id_names_no_trigger() {
+    for dag_id in ["not an id", "unknown"] {
+        let (mut core, assign) = Box::pin(with_trigger()).await;
+        let mut event = found_at(&assign, 1, "k1", None);
+        event.dag_id = dag_id.to_owned();
+        let event = worker_message::Message::TriggerEvent(event);
+        let out = core
+            .handle(&WorkerId::new("w1"), event, later(2))
+            .await
+            .unwrap();
+        assert_eq!(ack_of(&out), Some(1), "{dag_id}: {out:?}");
+        assert_eq!(out.len(), 1, "{dag_id}: {out:?}");
+        let sync = DagId::new("sync").unwrap();
+        assert_eq!(core.db.dag_runs(&sync, None, 10).await.unwrap().len(), 0);
+        let poked = worker_message::Message::TriggerPoked(pb::TriggerPoked {
+            dag_id: dag_id.to_owned(),
+            instance_id: assign.instance_id.clone(),
+            ..pb::TriggerPoked::default()
+        });
+        let out = core
+            .handle(&WorkerId::new("w1"), poked, later(3))
+            .await
+            .unwrap();
+        assert_eq!(out.len(), 0, "{dag_id}: {out:?}");
+        let holds = core.db.trigger_holds().await.unwrap();
+        assert_eq!(holds.len(), 1, "{dag_id}");
+        assert!(!holds[0].stopping, "{dag_id}");
+    }
 }
 
 /// agy's eighth review of M5.3j: a refused event fails its trigger, which the master now tells
@@ -3050,7 +3480,10 @@ async fn a_refused_events_trigger_keeps_its_slot_until_it_has_stopped() {
         data_json: b"1".to_vec(),
         at: None,
     });
-    let out = core.handle("w1", bad, later(2)).await.unwrap();
+    let out = core
+        .handle(&WorkerId::new("w1"), bad, later(2))
+        .await
+        .unwrap();
     assert!(
         out.iter()
             .any(|o| matches!(message(o), master_message::Message::CancelTrigger(_))),
@@ -3064,7 +3497,9 @@ async fn a_refused_events_trigger_keeps_its_slot_until_it_has_stopped() {
         instance_id: assign.instance_id.clone(),
         ..pb::TriggerStopped::default()
     });
-    core.handle("w1", stopped, later(3)).await.unwrap();
+    core.handle(&WorkerId::new("w1"), stopped, later(3))
+        .await
+        .unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
 }
 
@@ -3074,13 +3509,23 @@ async fn a_refused_events_trigger_keeps_its_slot_until_it_has_stopped() {
 #[tokio::test]
 async fn a_new_incarnation_leaves_the_old_ones_trigger_to_the_grace() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
-    core.disconnected("w1", later(2)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(2))
+        .await
+        .unwrap();
     core.register(&register("w1", "i2", vec![]), later(3))
         .await
         .unwrap();
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        stored.instance_id.as_deref(),
+        stored
+            .instance_id
+            .as_ref()
+            .map(schedr_model::TriggerInstanceId::as_str),
         Some(assign.instance_id.as_str()),
         "not ended"
     );
@@ -3094,9 +3539,13 @@ async fn a_new_incarnation_leaves_the_old_ones_trigger_to_the_grace() {
         "no second copy"
     );
     let beat = || worker_message::Message::Heartbeat(pb::Heartbeat::default());
-    core.handle("w1", beat(), later(5)).await.unwrap();
+    core.handle(&WorkerId::new("w1"), beat(), later(5))
+        .await
+        .unwrap();
     let late = later(5) + core.unknown_hold();
-    core.handle("w1", beat(), late).await.unwrap();
+    core.handle(&WorkerId::new("w1"), beat(), late)
+        .await
+        .unwrap();
     // The old process silent for the hold: the release rule lets its run go (decision note 52).
     core.release_due(late).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
@@ -3129,7 +3578,9 @@ async fn a_running_trigger_wakes_the_pass_with_no_dag_trigger_left() {
 async fn an_older_process_run_is_left_to_the_grace_whatever_the_new_one_does() {
     for new_code in [false, true] {
         let (mut core, assign) = Box::pin(with_trigger()).await;
-        core.disconnected("w1", later(2)).await.unwrap();
+        core.disconnected(&WorkerId::new("w1"), later(2))
+            .await
+            .unwrap();
         let next = |hash: &str| pb::Register {
             roots: vec![root(hash)],
             ..register("w1", "i2", vec![])
@@ -3137,16 +3588,26 @@ async fn an_older_process_run_is_left_to_the_grace_whatever_the_new_one_does() {
         let hash = if new_code { "h2" } else { "h1" };
         core.register(&next(hash), later(3)).await.unwrap();
         // Its connection blips: it registers again, the master knowing it now.
-        core.disconnected("w1", later(4)).await.unwrap();
+        core.disconnected(&WorkerId::new("w1"), later(4))
+            .await
+            .unwrap();
         core.register(&next(hash), later(5)).await.unwrap();
         let out = core.tick(later(6)).await.unwrap();
         assert!(
             assign_of(&out).is_none(),
             "new code {new_code}: no second copy: {out:?}"
         );
-        let stored = core.db.trigger("sync").await.unwrap().unwrap();
+        let stored = core
+            .db
+            .trigger(&DagId::new("sync").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            stored.instance_id.as_deref(),
+            stored
+                .instance_id
+                .as_ref()
+                .map(schedr_model::TriggerInstanceId::as_str),
             Some(assign.instance_id.as_str()),
             "new code {new_code}: the old run stands"
         );
@@ -3160,12 +3621,16 @@ async fn an_older_process_run_is_left_to_the_grace_whatever_the_new_one_does() {
 #[tokio::test]
 async fn an_older_processs_trigger_waits_its_hold_when_the_new_one_deregisters() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
-    core.disconnected("w1", later(2)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(2))
+        .await
+        .unwrap();
     core.register(&register("w1", "i2", vec![]), later(3))
         .await
         .unwrap();
     let bye = worker_message::Message::Deregister(pb::Deregister {});
-    core.handle_in_round("w1", bye, later(4)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), bye, later(4))
+        .await
+        .unwrap();
     core.register(&register("w2", "i3", vec![]), later(4))
         .await
         .unwrap();
@@ -3174,8 +3639,16 @@ async fn an_older_processs_trigger_waits_its_hold_when_the_new_one_deregisters()
     core.tick(later(20)).await.unwrap();
     let early = core.tick(later(30)).await.unwrap();
     assert!(assign_of(&early).is_none(), "{early:?}");
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
-    assert_eq!(stored.instance_id, Some(assign.instance_id));
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.instance_id,
+        Some(TriggerInstanceId::new(assign.instance_id))
+    );
     let late = later(21) + core.unknown_hold();
     assert!(
         assign_of(&core.tick(late).await.unwrap()).is_some(),
@@ -3195,7 +3668,10 @@ async fn a_stopping_call_of_a_lost_worker_holds_its_dag_for_the_hold_from_its_st
     let sync = DagId::new("sync").unwrap();
     core.db.set_paused_at(&sync, true, later(4)).await.unwrap();
     core.tick(later(4)).await.unwrap();
-    assert!(core.stopping_triggers.contains_key(&call.instance_id));
+    assert!(
+        core.stopping_triggers
+            .contains_key(call.instance_id.as_str())
+    );
     core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
     core.register(&register("w2", "i2", vec![]), later(4))
         .await
@@ -3209,13 +3685,15 @@ async fn a_stopping_call_of_a_lost_worker_holds_its_dag_for_the_hold_from_its_st
     let mut at = 4;
     while at < 4 + hold - 1 {
         at = (at + 10).min(4 + hold - 1);
-        core.handle_in_round("w2", beat(), later(at)).await.unwrap();
+        core.handle_in_round(&WorkerId::new("w2"), beat(), later(at))
+            .await
+            .unwrap();
         assert!(
             assign_of(&core.tick(later(at)).await.unwrap()).is_none(),
             "w1 lost meanwhile, its stopping call held at {at} s"
         );
     }
-    core.handle_in_round("w2", beat(), later(4 + hold + 1))
+    core.handle_in_round(&WorkerId::new("w2"), beat(), later(4 + hold + 1))
         .await
         .unwrap();
     assert!(
@@ -3224,7 +3702,7 @@ async fn a_stopping_call_of_a_lost_worker_holds_its_dag_for_the_hold_from_its_st
     );
     let interval = i64::try_from(core.settings.heartbeat_interval.as_secs()).unwrap();
     let after = 4 + hold + 1 + interval;
-    core.handle_in_round("w2", beat(), later(after))
+    core.handle_in_round(&WorkerId::new("w2"), beat(), later(after))
         .await
         .unwrap();
     let again = assign_of(&core.tick(later(after)).await.unwrap());
@@ -3244,19 +3722,25 @@ async fn an_older_processs_unknown_call_holds_after_the_new_one_deregisters() {
     let mut back = register("w2", "i2", vec![]);
     back.running_triggers = vec!["from-before".to_owned()];
     core.register(&back, later(3)).await.unwrap();
-    core.disconnected("w2", later(4)).await.unwrap();
+    core.disconnected(&WorkerId::new("w2"), later(4))
+        .await
+        .unwrap();
     core.register(&register("w2", "i3", vec![]), later(5))
         .await
         .unwrap();
     let bye = worker_message::Message::Deregister(pb::Deregister {});
-    core.handle_in_round("w2", bye, later(6)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w2"), bye, later(6))
+        .await
+        .unwrap();
     assert!(
         assign_of(&core.tick(later(7)).await.unwrap()).is_none(),
         "held: its process may still run it"
     );
     let past = later(3) + core.unknown_hold() + jiff::SignedDuration::from_secs(1);
     let beat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
-    core.handle_in_round("w1", beat, past).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), beat, past)
+        .await
+        .unwrap();
     assert!(
         assign_of(&core.tick(past).await.unwrap()).is_some(),
         "let go past the hold"
@@ -3286,7 +3770,9 @@ async fn the_next_release_moment_is_published_for_the_tick() {
         done: true,
         ..pb::TriggerStopped::default()
     });
-    core.handle("w1", stopped, later(2)).await.unwrap();
+    core.handle(&WorkerId::new("w1"), stopped, later(2))
+        .await
+        .unwrap();
     core.db
         .set_paused(&DagId::new("sync").unwrap(), true)
         .await
@@ -3310,14 +3796,24 @@ async fn heartbeats_not_listing_a_run_dont_let_it_go_while_its_worker_lives() {
     let mut at = 1;
     while at < 1 + 2 * hold {
         at += 10;
-        core.handle_in_round("w1", beat(), later(at)).await.unwrap();
+        core.handle_in_round(&WorkerId::new("w1"), beat(), later(at))
+            .await
+            .unwrap();
         assert!(
             assign_of(&core.tick(later(at)).await.unwrap()).is_none(),
             "no second copy at {at} s"
         );
     }
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
-    assert_eq!(stored.instance_id, Some(assign.instance_id));
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.instance_id,
+        Some(TriggerInstanceId::new(assign.instance_id))
+    );
 }
 
 /// agy's thirteenth review of M5.3j: the loop stops only a run whose worker is live (a stop to
@@ -3326,7 +3822,9 @@ async fn heartbeats_not_listing_a_run_dont_let_it_go_while_its_worker_lives() {
 #[tokio::test]
 async fn a_trigger_is_stopped_only_on_a_live_stream() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
-    core.disconnected("w1", later(2)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(2))
+        .await
+        .unwrap();
     let sync = DagId::new("sync").unwrap();
     core.db.set_paused_at(&sync, true, later(3)).await.unwrap();
     let out = core.tick(later(3)).await.unwrap();
@@ -3345,7 +3843,10 @@ async fn a_trigger_is_stopped_only_on_a_live_stream() {
             .any(|o| matches!(message(o), master_message::Message::CancelTrigger(_))),
         "back: stopped on its stream: {out:?}"
     );
-    assert!(core.stopping_triggers.contains_key(&assign.instance_id));
+    assert!(
+        core.stopping_triggers
+            .contains_key(assign.instance_id.as_str())
+    );
     // Its hold from the stop it got, not from when it was away.
     let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
     let early = later(3) + hold + Duration::from_secs(1);
@@ -3367,7 +3868,7 @@ async fn a_stop_rolled_back_leaves_its_time_to_none() {
         let failed = core.tick(later(3)).await;
         let stopping = core
             .db
-            .trigger_hold(&assign.instance_id)
+            .trigger_hold(&TriggerInstanceId::new(&assign.instance_id))
             .await
             .unwrap()
             .is_some_and(|h| h.stopping);
@@ -3376,7 +3877,10 @@ async fn a_stop_rolled_back_leaves_its_time_to_none() {
         }
         // The stop's own write failed: stopped later, its hold from then.
         core.tick(later(50)).await.unwrap();
-        assert!(core.stopping_triggers.contains_key(&assign.instance_id));
+        assert!(
+            core.stopping_triggers
+                .contains_key(assign.instance_id.as_str())
+        );
         let hold =
             core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
         core.release_due(later(4) + hold).await.unwrap();
@@ -3396,7 +3900,7 @@ async fn a_stop_rolled_back_leaves_its_time_to_none() {
 async fn the_trigger_pass_binds_its_messages_to_the_streams_it_decided_for() {
     let mut core = Box::pin(trigger_to_place()).await;
     assert!(
-        core.sessions().current("w1").is_none(),
+        core.sessions().current(&WorkerId::new("w1")).is_none(),
         "no session in these tests"
     );
     let out = core.tick(later(1)).await.unwrap();
@@ -3417,9 +3921,15 @@ async fn a_run_its_worker_handled_and_doesnt_list_is_let_go_at_once() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
     let id = assign.instance_id.clone();
     let arrivals = core.arrivals();
-    let stream = arrivals.new_stream("w1");
-    let on = ("w1", stream);
-    arrivals.trigger_sent(on, &id, TriggerMessage::Assign, (3, later(0)));
+    let stream = arrivals.new_stream(&WorkerId::new("w1"));
+    let w1 = WorkerId::new("w1");
+    let on = (&w1, stream);
+    arrivals.trigger_sent(
+        on,
+        &TriggerInstanceId::new(&id),
+        TriggerMessage::Assign,
+        (3, later(0)),
+    );
     let held = async |core: &mut MasterCore, at: i64| {
         core.release_due(later(at)).await.unwrap();
         core.db.trigger_holds().await.unwrap().len()
@@ -3430,13 +3940,13 @@ async fn a_run_its_worker_handled_and_doesnt_list_is_let_go_at_once() {
         1,
         "its assignment not handled yet"
     );
-    arrivals.processed("w1", stream, 3, (core.steady)(later(3)));
+    arrivals.processed(&WorkerId::new("w1"), stream, 3, (core.steady)(later(3)));
     arrivals.trigger_report(on, 3, std::slice::from_ref(&id));
     assert_eq!(held(&mut core, 3).await, 1, "listed: it runs");
-    arrivals.trigger_stop_arrived(on, &id);
+    arrivals.trigger_stop_arrived(on, &TriggerInstanceId::new(&id));
     arrivals.trigger_report(on, 4, &[]);
     assert_eq!(held(&mut core, 4).await, 1, "its stop waits to be handled");
-    arrivals.trigger_stops_handled(on, std::slice::from_ref(&id));
+    arrivals.trigger_stops_handled(on, std::slice::from_ref(&TriggerInstanceId::new(&id)));
     assert!(
         arrivals.take_trigger_news(),
         "the round wakes the trigger loop"
@@ -3446,7 +3956,12 @@ async fn a_run_its_worker_handled_and_doesnt_list_is_let_go_at_once() {
         0,
         "let go at once, not a hold later"
     );
-    let stored = core.db.trigger("sync").await.unwrap().unwrap();
+    let stored = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.instance_id, None, "placed again");
     assert_eq!(stored.failures, 0, "no failure counted");
 }
@@ -3455,7 +3970,10 @@ async fn a_run_its_worker_handled_and_doesnt_list_is_let_go_at_once() {
 #[tokio::test]
 async fn a_trigger_assignment_never_sent_is_let_go_at_once() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
-    core.arrivals().trigger_unsent("w1", &assign.instance_id);
+    core.arrivals().trigger_unsent(
+        &WorkerId::new("w1"),
+        &TriggerInstanceId::new(&assign.instance_id),
+    );
     core.release_due(later(2)).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
 }
@@ -3475,23 +3993,27 @@ async fn a_stopping_run_whose_cancel_was_handled_is_let_go_a_grace_after() {
         "{out:?}"
     );
     let arrivals = core.arrivals();
-    let stream = arrivals.new_stream("w1");
+    let stream = arrivals.new_stream(&WorkerId::new("w1"));
     arrivals.trigger_sent(
-        ("w1", stream),
-        &assign.instance_id,
+        (&WorkerId::new("w1"), stream),
+        &TriggerInstanceId::new(&assign.instance_id),
         TriggerMessage::Cancel,
         (7, later(0)),
     );
-    arrivals.processed("w1", stream, 6, (core.steady)(later(4)));
+    arrivals.processed(&WorkerId::new("w1"), stream, 6, (core.steady)(later(4)));
     core.release_due(later(4)).await.unwrap();
     assert_eq!(
         core.db.trigger_holds().await.unwrap().len(),
         1,
         "not handled yet"
     );
-    arrivals.processed("w1", stream, 7, (core.steady)(later(5)));
+    arrivals.processed(&WorkerId::new("w1"), stream, 7, (core.steady)(later(5)));
     // Still listed: let go anyway a grace after (B279).
-    arrivals.trigger_report(("w1", stream), 7, std::slice::from_ref(&assign.instance_id));
+    arrivals.trigger_report(
+        (&WorkerId::new("w1"), stream),
+        7,
+        std::slice::from_ref(&assign.instance_id),
+    );
     let grace = core.settings.dispatch.trigger_cancel_grace;
     core.release_due(later(5) + grace - Duration::from_millis(1))
         .await
@@ -3512,16 +4034,16 @@ async fn an_earlier_streams_trigger_facts_settle_nothing_on_the_next() {
     use crate::core::stream_read::TriggerMessage;
     let (mut core, assign) = Box::pin(with_trigger()).await;
     let arrivals = core.arrivals();
-    let old = arrivals.new_stream("w1");
+    let old = arrivals.new_stream(&WorkerId::new("w1"));
     arrivals.trigger_sent(
-        ("w1", old),
-        &assign.instance_id,
+        (&WorkerId::new("w1"), old),
+        &TriggerInstanceId::new(&assign.instance_id),
         TriggerMessage::Assign,
         (3, later(0)),
     );
-    let new = arrivals.new_stream("w1");
-    arrivals.processed("w1", new, 5, (core.steady)(later(2)));
-    arrivals.trigger_report(("w1", new), 5, &[]);
+    let new = arrivals.new_stream(&WorkerId::new("w1"));
+    arrivals.processed(&WorkerId::new("w1"), new, 5, (core.steady)(later(2)));
+    arrivals.trigger_report((&WorkerId::new("w1"), new), 5, &[]);
     core.release_due(later(2)).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap().len(), 1);
 }
@@ -3536,20 +4058,22 @@ async fn a_new_process_streams_word_doesnt_settle_an_older_process_run() {
     let sync = DagId::new("sync").unwrap();
     core.db.set_paused_at(&sync, true, later(3)).await.unwrap();
     core.tick(later(3)).await.unwrap();
-    core.disconnected("w1", later(4)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(4))
+        .await
+        .unwrap();
     core.register(&register("w1", "i2", vec![]), later(4))
         .await
         .unwrap();
     let arrivals = core.arrivals();
-    let stream = arrivals.new_stream("w1");
+    let stream = arrivals.new_stream(&WorkerId::new("w1"));
     arrivals.trigger_sent(
-        ("w1", stream),
-        &assign.instance_id,
+        (&WorkerId::new("w1"), stream),
+        &TriggerInstanceId::new(&assign.instance_id),
         TriggerMessage::Cancel,
         (2, later(0)),
     );
-    arrivals.processed("w1", stream, 2, (core.steady)(later(5)));
-    arrivals.trigger_report(("w1", stream), 2, &[]);
+    arrivals.processed(&WorkerId::new("w1"), stream, 2, (core.steady)(later(5)));
+    arrivals.trigger_report((&WorkerId::new("w1"), stream), 2, &[]);
     let grace = core.settings.dispatch.trigger_cancel_grace;
     core.release_due(later(6) + grace).await.unwrap();
     assert_eq!(
@@ -3570,15 +4094,18 @@ async fn a_run_whose_stop_waits_to_be_handled_is_not_let_go() {
     core.db.set_paused_at(&sync, true, later(3)).await.unwrap();
     core.tick(later(3)).await.unwrap();
     let arrivals = core.arrivals();
-    let stream = arrivals.new_stream("w1");
+    let stream = arrivals.new_stream(&WorkerId::new("w1"));
     arrivals.trigger_sent(
-        ("w1", stream),
-        &assign.instance_id,
+        (&WorkerId::new("w1"), stream),
+        &TriggerInstanceId::new(&assign.instance_id),
         TriggerMessage::Cancel,
         (2, later(0)),
     );
-    arrivals.processed("w1", stream, 2, (core.steady)(later(4)));
-    arrivals.trigger_stop_arrived(("w1", stream), &assign.instance_id);
+    arrivals.processed(&WorkerId::new("w1"), stream, 2, (core.steady)(later(4)));
+    arrivals.trigger_stop_arrived(
+        (&WorkerId::new("w1"), stream),
+        &TriggerInstanceId::new(&assign.instance_id),
+    );
     let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
     core.release_due(later(4) + hold + hold).await.unwrap();
     assert_eq!(
@@ -3586,7 +4113,10 @@ async fn a_run_whose_stop_waits_to_be_handled_is_not_let_go() {
         1,
         "its stop waits"
     );
-    arrivals.trigger_stops_handled(("w1", stream), std::slice::from_ref(&assign.instance_id));
+    arrivals.trigger_stops_handled(
+        (&WorkerId::new("w1"), stream),
+        std::slice::from_ref(&TriggerInstanceId::new(&assign.instance_id)),
+    );
     core.release_due(later(4) + hold + hold).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
 }
@@ -3613,15 +4143,19 @@ async fn a_stop_arriving_after_its_run_was_let_go_counts_once() {
     };
     let strikes = async |core: &MasterCore| {
         core.db
-            .wait_step_strikes("sync", "found")
+            .wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("found").unwrap())
             .await
             .unwrap()
             .map_or(0, |s| s.strikes)
     };
     let at = later(3) + hold + Duration::from_secs(1);
-    core.handle_in_round("w1", struck(), at).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), struck(), at)
+        .await
+        .unwrap();
     assert_eq!(strikes(&core).await, 1, "counted though let go");
-    core.handle_in_round("w1", struck(), at).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), struck(), at)
+        .await
+        .unwrap();
     assert_eq!(strikes(&core).await, 1, "once");
 }
 
@@ -3638,7 +4172,12 @@ async fn a_wait_for_call_let_go_on_time_waits_for_its_late_done_before_its_run_i
     let assign = assign_of(&core.tick(later(5)).await.unwrap()).unwrap();
     assert_eq!(handed_run(&assign), first);
     // Told to stop (as for new code, the trigger still on), its cancel handled at 7 s.
-    let record = core.db.trigger("sync").await.unwrap().unwrap();
+    let record = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     core.stop_trigger(
         &record,
         crate::core::triggers::Keep::Stop,
@@ -3649,14 +4188,14 @@ async fn a_wait_for_call_let_go_on_time_waits_for_its_late_done_before_its_run_i
     .unwrap();
     core.sync_triggers().await;
     let arrivals = core.arrivals();
-    let stream = arrivals.new_stream("w1");
+    let stream = arrivals.new_stream(&WorkerId::new("w1"));
     arrivals.trigger_sent(
-        ("w1", stream),
-        &assign.instance_id,
+        (&WorkerId::new("w1"), stream),
+        &TriggerInstanceId::new(&assign.instance_id),
         TriggerMessage::Cancel,
         (2, later(0)),
     );
-    arrivals.processed("w1", stream, 2, (core.steady)(later(7)));
+    arrivals.processed(&WorkerId::new("w1"), stream, 2, (core.steady)(later(7)));
     let grace = i64::try_from(core.settings.dispatch.trigger_cancel_grace.as_secs()).unwrap();
     let past = 7 + grace;
     assert!(
@@ -3665,7 +4204,7 @@ async fn a_wait_for_call_let_go_on_time_waits_for_its_late_done_before_its_run_i
     );
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
     // Its done arrives late: the run passed, the next call gets the next one.
-    core.handle_in_round("w1", returned(&assign), later(past + 1))
+    core.handle_in_round(&WorkerId::new("w1"), returned(&assign), later(past + 1))
         .await
         .unwrap();
     let beat = i64::try_from(core.settings.heartbeat_interval.as_secs()).unwrap();
@@ -3684,7 +4223,12 @@ async fn a_late_call_done_passes_only_the_run_that_call_was_handed() {
     let second = orders_succeeded(&core, ts("2026-10-22T00:00:00Z"), later(4)).await;
     let assign = assign_of(&core.tick(later(5)).await.unwrap()).unwrap();
     assert_eq!(handed_run(&assign), first);
-    let record = core.db.trigger("sync").await.unwrap().unwrap();
+    let record = core
+        .db
+        .trigger(&DagId::new("sync").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     core.stop_trigger(
         &record,
         crate::core::triggers::Keep::Stop,
@@ -3695,14 +4239,14 @@ async fn a_late_call_done_passes_only_the_run_that_call_was_handed() {
     .unwrap();
     core.sync_triggers().await;
     let arrivals = core.arrivals();
-    let stream = arrivals.new_stream("w1");
+    let stream = arrivals.new_stream(&WorkerId::new("w1"));
     arrivals.trigger_sent(
-        ("w1", stream),
-        &assign.instance_id,
+        (&WorkerId::new("w1"), stream),
+        &TriggerInstanceId::new(&assign.instance_id),
         TriggerMessage::Cancel,
         (2, later(0)),
     );
-    arrivals.processed("w1", stream, 2, (core.steady)(later(7)));
+    arrivals.processed(&WorkerId::new("w1"), stream, 2, (core.steady)(later(7)));
     let grace = i64::try_from(core.settings.dispatch.trigger_cancel_grace.as_secs()).unwrap();
     core.release_due(later(7 + grace)).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
@@ -3711,11 +4255,18 @@ async fn a_late_call_done_passes_only_the_run_that_call_was_handed() {
         run: second.clone(),
         at: later(8),
     };
-    core.db.hand_trigger_run("sync", &moved).await.unwrap();
-    core.handle_in_round("w1", returned(&assign), later(8 + grace))
+    core.db
+        .hand_trigger_run(&DagId::new("sync").unwrap(), &moved)
         .await
         .unwrap();
-    let handed = core.db.trigger_run_handed("sync").await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), returned(&assign), later(8 + grace))
+        .await
+        .unwrap();
+    let handed = core
+        .db
+        .trigger_run_handed(&DagId::new("sync").unwrap())
+        .await
+        .unwrap();
     assert_eq!(
         handed.map(|h| h.run),
         Some(second),
@@ -3733,7 +4284,9 @@ async fn a_late_stop_from_another_process_counts_nothing() {
     core.tick(later(3)).await.unwrap();
     let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
     core.release_due(later(3) + hold).await.unwrap();
-    core.disconnected("w1", later(3) + hold).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(3) + hold)
+        .await
+        .unwrap();
     core.register(&register("w1", "i2", vec![]), later(3) + hold)
         .await
         .unwrap();
@@ -3744,17 +4297,22 @@ async fn a_late_stop_from_another_process_counts_nothing() {
         ..pb::TriggerStopped::default()
     });
     let at = later(3) + hold + Duration::from_secs(1);
-    core.handle_in_round("w1", struck, at).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), struck, at)
+        .await
+        .unwrap();
     let strikes = core
         .db
-        .wait_step_strikes("sync", "found")
+        .wait_step_strikes(&DagId::new("sync").unwrap(), &TaskId::new("found").unwrap())
         .await
         .unwrap()
         .map_or(0, |s| s.strikes);
     assert_eq!(strikes, 0, "another process's word");
     assert!(
         core.db
-            .take_let_go(&assign.instance_id, ("w1", "i1"))
+            .take_let_go(
+                &TriggerInstanceId::new(&assign.instance_id),
+                (&WorkerId::new("w1"), "i1")
+            )
             .await
             .unwrap()
             .is_some(),
@@ -3769,17 +4327,17 @@ async fn the_release_step_prunes_facts_of_runs_no_longer_held() {
     use crate::core::stream_read::TriggerMessage;
     let mut core = core().await;
     let arrivals = core.arrivals();
-    let stream = arrivals.new_stream("w1");
+    let stream = arrivals.new_stream(&WorkerId::new("w1"));
     arrivals.trigger_sent(
-        ("w1", stream),
-        "gone",
+        (&WorkerId::new("w1"), stream),
+        &TriggerInstanceId::new("gone"),
         TriggerMessage::Assign,
         (3, later(0)),
     );
     assert!(arrivals.has_trigger_facts());
     core.release_due(later(1)).await.unwrap();
     assert!(!arrivals.has_trigger_facts());
-    arrivals.trigger_report(("w1", stream), 9, &[]);
+    arrivals.trigger_report((&WorkerId::new("w1"), stream), 9, &[]);
     assert!(
         !arrivals.take_trigger_news(),
         "an idle heartbeat wakes nothing"
@@ -3794,7 +4352,9 @@ async fn a_running_runs_late_stop_counts_its_failure_or_return() {
     for kind in ["boom", "trigger_returned"] {
         let (mut core, assign) = Box::pin(with_trigger()).await;
         // Its worker gone silent: no new call can be placed (it's the only worker).
-        core.disconnected("w1", later(2)).await.unwrap();
+        core.disconnected(&WorkerId::new("w1"), later(2))
+            .await
+            .unwrap();
         let hold =
             core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
         core.release_due(later(2) + hold + hold).await.unwrap();
@@ -3808,10 +4368,15 @@ async fn a_running_runs_late_stop_counts_its_failure_or_return() {
             error_kind: kind.to_owned(),
             ..pb::TriggerStopped::default()
         });
-        core.handle_in_round("w1", stopped, later(201))
+        core.handle_in_round(&WorkerId::new("w1"), stopped, later(201))
             .await
             .unwrap();
-        let record = core.db.trigger("sync").await.unwrap().unwrap();
+        let record = core
+            .db
+            .trigger(&DagId::new("sync").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
         if kind == "trigger_returned" {
             assert_eq!(
                 record.stopped_why.as_deref(),
@@ -3848,7 +4413,7 @@ async fn a_dag_started_by_parcels_starts_a_run_per_parcel_held_for_it() {
             .fetch_all(pool)
             .await
             .unwrap();
-    let run_ids: std::collections::BTreeSet<String> = core
+    let run_ids: std::collections::BTreeSet<schedr_model::RunId> = core
         .db
         .dag_runs(&sync, None, 50)
         .await
@@ -3858,7 +4423,7 @@ async fn a_dag_started_by_parcels_starts_a_run_per_parcel_held_for_it() {
         .collect();
     assert_eq!(held.len(), 2);
     assert!(
-        held.iter().all(|(_, by)| run_ids.contains(by)),
+        held.iter().all(|(_, by)| run_ids.contains(by.as_str())),
         "{held:?} {run_ids:?}"
     );
     core.tick(later(5)).await.unwrap();

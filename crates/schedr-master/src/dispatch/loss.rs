@@ -2,6 +2,7 @@
 //! cleanups moved to another worker.
 
 use super::*;
+use schedr_model::{AttemptId, WorkerId};
 
 /// A cleanup standing in when the task's is gone from its DAG.
 pub(super) const fn no_cleanup() -> TaskCleanup {
@@ -17,7 +18,7 @@ pub(super) const fn no_cleanup() -> TaskCleanup {
 
 /// The cleanup of an attempt whose worker is gone: it didn't run, or not to its end, and that
 /// fails the run (decision 220).
-pub(super) fn cleanup_not_run(worker_id: &str, wanted: &TaskCleanup) -> CleanupEnd {
+pub(super) fn cleanup_not_run(worker_id: &WorkerId, wanted: &TaskCleanup) -> CleanupEnd {
     let message = if wanted.anywhere {
         format!(
             "the cleanup didn't run to its end: worker `{worker_id}` is gone, the last of {} it \
@@ -41,7 +42,7 @@ pub(super) fn cleanup_not_run(worker_id: &str, wanted: &TaskCleanup) -> CleanupE
 
 /// The error summary of an attempt that was running when its worker's agent restarted (the
 /// agent doesn't report it again: it may have been killed for using too much memory).
-pub(super) fn restarted_summary(worker_id: &str) -> String {
+pub(super) fn restarted_summary(worker_id: &WorkerId) -> String {
     ErrorSummary::json(
         "WorkerRestarted",
         &format!("worker `{worker_id}` restarted while the attempt ran (possibly out of memory)"),
@@ -49,14 +50,14 @@ pub(super) fn restarted_summary(worker_id: &str) -> String {
 }
 
 /// The error summary of an attempt whose worker was lost (no sign of life for the lease).
-pub(super) fn not_started_summary(worker_id: &str) -> String {
+pub(super) fn not_started_summary(worker_id: &WorkerId) -> String {
     ErrorSummary::json(
         "WorkerLeft",
         &format!("worker `{worker_id}` left before starting the attempt: it runs again"),
     )
 }
 
-pub(super) fn maybe_started_summary(worker_id: &str) -> String {
+pub(super) fn maybe_started_summary(worker_id: &WorkerId) -> String {
     ErrorSummary::json(
         "WorkerLost",
         &format!(
@@ -66,7 +67,7 @@ pub(super) fn maybe_started_summary(worker_id: &str) -> String {
     )
 }
 
-pub(super) fn lost_summary(worker_id: &str) -> String {
+pub(super) fn lost_summary(worker_id: &WorkerId) -> String {
     ErrorSummary::json(
         "WorkerLost",
         &format!(
@@ -176,7 +177,7 @@ impl Dispatcher {
     /// [`DispatchError`] if the database fails.
     pub async fn incarnation_replaced(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         reported: &BTreeSet<&str>,
         now: Timestamp,
     ) -> Result<usize, DispatchError> {
@@ -272,7 +273,7 @@ impl Dispatcher {
     /// [`DispatchError`] if the database fails.
     pub async fn unreported_unstarted(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         reported: &BTreeSet<&str>,
     ) -> Result<usize, DispatchError> {
         let unstarted: Vec<StoredAttempt> = self
@@ -286,7 +287,7 @@ impl Dispatcher {
             })
             .collect();
         // Read from the database: after a master's restart the hold isn't in memory yet.
-        let held: BTreeSet<String> = if unstarted.is_empty() {
+        let held: BTreeSet<AttemptId> = if unstarted.is_empty() {
             BTreeSet::new()
         } else {
             self.db.replaced_attempts().await?.into_iter().collect()
@@ -311,13 +312,13 @@ impl Dispatcher {
     /// [`DispatchError`] if the database fails.
     pub async fn reported(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         attempt_ids: &[String],
     ) -> Result<(), DispatchError> {
         if attempt_ids.is_empty() {
             return Ok(());
         }
-        let own: Vec<String> = self
+        let own: Vec<AttemptId> = self
             .db
             .open_attempts(Some(worker_id))
             .await?
@@ -386,7 +387,7 @@ impl Dispatcher {
                 .await;
             match done {
                 Err(error) if error.is_data_fault() => {
-                    tracing::error!(attempt_id, %error, "a kept result the database refuses");
+                    tracing::error!(%attempt_id, %error, "a kept result the database refuses");
                     self.whole(async |dispatcher| {
                         dispatcher
                             .end_lost(
@@ -421,7 +422,7 @@ impl Dispatcher {
     pub async fn worker_lost(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         results: KeptResults,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
@@ -437,11 +438,11 @@ impl Dispatcher {
     pub(super) async fn forget_worker(
         &mut self,
         in_round: &InRound,
-        worker_id: &str,
+        worker_id: &WorkerId,
         results: KeptResults,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
-        self.workers.remove(worker_id);
+        self.workers.remove(worker_id.as_str());
         self.away.remove(worker_id);
         // Its refusals go with it (agy's review of M5.2i13: kept, they were scanned each round
         // and named in reasons for good; back, it registers anew and all are forgotten anyway).
@@ -616,9 +617,9 @@ impl Dispatcher {
         (summary, task_ended): (&str, bool),
         now: Timestamp,
     ) -> Result<(), DispatchError> {
-        self.workers.release(&attempt.id);
+        self.workers.release(attempt.id.as_str());
         let lost = pb::Finished {
-            attempt_id: attempt.id.clone(),
+            attempt_id: attempt.id.as_str().to_owned(),
             status: pb::AttemptStatus::Lost.into(),
             error_summary_json: summary.as_bytes().to_vec(),
             ..pb::Finished::default()
@@ -658,7 +659,7 @@ impl Dispatcher {
     pub(super) async fn moved_cleanup_refused(
         &mut self,
         attempt: &StoredAttempt,
-        worker_id: &str,
+        worker_id: &WorkerId,
         rejected: &pb::Rejected,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
@@ -668,7 +669,7 @@ impl Dispatcher {
         // worker off the task's next try). Any other refusal is recorded and sets it aside.
         let why = format!("{worker_id} gave it back: {}", rejected.detail);
         if rejected.reason == i32::from(pb::RejectReason::Withdrawn) {
-            self.workers.release(&attempt.id);
+            self.workers.release(attempt.id.as_str());
             self.cleanup_back(attempt, &why, now).await?;
             self.withdrawn.insert(attempt.instance_id.clone());
         } else {
@@ -689,7 +690,7 @@ impl Dispatcher {
         why: &str,
         now: Timestamp,
     ) -> Result<(), DispatchError> {
-        self.workers.release(&attempt.id);
+        self.workers.release(attempt.id.as_str());
         self.cleanup_back(attempt, why, now).await?;
         let until = now
             .checked_add(self.set_aside_for)
@@ -711,7 +712,7 @@ impl Dispatcher {
         // gives it back (agy's seventh review of M5.3j: it got the whole move wait again).
         self.move_not_before
             .insert(attempt.id.clone(), (self.steady)(now));
-        let task = (attempt.run_id.as_str(), &attempt.task_id, attempt.map_index);
+        let task = (&attempt.run_id, &attempt.task_id, attempt.map_index);
         let line = format!("its cleanup came back: {why}");
         self.note(crate::timeline::of_task(task, Level::Warning, line, now));
         Ok(())
@@ -758,7 +759,7 @@ impl Dispatcher {
                 ..self.needs(&ready.dag, &task.settings.queue, &ready.parse_version)
             };
             // A worker that refused it may take it yet: it does when no other can.
-            let refused: BTreeSet<String> = self
+            let refused: BTreeSet<WorkerId> = self
                 .rejections
                 .get(&ready.instance_id)
                 .map(|by| by.keys().cloned().collect())
@@ -767,7 +768,7 @@ impl Dispatcher {
                 .workers
                 .pick(needs, &refused)
                 .or_else(|| self.workers.pick(needs, &BTreeSet::new()))
-                .map(str::to_owned)
+                .cloned()
             else {
                 if ready.queued_reason.as_deref() != Some(NO_CLEANUP_WORKER) {
                     reasons.add(&ready, NO_CLEANUP_WORKER.to_owned(), now);
@@ -807,8 +808,8 @@ impl Dispatcher {
     pub(super) async fn cleanup_message(
         &mut self,
         ready: &ReadyInstance,
-        worker_id: &str,
-        attempt_id: &str,
+        worker_id: &WorkerId,
+        attempt_id: &AttemptId,
     ) -> Result<pb::AssignTask, DispatchError> {
         let task = ready.dag.task(&ready.task_id);
         let inputs = match task {

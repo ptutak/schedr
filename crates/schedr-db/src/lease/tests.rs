@@ -1,8 +1,8 @@
+use schedr_model::{DagId, RunId, TaskInstanceId};
 use std::time::Duration;
 
 use jiff::Timestamp;
 use pretty_assertions::assert_eq;
-use schedr_model::DagId;
 use schedr_model::commands::Command;
 
 use super::*;
@@ -142,8 +142,14 @@ async fn a_deposed_master_doesnt_record_the_run_a_sensor_was_handed() {
     assert_eq!(db.take_lease("b", period).await.unwrap(), Some(2));
     let now: Timestamp = "2026-10-23T08:00:00Z".parse().unwrap();
     let instance = "01a1b600-0000-7000-8000-000000000000";
-    let handed = master.hand_run(instance, "r1", now).await;
+    let handed = master
+        .hand_run(
+            &TaskInstanceId::new(instance),
+            RunId::new("r1").as_str(),
+            now,
+        )
+        .await;
     assert!(matches!(handed, Err(DbError::NotLeading)), "{handed:?}");
-    let seen = master.not_yet(instance).await;
+    let seen = master.not_yet(&TaskInstanceId::new(instance)).await;
     assert!(matches!(seen, Err(DbError::NotLeading)), "{seen:?}");
 }

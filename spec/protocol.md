@@ -5,6 +5,7 @@
 - `protocol/messages/size` [built] (D58): `[grpc] max_message_size` (64 MiB; 4 MiB to 1 GiB) limits worker messages; the master announces it in `Registered`.
 - `protocol/messages/oversized-result` [built] (D61): DAG loading refuses task output limits that can't fit a message; an oversized result fails unretried as `output_too_large` before journalling.
 - `protocol/messages/parse-upload` [built] (D62): `UploadParseResult` streams a header and one message per file, a file too large uploaded as `ParseResultTooLarge`.
+- `protocol/messages/invalid-dag-id` [built] (D558): A worker's trigger message whose DAG ID isn't valid is handled as one naming an unknown DAG: an event is acknowledged and not stored, the trigger goes on.
 
 ## connection
 

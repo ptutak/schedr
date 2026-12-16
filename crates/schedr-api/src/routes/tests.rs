@@ -1,3 +1,6 @@
+use schedr_model::{
+    AttemptId, RunId, RunKind, RunState, TaskInstanceState, TriggerInstanceId, WorkerId,
+};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -9,7 +12,6 @@ use schedr_db::Database;
 use schedr_db::dags::{DagChange, NewParse};
 use schedr_db::runs::NewRun;
 use schedr_db::triggers::TriggerEnd;
-use schedr_model::{RunKind, RunState, TaskInstanceState};
 use serde_json::{Value as Json, json};
 use tower::ServiceExt;
 
@@ -91,7 +93,7 @@ async fn api_of(
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &[],
         })
@@ -142,7 +144,7 @@ async fn api_of(
         .unwrap();
     let mut state = ApiState::new(db.clone(), Some("x-forwarded-user".to_owned()));
     state.clock = fixed_now;
-    (router(state), db, run_id)
+    (router(state), db, String::from(run_id))
 }
 
 async fn send(app: &axum::Router, method: Method, uri: &str, body: &str) -> (StatusCode, Json) {
@@ -300,21 +302,21 @@ async fn actions_become_pending_commands_by_the_user() {
                 planned_for: None
             },
             Command::CancelRun {
-                run_id: run_id.clone()
+                run_id: RunId::new(run_id.clone())
             },
             Command::DrainWorker {
-                worker_id: "w1".to_owned()
+                worker_id: WorkerId::new("w1".to_owned())
             },
             Command::ResumeWorker {
-                worker_id: "w1".to_owned()
+                worker_id: WorkerId::new("w1".to_owned())
             },
             Command::CancelTask {
-                run_id: run_id.clone(),
+                run_id: RunId::new(run_id.clone()),
                 task_id: TaskId::new("extract").unwrap(),
                 map_index: None,
             },
             Command::RetryTask {
-                run_id,
+                run_id: RunId::new(run_id),
                 task_id: TaskId::new("extract").unwrap(),
                 map_index: None,
             },
@@ -552,7 +554,7 @@ async fn runs_are_listed_and_read_with_their_tasks_and_attempts() {
     assert_eq!(detail["code_hashes"], json!([]));
 
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
-    db.assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+    db.assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap();
     let (status, attempts) = get(
@@ -799,7 +801,7 @@ async fn workers_are_listed_with_their_state_and_running_attempts() {
     let queues = vec!["large".to_owned()];
     db.register_worker(
         &schedr_db::workers::WorkerRegistration {
-            id: "w1",
+            id: &WorkerId::new("w1"),
             incarnation: "0190a0a0-0000-7000-8000-000000000001",
             protocol_version: "1.0",
             schedr_version: "1.0.0",
@@ -813,7 +815,7 @@ async fn workers_are_listed_with_their_state_and_running_attempts() {
     .await
     .unwrap();
     db.set_worker_state(
-        "w1",
+        &WorkerId::new("w1"),
         schedr_model::WorkerState::Lost,
         ts("2026-10-22T08:02:00Z"),
     )
@@ -844,7 +846,7 @@ async fn deployment_workers(db: &schedr_db::Database) -> serde_json::Value {
     for id in ["w1", "w2", "w3"] {
         db.register_worker(
             &schedr_db::workers::WorkerRegistration {
-                id,
+                id: &WorkerId::new(id),
                 incarnation: "0190a0a0-0000-7000-8000-000000000001",
                 protocol_version: "1.0",
                 schedr_version: "1.0.0",
@@ -859,12 +861,17 @@ async fn deployment_workers(db: &schedr_db::Database) -> serde_json::Value {
         .unwrap();
     }
     let worker = json!({"worker": {"slots": 2}});
-    db.set_worker_node("w1", Some("m-b"), Some("p-2"), Some(&worker))
-        .await
-        .unwrap();
+    db.set_worker_node(
+        &WorkerId::new("w1"),
+        Some("m-b"),
+        Some("p-2"),
+        Some(&worker),
+    )
+    .await
+    .unwrap();
     // What it uses, as its heartbeat said (decision 463).
     db.set_worker_usage(
-        "w1",
+        &WorkerId::new("w1"),
         &schedr_model::usage::WorkerUsage {
             process: schedr_model::usage::NodeUsage {
                 resident_bytes: 50,
@@ -890,7 +897,7 @@ async fn deployment_workers(db: &schedr_db::Database) -> serde_json::Value {
     .await
     .unwrap();
     db.set_worker_warnings(
-        "w1",
+        &WorkerId::new("w1"),
         &[schedr_db::workers::WorkerWarning {
             kind: "fork_server_disabled".to_owned(),
             interpreter: String::new(),
@@ -899,13 +906,17 @@ async fn deployment_workers(db: &schedr_db::Database) -> serde_json::Value {
     )
     .await
     .unwrap();
-    db.set_worker_state("w2", schedr_model::WorkerState::Lost, ts(NOW))
-        .await
-        .unwrap();
+    db.set_worker_state(
+        &WorkerId::new("w2"),
+        schedr_model::WorkerState::Lost,
+        ts(NOW),
+    )
+    .await
+    .unwrap();
     // Offline: deregistered on purpose, kept for good; its old warning colours it no more
     // (decision 130).
     db.set_worker_warnings(
-        "w3",
+        &WorkerId::new("w3"),
         &[schedr_db::workers::WorkerWarning {
             kind: "fork_server_disabled".to_owned(),
             interpreter: String::new(),
@@ -914,9 +925,13 @@ async fn deployment_workers(db: &schedr_db::Database) -> serde_json::Value {
     )
     .await
     .unwrap();
-    db.set_worker_state("w3", schedr_model::WorkerState::Offline, ts(NOW))
-        .await
-        .unwrap();
+    db.set_worker_state(
+        &WorkerId::new("w3"),
+        schedr_model::WorkerState::Offline,
+        ts(NOW),
+    )
+    .await
+    .unwrap();
     worker
 }
 
@@ -1078,7 +1093,7 @@ async fn with_log(endpoint: &str) -> (axum::Router, Database, String, String, Ar
     let queues = vec![];
     db.register_worker(
         &schedr_db::workers::WorkerRegistration {
-            id: "w1",
+            id: &WorkerId::new("w1"),
             incarnation: "0190a0a0-0000-7000-8000-000000000001",
             protocol_version: "1.0",
             schedr_version: "1.0.0",
@@ -1093,13 +1108,13 @@ async fn with_log(endpoint: &str) -> (axum::Router, Database, String, String, Ar
     .unwrap();
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
     let fake = Arc::new(FakeLogs::default());
     let state = ApiState::new(db.clone(), None).with_logs(fake.clone());
-    (router(state), db, run_id, attempt_id, fake)
+    (router(state), db, run_id, String::from(attempt_id), fake)
 }
 
 fn log(worker: &str, size: u64, running: bool, bytes: &[u8]) -> crate::logs::WorkerLog {
@@ -1122,7 +1137,7 @@ async fn a_log_is_read_from_the_worker_that_ran_the_attempt() {
             json!({"error": "try 1 of task `extract` hasn't started yet: no log so far"})
         )
     );
-    db.mark_started(&attempt_id, "spawn", ts(NOW))
+    db.mark_started(&AttemptId::new(&attempt_id), "spawn", ts(NOW))
         .await
         .unwrap();
     fake.answer(Ok(log("w1", 20, true, b"hello\n")));
@@ -1165,7 +1180,7 @@ async fn a_logs_secrets_are_masked_and_never_split_between_parts() {
     // A task may print an address with its password: shown masked, whole lines only, so
     // neither part shows half of it.
     let (app, db, run_id, attempt_id, fake) = with_log("http://w1:8081").await;
-    db.mark_started(&attempt_id, "spawn", ts(NOW))
+    db.mark_started(&AttemptId::new(&attempt_id), "spawn", ts(NOW))
         .await
         .unwrap();
     let uri = format!("/api/v1/runs/{run_id}/tasks/extract/attempts/1/log");
@@ -1228,7 +1243,7 @@ async fn a_tasks_output_is_shown_masked_by_its_texts_and_secret_words() {
 #[tokio::test]
 async fn a_secret_isnt_read_in_pieces_by_a_short_limit_or_a_start_inside_its_line() {
     let (app, db, run_id, attempt_id, fake) = with_log("http://w1:8081").await;
-    db.mark_started(&attempt_id, "spawn", ts(NOW))
+    db.mark_started(&AttemptId::new(&attempt_id), "spawn", ts(NOW))
         .await
         .unwrap();
     let uri = format!("/api/v1/runs/{run_id}/tasks/extract/attempts/1/log");
@@ -1258,7 +1273,7 @@ async fn a_secret_isnt_read_in_pieces_by_a_short_limit_or_a_start_inside_its_lin
 #[tokio::test]
 async fn a_line_longer_than_a_part_is_shown_to_its_last_whitespace_and_says_it_is_cut() {
     let (app, db, run_id, attempt_id, fake) = with_log("http://w1:8081").await;
-    db.mark_started(&attempt_id, "spawn", ts(NOW))
+    db.mark_started(&AttemptId::new(&attempt_id), "spawn", ts(NOW))
         .await
         .unwrap();
     let uri = format!("/api/v1/runs/{run_id}/tasks/extract/attempts/1/log");
@@ -1282,7 +1297,7 @@ async fn a_line_longer_than_a_part_is_shown_to_its_last_whitespace_and_says_it_i
 #[tokio::test]
 async fn a_log_the_worker_lost_or_cant_serve_says_why() {
     let (app, db, run_id, attempt_id, fake) = with_log("http://w1:8081").await;
-    db.mark_started(&attempt_id, "spawn", ts(NOW))
+    db.mark_started(&AttemptId::new(&attempt_id), "spawn", ts(NOW))
         .await
         .unwrap();
     let uri = format!("/api/v1/runs/{run_id}/tasks/extract/attempts/1/log");
@@ -1322,9 +1337,13 @@ async fn a_log_the_worker_lost_or_cant_serve_says_why() {
         )
     );
 
-    db.set_worker_state("w1", schedr_model::WorkerState::Offline, ts(NOW))
-        .await
-        .unwrap();
+    db.set_worker_state(
+        &WorkerId::new("w1"),
+        schedr_model::WorkerState::Offline,
+        ts(NOW),
+    )
+    .await
+    .unwrap();
     let asked = fake.asked.lock().unwrap().len();
     assert_eq!(
         get(&app, &uri).await,
@@ -1351,7 +1370,7 @@ async fn an_attempt_without_a_log_or_endpoint_is_named() {
             json!({"error": format!("task `extract` of run `{run_id}` has no try 2")})
         )
     );
-    db.mark_started(&attempt_id, "spawn", ts(NOW))
+    db.mark_started(&AttemptId::new(&attempt_id), "spawn", ts(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -1375,7 +1394,7 @@ async fn an_attempt_without_a_log_or_endpoint_is_named() {
 async fn an_attempt_that_never_started_has_no_log() {
     let (app, db, run_id, attempt_id, _fake) = with_log("http://w1:8081").await;
     db.end_attempt(
-        &attempt_id,
+        &AttemptId::new(&attempt_id),
         &schedr_db::attempts::AttemptEnd::by_master(schedr_model::AttemptStatus::AssignmentExpired),
         ts(NOW),
     )
@@ -1419,7 +1438,7 @@ async fn the_current_codes_import_errors_are_listed() {
             root: "etl",
             content_hash: "h2",
             schedr_version: "1.0.0",
-            worker_id: "w2",
+            worker_id: &WorkerId::new("w2"),
             parsed_at: ts(NOW),
             files: &files,
         })
@@ -1512,12 +1531,12 @@ async fn a_mapped_tasks_instance_must_be_one_it_has() {
         commands,
         [
             Command::CancelTask {
-                run_id: run_id.clone(),
+                run_id: RunId::new(run_id.clone()),
                 task_id: fetch.clone(),
                 map_index: None,
             },
             Command::CancelTask {
-                run_id: run_id.clone(),
+                run_id: RunId::new(run_id.clone()),
                 task_id: fetch,
                 map_index: Some(1),
             },
@@ -1584,7 +1603,7 @@ async fn map_index_minus_one_on_output_is_the_mapped_tasks_whole_output() {
         reason: None,
         map_sizes: Some(vec![2]),
     };
-    db.update_instances(&run_id, &[done], ts(NOW))
+    db.update_instances(&RunId::new(&run_id), &[done], ts(NOW))
         .await
         .unwrap();
     let whole = get(&app, &path).await;
@@ -1653,7 +1672,7 @@ async fn one_dags_view_shows_its_limits_with_how_many_run() {
     ];
     let (app, db, _run) = api_with(fetch, &instances).await;
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
-    db.assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+    db.assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -1726,7 +1745,7 @@ async fn a_quoted_secret_going_on_over_lines_is_masked_in_each_part() {
     // A quoted value with a newline in it (a PEM key, a shell assignment): a part starting
     // at its second line is masked too, as the whole log is.
     let (app, db, run_id, attempt_id, fake) = with_log("http://w1:8081").await;
-    db.mark_started(&attempt_id, "spawn", ts(NOW))
+    db.mark_started(&AttemptId::new(&attempt_id), "spawn", ts(NOW))
         .await
         .unwrap();
     let uri = format!("/api/v1/runs/{run_id}/tasks/extract/attempts/1/log");
@@ -1741,7 +1760,7 @@ async fn a_quoted_secret_going_on_over_lines_is_masked_in_each_part() {
 async fn a_quoted_secret_begun_far_before_a_part_is_masked_in_it() {
     // Codex: a quoted value open 5000 bytes before the part (more than a 4 KiB context).
     let (app, db, run_id, attempt_id, fake) = with_log("http://w1:8081").await;
-    db.mark_started(&attempt_id, "spawn", ts(NOW))
+    db.mark_started(&AttemptId::new(&attempt_id), "spawn", ts(NOW))
         .await
         .unwrap();
     let uri = format!("/api/v1/runs/{run_id}/tasks/extract/attempts/1/log");
@@ -1963,7 +1982,7 @@ async fn each_roots_connections_are_listed_with_the_tasks_declaring_them() {
             root: "etl",
             content_hash: "h2",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &files,
         })
@@ -2073,7 +2092,9 @@ async fn a_triggers_events_are_masked_as_outputs_are_and_paged() {
             backfill_id: None,
         };
         let id = format!("01a00000-0000-7000-8000-00000000000{i}");
-        db.store_event(&id, &new, &event).await.unwrap();
+        db.store_event(&RunId::new(&id), &new, &event)
+            .await
+            .unwrap();
     }
     let path = format!("/api/v1/dags/{dag}/trigger/events");
     let (status, body) = get(&app, &format!("{path}?limit=1")).await;
@@ -2393,7 +2414,7 @@ fn a_poke_trigger_is_stuck_once_no_call_has_ended_for_three_everies_and_a_heartb
     let record = schedr_db::triggers::TriggerRecord {
         started_at: Some(at(0)),
         last_poked_at: Some(at(20)),
-        ..Default::default()
+        ..schedr_db::triggers::TriggerRecord::unrecorded(DagId::new("sync").unwrap())
     };
     let heartbeat = std::time::Duration::from_secs(10);
     // From the last call's end, 30 s and a 10 s heartbeat.
@@ -2402,7 +2423,7 @@ fn a_poke_trigger_is_stuck_once_no_call_has_ended_for_three_everies_and_a_heartb
     // None ended yet: from its start.
     let fresh = schedr_db::triggers::TriggerRecord {
         started_at: Some(at(0)),
-        ..Default::default()
+        ..schedr_db::triggers::TriggerRecord::unrecorded(DagId::new("sync").unwrap())
     };
     assert!(poke_stuck(&task, &fresh, heartbeat, at(41)));
     // A long-running one can't be told.
@@ -2431,7 +2452,7 @@ async fn a_tasks_attempt_peaks_and_the_dags_p95s_are_read_with_the_limit() {
     assert_eq!(none["limit_bytes"], 100_000_000);
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (attempt_id, _) = db
-        .assign_attempt(&ready[0].instance_id, "w1", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -2517,9 +2538,16 @@ async fn a_triggers_runs_are_listed_and_their_logs_read_from_their_workers_maske
     let instance = "0190a0a0-0000-7000-8000-0000000000a1";
     let runs = "/api/v1/dags/sync/trigger/runs";
     assert_eq!(get(&app, runs).await, (StatusCode::OK, json!({"runs": []})));
-    db.trigger_assigned("sync", instance, "w1", "v1", "h1", ts(NOW))
-        .await
-        .unwrap();
+    db.trigger_assigned(
+        &DagId::new("sync").unwrap(),
+        &TriggerInstanceId::new(instance),
+        &WorkerId::new("w1"),
+        "v1",
+        "h1",
+        ts(NOW),
+    )
+    .await
+    .unwrap();
     let (status, body) = get(&app, runs).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -2552,8 +2580,8 @@ async fn a_triggers_runs_are_listed_and_their_logs_read_from_their_workers_maske
     );
     let ended = "connecting to postgres://etl:hunter22@db/x failed";
     db.trigger_ended(
-        "sync",
-        instance,
+        Some(&DagId::new("sync").unwrap()),
+        &TriggerInstanceId::new(instance),
         TriggerEnd::Failed(ended),
         None,
         (ts(NOW), 20),
@@ -2588,9 +2616,15 @@ async fn an_extensions_version_is_chosen_highest_first_or_as_asked() {
     let (app, db, _run) = api().await;
     let declared = schedr_model::extension::Declarations::default();
     for (version, worker) in [("1.9", "w1"), ("1.10", "w2")] {
-        db.extension_seen("dummy", version, worker, Some((&declared, 10)), ts(NOW))
-            .await
-            .unwrap();
+        db.extension_seen(
+            "dummy",
+            version,
+            &WorkerId::new(worker),
+            Some((&declared, 10)),
+            ts(NOW),
+        )
+        .await
+        .unwrap();
     }
     let (_, list) = get(&app, "/api/v1/extensions").await;
     assert_eq!(list["extensions"][0]["versions"], json!(["1.10", "1.9"]));
@@ -2621,7 +2655,7 @@ async fn an_extensions_version_is_chosen_highest_first_or_as_asked() {
             "of 1.10",
         ),
     ];
-    db.insert_extension_events("w1", &events, 200)
+    db.insert_extension_events(&WorkerId::new("w1"), &events, 200)
         .await
         .unwrap();
     let said = |view: &Json| -> Vec<String> {
@@ -2645,7 +2679,7 @@ async fn an_extensions_version_is_chosen_highest_first_or_as_asked() {
     // B292: a version's attempts only, by the version stored with their statuses.
     let ready = db.ready_instances(ts(NOW)).await.unwrap();
     let (attempt, _) = db
-        .assign_attempt(&ready[0].instance_id, "w2", ts(NOW))
+        .assign_attempt(&ready[0].instance_id, &WorkerId::new("w2"), ts(NOW))
         .await
         .unwrap()
         .unwrap();
@@ -2718,9 +2752,8 @@ async fn a_triggers_view_says_why_it_wasnt_placed_while_it_waits() {
     active.dag = std::sync::Arc::new(serde_json::from_value(dag).unwrap());
     active.paused = false;
     let record = schedr_db::triggers::TriggerRecord {
-        dag_id: active.dag.id.to_string(),
         not_placed: Some("not placed on w2: extension `spark`: password=hunter22".to_owned()),
-        ..schedr_db::triggers::TriggerRecord::default()
+        ..schedr_db::triggers::TriggerRecord::unrecorded(active.dag.id.clone())
     };
     let heartbeat = std::time::Duration::from_secs(5);
     let view = trigger_view(&active, Some(&record), false, heartbeat, ts(NOW)).unwrap();
@@ -2731,7 +2764,7 @@ async fn a_triggers_view_says_why_it_wasnt_placed_while_it_waits() {
         "{said}"
     );
     let running = schedr_db::triggers::TriggerRecord {
-        instance_id: Some("i1".to_owned()),
+        instance_id: Some(TriggerInstanceId::new("i1".to_owned())),
         ..record
     };
     let view = trigger_view(&active, Some(&running), false, heartbeat, ts(NOW)).unwrap();
@@ -2751,7 +2784,7 @@ async fn a_runs_and_a_dags_timelines_are_listed_newest_first_and_masked() {
         message: message.to_owned(),
     };
     let task = About::Run {
-        run_id: run_id.clone(),
+        run_id: RunId::new(run_id.clone()),
         task: Some(("extract".to_owned(), Some(2))),
     };
     db.add_timeline(&[

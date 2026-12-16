@@ -1,6 +1,7 @@
 //! What a `wait_for(RunOf(...))` step reads of another DAG's runs (decision 353).
 
 use jiff::Timestamp;
+use schedr_model::{DagId, RunId, TaskId, TaskInstanceId};
 
 use crate::database::{Database, DbError};
 use crate::query::{db_time, in_tx, on_pool, parse_time, sql};
@@ -9,7 +10,7 @@ use crate::query::{db_time, in_tx, on_pool, parse_time, sql};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OtherRun {
     /// The run's ID.
-    pub run_id: String,
+    pub run_id: RunId,
     /// The run's state, or its task's when the step waits for a task (`queued` for a run whose
     /// tasks aren't made yet, `missing` for a run that ended without that task).
     pub state: String,
@@ -59,8 +60,8 @@ impl Database {
     /// [`DbError`] if the query fails.
     pub async fn runs_of(
         &self,
-        dag: &str,
-        task: Option<&str>,
+        dag: &DagId,
+        task: Option<&TaskId>,
         matching: Matching,
     ) -> Result<Vec<OtherRun>, DbError> {
         // Of the runs planned for the moment only the newest counts (the user's, option C): a
@@ -99,7 +100,7 @@ impl Database {
             let mut statement = crate::query::query_as(sql(backend, query))
                 .bind(dag)
                 .bind(db_time(at))
-                .bind(task.unwrap_or_default());
+                .bind(task.map_or("", TaskId::as_str));
             if let Some(after) = &after {
                 statement = statement.bind(after);
             }
@@ -108,7 +109,7 @@ impl Database {
         rows.into_iter()
             .map(|(run_id, state, ended_at)| {
                 Ok(OtherRun {
-                    run_id,
+                    run_id: run_id.into(),
                     state,
                     ended_at: ended_at.map(|at| parse_time("ended_at", &at)).transpose()?,
                 })
@@ -174,7 +175,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn park_wait(
         &self,
-        instance_id: &str,
+        instance_id: &TaskInstanceId,
         look_at: Timestamp,
         (waits_dag, waits_event): (Option<&str>, Option<&str>),
     ) -> Result<(), DbError> {
@@ -197,7 +198,10 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or the stored time doesn't read.
-    pub async fn ready_since(&self, instance_id: &str) -> Result<Option<Timestamp>, DbError> {
+    pub async fn ready_since(
+        &self,
+        instance_id: &TaskInstanceId,
+    ) -> Result<Option<Timestamp>, DbError> {
         // Only while it may still run: a cancelling one has no turn (agy's fifteenth review of
         // M5.5d2: it timed out as a success).
         const SINCE: &str = concat!(
@@ -225,11 +229,11 @@ impl Database {
     /// [`DbError`] if the query fails or a stored time doesn't read.
     pub async fn succeeded_since(
         &self,
-        of: (&str, Option<&str>),
+        of: (&DagId, Option<&TaskId>),
         started: &str,
         from: RunOfFrom<'_>,
         limit: u32,
-    ) -> Result<Vec<(String, Timestamp, Timestamp)>, DbError> {
+    ) -> Result<Vec<(RunId, Timestamp, Timestamp)>, DbError> {
         self.runs_since(of, started, from, limit, false).await
     }
 
@@ -241,21 +245,21 @@ impl Database {
     /// [`DbError`] if the query fails or a stored time doesn't read.
     pub async fn ended_since(
         &self,
-        of: (&str, Option<&str>),
+        of: (&DagId, Option<&TaskId>),
         from: RunOfFrom<'_>,
         limit: u32,
-    ) -> Result<Vec<(String, Timestamp, Timestamp)>, DbError> {
+    ) -> Result<Vec<(RunId, Timestamp, Timestamp)>, DbError> {
         self.runs_since(of, "", from, limit, true).await
     }
 
     async fn runs_since(
         &self,
-        (dag, task): (&str, Option<&str>),
+        (dag, task): (&DagId, Option<&TaskId>),
         started: &str,
         from: RunOfFrom<'_>,
         limit: u32,
         any_end: bool,
-    ) -> Result<Vec<(String, Timestamp, Timestamp)>, DbError> {
+    ) -> Result<Vec<(RunId, Timestamp, Timestamp)>, DbError> {
         const RUNS_ENDED: &str = "SELECT r.id{text}, {ts<}r.planned_for{>ts}, {ts<}r.ended_at{>ts} FROM runs r \
             WHERE r.dag_id = $1 AND r.state IN ('success', 'failed', 'cancelled') AND r.ended_at >= $2{ts} \
             AND (r.ended_at > $2{ts} OR $4 IS NULL OR r.id > $4{uuid}) \
@@ -283,7 +287,7 @@ impl Database {
             RunOfFrom::Since(at) => (at, None),
             RunOfFrom::After(seen) => (seen.at, Some(seen.run.as_str())),
         };
-        let rows: Vec<(String, String, String)> = on_pool!(self, |pool, backend| {
+        let rows: Vec<(RunId, String, String)> = on_pool!(self, |pool, backend| {
             // What ended for a function is never deduplicated by its events: it may start none,
             // or key them its own way; its cursor alone says what it has had.
             let query = match (task.is_some(), any_end) {
@@ -320,7 +324,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or the stored time doesn't read.
-    pub async fn live_since(&self, dag: &str) -> Result<Option<Timestamp>, DbError> {
+    pub async fn live_since(&self, dag: &DagId) -> Result<Option<Timestamp>, DbError> {
         const SINCE: &str = "SELECT {ts<}live_since{>ts} FROM dag_triggers WHERE dag_id = $1 \
              AND live_since IS NOT NULL";
         let row: Option<(String,)> = on_pool!(self, |pool, backend| {
@@ -339,7 +343,11 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or the stored time doesn't read.
-    pub async fn run_of_seen(&self, dag: &str, source: &str) -> Result<Option<RunOfSeen>, DbError> {
+    pub async fn run_of_seen(
+        &self,
+        dag: &DagId,
+        source: &str,
+    ) -> Result<Option<RunOfSeen>, DbError> {
         const SEEN: &str = "SELECT {ts<}run_of_seen_at{>ts}, run_of_seen_run FROM trigger_progress \
             WHERE dag_id = $1 AND run_of_source = $2 AND run_of_seen_at IS NOT NULL \
             AND run_of_seen_run IS NOT NULL";
@@ -367,7 +375,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn set_run_of_seen(
         &self,
-        dag: &str,
+        dag: &DagId,
         source: &str,
         seen: &RunOfSeen,
     ) -> Result<(), DbError> {
@@ -394,7 +402,7 @@ impl Database {
 pub struct RunOfSeen {
     /// When it (or its task) ended.
     pub at: Timestamp,
-    /// Its run ID.
+    /// Its run ID; an event trigger's call handed an event: that event's ID.
     pub run: String,
 }
 
@@ -416,7 +424,7 @@ impl Database {
     /// [`DbError`] if a statement fails or a stored time doesn't read.
     pub async fn sensor_wait(
         &self,
-        instance_id: &str,
+        instance_id: &TaskInstanceId,
         now: Timestamp,
         by: WaitBy,
     ) -> Result<Option<SensorWait>, DbError> {
@@ -516,7 +524,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn hand_run(
         &self,
-        instance_id: &str,
+        instance_id: &TaskInstanceId,
         run_id: &str,
         ended_at: Timestamp,
     ) -> Result<(), DbError> {
@@ -540,7 +548,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn not_yet(&self, instance_id: &str) -> Result<(), DbError> {
+    pub async fn not_yet(&self, instance_id: &TaskInstanceId) -> Result<(), DbError> {
         const SEEN: &str = "UPDATE task_instances SET waited_run = handed_run, waited_at = handed_at \
              WHERE id = $1{uuid}";
         // A named event handed is kept as passed, in the same transaction: read back behind
@@ -583,7 +591,7 @@ impl Database {
     /// [`DbError`] if a query fails or what is stored doesn't read.
     pub async fn run_result(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task: Option<&schedr_model::TaskId>,
     ) -> Result<Option<serde_json::Value>, DbError> {
         const RUN: &str = "SELECT dag_id, {ts<}planned_for{>ts}, state, {ts<}ended_at{>ts} \
@@ -651,7 +659,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the statement fails.
-    pub async fn hand_trigger_run(&self, dag: &str, seen: &RunOfSeen) -> Result<(), DbError> {
+    pub async fn hand_trigger_run(&self, dag: &DagId, seen: &RunOfSeen) -> Result<(), DbError> {
         // Another run than the one it failed on starts with no failures (Codex's review): those
         // were the dropped run's.
         const HAND: &str = "INSERT INTO trigger_progress (dag_id, failures, run_of_handed_run, \
@@ -678,7 +686,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or the stored time doesn't read.
-    pub async fn trigger_run_handed(&self, dag: &str) -> Result<Option<RunOfSeen>, DbError> {
+    pub async fn trigger_run_handed(&self, dag: &DagId) -> Result<Option<RunOfSeen>, DbError> {
         const READ: &str = "SELECT run_of_handed_run, {ts<}run_of_handed_at{>ts} FROM trigger_progress \
             WHERE dag_id = $1 AND run_of_handed_run IS NOT NULL AND run_of_handed_at IS NOT NULL";
         let row: Option<(String, String)> = on_pool!(self, |pool, backend| {
@@ -709,7 +717,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn pass_trigger_run(
         &self,
-        dag: &str,
+        dag: &DagId,
         source: &str,
         skipped: Option<&str>,
         call: Option<&str>,
@@ -771,7 +779,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn pass_trigger_run_stored(
         &self,
-        dag: &str,
+        dag: &DagId,
         source: &str,
         call: &str,
     ) -> Result<bool, DbError> {
@@ -812,7 +820,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn trigger_call_refused(
         &self,
-        dag: &str,
+        dag: &DagId,
         error: &str,
         not_before: Option<Timestamp>,
     ) -> Result<(), DbError> {

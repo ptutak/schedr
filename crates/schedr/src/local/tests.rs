@@ -1,5 +1,6 @@
 use pretty_assertions::assert_eq;
 use rstest::rstest;
+use schedr_model::DagId;
 use tempfile::TempDir;
 
 use super::*;
@@ -753,7 +754,7 @@ fn a_reported_notification_shows_no_secret() {
     ] {
         let notification = schedr_db::notifications::Notification {
             id: "n1".to_owned(),
-            dag_id: "sync".to_owned(),
+            dag_id: DagId::new("sync".to_owned()).unwrap(),
             channel: "ops".to_owned(),
             kind: "email".to_owned(),
             url: None,

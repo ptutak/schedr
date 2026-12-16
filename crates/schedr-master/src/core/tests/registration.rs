@@ -1,6 +1,7 @@
 //! Tests of a worker's registration.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{AttemptId, WorkerId};
 
 use super::*;
 
@@ -19,7 +20,7 @@ async fn registering_answers_with_the_timing_and_parse_jobs_for_new_roots() {
             cancel_grace_ms: 30_000,
         })
     );
-    assert!(core.is_live("w1"));
+    assert!(core.is_live(&WorkerId::new("w1")));
     assert_eq!(core.dispatcher().workers().get("w1").unwrap().slots, 2);
     // No queues configured: it serves `default`, and is stored so (the Workers page showed
     // none).
@@ -39,7 +40,7 @@ async fn a_second_register_on_the_stream_is_a_bad_message() {
     let mut core = with_dag().await;
     let again = worker_message::Message::Register(register("w1", "i1", vec![]));
     let error = core
-        .handle_in_round("w1", again, ts(NOW))
+        .handle_in_round(&WorkerId::new("w1"), again, ts(NOW))
         .await
         .unwrap_err();
     assert_eq!(
@@ -81,12 +82,16 @@ async fn incompatible_and_duplicate_registrations_are_refused() {
         error.to_string(),
         "registration refused: worker `w1` already has a live stream"
     );
-    core.disconnected("w1", ts(NOW)).await.unwrap();
-    assert!(!core.is_live("w1"));
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
+    assert!(!core.is_live(&WorkerId::new("w1")));
     core.register(&register("w1", "i2", vec![]), ts(NOW))
         .await
         .unwrap();
-    core.disconnected("ghost", ts(NOW)).await.unwrap();
+    core.disconnected(&WorkerId::new("ghost"), ts(NOW))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -103,7 +108,9 @@ async fn journal_entries_are_continued_acknowledged_or_killed() {
         attempt_id: id.to_owned(),
         state: state.into(),
     };
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     let journal = vec![
         entry(&open, pb::JournalState::Running),
         entry(
@@ -133,10 +140,12 @@ async fn journal_entries_are_continued_acknowledged_or_killed() {
         status: pb::AttemptStatus::Success.into(),
         ..pb::Finished::default()
     });
-    core.handle_in_round("w1", finished, later(6))
+    core.handle_in_round(&WorkerId::new("w1"), finished, later(6))
         .await
         .unwrap();
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     let journal = vec![
         entry(&open, pb::JournalState::Finished),
         entry(&open, pb::JournalState::Running),
@@ -153,7 +162,9 @@ async fn journal_entries_are_continued_acknowledged_or_killed() {
             i32::from(pb::AttemptDecision::Kill)
         ]
     );
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     let (registered, _) = core
         .register(
             &register("w2", "i1", vec![entry(&open, pb::JournalState::Running)]),
@@ -177,7 +188,9 @@ async fn a_registration_goes_on_when_adopting_an_attempt_is_refused_for_its_data
     let master_message::Message::AssignTask(assign) = message(&out[0]) else {
         panic!("expected AssignTask")
     };
-    core.disconnected("w1", ts(NOW)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     refuse(
         &core,
         "attempts",
@@ -206,10 +219,15 @@ async fn a_registration_goes_on_when_adopting_an_attempt_is_refused_for_its_data
         output_json: b"null".to_vec(),
         ..pb::Finished::default()
     });
-    core.handle_in_round("w1", finished, later(6))
+    core.handle_in_round(&WorkerId::new("w1"), finished, later(6))
         .await
         .unwrap();
-    let attempt = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let attempt = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(attempt.status, Some(schedr_model::AttemptStatus::Success));
 }
 
@@ -227,13 +245,23 @@ async fn a_wall_clock_jump_takes_nothing_back_and_loses_no_one() {
     };
     STEADY_S.store(5, std::sync::atomic::Ordering::SeqCst);
     core.tick(later(120)).await.unwrap();
-    let open = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let open = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(open.status, None);
-    assert!(core.is_live("w1"));
+    assert!(core.is_live(&WorkerId::new("w1")));
     STEADY_S.store(70, std::sync::atomic::Ordering::SeqCst);
     core.tick(later(121)).await.unwrap();
-    assert!(!core.is_live("w1"));
-    let ended = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    assert!(!core.is_live(&WorkerId::new("w1")));
+    let ended = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert!(ended.status.is_some(), "{ended:?}");
 }
 
@@ -275,7 +303,7 @@ async fn an_extension_task_nobody_offers_waits_then_is_unschedulable_until_one_d
     // w2 alive all along: offering another version, it doesn't run the task.
     for at in (30..=570).step_by(30) {
         let heartbeat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
-        core.handle_in_round("w2", heartbeat, later(at))
+        core.handle_in_round(&WorkerId::new("w2"), heartbeat, later(at))
             .await
             .unwrap();
         core.tick(later(at)).await.unwrap();
@@ -313,16 +341,28 @@ async fn a_new_incarnation_ends_the_started_attempts_it_doesnt_report() {
     // B230): its process may run them until then.
     let mut core = with_dag().await;
     let attempt = started_attempt(&mut core).await;
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     core.register(&register("w1", "i2", vec![]), later(5))
         .await
         .unwrap();
-    assert!(core.is_live("w1"));
+    assert!(core.is_live(&WorkerId::new("w1")));
     core.tick(later(64)).await.unwrap();
-    let open = core.db.attempt(&attempt).await.unwrap().unwrap();
+    let open = core
+        .db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(open.status, None, "held within the old lease");
     core.tick(later(65)).await.unwrap();
-    let ended = core.db.attempt(&attempt).await.unwrap().unwrap();
+    let ended = core
+        .db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(ended.status, Some(schedr_model::AttemptStatus::Lost));
 }
 
@@ -332,11 +372,15 @@ async fn an_old_incarnation_reporting_a_held_attempt_keeps_it() {
     // its journal is told to continue; the hold mustn't end it a lease later.
     let mut core = with_dag().await;
     let attempt = started_attempt(&mut core).await;
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     core.register(&register("w1", "i2", vec![]), later(5))
         .await
         .unwrap();
-    core.disconnected("w1", later(8)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(8))
+        .await
+        .unwrap();
     let journal = running(&attempt, 0);
     let (registered, _) = core
         .register(&register("w1", "i1", journal), later(10))
@@ -351,11 +395,16 @@ async fn an_old_incarnation_reporting_a_held_attempt_keeps_it() {
     let heartbeat = || worker_message::Message::Heartbeat(pb::Heartbeat::default());
     for at in [65, 66, 130] {
         // Alive throughout: its heartbeats keep it from being lost.
-        core.handle_in_round("w1", heartbeat(), later(at))
+        core.handle_in_round(&WorkerId::new("w1"), heartbeat(), later(at))
             .await
             .unwrap();
         core.tick(later(at)).await.unwrap();
-        let open = core.db.attempt(&attempt).await.unwrap().unwrap();
+        let open = core
+            .db
+            .attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(open.status, None, "ended at {at} s");
     }
 }
@@ -366,7 +415,9 @@ async fn another_workers_journal_leaves_a_held_attempt_held() {
     // it) cleared that worker's hold, and the attempt was never ended.
     let mut core = with_dag().await;
     let attempt = started_attempt(&mut core).await;
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     core.register(&register("w1", "i2", vec![]), later(5))
         .await
         .unwrap();
@@ -380,16 +431,21 @@ async fn another_workers_journal_leaves_a_held_attempt_held() {
     );
     let heartbeat = || worker_message::Message::Heartbeat(pb::Heartbeat::default());
     for at in [30, 60, 65] {
-        core.handle_in_round("w1", heartbeat(), later(at))
+        core.handle_in_round(&WorkerId::new("w1"), heartbeat(), later(at))
             .await
             .unwrap();
-        core.handle_in_round("w2", heartbeat(), later(at))
+        core.handle_in_round(&WorkerId::new("w2"), heartbeat(), later(at))
             .await
             .unwrap();
     }
     core.tick(later(65)).await.unwrap();
     assert_eq!(
-        core.db.attempt(&attempt).await.unwrap().unwrap().status,
+        core.db
+            .attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(schedr_model::AttemptStatus::Lost),
         "w2's journal cleared w1's hold"
     );
@@ -399,11 +455,18 @@ async fn another_workers_journal_leaves_a_held_attempt_held() {
 async fn a_reconnect_of_the_same_incarnation_keeps_its_attempts() {
     let mut core = with_dag().await;
     let attempt = started_attempt(&mut core).await;
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     core.register(&register("w1", "i1", vec![]), later(5))
         .await
         .unwrap();
-    let open = core.db.attempt(&attempt).await.unwrap().unwrap();
+    let open = core
+        .db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(open.status, None);
 }
 
@@ -418,7 +481,9 @@ async fn a_register_held_on_its_way_is_refused_and_takes_nothing_back() {
     let master_message::Message::AssignTask(assign) = message(&out[0]) else {
         panic!("expected AssignTask")
     };
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     let stale = pb::Register {
         connection: 0,
         ..register("w1", "i1", vec![])
@@ -426,7 +491,12 @@ async fn a_register_held_on_its_way_is_refused_and_takes_nothing_back() {
     let error = core.register(&stale, later(2)).await.unwrap_err();
     assert!(error.to_string().contains("no newer than"), "{error}");
     core.tick(later(3)).await.unwrap();
-    let open = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let open = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(open.status, None, "taken back by a stale journal");
     core.register(&register("w1", "i1", vec![]), later(4))
         .await
@@ -441,11 +511,18 @@ async fn a_new_incarnation_leaves_unstarted_attempts_to_expire() {
     let master_message::Message::AssignTask(assign) = message(&out[0]) else {
         panic!("expected AssignTask")
     };
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     core.register(&register("w1", "i2", vec![]), later(2))
         .await
         .unwrap();
-    let open = core.db.attempt(&assign.attempt_id).await.unwrap().unwrap();
+    let open = core
+        .db
+        .attempt(&AttemptId::new(&assign.attempt_id))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(open.status, None);
 }
 
@@ -465,7 +542,7 @@ async fn a_registration_that_fails_half_way_leaves_no_live_stream() {
             .is_err()
     );
     assert!(
-        !core.is_live("w1"),
+        !core.is_live(&WorkerId::new("w1")),
         "the next registration must not be refused"
     );
 }
@@ -482,7 +559,9 @@ async fn a_worker_registering_again_gets_the_parse_job_it_held_again() {
     let master_message::Message::AssignParse(held) = message(&first[0]) else {
         panic!("expected AssignParse, got {first:?}")
     };
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     let (_, again) = core
         .register(&register("w1", "i1", vec![]), later(1))
         .await
@@ -510,8 +589,12 @@ async fn a_worker_that_said_it_drains_registering_again_gets_its_job_once() {
         .await
         .unwrap();
     let draining = worker_message::Message::Draining(pb::Draining {});
-    core.handle_in_round("w1", draining, ts(NOW)).await.unwrap();
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.handle_in_round(&WorkerId::new("w1"), draining, ts(NOW))
+        .await
+        .unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     let (_, again) = core
         .register(&register("w1", "i1", vec![]), later(1))
         .await
@@ -526,8 +609,13 @@ async fn a_worker_that_said_it_drains_registering_again_gets_its_job_once() {
 #[tokio::test]
 async fn a_drained_worker_stays_drained_when_it_registers_again() {
     let mut core = with_dag().await;
-    core.db.set_worker_drained("w1", true).await.unwrap();
-    core.disconnected("w1", later(1)).await.unwrap();
+    core.db
+        .set_worker_drained(&WorkerId::new("w1"), true)
+        .await
+        .unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(1))
+        .await
+        .unwrap();
     core.register(&register("w1", "i2", vec![]), later(1))
         .await
         .unwrap();
@@ -548,7 +636,7 @@ async fn a_revert_in_a_registration_that_failed_is_recorded_when_it_registers_ag
     let mut core = with_dag().await;
     let out = core
         .handle_in_round(
-            "w1",
+            &WorkerId::new("w1"),
             worker_message::Message::CodeVersionChanged(pb::CodeVersionChanged {
                 root: Some(root("h2")),
             }),
@@ -563,7 +651,9 @@ async fn a_revert_in_a_registration_that_failed_is_recorded_when_it_registers_ag
     parsed.root = Some(root("h2"));
     core.upload(parsed, later(2)).await.unwrap();
     // w1 reverted to h1 while away; its registration's switch can't be stored this time.
-    core.disconnected("w1", later(3)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(3))
+        .await
+        .unwrap();
     refuse(&core, "root_hashes", "NEW.content_hash = 'h1'").await;
     core.register(&register("w1", "i1", vec![]), later(4))
         .await
@@ -575,7 +665,9 @@ async fn a_revert_in_a_registration_that_failed_is_recorded_when_it_registers_ag
         .execute(pool)
         .await
         .unwrap();
-    core.disconnected("w1", later(5)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(5))
+        .await
+        .unwrap();
     core.register(&register("w1", "i1", vec![]), later(6))
         .await
         .unwrap();
@@ -653,7 +745,10 @@ async fn an_offering_worker_behind_on_code_is_waited_for_as_code() {
     let changed = worker_message::Message::CodeVersionChanged(pb::CodeVersionChanged {
         root: Some(root("h2")),
     });
-    let out = core.handle_in_round("w1", changed, ts(NOW)).await.unwrap();
+    let out = core
+        .handle_in_round(&WorkerId::new("w1"), changed, ts(NOW))
+        .await
+        .unwrap();
     let master_message::Message::AssignParse(job) = message(&out[0]) else {
         panic!("expected AssignParse: {out:?}")
     };
@@ -702,14 +797,14 @@ async fn a_cancelled_unoffered_tasks_wait_is_forgotten() {
 async fn an_unknown_worker_failing_its_first_registration_stays_unknown() {
     let mut core = with_dag_of(&dag_file()).await;
     refuse(&core, "workers", "w9").await;
-    assert!(!core.knows("w9"));
+    assert!(!core.knows(&WorkerId::new("w9")));
     assert!(
         core.register(&register("w9", "i1", vec![]), later(1))
             .await
             .is_err()
     );
     assert!(
-        !core.knows("w9"),
+        !core.knows(&WorkerId::new("w9")),
         "a failed first registration leaves it unknown"
     );
 }
@@ -728,7 +823,7 @@ async fn a_registration_isnt_undone_by_writes_handed_over_before_it() {
         })
     };
     // A first flush: the next one waits its interval.
-    core.handle_in_round("w1", beat(Vec::new()), later(10))
+    core.handle_in_round(&WorkerId::new("w1"), beat(Vec::new()), later(10))
         .await
         .unwrap();
     core.registry_flushed().await;
@@ -740,10 +835,12 @@ async fn a_registration_isnt_undone_by_writes_handed_over_before_it() {
         memory_bytes: 1,
         hosts_lost: 0,
     };
-    core.handle_in_round("w1", beat(vec![old]), later(20))
+    core.handle_in_round(&WorkerId::new("w1"), beat(vec![old]), later(20))
         .await
         .unwrap();
-    core.disconnected("w1", later(21)).await.unwrap();
+    core.disconnected(&WorkerId::new("w1"), later(21))
+        .await
+        .unwrap();
     core.register(&register("w1", "i2", vec![]), later(21))
         .await
         .unwrap();

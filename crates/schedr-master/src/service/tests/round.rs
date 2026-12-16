@@ -1,6 +1,7 @@
 //! Tests of the round.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{AttemptId, WorkerId};
 
 use super::*;
 
@@ -53,7 +54,7 @@ async fn a_cancel_reaches_the_worker_when_a_later_step_of_its_round_fails() {
         .unwrap();
     for _ in 0..100 {
         if db
-            .attempt(&assign.attempt_id)
+            .attempt(&AttemptId::new(&assign.attempt_id))
             .await
             .unwrap()
             .unwrap()
@@ -64,7 +65,7 @@ async fn a_cancel_reaches_the_worker_when_a_later_step_of_its_round_fails() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let run_id = db
-        .attempt(&assign.attempt_id)
+        .attempt(&AttemptId::new(&assign.attempt_id))
         .await
         .unwrap()
         .unwrap()
@@ -109,14 +110,14 @@ async fn a_command_applied_before_its_decision_failed_is_decided_applied_on_the_
     let (hub, db, mut client) = connected().await;
     let (_to_master, _stream) = parsed_worker(&mut client).await;
     let drain = schedr_model::commands::Command::DrainWorker {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
     };
     db.insert_command(&drain, "anna", fixed_now())
         .await
         .unwrap();
     hub.tick().await.unwrap();
     let resume = schedr_model::commands::Command::ResumeWorker {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
     };
     let id = db
         .insert_command(&resume, "anna", fixed_now())
@@ -194,8 +195,12 @@ async fn a_read_before_the_lock_that_fails_doesnt_stop_the_round() {
             .unwrap();
     }
     drop(connection);
-    let outbound = hub.sessions.current("w1").unwrap();
-    hub.queue_results("w1", &outbound, &mut vec![finished_msg(&assign.attempt_id)]);
+    let outbound = hub.sessions.current(&WorkerId::new("w1")).unwrap();
+    hub.queue_results(
+        &WorkerId::new("w1"),
+        &outbound,
+        &mut vec![finished_msg(&assign.attempt_id)],
+    );
     Box::pin(hub.round_results((hub.clock)())).await.unwrap();
     assert!(hub.queued_results().is_empty(), "the queue moved on");
 }
@@ -258,7 +263,9 @@ async fn idle_rounds_settle_writing_nothing_and_asking_for_no_follow_up() {
             "idle round {n} asked for another"
         );
         assert_eq!(db.writes_ended(), writes, "idle round {n} wrote");
-        db.worker_seen("w1", fixed_now()).await.unwrap();
+        db.worker_seen(&WorkerId::new("w1"), fixed_now())
+            .await
+            .unwrap();
     }
 }
 

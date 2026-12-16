@@ -10,6 +10,7 @@
 //! runs) and a schedr version at least that of the parse the task's DAG version came from
 //! (see archive/PROJECT.md, Code versions and change detection, and Upgrades and compatibility).
 
+use schedr_model::{AttemptId, TriggerInstanceId, WorkerId};
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
@@ -33,11 +34,20 @@ pub enum WorkerState {
     Draining,
 }
 
+/// An extension at a version: one a worker offers, or one a task asks for.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ExtensionRef {
+    /// Its name.
+    pub name: String,
+    /// Its version, matched exactly (decision 527).
+    pub version: String,
+}
+
 /// A registered worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worker {
     /// Its ID.
-    pub id: String,
+    pub id: WorkerId,
     /// The incarnation of its agent process.
     pub incarnation: String,
     /// The queues it serves.
@@ -55,14 +65,14 @@ pub struct Worker {
     /// Its state.
     pub state: WorkerState,
     /// The attempts assigned to it and not finished, on its task slots.
-    pub attempts: BTreeSet<String>,
+    pub attempts: BTreeSet<AttemptId>,
     /// The wait steps assigned to it and not finished, on its watcher slots.
-    pub wait_steps: BTreeSet<String>,
-    /// Those of them that are pokes: a drain moves them at once.
-    pub pokes: BTreeSet<String>,
-    /// Those of them that are trigger runs: rebuilt from the database by
+    pub wait_steps: BTreeSet<AttemptId>,
+    /// Those of the wait steps that are pokes: a drain moves them at once.
+    pub pokes: BTreeSet<AttemptId>,
+    /// The trigger runs on its watcher slots, beside the wait steps: rebuilt from the database by
     /// [`Workers::set_triggers`], never kept apart from it (agy's sixth review of M5.3j).
-    pub triggers: BTreeSet<String>,
+    pub triggers: BTreeSet<TriggerInstanceId>,
     /// When it was last given a task.
     pub last_assigned: Option<Timestamp>,
     /// Its schedr version, when known.
@@ -172,11 +182,17 @@ impl Worker {
             .saturating_sub(u32::try_from(self.attempts.len()).unwrap_or(u32::MAX))
     }
 
+    /// Its watcher slots taken: by wait steps and by trigger runs.
+    #[must_use]
+    pub fn watched(&self) -> usize {
+        self.wait_steps.len() + self.triggers.len()
+    }
+
     /// Its free watcher slots.
     #[must_use]
     pub fn free_watcher_slots(&self) -> u32 {
         self.watcher_slots
-            .saturating_sub(u32::try_from(self.wait_steps.len()).unwrap_or(u32::MAX))
+            .saturating_sub(u32::try_from(self.watched()).unwrap_or(u32::MAX))
     }
 
     fn free_for(&self, needs: Needs<'_>) -> u32 {
@@ -205,7 +221,7 @@ impl Worker {
 /// The registered workers.
 #[derive(Debug, Clone, Default)]
 pub struct Workers {
-    workers: BTreeMap<String, Worker>,
+    workers: BTreeMap<WorkerId, Worker>,
 }
 
 impl Workers {
@@ -226,7 +242,13 @@ impl Workers {
     /// Registers a worker (or its new incarnation, which starts with no attempts). Returns
     /// whether the set of workers changed (a new worker or a restart), which gives
     /// `unschedulable` tasks another chance.
-    pub fn register(&mut self, id: &str, incarnation: &str, queues: &[String], slots: u32) -> bool {
+    pub fn register(
+        &mut self,
+        id: &WorkerId,
+        incarnation: &str,
+        queues: &[String],
+        slots: u32,
+    ) -> bool {
         let queues: BTreeSet<String> = if queues.is_empty() {
             BTreeSet::from([DEFAULT_QUEUE.to_owned()])
         } else {
@@ -244,9 +266,9 @@ impl Workers {
             return false;
         }
         self.workers.insert(
-            id.to_owned(),
+            WorkerId::new(id.to_owned()),
             Worker {
-                id: id.to_owned(),
+                id: WorkerId::new(id.to_owned()),
                 incarnation: incarnation.to_owned(),
                 queues,
                 slots,
@@ -403,7 +425,11 @@ impl Workers {
     /// a stream would be dropped and wait for its return or loss (Grok's review of B240); one
     /// disconnected still counts as eligible, so the task waits rather than being unschedulable.
     #[must_use]
-    pub fn pick<'a>(&'a self, needs: Needs<'a>, excluded: &BTreeSet<String>) -> Option<&'a str> {
+    pub fn pick<'a>(
+        &'a self,
+        needs: Needs<'a>,
+        excluded: &BTreeSet<WorkerId>,
+    ) -> Option<&'a WorkerId> {
         self.eligible(needs)
             .filter(|w| w.connected && w.free_for(needs) > 0 && !excluded.contains(&w.id))
             .min_by(|a, b| {
@@ -415,14 +441,14 @@ impl Workers {
                     .then(a.last_assigned.cmp(&b.last_assigned))
                     .then(a.id.cmp(&b.id))
             })
-            .map(|w| w.id.as_str())
+            .map(|w| &w.id)
     }
 
     /// `id` offers `extensions` (its registration's), all of them in place of what it offered.
-    pub fn set_extensions(&mut self, id: &str, extensions: BTreeSet<(String, String)>) {
+    pub fn set_extensions(&mut self, id: &str, extensions: BTreeSet<ExtensionRef>) {
         if let Some(worker) = self.workers.get_mut(id) {
             let mut by_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-            for (name, version) in extensions {
+            for ExtensionRef { name, version } in extensions {
                 by_name.entry(name).or_default().insert(version);
             }
             worker.extensions = by_name;
@@ -435,15 +461,21 @@ impl Workers {
     }
 
     /// Takes a slot of `worker` for `attempt`.
-    pub fn reserve(&mut self, worker: &str, attempt: &str, now: Timestamp) {
+    pub fn reserve(&mut self, worker: &WorkerId, attempt: &AttemptId, now: Timestamp) {
         if let Some(w) = self.workers.get_mut(worker) {
             w.attempts.insert(attempt.to_owned());
             w.last_assigned = Some(now);
         }
     }
 
-    /// Takes a watcher slot of `worker` for `attempt`.
-    pub fn reserve_wait_step(&mut self, worker: &str, attempt: &str, poke: bool, now: Timestamp) {
+    /// Takes a watcher slot of `worker` for a wait step's `attempt`.
+    pub fn reserve_wait_step(
+        &mut self,
+        worker: &WorkerId,
+        attempt: &AttemptId,
+        poke: bool,
+        now: Timestamp,
+    ) {
         if let Some(w) = self.workers.get_mut(worker) {
             w.wait_steps.insert(attempt.to_owned());
             if poke {
@@ -455,26 +487,26 @@ impl Workers {
 
     /// Takes a watcher slot of `worker` for the trigger run `instance`, until the next
     /// [`Self::set_triggers`] says whether the database has it.
-    pub fn reserve_trigger(&mut self, worker: &str, instance: &str, now: Timestamp) {
-        self.reserve_wait_step(worker, instance, false, now);
+    pub fn reserve_trigger(
+        &mut self,
+        worker: &WorkerId,
+        instance: &TriggerInstanceId,
+        now: Timestamp,
+    ) {
         if let Some(w) = self.workers.get_mut(worker) {
             w.triggers.insert(instance.to_owned());
+            w.last_assigned = Some(now);
         }
     }
 
     /// Sets the trigger runs holding each worker's watcher slots to `held` (a worker not in it
     /// holds none): what the database says, so memory follows every write, rolled back or not
     /// (agy's sixth review of M5.3j, the user's A). Whether any slot was freed.
-    pub fn set_triggers(&mut self, held: &BTreeMap<String, BTreeSet<String>>) -> bool {
+    pub fn set_triggers(&mut self, held: &BTreeMap<WorkerId, BTreeSet<TriggerInstanceId>>) -> bool {
         let mut freed = false;
         for (id, worker) in &mut self.workers {
             let new = held.get(id).cloned().unwrap_or_default();
-            for gone in worker.triggers.difference(&new) {
-                freed |= worker.wait_steps.remove(gone);
-            }
-            for came in new.difference(&worker.triggers) {
-                worker.wait_steps.insert(came.clone());
-            }
+            freed |= !worker.triggers.is_subset(&new);
             worker.triggers = new;
         }
         freed
@@ -497,12 +529,12 @@ impl Workers {
     /// Whether a worker other than `worker` holds `attempt` (a task's slot, a wait step's or a
     /// trigger's).
     #[must_use]
-    pub fn held_by_another(&self, worker: &str, attempt: &str) -> bool {
+    pub fn held_by_another(&self, worker: &WorkerId, attempt: &str) -> bool {
         self.workers.values().any(|w| {
             w.id != worker
                 && (w.attempts.contains(attempt)
                     || w.wait_steps.contains(attempt)
-                    || w.pokes.contains(attempt))
+                    || w.triggers.contains(attempt))
         })
     }
 

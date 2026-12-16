@@ -3,6 +3,7 @@
 //! step waiting in a run matches one posted since its run started.
 
 use jiff::{SignedDuration, Timestamp};
+use schedr_model::{DagId, TaskInstanceId};
 use uuid::Uuid;
 
 use crate::database::{Database, DbError};
@@ -506,7 +507,7 @@ impl Database {
     pub async fn named_events_unseen(
         &self,
         wanted: &Wanted<'_>,
-        dag_id: &str,
+        dag_id: &DagId,
         since: Timestamp,
         limit: u32,
     ) -> Result<Vec<NamedEvent>, DbError> {
@@ -539,7 +540,7 @@ impl Database {
     pub async fn named_event_unpassed(
         &self,
         wanted: &Wanted<'_>,
-        dag_id: &str,
+        dag_id: &DagId,
         since: Timestamp,
     ) -> Result<Option<NamedEvent>, DbError> {
         let query = one_per_key(
@@ -569,7 +570,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn forget_passed_before(
         &self,
-        dag_id: &str,
+        dag_id: &DagId,
         of: &schedr_model::task::EventOf,
         before: Timestamp,
     ) -> Result<u64, DbError> {
@@ -604,7 +605,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or the time doesn't read.
-    pub async fn passed_floor(&self, dag_id: &str) -> Result<Option<Timestamp>, DbError> {
+    pub async fn passed_floor(&self, dag_id: &DagId) -> Result<Option<Timestamp>, DbError> {
         const FLOOR: &str = "SELECT {ts<}passed_floor{>ts} FROM trigger_progress WHERE dag_id = $1";
         let floor: Option<Option<String>> = on_pool!(self, |pool, backend| {
             crate::query::query_scalar(sql(backend, FLOOR))
@@ -672,7 +673,7 @@ impl Database {
         (wanted, key): (&Wanted<'_>, Option<&str>),
         (since, until): (Timestamp, Timestamp),
         after: Timestamp,
-        (back, instance_id): (SignedDuration, &str),
+        (back, instance_id): (SignedDuration, &TaskInstanceId),
     ) -> Result<Option<NamedEvent>, DbError> {
         let query = one_per_key(
             &format!(

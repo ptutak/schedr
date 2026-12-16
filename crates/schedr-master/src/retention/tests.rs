@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::DagId;
 
 use super::*;
 
@@ -142,7 +143,7 @@ async fn a_pass_ages_parcels_with_the_inbox_and_forgets_what_no_one_may_ask_of()
         .await
         .unwrap();
     db.set_depot_readers(
-        "intake",
+        &DagId::new("intake").unwrap(),
         &[schedr_db::parcels::DepotReader {
             depot: "orders".to_owned(),
             senders: vec![schedr_model::parcels::SenderPattern::new("*/*").unwrap()],
@@ -222,7 +223,7 @@ async fn a_pass_settles_a_copy_whose_run_is_gone() {
         .unwrap();
     let senders = vec![schedr_model::parcels::SenderPattern::new("*/*").unwrap()];
     db.set_depot_readers(
-        "intake",
+        &DagId::new("intake").unwrap(),
         &[schedr_db::parcels::DepotReader {
             depot: "orders".to_owned(),
             senders: senders.clone(),
@@ -257,7 +258,7 @@ async fn a_pass_settles_a_copy_whose_run_is_gone() {
     .await
     .unwrap();
     let take = Take {
-        dag_id: "intake",
+        dag_id: &DagId::new("intake").unwrap(),
         source: Source::Depot("orders"),
         senders: &senders,
         key: None,
@@ -299,7 +300,7 @@ async fn a_pass_promotes_the_room_its_settling_freed() {
         .unwrap();
     let senders = vec![schedr_model::parcels::SenderPattern::new("*/*").unwrap()];
     db.set_depot_readers(
-        "intake",
+        &DagId::new("intake").unwrap(),
         &[schedr_db::parcels::DepotReader {
             depot: "orders".to_owned(),
             senders: senders.clone(),
@@ -336,7 +337,7 @@ async fn a_pass_promotes_the_room_its_settling_freed() {
     .await
     .unwrap();
     let take = Take {
-        dag_id: "intake",
+        dag_id: &DagId::new("intake").unwrap(),
         source: Source::Depot("orders"),
         senders: &senders,
         key: None,

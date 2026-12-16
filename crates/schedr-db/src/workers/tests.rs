@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 
 use super::*;
 
@@ -13,7 +14,7 @@ async fn migrated() -> Database {
 }
 
 fn registration<'a>(
-    id: &'a str,
+    id: &'a WorkerId,
     incarnation: &'a str,
     queues: &'a [String],
 ) -> WorkerRegistration<'a> {
@@ -34,7 +35,11 @@ async fn a_registration_is_recorded_and_listed() {
     let db = migrated().await;
     let queues = vec!["large".to_owned()];
     db.register_worker(
-        &registration("w1", "0190a0a0-0000-7000-8000-000000000001", &queues),
+        &registration(
+            &WorkerId::new("w1"),
+            "0190a0a0-0000-7000-8000-000000000001",
+            &queues,
+        ),
         ts("2026-10-22T08:00:00Z"),
     )
     .await
@@ -43,7 +48,7 @@ async fn a_registration_is_recorded_and_listed() {
     assert_eq!(
         workers,
         [WorkerRecord {
-            id: "w1".to_owned(),
+            id: WorkerId::new("w1".to_owned()),
             incarnation: "0190a0a0-0000-7000-8000-000000000001".to_owned(),
             state: WorkerState::Active,
             protocol_version: "1.0".to_owned(),
@@ -68,7 +73,8 @@ async fn a_registration_is_recorded_and_listed() {
 async fn a_workers_hosts_are_replaced_by_each_heartbeat_and_forgotten_at_registration() {
     let db = migrated().await;
     let queues = vec!["default".to_owned()];
-    let worker = registration("w1", "0190a0a0-0000-7000-8000-000000000001", &queues);
+    let id = WorkerId::new("w1");
+    let worker = registration(&id, "0190a0a0-0000-7000-8000-000000000001", &queues);
     db.register_worker(&worker, ts("2026-10-22T08:00:00Z"))
         .await
         .unwrap();
@@ -80,14 +86,16 @@ async fn a_workers_hosts_are_replaced_by_each_heartbeat_and_forgotten_at_registr
         memory_bytes: 1 << 40,
         hosts_lost: 3,
     };
-    db.set_worker_hosts("w1", std::slice::from_ref(&host))
+    db.set_worker_hosts(&WorkerId::new("w1"), std::slice::from_ref(&host))
         .await
         .unwrap();
     assert_eq!(db.workers().await.unwrap()[0].watcher_hosts, [host]);
-    db.set_worker_hosts("w1", &[]).await.unwrap();
+    db.set_worker_hosts(&WorkerId::new("w1"), &[])
+        .await
+        .unwrap();
     assert_eq!(db.workers().await.unwrap()[0].watcher_hosts, []);
     db.set_worker_hosts(
-        "w1",
+        &WorkerId::new("w1"),
         &[WatcherHostRecord {
             code: "abc".to_owned(),
             wait_steps: 0,
@@ -110,7 +118,11 @@ async fn a_workers_hosts_are_replaced_by_each_heartbeat_and_forgotten_at_registr
 async fn a_workers_warnings_are_replaced_by_each_report() {
     let db = migrated().await;
     db.register_worker(
-        &registration("w1", "0190a0a0-0000-7000-8000-000000000001", &[]),
+        &registration(
+            &WorkerId::new("w1"),
+            "0190a0a0-0000-7000-8000-000000000001",
+            &[],
+        ),
         ts("2026-10-22T08:00:00Z"),
     )
     .await
@@ -120,11 +132,13 @@ async fn a_workers_warnings_are_replaced_by_each_report() {
         interpreter: "python".to_owned(),
         message: "the preloaded fork server is disabled".to_owned(),
     };
-    db.set_worker_warnings("w1", std::slice::from_ref(&disabled))
+    db.set_worker_warnings(&WorkerId::new("w1"), std::slice::from_ref(&disabled))
         .await
         .unwrap();
     assert_eq!(db.workers().await.unwrap()[0].warnings, [disabled]);
-    db.set_worker_warnings("w1", &[]).await.unwrap();
+    db.set_worker_warnings(&WorkerId::new("w1"), &[])
+        .await
+        .unwrap();
     assert_eq!(db.workers().await.unwrap()[0].warnings, []);
 }
 
@@ -132,17 +146,25 @@ async fn a_workers_warnings_are_replaced_by_each_report() {
 async fn heartbeats_states_and_a_new_incarnation_are_recorded() {
     let db = migrated().await;
     db.register_worker(
-        &registration("w1", "0190a0a0-0000-7000-8000-000000000001", &[]),
+        &registration(
+            &WorkerId::new("w1"),
+            "0190a0a0-0000-7000-8000-000000000001",
+            &[],
+        ),
         ts("2026-10-22T08:00:00Z"),
     )
     .await
     .unwrap();
-    db.worker_seen("w1", ts("2026-10-22T08:00:10Z"))
+    db.worker_seen(&WorkerId::new("w1"), ts("2026-10-22T08:00:10Z"))
         .await
         .unwrap();
-    db.set_worker_state("w1", WorkerState::Disconnected, ts("2026-10-22T08:00:20Z"))
-        .await
-        .unwrap();
+    db.set_worker_state(
+        &WorkerId::new("w1"),
+        WorkerState::Disconnected,
+        ts("2026-10-22T08:00:20Z"),
+    )
+    .await
+    .unwrap();
     let worker = &db.workers().await.unwrap()[0];
     assert_eq!(worker.last_heartbeat_at, ts("2026-10-22T08:00:10Z"));
     assert_eq!(
@@ -150,9 +172,13 @@ async fn heartbeats_states_and_a_new_incarnation_are_recorded() {
         (WorkerState::Disconnected, None)
     );
 
-    db.set_worker_state("w1", WorkerState::Lost, ts("2026-10-22T08:01:30Z"))
-        .await
-        .unwrap();
+    db.set_worker_state(
+        &WorkerId::new("w1"),
+        WorkerState::Lost,
+        ts("2026-10-22T08:01:30Z"),
+    )
+    .await
+    .unwrap();
     let worker = &db.workers().await.unwrap()[0];
     assert_eq!(
         (worker.state, worker.offline_at),
@@ -160,7 +186,11 @@ async fn heartbeats_states_and_a_new_incarnation_are_recorded() {
     );
 
     db.register_worker(
-        &registration("w1", "0190a0a0-0000-7000-8000-000000000002", &[]),
+        &registration(
+            &WorkerId::new("w1"),
+            "0190a0a0-0000-7000-8000-000000000002",
+            &[],
+        ),
         ts("2026-10-22T08:05:00Z"),
     )
     .await
@@ -178,7 +208,11 @@ async fn heartbeats_states_and_a_new_incarnation_are_recorded() {
 async fn queues_that_dont_read_are_reported() {
     let db = migrated().await;
     db.register_worker(
-        &registration("w1", "0190a0a0-0000-7000-8000-000000000001", &[]),
+        &registration(
+            &WorkerId::new("w1"),
+            "0190a0a0-0000-7000-8000-000000000001",
+            &[],
+        ),
         ts("2026-10-22T08:00:00Z"),
     )
     .await
@@ -198,53 +232,87 @@ async fn queues_that_dont_read_are_reported() {
 async fn a_drain_is_kept_until_resumed_even_across_registrations() {
     let db = migrated().await;
     assert!(
-        !db.set_worker_drained("w1", true).await.unwrap(),
+        !db.set_worker_drained(&WorkerId::new("w1"), true)
+            .await
+            .unwrap(),
         "unknown worker"
     );
-    assert!(!db.worker_drained("w1").await.unwrap());
+    assert!(!db.worker_drained(&WorkerId::new("w1")).await.unwrap());
     db.register_worker(
-        &registration("w1", "0190a0a0-0000-7000-8000-000000000001", &[]),
+        &registration(
+            &WorkerId::new("w1"),
+            "0190a0a0-0000-7000-8000-000000000001",
+            &[],
+        ),
         ts("2026-10-22T08:00:00Z"),
     )
     .await
     .unwrap();
-    assert!(db.set_worker_drained("w1", true).await.unwrap());
+    assert!(
+        db.set_worker_drained(&WorkerId::new("w1"), true)
+            .await
+            .unwrap()
+    );
     db.register_worker(
-        &registration("w1", "0190a0a0-0000-7000-8000-000000000002", &[]),
+        &registration(
+            &WorkerId::new("w1"),
+            "0190a0a0-0000-7000-8000-000000000002",
+            &[],
+        ),
         ts("2026-10-22T08:05:00Z"),
     )
     .await
     .unwrap();
-    assert!(db.worker_drained("w1").await.unwrap());
+    assert!(db.worker_drained(&WorkerId::new("w1")).await.unwrap());
     assert!(db.workers().await.unwrap()[0].drained);
-    assert_eq!(db.resume_worker("w1").await.unwrap(), Some(true));
-    assert!(!db.worker_drained("w1").await.unwrap());
-    assert_eq!(db.resume_worker("w1").await.unwrap(), Some(false));
-    assert_eq!(db.resume_worker("w9").await.unwrap(), None);
-    db.set_worker_drained("w1", false).await.unwrap();
+    assert_eq!(
+        db.resume_worker(&WorkerId::new("w1")).await.unwrap(),
+        Some(true)
+    );
+    assert!(!db.worker_drained(&WorkerId::new("w1")).await.unwrap());
+    assert_eq!(
+        db.resume_worker(&WorkerId::new("w1")).await.unwrap(),
+        Some(false)
+    );
+    assert_eq!(db.resume_worker(&WorkerId::new("w9")).await.unwrap(), None);
+    db.set_worker_drained(&WorkerId::new("w1"), false)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn a_workers_log_endpoint_is_read_with_its_state() {
     let db = migrated().await;
-    assert_eq!(db.worker_log_endpoint("w1").await.unwrap(), None);
-    let mut registered = registration("w1", "0190a0a0-0000-7000-8000-000000000001", &[]);
+    assert_eq!(
+        db.worker_log_endpoint(&WorkerId::new("w1")).await.unwrap(),
+        None
+    );
+    let id = WorkerId::new("w1");
+    let mut registered = registration(&id, "0190a0a0-0000-7000-8000-000000000001", &[]);
     registered.log_endpoint = "https://w-0.schedr-worker:8081";
     db.register_worker(&registered, ts("2026-10-22T08:00:00Z"))
         .await
         .unwrap();
     assert_eq!(
-        db.worker_log_endpoint("w1").await.unwrap(),
+        db.worker_log_endpoint(&WorkerId::new("w1")).await.unwrap(),
         Some((
             WorkerState::Active,
             "https://w-0.schedr-worker:8081".to_owned()
         ))
     );
-    db.set_worker_state("w1", WorkerState::Lost, ts("2026-10-22T08:02:00Z"))
-        .await
-        .unwrap();
+    db.set_worker_state(
+        &WorkerId::new("w1"),
+        WorkerState::Lost,
+        ts("2026-10-22T08:02:00Z"),
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        db.worker_log_endpoint("w1").await.unwrap().unwrap().0,
+        db.worker_log_endpoint(&WorkerId::new("w1"))
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
         WorkerState::Lost
     );
 }

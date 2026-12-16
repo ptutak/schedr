@@ -10,8 +10,11 @@ use std::str::FromStr;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
+mod assigned;
 #[cfg(test)]
 mod tests;
+
+pub use assigned::{AttemptId, RunId, TaskInstanceId, TriggerInstanceId, WorkerId};
 
 /// The longest allowed identifier, in bytes.
 pub const MAX_ID_LEN: usize = 250;
@@ -306,6 +309,102 @@ macro_rules! id_conversions {
         }
     };
 }
+
+/// `$ty` as SQL text, as its string was (`sqlx`, schedr-db's feature): a stored one is checked
+/// as it is read, a row holding one that isn't valid failing to decode, naming its column.
+#[cfg(feature = "sqlx")]
+macro_rules! bound_as_text {
+    ($ty:ident) => {
+        impl<DB: sqlx::Database> sqlx::Type<DB> for $ty
+        where
+            String: sqlx::Type<DB>,
+        {
+            fn type_info() -> DB::TypeInfo {
+                <String as sqlx::Type<DB>>::type_info()
+            }
+
+            fn compatible(ty: &DB::TypeInfo) -> bool {
+                <String as sqlx::Type<DB>>::compatible(ty)
+            }
+        }
+
+        impl<'q, DB: sqlx::Database> sqlx::Encode<'q, DB> for $ty
+        where
+            String: sqlx::Encode<'q, DB>,
+        {
+            fn encode_by_ref(
+                &self,
+                buf: &mut <DB as sqlx::Database>::ArgumentBuffer,
+            ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+                self.0.encode_by_ref(buf)
+            }
+
+            fn size_hint(&self) -> usize {
+                self.0.size_hint()
+            }
+        }
+
+        impl<'r, DB: sqlx::Database> sqlx::Decode<'r, DB> for $ty
+        where
+            String: sqlx::Decode<'r, DB>,
+        {
+            fn decode(
+                value: <DB as sqlx::Database>::ValueRef<'r>,
+            ) -> Result<Self, sqlx::error::BoxDynError> {
+                Ok(Self::new(<String as sqlx::Decode<'r, DB>>::decode(value)?)?)
+            }
+        }
+    };
+}
+
+#[cfg(feature = "sqlx")]
+bound_as_text!(DagId);
+#[cfg(feature = "sqlx")]
+bound_as_text!(TaskId);
+
+/// `$ty` compared with the string it holds, either way round.
+macro_rules! compared_with_strings {
+    ($ty:ident) => {
+        impl PartialEq<str> for $ty {
+            fn eq(&self, other: &str) -> bool {
+                self.0 == other
+            }
+        }
+
+        impl PartialEq<&str> for $ty {
+            fn eq(&self, other: &&str) -> bool {
+                self.0 == *other
+            }
+        }
+
+        impl PartialEq<String> for $ty {
+            fn eq(&self, other: &String) -> bool {
+                &self.0 == other
+            }
+        }
+
+        impl PartialEq<$ty> for str {
+            fn eq(&self, other: &$ty) -> bool {
+                self == other.0
+            }
+        }
+
+        impl PartialEq<$ty> for &str {
+            fn eq(&self, other: &$ty) -> bool {
+                *self == other.0
+            }
+        }
+
+        impl PartialEq<$ty> for String {
+            fn eq(&self, other: &$ty) -> bool {
+                *self == other.0
+            }
+        }
+    };
+}
+
+compared_with_strings!(DagId);
+compared_with_strings!(TaskId);
 
 id_conversions!(DagId, r"^[A-Za-z0-9_.:/#-]+$", MAX_ID_LEN);
 id_conversions!(

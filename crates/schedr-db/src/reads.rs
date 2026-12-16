@@ -3,12 +3,14 @@
 //! The webserver reads the database directly (with a read-only role in production) and never
 //! writes scheduling state; actions are command rows (see archive/PROJECT.md, Web UI and CLI).
 
+use schedr_model::AttemptId;
+use schedr_model::{
+    AttemptStatus, CleanupResult, DagId, RunId, RunKind, RunState, TaskId, TaskInstanceState,
+    WorkerId,
+};
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use schedr_model::{
-    AttemptStatus, CleanupResult, DagId, RunKind, RunState, TaskId, TaskInstanceState,
-};
 
 use crate::database::{Database, DbError};
 use crate::query::{
@@ -36,7 +38,7 @@ pub const MAX_RUNS: u32 = 500;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRecord {
     /// Its ID.
-    pub id: String,
+    pub id: RunId,
     /// The DAG.
     pub dag_id: DagId,
     /// Who or what created it.
@@ -59,7 +61,7 @@ pub struct RunRecord {
     pub late_failure: Option<String>,
     /// The run whose `TriggerDagOperator` started it (a `chained` run), or whose success started
     /// it (a `RunOf` trigger's).
-    pub parent_run_id: Option<String>,
+    pub parent_run_id: Option<RunId>,
     /// Its backfill and its place in it (a `backfill` run).
     pub backfill: Option<BackfillPlace>,
 }
@@ -135,11 +137,11 @@ impl CleanupRecord {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AttemptRecord {
     /// Its ID.
-    pub id: String,
+    pub id: AttemptId,
     /// Its try number.
     pub try_number: u32,
     /// The worker it ran on.
-    pub worker_id: Option<String>,
+    pub worker_id: Option<WorkerId>,
     /// How it ended; `None` while it runs.
     pub status: Option<AttemptStatus>,
     /// The process's exit code.
@@ -167,7 +169,7 @@ pub struct AttemptRecord {
     /// Its cleanup (empty for a task without one).
     pub cleanup: CleanupRecord,
     /// The run a `TriggerDagOperator`'s attempt started (no worker runs it).
-    pub chained_run_id: Option<String>,
+    pub chained_run_id: Option<RunId>,
     /// The statuses it reported, oldest first (decision 513).
     pub statuses: Vec<crate::reports::AttemptStatus>,
     /// The links it reported.
@@ -427,7 +429,7 @@ pub struct RunFilter {
     /// a scheduler round triggers its runs at the same moment).
     pub before: Option<Timestamp>,
     /// The last run shown, with `before` (ignored without it).
-    pub before_run: Option<String>,
+    pub before_run: Option<RunId>,
     /// At most this many (capped at [`MAX_RUNS`]).
     pub limit: u32,
     /// Past this many first (a numbered page's runs, M5.2j); 0 for the first.
@@ -439,7 +441,7 @@ pub struct RunFilter {
     /// it with a greater ID than `after_run`.
     pub after: Option<Timestamp>,
     /// The run at `after` (ignored without it).
-    pub after_run: Option<String>,
+    pub after_run: Option<RunId>,
 }
 
 impl RunFilter {
@@ -453,9 +455,19 @@ impl RunFilter {
         const FIRST: &str = "0001-01-01T00:00:00.000000Z";
         const LAST: &str = "9999-12-31T23:59:59.999999Z";
         let (at, run, end, edge) = if self.ascending {
-            (self.after, self.after_run.as_deref(), FIRST, HIGHEST)
+            (
+                self.after,
+                self.after_run.as_ref().map(RunId::as_str),
+                FIRST,
+                HIGHEST,
+            )
         } else {
-            (self.before, self.before_run.as_deref(), LAST, LOWEST)
+            (
+                self.before,
+                self.before_run.as_ref().map(RunId::as_str),
+                LAST,
+                LOWEST,
+            )
         };
         match at {
             Some(at) => (db_time(at), run.unwrap_or(edge)),
@@ -563,7 +575,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or the stored JSON doesn't read.
-    pub async fn run_dag_json(&self, run_id: &str) -> Result<Option<serde_json::Value>, DbError> {
+    pub async fn run_dag_json(&self, run_id: &RunId) -> Result<Option<serde_json::Value>, DbError> {
         const DAG: &str = "SELECT v.dag_json{text} FROM runs r \
             JOIN dag_versions v ON v.id = r.dag_version_id WHERE r.id = $1{uuid}";
         let row: Option<(String,)> = on_pool!(self, |pool, backend| {
@@ -584,7 +596,7 @@ impl Database {
     /// [`DbError`] if the query fails or the stored DAG doesn't read.
     pub async fn run_dag(
         &self,
-        run_id: &str,
+        run_id: &RunId,
     ) -> Result<Option<std::sync::Arc<schedr_model::Dag>>, DbError> {
         const VERSION: &str = "SELECT dag_version_id{text} FROM runs WHERE id = $1{uuid}";
         let version: Option<String> = on_pool!(self, |pool, backend| {
@@ -605,14 +617,14 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails.
-    pub async fn run_dag_ids(&self, run_ids: &[&str]) -> Result<BTreeMap<String, String>, DbError> {
+    pub async fn run_dag_ids(&self, run_ids: &[&RunId]) -> Result<BTreeMap<RunId, DagId>, DbError> {
         const DAGS: &str = "SELECT id{text}, dag_id FROM runs \
             WHERE id IN (SELECT value{uuid} FROM {json_each}($1{json}))";
         if run_ids.is_empty() {
             return Ok(BTreeMap::new());
         }
         let list = to_json(&run_ids);
-        let rows: Vec<(String, String)> = on_pool!(self, |pool, backend| {
+        let rows: Vec<(RunId, DagId)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, DAGS))
                 .bind(&list)
                 .fetch_all(pool)
@@ -626,7 +638,11 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails.
-    pub async fn mapped_instances(&self, run_id: &str, task_id: &TaskId) -> Result<usize, DbError> {
+    pub async fn mapped_instances(
+        &self,
+        run_id: &RunId,
+        task_id: &TaskId,
+    ) -> Result<usize, DbError> {
         const COUNT: &str = "SELECT COUNT(*) FROM task_instances \
             WHERE run_id = $1{uuid} AND task_id = $2 AND map_index >= 0";
         let count: i64 = on_pool!(self, |pool, backend| {
@@ -646,7 +662,7 @@ impl Database {
     /// [`DbError`] if the query fails or the stored value doesn't read.
     pub async fn run_task_output(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
     ) -> Result<Option<(String, serde_json::Value)>, DbError> {
         self.instance_output(run_id, task_id, -1).await
@@ -660,7 +676,7 @@ impl Database {
     /// [`DbError`] if the query fails or the stored value doesn't read.
     pub async fn instance_output(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
         map_index: i32,
     ) -> Result<Option<(String, serde_json::Value)>, DbError> {
@@ -684,7 +700,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the query fails.
-    pub async fn outputs_deleted(&self, run_id: &str) -> Result<bool, DbError> {
+    pub async fn outputs_deleted(&self, run_id: &RunId) -> Result<bool, DbError> {
         const DELETED: &str = "SELECT 1 FROM runs WHERE id = $1{uuid} \
             AND outputs_deleted_at IS NOT NULL";
         let found: Option<i32> = on_pool!(self, |pool, backend| {
@@ -766,7 +782,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or stored data doesn't read.
-    pub async fn run_record(&self, run_id: &str) -> Result<Option<RunRecord>, DbError> {
+    pub async fn run_record(&self, run_id: &RunId) -> Result<Option<RunRecord>, DbError> {
         let row: Option<RunRow> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, RUN_COLUMNS_ONE))
                 .bind(run_id)
@@ -782,7 +798,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or stored data doesn't read.
-    pub async fn run_instances(&self, run_id: &str) -> Result<Vec<InstanceRecord>, DbError> {
+    pub async fn run_instances(&self, run_id: &RunId) -> Result<Vec<InstanceRecord>, DbError> {
         const INSTANCES: &str = "SELECT task_id, state, outcome, try_number, queued_reason, \
             {ts<}updated_at{>ts}, map_index, reason, cleanup_result FROM task_instances \
             WHERE run_id = $1{uuid} ORDER BY task_id, map_index";
@@ -829,7 +845,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the query fails.
-    pub async fn run_code_hashes(&self, run_id: &str) -> Result<Vec<String>, DbError> {
+    pub async fn run_code_hashes(&self, run_id: &RunId) -> Result<Vec<String>, DbError> {
         const HASHES: &str = "SELECT a.code_hash FROM attempts a \
             JOIN task_instances t ON t.id = a.task_instance_id \
             WHERE t.run_id = $1{uuid} AND a.code_hash IS NOT NULL AND a.code_hash <> '' \
@@ -883,7 +899,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn task_attempts(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
     ) -> Result<Vec<AttemptRecord>, DbError> {
         self.instance_attempts(run_id, task_id, -1).await
@@ -896,7 +912,7 @@ impl Database {
     /// [`DbError`] if the query fails or stored data doesn't read.
     pub async fn instance_attempts(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
         map_index: i32,
     ) -> Result<Vec<AttemptRecord>, DbError> {
@@ -965,7 +981,7 @@ impl Database {
             .into_iter()
             .map(|row| {
                 let mut record = attempt_record(row)?;
-                record.cleanup = by_attempt.remove(&record.id).unwrap_or_default();
+                record.cleanup = by_attempt.remove(record.id.as_str()).unwrap_or_default();
                 Ok(record)
             })
             .collect::<Result<Vec<_>, DbError>>()?;
@@ -1002,7 +1018,7 @@ fn run_record(row: RunRow) -> Result<RunRecord, DbError> {
         backfill_total,
     ) = row;
     Ok(RunRecord {
-        id,
+        id: id.into(),
         dag_id: DagId::new(dag_id).map_err(|e| DbError::InvalidData {
             what: "runs.dag_id",
             reason: e.to_string(),
@@ -1016,7 +1032,7 @@ fn run_record(row: RunRow) -> Result<RunRecord, DbError> {
         started_at: optional_time("runs.started_at", started)?,
         ended_at: optional_time("runs.ended_at", ended)?,
         late_failure,
-        parent_run_id,
+        parent_run_id: parent_run_id.map(Into::into),
         backfill: backfill_id.map(|id| BackfillPlace {
             id,
             index: u32::try_from(backfill_index).unwrap_or(0),
@@ -1045,9 +1061,9 @@ fn attempt_record(row: AttemptRow) -> Result<AttemptRecord, DbError> {
         chained_run_id,
     ) = row;
     Ok(AttemptRecord {
-        id,
+        id: id.into(),
         try_number: u32::try_from(try_number).unwrap_or(0),
-        worker_id,
+        worker_id: worker_id.map(Into::into),
         status: status
             .map(|s| from_name("attempts.status", s))
             .transpose()?,
@@ -1065,7 +1081,7 @@ fn attempt_record(row: AttemptRow) -> Result<AttemptRecord, DbError> {
             .transpose()?,
         core_dumped,
         cleanup: CleanupRecord::default(),
-        chained_run_id,
+        chained_run_id: chained_run_id.map(Into::into),
         statuses: Vec::new(),
         links: Vec::new(),
     })

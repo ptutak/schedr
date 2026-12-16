@@ -1,5 +1,6 @@
 //! A worker's last heartbeat and watcher hosts written off the core's lock (decision note 64).
 
+use schedr_model::WorkerId;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -30,7 +31,7 @@ async fn with_worker() -> Database {
     let queues = Vec::new();
     db.register_worker(
         &WorkerRegistration {
-            id: "w1",
+            id: &WorkerId::new("w1"),
             incarnation: "0190a0a0-0000-7000-8000-000000000001",
             protocol_version: "1.0",
             schedr_version: "1.0.0",
@@ -58,10 +59,10 @@ async fn stored(db: &Database) -> (Timestamp, Vec<String>) {
 async fn a_workers_newest_heartbeat_and_hosts_are_written() {
     let db = with_worker().await;
     let writes = RegistryWrites::start(db.clone(), Duration::from_millis(20));
-    writes.seen("w1", ts("2026-10-01T00:00:10Z"));
-    writes.seen("w1", ts("2026-10-01T00:00:05Z"));
-    writes.hosts("w1", vec![host("old")]);
-    writes.hosts("w1", vec![host("new")]);
+    writes.seen(&WorkerId::new("w1"), ts("2026-10-01T00:00:10Z"));
+    writes.seen(&WorkerId::new("w1"), ts("2026-10-01T00:00:05Z"));
+    writes.hosts(&WorkerId::new("w1"), vec![host("old")]);
+    writes.hosts(&WorkerId::new("w1"), vec![host("new")]);
     writes.flushed().await;
     assert_eq!(
         stored(&db).await,
@@ -75,8 +76,8 @@ async fn a_failed_write_is_tried_again_unless_a_newer_one_came() {
     let db = with_worker().await;
     let writes = RegistryWrites::start(db.clone(), Duration::from_millis(20));
     db.fail_write(1);
-    writes.seen("w1", ts("2026-10-01T00:00:10Z"));
-    writes.hosts("w1", vec![host("first")]);
+    writes.seen(&WorkerId::new("w1"), ts("2026-10-01T00:00:10Z"));
+    writes.hosts(&WorkerId::new("w1"), vec![host("first")]);
     writes.flushed().await;
     assert_eq!(
         stored(&db).await,
@@ -90,9 +91,9 @@ async fn a_failed_write_is_tried_again_unless_a_newer_one_came() {
         "tried again"
     );
     db.fail_write(1);
-    writes.hosts("w1", vec![host("failed")]);
+    writes.hosts(&WorkerId::new("w1"), vec![host("failed")]);
     writes.flushed().await;
-    writes.hosts("w1", vec![host("newer")]);
+    writes.hosts(&WorkerId::new("w1"), vec![host("newer")]);
     writes.flushed().await;
     assert_eq!(stored(&db).await.1, vec!["newer".to_owned()]);
 }
@@ -110,8 +111,8 @@ async fn its_writes_are_quiet() {
         async move { db.changed().await }
     });
     tokio::task::yield_now().await;
-    writes.seen("w1", ts("2026-10-01T00:00:10Z"));
-    writes.hosts("w1", vec![host("a")]);
+    writes.seen(&WorkerId::new("w1"), ts("2026-10-01T00:00:10Z"));
+    writes.hosts(&WorkerId::new("w1"), vec![host("a")]);
     writes.flushed().await;
     assert_eq!(stored(&db).await.0, ts("2026-10-01T00:00:10Z"));
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -127,7 +128,7 @@ async fn the_writer_ends_with_its_hand_over_and_drops_a_deposed_masters_writes()
     // Dropped after a flush, its next one an hour away, it ends at once (agy's second
     // review: it slept the interval out).
     let writes = RegistryWrites::start(db.clone(), Duration::from_hours(1));
-    writes.seen("w1", ts("2026-10-01T00:00:10Z"));
+    writes.seen(&WorkerId::new("w1"), ts("2026-10-01T00:00:10Z"));
     writes.flushed().await;
     let mut flushes = writes.flushes.clone();
     flushes.borrow_and_update();

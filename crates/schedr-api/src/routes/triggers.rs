@@ -6,6 +6,7 @@ use super::{
     State, TaskId, Timestamp, TriggerList, TriggerLogChunk, TriggerLogQuery, TriggerRunList,
     TriggerRunView, TriggerView, User, parse_dag_id, read_log_part, submit, worker_logs,
 };
+use schedr_model::TriggerInstanceId;
 
 /// A trigger's view from its stored row.
 pub(super) fn trigger_view(
@@ -33,14 +34,14 @@ pub(super) fn trigger_view(
     } else {
         "waiting"
     };
-    let empty = schedr_db::triggers::TriggerRecord::default();
+    let empty = schedr_db::triggers::TriggerRecord::unrecorded(active.dag.id.clone());
     let record = record.unwrap_or(&empty);
     let stuck = state == "running" && poke_stuck(task, record, heartbeat, now);
     Some(TriggerView {
         dag_id: active.dag.id.to_string(),
         trigger: task.id.to_string(),
         state: state.to_owned(),
-        worker: record.worker_id.clone(),
+        worker: record.worker_id.clone().map(String::from),
         // Masked when read, as an output is: what a run reads is the stored one.
         bookmark: record
             .bookmark
@@ -59,7 +60,7 @@ pub(super) fn trigger_view(
         last_restart_at: record.last_restart_at,
         stuck,
         called_for: None,
-        instance_id: record.instance_id.clone(),
+        instance_id: record.instance_id.clone().map(String::from),
         // Masked, as `last_error` is; only while it waits to be placed again.
         not_placed: record
             .not_placed
@@ -116,7 +117,7 @@ pub(super) async fn add_called_for(
         )
     {
         view.called_for = db
-            .trigger_run_handed(active.dag.id.as_str())
+            .trigger_run_handed(&active.dag.id)
             .await?
             .map(|handed| handed.run);
     }
@@ -134,13 +135,14 @@ pub async fn list_triggers(State(state): State<ApiState>) -> ApiResult<TriggerLi
     for active in &state.db.active_dags().await? {
         let dag = active.dag.id.as_str();
         let function = match &active.dag.trigger {
-            schedr_model::Trigger::Event { task, .. } => task.id.as_str(),
+            schedr_model::Trigger::Event { task, .. } => &task.id,
             _ => continue,
         };
         let Some(mut view) = trigger_view(
             active,
             records.iter().find(|r| r.dag_id == dag),
-            off.iter().any(|s| s.dag_id == dag && s.task_id == function),
+            off.iter()
+                .any(|s| s.dag_id == dag && s.task_id == *function),
             state.heartbeat_interval,
             now,
         ) else {
@@ -165,15 +167,15 @@ pub async fn dag_trigger(
     let none = || ApiError::NotFound(format!("no DAG `{dag_id}` with an event trigger"));
     let active = active.first().ok_or_else(none)?;
     let function = match &active.dag.trigger {
-        schedr_model::Trigger::Event { task, .. } => task.id.as_str(),
+        schedr_model::Trigger::Event { task, .. } => &task.id,
         _ => return Err(none()),
     };
     let off = state
         .db
-        .wait_step_strikes(&dag_id, function)
+        .wait_step_strikes(&id, function)
         .await?
         .is_some_and(|strikes| strikes.off_at.is_some());
-    let record = state.db.trigger(&dag_id).await?;
+    let record = state.db.trigger(&id).await?;
     let mut view = trigger_view(
         active,
         record.as_ref(),
@@ -215,6 +217,7 @@ pub async fn trigger_events(
     query: Result<Query<EventsQuery>, QueryRejection>,
 ) -> ApiResult<EventList> {
     let Query(query) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let id = parse_dag_id(&dag_id)?;
     let limit = query.limit.unwrap_or(DEFAULT_EVENTS).min(MAX_EVENTS);
     if (query.before_key.is_some() || query.before_name.is_some()) && query.before.is_none() {
         return Err(ApiError::BadRequest(
@@ -236,7 +239,7 @@ pub async fn trigger_events(
     });
     let events = state
         .db
-        .events(&dag_id, limit, after)
+        .events(&id, limit, after)
         .await?
         .into_iter()
         .map(|mut stored| {
@@ -332,8 +335,8 @@ pub async fn list_switched_off_sensors(State(state): State<ApiState>) -> ApiResu
         .await?
         .into_iter()
         .map(|strikes| SensorView {
-            dag_id: strikes.dag_id,
-            sensor: strikes.task_id,
+            dag_id: String::from(strikes.dag_id),
+            sensor: String::from(strikes.task_id),
             strikes: strikes.strikes,
             switched_off_at: strikes.off_at.map(|at| at.to_string()).unwrap_or_default(),
         })
@@ -374,8 +377,8 @@ pub async fn list_trigger_runs(
     State(state): State<ApiState>,
     Path(dag_id): Path<String>,
 ) -> ApiResult<TriggerRunList> {
-    parse_dag_id(&dag_id)?;
-    let runs = state.db.trigger_runs(&dag_id, TRIGGER_RUNS_LISTED).await?;
+    let id = parse_dag_id(&dag_id)?;
+    let runs = state.db.trigger_runs(&id, TRIGGER_RUNS_LISTED).await?;
     Ok(Json(TriggerRunList {
         runs: runs.into_iter().map(trigger_run_view).collect(),
     }))
@@ -386,8 +389,8 @@ pub(super) const TRIGGER_RUNS_LISTED: usize = 100;
 
 pub(super) fn trigger_run_view(run: schedr_db::triggers::TriggerRun) -> TriggerRunView {
     TriggerRunView {
-        instance_id: run.instance_id,
-        worker_id: run.worker_id,
+        instance_id: String::from(run.instance_id),
+        worker_id: String::from(run.worker_id),
         started_at: run.started_at,
         ended_at: run.ended_at,
         // Masked when read, as the trigger's last error is.
@@ -416,10 +419,10 @@ pub async fn trigger_run_log(
     query: Result<Query<TriggerLogQuery>, QueryRejection>,
 ) -> ApiResult<TriggerLogChunk> {
     let Query(query) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
-    parse_dag_id(&dag_id)?;
+    let id = parse_dag_id(&dag_id)?;
     let run = state
         .db
-        .trigger_run(&dag_id, &instance_id)
+        .trigger_run(&id, &TriggerInstanceId::new(instance_id.as_str()))
         .await?
         .ok_or_else(|| {
             ApiError::NotFound(format!(
@@ -427,10 +430,10 @@ pub async fn trigger_run_log(
             ))
         })?;
     let what = format!("the log of trigger run `{instance_id}`");
-    let endpoint = worker_logs(&state, &run.worker_id, &what).await?;
+    let endpoint = worker_logs(&state, run.worker_id.as_str(), &what).await?;
     let place = LogPlace {
-        attempt_id: run.instance_id,
-        worker_id: run.worker_id,
+        attempt_id: String::from(run.instance_id),
+        worker_id: String::from(run.worker_id),
         endpoint,
     };
     let part = read_log_part(&state, &place, query.from, query.limit).await?;

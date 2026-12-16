@@ -5,6 +5,7 @@ use super::{
     ApiCallPlan, Arc, BTreeSet, CoreError, Group, Held, Hub, MasterCore, Outgoing, Session,
     Timestamp, VecDeque, mpsc, watch, worker_message,
 };
+use schedr_model::{TriggerInstanceId, WorkerId};
 
 /// A turn from `first`: what is queued after it, up to `limit`.
 pub(super) fn fill_turn(
@@ -25,7 +26,7 @@ pub(super) fn fill_turn(
 /// A worker's result waiting for the round (M5.2cB), with the stream it came on.
 #[derive(Debug)]
 pub(super) struct QueuedResult {
-    pub(super) worker_id: String,
+    pub(super) worker_id: WorkerId,
     pub(super) stream: Arc<Session>,
     /// The message; none: its stream's end, which waits behind what it said before.
     pub(super) message: Option<worker_message::Message>,
@@ -33,7 +34,7 @@ pub(super) struct QueuedResult {
 
 /// A worker's consecutive `Started`s and `Finished`s in a round's batch.
 pub(super) struct Stretch {
-    pub(super) worker_id: String,
+    pub(super) worker_id: WorkerId,
     pub(super) stream: Arc<Session>,
     pub(super) group: Group,
 }
@@ -43,7 +44,7 @@ pub(super) struct Stretch {
 /// doesn't matter (decision 505).
 pub(super) fn stretch_of<'a>(
     batch: &'a mut Vec<Stretch>,
-    worker_id: &str,
+    worker_id: &WorkerId,
     stream: &Arc<Session>,
 ) -> &'a mut Group {
     let at = batch
@@ -69,13 +70,13 @@ pub(super) struct Handling {
     pub(super) back: Vec<QueuedResult>,
     /// The workers whose stream a message ended this round: their later messages are dropped
     /// (the worker registers again and sends them again), as a turn's were.
-    pub(super) ended: BTreeSet<String>,
+    pub(super) ended: BTreeSet<WorkerId>,
 }
 
 impl Handling {
     pub(super) fn put_back(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         stream: &Arc<Session>,
         messages: Vec<worker_message::Message>,
     ) {
@@ -151,7 +152,7 @@ impl Hub {
     pub(super) async fn handle(
         &self,
         core: &mut MasterCore,
-        (worker_id, in_round): (&str, bool),
+        (worker_id, in_round): (&WorkerId, bool),
         message: worker_message::Message,
     ) -> Result<Vec<Outgoing>, CoreError> {
         let worker_message::Message::ApiCall(call) = message else {
@@ -217,7 +218,7 @@ impl Hub {
     /// rounds and other workers' turns get in between (decision 480).
     pub(super) async fn turn(
         &self,
-        (worker_id, stream): (&str, &Arc<Session>),
+        (worker_id, stream): (&WorkerId, &Arc<Session>),
         turn: Vec<worker_message::Message>,
     ) -> TurnEnd {
         let mut results = Vec::new();
@@ -287,7 +288,7 @@ impl Hub {
     /// A turn's results, queued for the next round, which is woken (M5.2cB, decision 505).
     pub(super) fn queue_results(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         stream: &Arc<Session>,
         results: &mut Vec<worker_message::Message>,
     ) {
@@ -327,7 +328,7 @@ impl Hub {
     /// Whether `worker_id` has results waiting for the round: its later messages wait behind
     /// them (M5.2cB), so a `Deregister` never overtakes the `Finished` sent before it. Asked
     /// under the core's lock, which the round takes the queue under.
-    pub(super) fn results_waiting(&self, worker_id: &str) -> bool {
+    pub(super) fn results_waiting(&self, worker_id: &WorkerId) -> bool {
         self.queued_results()
             .iter()
             .any(|r| r.worker_id == worker_id)
@@ -416,7 +417,7 @@ impl Hub {
                     } else if handling.ended.contains(&worker_id) {
                         // Ended by a message of its own in the flush: disconnected already.
                     } else if let Err(error) = core.disconnected(&worker_id, now).await {
-                        tracing::error!(worker_id, %error, "worker disconnect not recorded");
+                        tracing::error!(%worker_id, %error, "worker disconnect not recorded");
                     }
                 }
                 Some(worker_message::Message::Started(started)) => {
@@ -501,7 +502,7 @@ impl Hub {
     pub(super) async fn result_alone(
         &self,
         core: &mut MasterCore,
-        (worker_id, stream): (&str, &Arc<Session>),
+        (worker_id, stream): (&WorkerId, &Arc<Session>),
         message: worker_message::Message,
         handling: &mut Handling,
     ) {
@@ -528,9 +529,9 @@ impl Hub {
             // registers again; what it queued after this is dropped, and sent again (B101).
             core.sessions_mut().remove(worker_id, Some(stream.id()));
             if let Err(error) = core.disconnected(worker_id, (self.clock)()).await {
-                tracing::error!(worker_id, %error, "worker disconnect not recorded");
+                tracing::error!(%worker_id, %error, "worker disconnect not recorded");
             }
-            handling.ended.insert(worker_id.to_owned());
+            handling.ended.insert(WorkerId::new(worker_id.to_owned()));
         }
         handling.outgoing.extend(done.outgoing);
     }
@@ -543,7 +544,7 @@ impl Hub {
     pub(super) fn queued_served(
         &self,
         core: &MasterCore,
-        worker_id: &str,
+        worker_id: &WorkerId,
         stream: &Arc<Session>,
     ) -> bool {
         let current = self.sessions.current(worker_id);
@@ -552,13 +553,13 @@ impl Hub {
         if current.as_ref().is_some_and(|s| s.id() != stream.id())
             || (current.is_none() && self.arrivals.latest_stream(worker_id) != Some(stream.id()))
         {
-            tracing::warn!(worker_id, "a queued message of a replaced stream dropped");
+            tracing::warn!(%worker_id, "a queued message of a replaced stream dropped");
             return false;
         }
         // Not live, it has no session (`MasterCore::not_live`, its loss): nothing to let go.
         if !core.is_live(worker_id) {
             tracing::warn!(
-                worker_id,
+                %worker_id,
                 "a queued message of a worker taken for lost dropped"
             );
             return false;
@@ -568,7 +569,7 @@ impl Hub {
 
     pub(super) async fn served_core(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         stream: &Arc<Session>,
     ) -> Option<Held<'_>> {
         let core = self.core_for("turn").await;
@@ -579,7 +580,7 @@ impl Hub {
     /// sends delivered after the lock is let go; with how long the lock was held.
     pub(super) async fn alone_served(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         stream: &Arc<Session>,
         message: worker_message::Message,
     ) -> (TurnEnd, std::time::Duration) {
@@ -623,16 +624,16 @@ impl Hub {
     /// results (B268).
     pub(super) async fn triggers_served(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         stream: &Arc<Session>,
         group: Vec<worker_message::Message>,
     ) -> (TurnEnd, std::time::Duration) {
         // Its stops, each holding its run until handled (decision note 53).
-        let stops: Vec<String> = group
+        let stops: Vec<TriggerInstanceId> = group
             .iter()
             .filter_map(|message| match message {
                 worker_message::Message::TriggerStopped(stopped) => {
-                    Some(stopped.instance_id.clone())
+                    Some(TriggerInstanceId::new(stopped.instance_id.as_str()))
                 }
                 _ => None,
             })
@@ -663,7 +664,7 @@ impl Hub {
                 // As one message alone failing so: not sent again on this stream, so the
                 // worker registers again and sends what wasn't acknowledged.
                 tracing::error!(
-                    worker_id,
+                    %worker_id,
                     %error,
                     "a turn's trigger messages may not be stored: its stream is ended, so the \
                      worker registers again"
@@ -695,7 +696,7 @@ impl Hub {
     pub(super) async fn alone(
         &self,
         core: &mut MasterCore,
-        (worker_id, in_round): (&str, bool),
+        (worker_id, in_round): (&WorkerId, bool),
         message: worker_message::Message,
         done: &mut TurnDone,
     ) -> bool {
@@ -709,7 +710,7 @@ impl Hub {
         let handled = match self.handle(core, (worker_id, in_round), message).await {
             Err(error) if error.is_query_timeout() => {
                 tracing::warn!(
-                    worker_id,
+                    %worker_id,
                     %error,
                     "a worker message's statement ran past its limit: tried once more"
                 );
@@ -730,7 +731,7 @@ impl Hub {
             // is stored as the attempt's failure instead).
             Err(error) if error.is_data_fault() => {
                 tracing::error!(
-                    worker_id,
+                    %worker_id,
                     %error,
                     "worker message dropped: the database refuses its data"
                 );
@@ -740,7 +741,7 @@ impl Hub {
                 // Not sent again on this stream (a code report is sent once): ended, so the
                 // worker registers again and reports afresh (B101).
                 tracing::error!(
-                    worker_id,
+                    %worker_id,
                     %error,
                     "worker message not handled: its stream is ended, so the worker registers \
                      again"
@@ -756,20 +757,20 @@ impl Hub {
     pub(super) fn still_served(
         &self,
         core: &MasterCore,
-        worker_id: &str,
+        worker_id: &WorkerId,
         stream: &Arc<Session>,
     ) -> bool {
         if !self.sessions.is_current(stream) {
             // Replaced by a newer stream of the worker: what this one still says is out of
             // date, and must not change the newer one's state (B44).
-            tracing::warn!(worker_id, "messages of a replaced stream dropped");
+            tracing::warn!(%worker_id, "messages of a replaced stream dropped");
             return false;
         }
         if !core.is_live(worker_id) {
             // The worker was taken for lost (its lease) while this stream stayed open: ended,
             // so it registers again and its journal is reconciled; meanwhile its messages
             // change nothing. Its session went with its loss (`MasterCore::not_live`).
-            tracing::warn!(worker_id, "stream of a worker taken for lost ended");
+            tracing::warn!(%worker_id, "stream of a worker taken for lost ended");
             return false;
         }
         true

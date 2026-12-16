@@ -135,7 +135,7 @@ impl Sender {
                 .map(|url| self.settings.dag_webhook_allowed(url))
             {
                 tracing::error!(
-                    dag_id = notification.dag_id,
+                    dag_id = %notification.dag_id,
                     channel = notification.channel,
                     event = notification.event,
                     why,
@@ -154,7 +154,7 @@ impl Sender {
                 }
                 Err(Failure::Refused(error)) => {
                     tracing::error!(
-                        dag_id = notification.dag_id,
+                        dag_id = %notification.dag_id,
                         channel = notification.channel,
                         event = notification.event,
                         %error,
@@ -167,7 +167,7 @@ impl Sender {
                 }
                 Err(Failure::Passing(error)) if self.given_up(&notification, now) => {
                     tracing::error!(
-                        dag_id = notification.dag_id,
+                        dag_id = %notification.dag_id,
                         channel = notification.channel,
                         event = notification.event,
                         tries = notification.tries + 1,
@@ -187,7 +187,7 @@ impl Sender {
                     // An error, not a passing failure: kept until `give_up_after`, so a
                     // master started with the channel back delivers it.
                     tracing::error!(
-                        dag_id = notification.dag_id,
+                        dag_id = %notification.dag_id,
                         channel = notification.channel,
                         event = notification.event,
                         %error,
@@ -198,7 +198,7 @@ impl Sender {
                 }
                 Err(Failure::Passing(error)) => {
                     tracing::warn!(
-                        dag_id = notification.dag_id,
+                        dag_id = %notification.dag_id,
                         channel = notification.channel,
                         event = notification.event,
                         %error,

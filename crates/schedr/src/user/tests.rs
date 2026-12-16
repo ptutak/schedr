@@ -1,3 +1,4 @@
+use schedr_model::{AttemptId, DagId, RunId, TriggerInstanceId, WorkerId};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -10,7 +11,6 @@ use schedr_db::dags::{DagChange, NewParse};
 use schedr_master::commands::Commander;
 use schedr_master::dispatch::Dispatcher;
 use schedr_master::scheduler::Scheduler;
-use schedr_model::DagId;
 use serde_json::json;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
@@ -114,7 +114,7 @@ async fn world_configured(
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &[],
         })
@@ -151,7 +151,7 @@ async fn world_configured(
     let state = configure(state);
     let mut dispatcher = Dispatcher::tested(db.clone());
     dispatcher
-        .register("w1", "i1", &[], 2, ts(NOW))
+        .register(&WorkerId::new("w1"), "i1", &[], 2, ts(NOW))
         .await
         .unwrap();
     let transport = InProcess {
@@ -198,7 +198,9 @@ async fn store_events(db: &Database, keys: &[&str]) {
             backfill_id: None,
         };
         let run_id = format!("01a00000-0000-7000-8000-00000000000{i}");
-        db.store_event(&run_id, &new, &event).await.unwrap();
+        db.store_event(&RunId::new(&run_id), &new, &event)
+            .await
+            .unwrap();
     }
 }
 
@@ -692,7 +694,7 @@ async fn workers_are_listed_as_a_table() {
         .db
         .register_worker(
             &schedr_db::workers::WorkerRegistration {
-                id: "w1",
+                id: &WorkerId::new("w1"),
                 incarnation: "i1",
                 protocol_version: "1.0",
                 schedr_version: "1.0.0",
@@ -718,7 +720,7 @@ async fn workers_are_listed_as_a_table() {
     client
         .transport()
         .db
-        .set_worker_warnings("w1", &[disabled])
+        .set_worker_warnings(&WorkerId::new("w1"), &[disabled])
         .await
         .unwrap();
     assert_eq!(
@@ -752,7 +754,7 @@ async fn a_worker_is_drained_and_resumed() {
         .db
         .register_worker(
             &schedr_db::workers::WorkerRegistration {
-                id: "w1",
+                id: &WorkerId::new("w1"),
                 incarnation: "i1",
                 protocol_version: "1.0",
                 schedr_version: "1.0.0",
@@ -804,7 +806,7 @@ async fn a_task_is_cancelled_and_only_an_unschedulable_one_retried() {
         .unwrap()[0]
         .id
         .clone();
-    let error = tasks(&client, TasksCommand::Cancel(target(&run_id, None)))
+    let error = tasks(&client, TasksCommand::Cancel(target(run_id.as_str(), None)))
         .await
         .unwrap_err()
         .to_string();
@@ -817,21 +819,24 @@ async fn a_task_is_cancelled_and_only_an_unschedulable_one_retried() {
         .await
         .unwrap();
     drop(master);
-    let error = tasks(&client, TasksCommand::Retry(target(&run_id, None)))
+    let error = tasks(&client, TasksCommand::Retry(target(run_id.as_str(), None)))
         .await
         .unwrap_err()
         .to_string();
     assert!(error.contains("is running, not unschedulable"), "{error}");
     assert_eq!(
-        tasks(&client, TasksCommand::Cancel(target(&run_id, None)))
+        tasks(&client, TasksCommand::Cancel(target(run_id.as_str(), None)))
             .await
             .unwrap(),
         format!("cancelling task extract of run {run_id} (being stopped)\n")
     );
-    let error = tasks(&client, TasksCommand::Retry(target(&run_id, Some(2))))
-        .await
-        .unwrap_err()
-        .to_string();
+    let error = tasks(
+        &client,
+        TasksCommand::Retry(target(run_id.as_str(), Some(2))),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
     // An unmapped task has no instances (decision 82): the API says so.
     assert_eq!(error, "task `extract` isn't mapped: it has no instance 2");
 }
@@ -875,7 +880,7 @@ async fn running_task(
     client
         .transport()
         .db
-        .mark_started(&attempt_id, "spawn", ts(NOW))
+        .mark_started(&AttemptId::new(&attempt_id), "spawn", ts(NOW))
         .await
         .unwrap();
     (client, run_id, logs)
@@ -903,7 +908,7 @@ async fn assigned_task(
         .unwrap()[0]
         .id
         .clone();
-    let error = tasks(&client, logs_of(&run_id, None, false))
+    let error = tasks(&client, logs_of(run_id.as_str(), None, false))
         .await
         .unwrap_err()
         .to_string();
@@ -923,7 +928,7 @@ async fn assigned_task(
     let queues = vec![];
     db.register_worker(
         &schedr_db::workers::WorkerRegistration {
-            id: "w1",
+            id: &WorkerId::new("w1"),
             incarnation: "i1",
             protocol_version: "1.0",
             schedr_version: "1.0.0",
@@ -941,7 +946,7 @@ async fn assigned_task(
         .await
         .unwrap()
         .remove(0);
-    (client, run_id, logs, attempt.id)
+    (client, String::from(run_id), logs, String::from(attempt.id))
 }
 
 #[tokio::test]
@@ -950,7 +955,7 @@ async fn following_waits_for_the_attempt_to_start() {
     let db = client.transport().db.clone();
     let start = async {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        db.mark_started(&attempt_id, "spawn", ts(NOW))
+        db.mark_started(&AttemptId::new(&attempt_id), "spawn", ts(NOW))
             .await
             .unwrap();
     };
@@ -994,7 +999,7 @@ async fn following_a_task_that_ended_untried_stops_saying_so() {
         .unwrap();
     let followed = tokio::time::timeout(
         Duration::from_secs(5),
-        tasks(&client, logs_of(&run_id, None, true)),
+        tasks(&client, logs_of(run_id.as_str(), None, true)),
     )
     .await
     .expect("still following");
@@ -1133,7 +1138,7 @@ async fn a_run_its_attempts_and_a_missing_output_are_shown() {
 async fn a_failed_attempt_shows_its_exception_and_a_rounded_duration() {
     let (client, run_id, _, attempt_id) = assigned_task(vec![]).await;
     let db = &client.transport().db;
-    db.mark_started(&attempt_id, "spawn", ts(NOW))
+    db.mark_started(&AttemptId::new(&attempt_id), "spawn", ts(NOW))
         .await
         .unwrap();
     // The task's own exception: no error kind, only the summary.
@@ -1145,7 +1150,9 @@ async fn a_failed_attempt_shows_its_exception_and_a_rounded_duration() {
         duration_ms: Some(99),
         ..schedr_db::attempts::AttemptEnd::by_master(schedr_model::AttemptStatus::Failed)
     };
-    db.end_attempt(&attempt_id, &end, ts(NOW)).await.unwrap();
+    db.end_attempt(&AttemptId::new(&attempt_id), &end, ts(NOW))
+        .await
+        .unwrap();
     let out = tasks(&client, TasksCommand::Attempts(target(&run_id, None)))
         .await
         .unwrap();
@@ -1393,7 +1400,7 @@ async fn a_triggers_runs_are_listed_and_its_newest_log_followed() {
     let queues = vec![];
     db.register_worker(
         &schedr_db::workers::WorkerRegistration {
-            id: "w1",
+            id: &WorkerId::new("w1"),
             incarnation: "i1",
             protocol_version: "1.0",
             schedr_version: "1.0.0",
@@ -1407,9 +1414,16 @@ async fn a_triggers_runs_are_listed_and_its_newest_log_followed() {
     .await
     .unwrap();
     let instance = "0190a0a0-0000-7000-8000-0000000000a1";
-    db.trigger_assigned("sync", instance, "w1", "v1", "h1", ts(NOW))
-        .await
-        .unwrap();
+    db.trigger_assigned(
+        &DagId::new("sync").unwrap(),
+        &TriggerInstanceId::new(instance),
+        &WorkerId::new("w1"),
+        "v1",
+        "h1",
+        ts(NOW),
+    )
+    .await
+    .unwrap();
     let table = triggers(&client, TriggersCommand::Runs { dag: dag() }, &text())
         .await
         .unwrap();

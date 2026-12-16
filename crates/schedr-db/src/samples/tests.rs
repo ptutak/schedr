@@ -1,3 +1,4 @@
+use schedr_model::WorkerId;
 use std::collections::BTreeMap;
 
 use pretty_assertions::assert_eq;
@@ -134,7 +135,7 @@ async fn the_sources_are_the_masters_heard_and_the_live_workers_with_their_usage
     for id in ["w1", "w2"] {
         db.register_worker(
             &WorkerRegistration {
-                id,
+                id: &WorkerId::new(id),
                 incarnation: "0190a0a0-0000-7000-8000-000000000001",
                 protocol_version: "2.1",
                 schedr_version: "1.1.0",
@@ -147,11 +148,11 @@ async fn the_sources_are_the_masters_heard_and_the_live_workers_with_their_usage
         )
         .await
         .unwrap();
-        db.set_worker_node(id, Some("m-a"), Some("p1"), None)
+        db.set_worker_node(&WorkerId::new(id), Some("m-a"), Some("p1"), None)
             .await
             .unwrap();
         db.set_worker_usage(
-            id,
+            &WorkerId::new(id),
             &WorkerUsage {
                 process: usage.clone(),
                 fork_servers_bytes: 1,
@@ -166,7 +167,7 @@ async fn the_sources_are_the_masters_heard_and_the_live_workers_with_their_usage
         .unwrap();
     }
     db.set_worker_state(
-        "w2",
+        &WorkerId::new("w2"),
         schedr_model::WorkerState::Lost,
         ts("2026-11-14T10:00:00Z"),
     )

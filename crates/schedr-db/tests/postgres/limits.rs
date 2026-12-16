@@ -1,6 +1,7 @@
 //! Query limits and timeouts, state counts and the lease.
 
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 
 use super::*;
 
@@ -143,7 +144,10 @@ async fn a_write_past_the_query_timeout_is_stopped_by_postgres_too() {
         .execute(&mut *holder)
         .await
         .unwrap();
-    let error = limited.worker_seen("w1", ts(NOW)).await.unwrap_err();
+    let error = limited
+        .worker_seen(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap_err();
     assert!(
         matches!(
             error,

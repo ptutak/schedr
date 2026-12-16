@@ -124,9 +124,9 @@ pub struct UsageView {
 impl From<&AttemptRecord> for AttemptView {
     fn from(attempt: &AttemptRecord) -> Self {
         Self {
-            attempt_id: attempt.id.clone(),
+            attempt_id: attempt.id.as_str().to_owned(),
             try_number: attempt.try_number,
-            worker_id: attempt.worker_id.clone(),
+            worker_id: attempt.worker_id.clone().map(String::from),
             status: attempt.status.map(|s| s.to_string()),
             exit_code: attempt.exit_code,
             error_kind: attempt.error_kind.clone(),
@@ -175,7 +175,7 @@ impl From<&AttemptRecord> for AttemptView {
                     .map(|h| shown_handle(h))
                     .collect(),
             }),
-            chained_run_id: attempt.chained_run_id.clone(),
+            chained_run_id: attempt.chained_run_id.clone().map(String::from),
             statuses: attempt
                 .statuses
                 .iter()

@@ -47,9 +47,9 @@ pub async fn dag_timeline(
     query: Result<Query<TimelineQuery>, QueryRejection>,
 ) -> ApiResult<TimelineList> {
     let Query(query) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
-    parse_dag_id(&dag_id)?;
+    let id = parse_dag_id(&dag_id)?;
     let limit = timeline_limit(&query)?;
-    let lines = state.db.dag_timeline(&dag_id, limit, query.before).await?;
+    let lines = state.db.dag_timeline(&id, limit, query.before).await?;
     Ok(Json(timeline_list(lines)))
 }
 

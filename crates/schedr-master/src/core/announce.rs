@@ -10,6 +10,7 @@ use schedr_db::notifications::StartedRun;
 use schedr_model::dag::Listens;
 use schedr_model::notify::NotifyEvent;
 use schedr_model::states::RunKind;
+use schedr_model::{DagId, RunId};
 use serde_json::{Value, json};
 
 use super::{CoreError, MasterCore};
@@ -21,7 +22,7 @@ pub const ANNOUNCED_A_ROUND: u32 = 200;
 /// What a run's `RUN_STARTED` says of how it started (`notify.details`, DN28).
 #[must_use]
 pub fn started_details(run: &StartedRun) -> Value {
-    let chain = |via: &str, (run_id, dag): &(String, String)| {
+    let chain = |via: &str, (run_id, dag): &(RunId, DagId)| {
         // The task that started it isn't kept with the run: null.
         json!({"reason": "chain", "via": via, "dag": dag, "run": run_id, "task": null})
     };
@@ -88,7 +89,7 @@ impl MasterCore {
                 &self.metrics,
             ));
         }
-        let ids: Vec<String> = runs.into_iter().map(|run| run.id).collect();
+        let ids: Vec<RunId> = runs.into_iter().map(|run| run.id).collect();
         let db = &self.db;
         Box::pin(db.atomically(async {
             db.queue_notifications(&queued, now).await?;
@@ -184,14 +185,14 @@ mod tests {
                    "from": "2026-11-01T00:00:00Z", "to": "2026-11-03T00:00:00Z"})
         );
         let mut chained = run(RunKind::Chained);
-        chained.parent = Some(("r-1".into(), "upstream".into()));
+        chained.parent = Some((RunId::new("r-1"), DagId::new("upstream").unwrap()));
         assert_eq!(
             started_details(&chained),
             json!({"reason": "chain", "via": "triggered", "dag": "upstream", "run": "r-1",
                    "task": null})
         );
         let mut run_of = run(RunKind::Event);
-        run_of.parent = Some(("r-1".into(), "upstream".into()));
+        run_of.parent = Some((RunId::new("r-1"), DagId::new("upstream").unwrap()));
         assert_eq!(started_details(&run_of)["via"], "run_of");
         let mut triggered = run(RunKind::Event);
         triggered.event_key = Some("order-7".into());

@@ -1,5 +1,5 @@
 use pretty_assertions::assert_eq;
-use schedr_model::{DagId, RunKind};
+use schedr_model::{DagId, RunId, RunKind, TaskInstanceId, WorkerId};
 use serde_json::json;
 
 use super::*;
@@ -36,7 +36,7 @@ fn dag() -> Dag {
 }
 
 /// A database with DAG `sync` and one run of it in `state`; returns it with the run's ID.
-async fn with_run(state: RunState) -> (Database, String) {
+async fn with_run(state: RunState) -> (Database, RunId) {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     db.migrate().await.unwrap();
     let parse_id = db
@@ -44,7 +44,7 @@ async fn with_run(state: RunState) -> (Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-10-01T00:00:00Z"),
             files: &[],
         })
@@ -124,10 +124,7 @@ async fn instances_are_read_back_with_the_run() {
     // Several runs read at once read as one does (M5.2cB4); an unknown one is left out.
     let (other_db, other) = with_run(RunState::Queued).await;
     drop(other_db);
-    let both = db
-        .runs_tasks(&[run_id.as_str(), other.as_str()])
-        .await
-        .unwrap();
+    let both = db.runs_tasks(&[&run_id, &other]).await.unwrap();
     assert_eq!(
         both,
         std::collections::BTreeMap::from([(run_id.clone(), run.clone())])
@@ -153,7 +150,7 @@ async fn instances_are_read_back_with_the_run() {
         (0, 0)
     );
     assert_eq!(
-        db.run_tasks("0190a3e5-0000-7000-8000-000000000000")
+        db.run_tasks(&RunId::new("0190a3e5-0000-7000-8000-000000000000"))
             .await
             .unwrap(),
         None
@@ -426,7 +423,7 @@ async fn waiting_reasons_are_set_together_on_queued_tasks_only() {
         })
         .collect();
     db.create_instances(&run_id, &tasks, at).await.unwrap();
-    let ids: Vec<String> = db
+    let ids: Vec<TaskInstanceId> = db
         .run_tasks(&run_id)
         .await
         .unwrap()
@@ -514,20 +511,25 @@ async fn outputs_are_stored_together_the_later_of_one_instance_kept() {
     .unwrap();
     let instances = db.run_tasks(&run_id).await.unwrap().unwrap().instances;
     let (a, b) = (instances[0].id.as_str(), instances[1].id.as_str());
-    db.store_output(b, "SUCCESS", &json!(0)).await.unwrap();
+    db.store_output(&TaskInstanceId::new(b), "SUCCESS", &json!(0))
+        .await
+        .unwrap();
     let (one, two, three) = (json!({"rows": 1}), json!({"rows": 2}), json!({"rows": 3}));
     db.store_outputs(&[
-        (a, "SUCCESS", &one),
-        (b, "SKIP", &two),
-        (a, "SUCCESS", &three),
+        (&TaskInstanceId::new(a), "SUCCESS", &one),
+        (&TaskInstanceId::new(b), "SKIP", &two),
+        (&TaskInstanceId::new(a), "SUCCESS", &three),
     ])
     .await
     .unwrap();
     assert_eq!(
-        db.output(a).await.unwrap(),
+        db.output(&TaskInstanceId::new(a)).await.unwrap(),
         Some(("SUCCESS".to_owned(), three))
     );
-    assert_eq!(db.output(b).await.unwrap(), Some(("SKIP".to_owned(), two)));
+    assert_eq!(
+        db.output(&TaskInstanceId::new(b)).await.unwrap(),
+        Some(("SKIP".to_owned(), two))
+    );
 }
 
 #[tokio::test]
@@ -546,7 +548,7 @@ async fn unoffered_tasks_become_unschedulable_together_queued_ones_only() {
         })
         .collect();
     db.create_instances(&run_id, &tasks, at).await.unwrap();
-    let ids: Vec<String> = db
+    let ids: Vec<TaskInstanceId> = db
         .run_tasks(&run_id)
         .await
         .unwrap()
@@ -556,7 +558,8 @@ async fn unoffered_tasks_become_unschedulable_together_queued_ones_only() {
         .map(|i| i.id.clone())
         .collect();
     let why = "no worker of queue `default` offers `spark@2.0`".to_owned();
-    let unoffered: Vec<(String, String)> = ids.iter().map(|id| (id.clone(), why.clone())).collect();
+    let unoffered: Vec<(TaskInstanceId, String)> =
+        ids.iter().map(|id| (id.clone(), why.clone())).collect();
     db.set_unoffered(&unoffered, at).await.unwrap();
     db.set_unoffered(&[], at).await.unwrap();
     let states: Vec<TaskInstanceState> = db

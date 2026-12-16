@@ -2,6 +2,7 @@
 //! attempts and the DAG page's p95 peaks, read from the attempts table.
 
 use jiff::Timestamp;
+use schedr_model::{AttemptId, DagId, RunId, TaskId};
 
 use crate::database::{Database, DbError};
 use crate::query::{db_time, on_pool, parse_time, sql};
@@ -17,9 +18,9 @@ pub const PEAKS_PER_TASK: u32 = 1000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttemptPeak {
     /// The attempt.
-    pub attempt_id: String,
+    pub attempt_id: AttemptId,
     /// Its run.
-    pub run_id: String,
+    pub run_id: RunId,
     /// Its instance of a mapped task; none for a task that isn't mapped.
     pub map_index: Option<u32>,
     /// Its try.
@@ -36,7 +37,7 @@ pub struct AttemptPeak {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskPeaks {
     /// The task.
-    pub task_id: String,
+    pub task_id: TaskId,
     /// The peaks read, at most the runs asked for, in no order.
     pub peaks: Vec<u64>,
     /// Of those attempts, how many were killed for their memory.
@@ -53,8 +54,8 @@ impl Database {
     /// [`DbError`] if the query fails or a row doesn't read.
     pub async fn task_attempt_peaks(
         &self,
-        dag_id: &str,
-        task_id: &str,
+        dag_id: &DagId,
+        task_id: &TaskId,
         count: u32,
         runs: u32,
     ) -> Result<Vec<AttemptPeak>, DbError> {
@@ -87,8 +88,8 @@ impl Database {
             .map(
                 |(attempt_id, run_id, map_index, try_number, status, peak, ended)| {
                     Ok(AttemptPeak {
-                        attempt_id,
-                        run_id,
+                        attempt_id: attempt_id.into(),
+                        run_id: run_id.into(),
                         map_index: u32::try_from(map_index).ok(),
                         try_number: u32::try_from(try_number).unwrap_or(0),
                         status,
@@ -111,7 +112,7 @@ impl Database {
     /// [`DbError`] if the query fails.
     pub async fn dag_task_peaks(
         &self,
-        dag_id: &str,
+        dag_id: &DagId,
         since: Timestamp,
         runs: u32,
     ) -> Result<Vec<TaskPeaks>, DbError> {
@@ -131,7 +132,7 @@ impl Database {
             JOIN attempts a ON a.task_instance_id = i.id \
             WHERE a.ended_at >= $2{ts} AND a.peak_memory_bytes IS NOT NULL\
             ) newest WHERE n <= $3 ORDER BY task_id";
-        let rows: Vec<(String, i64, i32)> = on_pool!(self, |pool, backend| {
+        let rows: Vec<(TaskId, i64, i32)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, PEAKS))
                 .bind(dag_id)
                 .bind(db_time(since))

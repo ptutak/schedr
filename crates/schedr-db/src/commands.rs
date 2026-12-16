@@ -7,6 +7,7 @@
 //! picks it up at once ([`Database::command_notifications`]); polling stays the fallback, and
 //! the only way on SQLite (see archive/PROJECT.md, Web UI and CLI).
 
+use schedr_model::RunId;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
@@ -781,7 +782,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the query fails or stored data doesn't read.
-    pub async fn run_commands(&self, run_id: &str) -> Result<Vec<CommandRecord>, DbError> {
+    pub async fn run_commands(&self, run_id: &RunId) -> Result<Vec<CommandRecord>, DbError> {
         const OF_RUN: &str = "SELECT id{text}, kind, status, reason, result{text}, \
             requested_by, {ts<}requested_at{>ts}, {ts<}decided_at{>ts} FROM commands \
             WHERE payload ->> 'run_id' = $1 OR result ->> 'run_id' = $1 \

@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use pretty_assertions::assert_eq;
 use schedr_db::dags::{DagChange, NewParse};
 use schedr_db::runs::NewRun;
-use schedr_model::{DagId, RunKind, RunState};
+use schedr_model::{DagId, RunKind, RunState, WorkerId};
 use tower::ServiceExt;
 
 use super::*;
@@ -23,7 +23,7 @@ async fn with_dag() -> (Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-10-01T00:00:00Z"),
             files: &[],
         })

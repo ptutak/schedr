@@ -3,6 +3,7 @@
 //! needs no URL or token and reaches nothing else.
 
 use schedr_model::hold::HoldId;
+use schedr_model::{RunId, WorkerId};
 use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;
@@ -39,7 +40,7 @@ pub struct TaskParcel {
     /// Its ID.
     pub id: String,
     /// The sending attempt's run.
-    pub run_id: String,
+    pub run_id: RunId,
 }
 
 /// A request a task made, as the router gets it.
@@ -92,7 +93,7 @@ pub fn allowed(method: &str, path: &str) -> bool {
 pub struct ApiJob {
     api: std::sync::Arc<dyn TaskApi>,
     request: TaskApiRequest,
-    worker_id: String,
+    worker_id: WorkerId,
     request_id: u64,
 }
 
@@ -128,7 +129,7 @@ pub struct NotifyJob {
     db: schedr_db::Database,
     notifications: std::sync::Arc<crate::notifications::Notifications>,
     metrics: crate::metrics::MasterMetrics,
-    worker_id: String,
+    worker_id: WorkerId,
     call: pb::ApiCall,
     now: jiff::Timestamp,
 }
@@ -140,7 +141,7 @@ impl NotifyJob {
         let (status, body) = match self.queue().await {
             Ok(answered) => answered,
             Err(error) => {
-                tracing::error!(worker_id = self.worker_id, %error, "a notification not queued");
+                tracing::error!(worker_id = %self.worker_id, %error, "a notification not queued");
                 (
                     503,
                     refusal("the master's database failed: send it again (its key keeps it once)"),
@@ -177,7 +178,7 @@ impl NotifyJob {
     /// A task's own notification (decision 421): to a channel of its DAG, or a server one,
     /// queued with its count, at most `[notifications] max_per_attempt` an attempt.
     async fn queue(&self) -> Result<(u16, Vec<u8>), CoreError> {
-        let (worker_id, call, now) = (self.worker_id.as_str(), &self.call, self.now);
+        let (worker_id, call, now) = (&self.worker_id, &self.call, self.now);
         if !call.trigger_dag_id.is_empty() {
             return Ok((
                 403,
@@ -276,7 +277,7 @@ impl NotifyJob {
     }
 }
 
-fn answer(worker_id: &str, request_id: u64, status: u16, body: Vec<u8>) -> Outgoing {
+fn answer(worker_id: &WorkerId, request_id: u64, status: u16, body: Vec<u8>) -> Outgoing {
     Outgoing {
         worker_id: worker_id.to_owned(),
         message: pb::MasterMessage {
@@ -400,7 +401,7 @@ impl MasterCore {
     /// across it; the hub runs [`Self::plan_api_call`]'s job outside its lock).
     pub(crate) async fn api_call(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         call: pb::ApiCall,
         now: jiff::Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
@@ -421,7 +422,7 @@ impl MasterCore {
     /// A database failure.
     pub async fn plan_api_call(
         &mut self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         call: pb::ApiCall,
         now: jiff::Timestamp,
     ) -> Result<ApiCallPlan, CoreError> {
@@ -548,7 +549,7 @@ impl MasterCore {
         };
         let id = schedr_db::parcels::parcel_id(
             &attempt.run_id,
-            attempt.task_id.as_str(),
+            &attempt.task_id,
             attempt.map_index,
             if cleanup {
                 schedr_db::parcels::SentFrom::Cleanup(by)
@@ -568,16 +569,14 @@ impl MasterCore {
     /// Who makes `call`: the attempt it names, open on this worker, or its trigger instance.
     async fn api_caller(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         call: &pb::ApiCall,
     ) -> Result<Option<String>, CoreError> {
         if !call.trigger_dag_id.is_empty() {
-            let record = self.db.trigger(&call.trigger_dag_id).await?;
-            let holds = record.is_some_and(|record| {
-                record.instance_id.as_deref() == Some(call.attempt_id.as_str())
-                    && record.worker_id.as_deref() == Some(worker_id)
-            });
-            return Ok(holds.then(|| format!("trigger:{}", call.trigger_dag_id)));
+            let held = self.held_trigger(worker_id, &call.trigger_dag_id, &call.attempt_id);
+            return Ok(held
+                .await?
+                .map(|_| format!("trigger:{}", call.trigger_dag_id)));
         }
         let hold = HoldId::parse(&call.attempt_id);
         let Some(attempt) = self.db.attempt(hold.attempt()).await? else {

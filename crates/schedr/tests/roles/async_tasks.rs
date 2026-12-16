@@ -94,8 +94,7 @@ fn async_tasks_run_and_stop_cleanly_on_each_start_method_and_loop() {
         )
         .unwrap();
     }
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     cluster.start("master");
     cluster.start("webserver");
     cluster.start_with(

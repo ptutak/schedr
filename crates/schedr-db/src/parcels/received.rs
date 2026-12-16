@@ -7,6 +7,8 @@
 //! receipts are taken one Parcel at a time (its row locked on Postgres) and kept once by the
 //! database's unique indexes, so two webservers taking the same receipt at once move it once.
 
+use schedr_model::DagId;
+use schedr_model::RunId;
 use std::collections::HashMap;
 
 use jiff::Timestamp;
@@ -202,7 +204,7 @@ fn reader_of<'a>(
     depots
         .iter_mut()
         .find(|d| d.depot == depot)
-        .and_then(|d| d.readers.iter_mut().find(|r| r.dag_id == dag))
+        .and_then(|d| d.readers.iter_mut().find(|r| r.dag_id.as_str() == dag))
 }
 
 /// A depot as its deployment's page shows it (`parcels/depots/page`).
@@ -220,7 +222,7 @@ pub struct DepotRead {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DepotReaderCopies {
     /// The DAG.
-    pub dag_id: String,
+    pub dag_id: DagId,
     /// The read rule it declares: one differing from another reader's is a problem the page
     /// shows, the depot read `all` (decision note 124).
     pub read_by: ReadBy,
@@ -240,7 +242,7 @@ pub struct HeldCopy {
     /// Its sender, `federation/sender`.
     pub sender: String,
     /// The run holding it.
-    pub run_id: Option<String>,
+    pub run_id: Option<RunId>,
 }
 
 impl Database {
@@ -725,7 +727,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if the statement fails or a row doesn't read.
-    pub async fn run_parcels(&self, run_id: &str, most: u32) -> Result<Vec<OutParcel>, DbError> {
+    pub async fn run_parcels(&self, run_id: &RunId, most: u32) -> Result<Vec<OutParcel>, DbError> {
         const OF_RUN: &str = "SELECT id{text}, to_federation, to_sender, depot, key, \
             in_reply_to{text}, data{text}, {ts<}sent_at{>ts}, {ts<}deadline{>ts}, state, awaits \
             FROM parcels_out WHERE run_id = $1{uuid} ORDER BY sent_at, id LIMIT $2";
@@ -782,7 +784,7 @@ impl Database {
         for (depot, dag_id, read_by) in readers {
             let read_by = ReadBy::parse(&read_by)?;
             let reader = DepotReaderCopies {
-                dag_id: dag_id.clone(),
+                dag_id: crate::runs::dag_id_of(dag_id.clone())?,
                 read_by,
                 waiting: 0,
                 unread: 0,
@@ -819,7 +821,7 @@ impl Database {
                 reader.held.push(HeldCopy {
                     parcel_id,
                     sender: format!("{federation}/{sender}"),
-                    run_id,
+                    run_id: run_id.map(Into::into),
                 });
             }
         }
@@ -851,7 +853,7 @@ impl Database {
     pub async fn received_parcel_senders(
         &self,
         id: &str,
-        run: Option<&str>,
+        run: Option<&RunId>,
     ) -> Result<Vec<(String, String)>, DbError> {
         // The copy `run` holds, then its DAG's, then any: the first found decides (the user,
         // 2026-12-09, agy's review of M5.5d1 and d3: a task's reply found its own Parcel's
@@ -1073,7 +1075,7 @@ impl Database {
     /// [`DbError`] if a statement fails, or a depot is given twice (one reader per depot).
     pub async fn set_depot_readers(
         &self,
-        dag_id: &str,
+        dag_id: &DagId,
         readers: &[DepotReader],
     ) -> Result<(), DbError> {
         const CLEAR: &str = "DELETE FROM depot_readers WHERE dag_id = $1";

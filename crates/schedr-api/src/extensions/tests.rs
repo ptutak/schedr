@@ -1,6 +1,7 @@
 #![expect(clippy::float_cmp, reason = "sums of small whole numbers: exact")]
 
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 use serde_json::json;
 
 use super::*;
@@ -28,7 +29,7 @@ fn sample(
     ExtensionSample {
         name: "k".to_owned(),
         version: "1".to_owned(),
-        worker_id: worker.to_owned(),
+        worker_id: WorkerId::new(worker.to_owned()),
         metric: metric.to_owned(),
         labels: labels
             .iter()
@@ -146,7 +147,7 @@ fn a_metric_is_read_only_from_versions_declaring_it_as_the_newest_does() {
     let version = |version: &str, buckets: f64| ExtensionVersion {
         name: "k".to_owned(),
         version: version.to_owned(),
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1".to_owned()),
         declarations: serde_json::from_value(json!({"metrics": [
             {"name": "started", "kind": "counter", "help": "S", "labels": [{"name": "ns"}]},
             {"name": "queue", "kind": "histogram", "help": "Q", "buckets": [buckets]}
@@ -225,7 +226,7 @@ fn two_workers_declaring_one_version_differently_are_kept_apart() {
     let version = |worker: &str, buckets: f64, seen: &str| ExtensionVersion {
         name: "k".to_owned(),
         version: "1".to_owned(),
-        worker_id: worker.to_owned(),
+        worker_id: WorkerId::new(worker.to_owned()),
         declarations: serde_json::from_value(json!({"metrics": [
             {"name": "queue", "kind": "histogram", "help": "Q", "buckets": [buckets]}
         ]}))

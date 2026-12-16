@@ -32,8 +32,7 @@ pub(super) fn slow_cluster() -> Cluster {
     let marker = cluster.dir.path().join("marker");
     std::fs::write(cluster.root().join("slow.py"), slow_first_try(&marker)).unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     for role in ["master", "webserver", "worker"] {
         cluster.start(role);
     }
@@ -160,8 +159,7 @@ fn a_running_task_survives_a_master_restart() {
     )
     .unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     for role in ["master", "webserver", "worker"] {
         cluster.start(role);
     }
@@ -259,8 +257,7 @@ fn tasks_go_to_the_workers_serving_their_queue_and_wait_for_one() {
     let mut cluster = Cluster::new(Some(postgres_database()), "100ms");
     std::fs::write(cluster.root().join("queues.py"), QUEUES).unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     for role in ["master", "webserver", "worker"] {
         cluster.start(role);
     }
@@ -295,8 +292,7 @@ fn a_running_task_is_cancelled_with_what_follows_it() {
     let mut cluster = Cluster::new(Some(postgres_database()), "100ms");
     std::fs::write(cluster.root().join("queues.py"), QUEUES).unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     for role in ["master", "webserver", "worker"] {
         cluster.start(role);
     }

@@ -40,8 +40,7 @@ fn a_drained_task_that_ignores_sigterm_is_interrupted_within_the_pods_grace_peri
     )
     .unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     cluster.start("master");
     cluster.start("webserver");
     // The pod's terminationGracePeriodSeconds, matched in the worker's configuration.
@@ -93,8 +92,7 @@ fn a_stopping_worker_waits_for_a_stalled_master_to_take_its_deregister() {
     // shown disconnected); a master stalled meanwhile (here frozen) reads it once it runs again
     // and marks it offline, and the worker exits then.
     let mut cluster = Cluster::new(None, "100ms");
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     // Frozen 8 s, past the old 5 s wait (B242), so the leases are longer than the harness's:
     // the worker's (30 s) and the master's own (20 s), or the thawed master would find the
     // worker lost, or its lead gone.
@@ -166,8 +164,7 @@ fn a_draining_worker_stops_a_task_already_being_cancelled_near_its_grace_not_the
     )
     .unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     cluster.start("master");
     cluster.start("webserver");
     let grace = Duration::from_secs(8);

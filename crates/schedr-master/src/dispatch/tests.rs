@@ -2,7 +2,7 @@ use pretty_assertions::assert_eq;
 use schedr_db::dags::{DagChange, NewParse};
 use schedr_db::instances::InstanceUpdate;
 use schedr_db::runs::NewRun;
-use schedr_model::{Dag, DagId, RunKind, RunState};
+use schedr_model::{Dag, DagId, RunKind, RunState, TaskId};
 use serde_json::{Value as Json, json};
 
 use super::*;
@@ -28,15 +28,17 @@ fn later(seconds: i64) -> Timestamp {
 /// `worker`'s messages name each of `attempts`' assignments as handled, with no start before
 /// (B240): the echo that shows them never started.
 fn handled_unstarted(dispatcher: &Dispatcher, worker: &str, attempts: &[&str]) {
-    let stream = dispatcher.arrivals.new_stream(worker);
+    let stream = dispatcher.arrivals.new_stream(&WorkerId::new(worker));
     for (number, attempt) in (1..).zip(attempts) {
         dispatcher
             .arrivals
-            .assigned(worker, stream, &hold(attempt), number);
+            .assigned(&WorkerId::new(worker), stream, &hold(attempt), number);
     }
-    dispatcher
-        .arrivals
-        .read(worker, stream, u64::try_from(attempts.len()).unwrap());
+    dispatcher.arrivals.read(
+        &WorkerId::new(worker),
+        stream,
+        u64::try_from(attempts.len()).unwrap(),
+    );
 }
 
 fn task(name: &str, arguments: &Json, retries: u32) -> Json {
@@ -77,7 +79,7 @@ fn dag_with_tasks(width: usize) -> Dag {
 }
 
 /// A dispatcher over a database with a running run of `dag`, and worker `w1` (2 slots).
-async fn with_run(dag: Dag) -> (Dispatcher, Database, String) {
+async fn with_run(dag: Dag) -> (Dispatcher, Database, RunId) {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     db.migrate().await.unwrap();
     let parse_id = db
@@ -85,7 +87,7 @@ async fn with_run(dag: Dag) -> (Dispatcher, Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &[],
         })
@@ -119,11 +121,11 @@ async fn with_run(dag: Dag) -> (Dispatcher, Database, String) {
         .unwrap();
     let mut dispatcher = Dispatcher::tested(db.clone()).with_cleanup_move_wait(Duration::ZERO);
     dispatcher
-        .register("w1", "i1", &[], 2, ts(NOW))
+        .register(&WorkerId::new("w1"), "i1", &[], 2, ts(NOW))
         .await
         .unwrap();
     // It offers the extension of the tests' extension tasks (decision 527).
-    dispatcher.set_extensions("w1", spark_offer());
+    dispatcher.set_extensions(&WorkerId::new("w1"), spark_offer());
     (dispatcher, db, run_id)
 }
 
@@ -170,7 +172,7 @@ fn rejected(attempt_id: &str, reason: pb::RejectReason, detail: &str) -> pb::Rej
 }
 
 async fn state_of(db: &Database, run_id: &str, task: &str) -> (TaskInstanceState, u32) {
-    let run = db.run_tasks(run_id).await.unwrap().unwrap();
+    let run = db.run_tasks(&RunId::new(run_id)).await.unwrap().unwrap();
     let instance = run
         .instances
         .iter()
@@ -229,7 +231,7 @@ fn dag_with_cleanup(retries: u32) -> Dag {
 }
 
 async fn extract_instance(db: &Database, run_id: &str) -> schedr_db::instances::StoredInstance {
-    let run = db.run_tasks(run_id).await.unwrap().unwrap();
+    let run = db.run_tasks(&RunId::new(run_id)).await.unwrap().unwrap();
     run.instances
         .into_iter()
         .find(|i| i.task_id == id("extract"))
@@ -253,7 +255,7 @@ async fn started_attempt(dispatcher: &mut Dispatcher) -> String {
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     attempt
@@ -298,11 +300,16 @@ fn cleaned(attempt: &str) -> pb::Finished {
 async fn moved_to_w2(dispatcher: &mut Dispatcher) -> String {
     let attempt = started_attempt(dispatcher).await;
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -314,7 +321,7 @@ async fn moved_to_w2(dispatcher: &mut Dispatcher) -> String {
 }
 
 async fn reason_of(db: &Database, run_id: &str, task: &str) -> Option<String> {
-    db.run_instances(run_id)
+    db.run_instances(&RunId::new(run_id))
         .await
         .unwrap()
         .into_iter()
@@ -323,8 +330,11 @@ async fn reason_of(db: &Database, run_id: &str, task: &str) -> Option<String> {
 }
 
 /// `spark` at 1.0, as [`extension_dag`]'s task asks.
-fn spark_offer() -> BTreeSet<(String, String)> {
-    BTreeSet::from([("spark".to_owned(), "1.0".to_owned())])
+fn spark_offer() -> BTreeSet<crate::workers::ExtensionRef> {
+    BTreeSet::from([crate::workers::ExtensionRef {
+        name: "spark".to_owned(),
+        version: "1.0".to_owned(),
+    }])
 }
 
 /// `extract` an extension task of `spark`, then `load`.
@@ -360,7 +370,7 @@ async fn refused_by(
         dispatcher
             .rejected(
                 &InRound::for_tests(),
-                worker,
+                &WorkerId::new(*worker),
                 &rejected(&attempt, *reason, detail),
                 later(at),
             )
@@ -373,20 +383,20 @@ async fn refused_by(
 
 /// `extract` made `unschedulable` by w1 and w2 refusing it for `spark`'s service, w1 twice
 /// (agy's review of M5.2i13: the regressions below start from it).
-async fn unschedulable_for_spark() -> (Dispatcher, Database, String) {
+async fn unschedulable_for_spark() -> (Dispatcher, Database, RunId) {
     let (dispatcher, db, run_id) = with_run(extension_dag()).await;
     let mut dispatcher = dispatcher.with_code_wait(Duration::from_secs(60));
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
-    dispatcher.set_extensions("w2", spark_offer());
+    dispatcher.set_extensions(&WorkerId::new("w2"), spark_offer());
     let off = pb::RejectReason::ExtensionNotReady;
     let why = "extension `spark`: its service is restarting";
     let states = refused_by(
         &mut dispatcher,
         &db,
-        &run_id,
+        run_id.as_str(),
         &[("w1", off, why), ("w2", off, why), ("w1", off, why)],
     )
     .await;
@@ -406,7 +416,7 @@ async fn redefine(db: &Database, dag: Dag) {
             root: "etl",
             content_hash: "h9",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &[],
         })
@@ -440,7 +450,12 @@ async fn gone_after(
         ..finished(&attempt, pb::AttemptStatus::Failed, &json!(null))
     };
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &failed, ts(NOW))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &failed,
+            ts(NOW),
+        )
         .await
         .unwrap();
     db.task_attempts(&run_id, &id("extract")).await.unwrap()[0]
@@ -481,14 +496,14 @@ mod faults {
             let attempt = assignment(&out[0]).attempt_id.clone();
             if start {
                 dispatcher
-                    .started("w1", &started(&attempt), ts(NOW))
+                    .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
                     .await
                     .unwrap();
             }
             Self {
                 dispatcher,
                 db,
-                run_id,
+                run_id: String::from(run_id),
                 attempt,
             }
         }
@@ -534,7 +549,7 @@ mod faults {
             let (db, memory) = (self.0.db.clone(), self.0.dispatcher.memory());
             let handled = Box::pin(db.atomically(self.0.dispatcher.finished(
                 &InRound::for_tests(),
-                "w1",
+                &WorkerId::new("w1"),
                 &done,
                 ts(NOW),
             )))
@@ -566,7 +581,12 @@ mod faults {
             let _ = self
                 .0
                 .dispatcher
-                .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+                .worker_lost(
+                    &InRound::for_tests(),
+                    &WorkerId::new("w1"),
+                    KeptResults::Used,
+                    ts(NOW),
+                )
                 .await;
         }
         fn db(&self) -> &Database {
@@ -593,7 +613,7 @@ mod faults {
             let _ = self
                 .0
                 .dispatcher
-                .incarnation_replaced("w1", &reported, ts(NOW))
+                .incarnation_replaced(&WorkerId::new("w1"), &reported, ts(NOW))
                 .await;
         }
         fn db(&self) -> &Database {
@@ -630,7 +650,7 @@ mod faults {
             .unwrap();
             let (mut dispatcher, db, run_id) = with_run(mapped).await;
             dispatcher
-                .register("w2", "i2", &[], 1, ts(NOW))
+                .register(&WorkerId::new("w2"), "i2", &[], 1, ts(NOW))
                 .await
                 .unwrap();
             let out = dispatcher
@@ -644,7 +664,9 @@ mod faults {
                     .started(&o.worker_id, &started(attempt), ts(NOW))
                     .await
                     .unwrap();
-                *by_worker.entry(o.worker_id.clone()).or_default() += 1;
+                *by_worker
+                    .entry(String::from(o.worker_id.clone()))
+                    .or_default() += 1;
             }
             pretty_assertions::assert_eq!(out.len(), 3, "three attempts, on two workers");
             let lost = by_worker
@@ -655,7 +677,7 @@ mod faults {
             Self {
                 dispatcher,
                 db,
-                run_id,
+                run_id: String::from(run_id),
                 lost,
             }
         }
@@ -663,7 +685,12 @@ mod faults {
             let lost = self.lost.clone();
             let _ = self
                 .dispatcher
-                .worker_lost(&InRound::for_tests(), &lost, KeptResults::Used, ts(NOW))
+                .worker_lost(
+                    &InRound::for_tests(),
+                    &WorkerId::new(&lost),
+                    KeptResults::Used,
+                    ts(NOW),
+                )
                 .await;
         }
         fn db(&self) -> &Database {
@@ -691,7 +718,7 @@ mod faults {
             Self {
                 dispatcher,
                 db,
-                run_id,
+                run_id: String::from(run_id),
             }
         }
         async fn run(&mut self) {
@@ -702,7 +729,12 @@ mod faults {
         }
         /// `extract`, the DAG's first task, is no longer waiting: preparing went through.
         async fn extra(&self) -> Vec<String> {
-            let run = self.db.run_tasks(&self.run_id).await.unwrap().unwrap();
+            let run = self
+                .db
+                .run_tasks(&RunId::new(&self.run_id))
+                .await
+                .unwrap()
+                .unwrap();
             run.instances
                 .iter()
                 .filter(|i| i.task_id == id("extract") && i.state == TaskInstanceState::Scheduled)
@@ -745,7 +777,7 @@ mod faults {
             Self(Preparing {
                 dispatcher,
                 db,
-                run_id,
+                run_id: String::from(run_id),
             })
         }
         async fn run(&mut self) {
@@ -756,7 +788,13 @@ mod faults {
         }
         /// The run ended `success`, its task's row stored.
         async fn extra(&self) -> Vec<String> {
-            let run = self.0.db.run_tasks(&self.0.run_id).await.unwrap().unwrap();
+            let run = self
+                .0
+                .db
+                .run_tasks(&RunId::new(&self.0.run_id))
+                .await
+                .unwrap()
+                .unwrap();
             let mut found = Vec::new();
             if run.state != RunState::Success {
                 found.push(format!("the run is {:?} after the next round", run.state));
@@ -840,7 +878,7 @@ fn limited(settings: &Json, top: &Json) -> Dag {
 }
 
 /// Another running run of the DAG's current version, planned a day after the first.
-async fn another_run(db: &Database) -> String {
+async fn another_run(db: &Database) -> RunId {
     let version_id = db.active_dags().await.unwrap()[0].version_id.clone();
     db.insert_run(&NewRun {
         params: &schedr_db::runs::NO_PARAMS,
@@ -863,7 +901,7 @@ async fn another_run(db: &Database) -> String {
 
 /// The waiting reasons of `task`'s instances in `run_id`, in order.
 async fn reasons_of(db: &Database, run_id: &str, task: &str) -> Vec<Option<String>> {
-    db.run_instances(run_id)
+    db.run_instances(&RunId::new(run_id))
         .await
         .unwrap()
         .into_iter()
@@ -877,7 +915,7 @@ async fn succeed(dispatcher: &mut Dispatcher, attempt_id: &str) {
     dispatcher
         .finished(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             &finished(attempt_id, pb::AttemptStatus::Success, &json!(null)),
             ts(NOW),
         )
@@ -924,7 +962,7 @@ fn assigned_tasks(out: &[Outgoing]) -> Vec<String> {
 
 /// `tmp_resource(true, ...)` with an empty cleanup and `hold` timing out after a minute,
 /// left `unschedulable`.
-async fn timing_out() -> (Dispatcher, Database, String) {
+async fn timing_out() -> (Dispatcher, Database, RunId) {
     let mut dag = tmp_resource(true, &json!({}));
     dag.resources[0].unschedulable_timeout_ms = Some(60_000);
     dag.tasks[1].kind = schedr_model::TaskKind::Empty;
@@ -940,7 +978,12 @@ async fn timing_out() -> (Dispatcher, Database, String) {
         "no etl-venv",
     );
     dispatcher
-        .rejected(&InRound::for_tests(), "w1", &no_venv, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &no_venv,
+            ts(NOW),
+        )
         .await
         .unwrap();
     (dispatcher, db, run_id)
@@ -963,9 +1006,14 @@ fn sensor_dag() -> Dag {
 
 async fn switched_off_on_h1(db: &Database) {
     assert!(
-        db.strike_wait_step(("sync", "wait"), 1, "h1", ts(NOW))
-            .await
-            .unwrap()
+        db.strike_wait_step(
+            (&DagId::new("sync").unwrap(), &TaskId::new("wait").unwrap()),
+            1,
+            "h1",
+            ts(NOW)
+        )
+        .await
+        .unwrap()
     );
 }
 
@@ -1041,7 +1089,7 @@ async fn orders_run(
             root: "shop",
             content_hash: "h2",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts(NOW),
             files: &[],
         })
@@ -1087,12 +1135,12 @@ async fn orders_run(
         .unwrap()
         .unwrap();
     db.finish_run(&run_id, state, ended).await.unwrap();
-    run_id
+    String::from(run_id)
 }
 
 async fn output_of(db: &Database, run_id: &str, task: &str) -> Json {
     let wanted = id(task);
-    db.outputs_of(run_id, &[&wanted])
+    db.outputs_of(&RunId::new(run_id), &[&wanted])
         .await
         .unwrap()
         .remove(&wanted)
@@ -1110,7 +1158,7 @@ fn what_a_wait_for_decides(#[case] found: &[(&str, &str)], #[case] decided: Opti
     let found: Vec<OtherRun> = found
         .iter()
         .map(|(run_id, state)| OtherRun {
-            run_id: (*run_id).to_owned(),
+            run_id: RunId::new((*run_id).to_owned()),
             state: (*state).to_owned(),
             ended_at: None,
         })
@@ -1155,10 +1203,10 @@ async fn orders_with_load(
             TaskInstanceState::Success,
         )
     }));
-    db.create_instances(&run, &instances, ts(NOW))
+    db.create_instances(&RunId::new(&run), &instances, ts(NOW))
         .await
         .unwrap();
-    let stored = db.run_tasks(&run).await.unwrap().unwrap();
+    let stored = db.run_tasks(&RunId::new(&run)).await.unwrap().unwrap();
     for instance in &stored.instances {
         let value = match instance.map_index {
             -1 => output.cloned(),
@@ -1193,11 +1241,11 @@ fn not_yet_of(attempt: &str) -> pb::Finished {
 
 /// Twenty independent tasks, each with a downstream reading its output, all started on `w1`
 /// (20 slots): the dispatcher, the database, the run and the attempts.
-async fn twenty_started() -> (Dispatcher, Database, String, Vec<String>) {
+async fn twenty_started() -> (Dispatcher, Database, RunId, Vec<String>) {
     let (mut dispatcher, db, run_id, attempts) = twenty_assigned().await;
     for attempt in &attempts {
         dispatcher
-            .started("w1", &started(attempt), ts(NOW))
+            .started(&WorkerId::new("w1"), &started(attempt), ts(NOW))
             .await
             .unwrap();
     }
@@ -1205,7 +1253,7 @@ async fn twenty_started() -> (Dispatcher, Database, String, Vec<String>) {
 }
 
 /// [`twenty_started`] before any `Started`.
-async fn twenty_assigned() -> (Dispatcher, Database, String, Vec<String>) {
+async fn twenty_assigned() -> (Dispatcher, Database, RunId, Vec<String>) {
     let rows = |n: usize| json!({"rows": {"ref": {"kind": "output", "task": format!("e{n}")}}});
     let mut tasks = Vec::new();
     let mut edges = Vec::new();
@@ -1222,7 +1270,7 @@ async fn twenty_assigned() -> (Dispatcher, Database, String, Vec<String>) {
     .unwrap();
     let (mut dispatcher, db, run_id) = with_run(dag).await;
     dispatcher
-        .register("w1", "i1", &[], 20, ts(NOW))
+        .register(&WorkerId::new("w1"), "i1", &[], 20, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -1248,11 +1296,16 @@ fn hold(id: &str) -> schedr_model::hold::HoldId {
 async fn moved_back_to_w1(dispatcher: &mut Dispatcher) -> String {
     let attempt = started_attempt(dispatcher).await;
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .register("w1", "i2", &[], 2, ts(NOW))
+        .register(&WorkerId::new("w1"), "i2", &[], 2, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher

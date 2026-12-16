@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use schedr_db::Database;
 use schedr_db::attempts::StoredAttempt;
 use schedr_db::instances::RunTasks;
-use schedr_model::{TaskId, TaskInstanceState, WorkerState};
+use schedr_model::{RunId, TaskId, TaskInstanceId, TaskInstanceState, WorkerState};
 
 use crate::dispatch::Dispatcher;
 
@@ -50,7 +50,7 @@ pub(crate) async fn fail_each_write<S: Scenario>() -> (u64, Vec<String>) {
     let writes = clean.db().writes();
     clean.recover().await;
     assert!(writes > 0, "the scenario makes no write: it proves nothing");
-    let mut baseline = half_done(clean.db(), clean.run_id(), clean.dispatcher()).await;
+    let mut baseline = half_done(clean.db(), &RunId::new(clean.run_id()), clean.dispatcher()).await;
     baseline.extend(clean.extra().await);
     assert!(
         baseline.is_empty(),
@@ -63,7 +63,12 @@ pub(crate) async fn fail_each_write<S: Scenario>() -> (u64, Vec<String>) {
         scenario.run().await;
         scenario.db().count_writes();
         scenario.recover().await;
-        let mut problems = half_done(scenario.db(), scenario.run_id(), scenario.dispatcher()).await;
+        let mut problems = half_done(
+            scenario.db(),
+            &RunId::new(scenario.run_id()),
+            scenario.dispatcher(),
+        )
+        .await;
         problems.extend(scenario.extra().await);
         for problem in problems {
             found.push(format!("write {nth} of {writes} failing: {problem}"));
@@ -77,7 +82,11 @@ pub(crate) async fn fail_each_write<S: Scenario>() -> (u64, Vec<String>) {
 /// attempt the master's memory doesn't hold a slot for, or a slot held for an ended attempt;
 /// a cancel queued with no reason stored for it; the limits' counts other than the open
 /// attempts.
-pub(crate) async fn half_done(db: &Database, run_id: &str, dispatcher: &Dispatcher) -> Vec<String> {
+pub(crate) async fn half_done(
+    db: &Database,
+    run_id: &RunId,
+    dispatcher: &Dispatcher,
+) -> Vec<String> {
     use TaskInstanceState as S;
     let mut found = Vec::new();
     let Some(run) = db.run_tasks(run_id).await.expect("the run reads") else {
@@ -92,7 +101,7 @@ pub(crate) async fn half_done(db: &Database, run_id: &str, dispatcher: &Dispatch
         .collect();
     // A `TriggerDagOperator`'s attempt is open too, with no worker and no slot, and so is a
     // `Parcel` node's.
-    let mut chained: Vec<String> = db
+    let mut chained: Vec<TaskInstanceId> = db
         .chained_attempts()
         .await
         .expect("the attempts read")
@@ -223,7 +232,7 @@ fn cancel_problems(
 /// ended; a worker stored as gone (lost, offline) has no open attempt.
 async fn slot_problems(
     db: &Database,
-    run_id: &str,
+    run_id: &RunId,
     open: &[StoredAttempt],
     dispatcher: &Dispatcher,
     found: &mut Vec<String>,
@@ -233,7 +242,7 @@ async fn slot_problems(
         // A task's slot, or a wait step's watcher slot (a sensor's).
         let held = dispatcher
             .workers()
-            .get(&attempt.worker_id)
+            .get(attempt.worker_id.as_str())
             .is_some_and(|w| {
                 w.attempts.contains(&attempt.id) || w.wait_steps.contains(&attempt.id)
             });
@@ -255,7 +264,7 @@ async fn slot_problems(
                 worker.id, worker.state
             ));
         }
-        let Some(memory) = dispatcher.workers().get(&worker.id) else {
+        let Some(memory) = dispatcher.workers().get(worker.id.as_str()) else {
             continue;
         };
         for attempt in &memory.attempts {

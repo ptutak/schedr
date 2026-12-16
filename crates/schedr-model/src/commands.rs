@@ -5,7 +5,7 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{DagId, TaskId};
+use crate::ids::{DagId, RunId, TaskId, WorkerId};
 
 #[cfg(test)]
 mod tests;
@@ -100,7 +100,7 @@ pub enum Command {
     /// Cancel a run (queued or running).
     CancelRun {
         /// The run.
-        run_id: String,
+        run_id: RunId,
     },
     /// Stop the scheduler from creating runs of a DAG; optionally cancel its runs in progress.
     PauseDag {
@@ -126,7 +126,7 @@ pub enum Command {
     /// once if it hasn't started; the tasks downstream of it are cancelled.
     CancelTask {
         /// The run.
-        run_id: String,
+        run_id: RunId,
         /// The task.
         task_id: TaskId,
         /// One instance of a mapped task; none: the whole task (decision 82).
@@ -136,7 +136,7 @@ pub enum Command {
     /// Queue an `unschedulable` task of an unfinished run again (`schedr tasks retry`).
     RetryTask {
         /// The run.
-        run_id: String,
+        run_id: RunId,
         /// The task.
         task_id: TaskId,
         /// The instance of a mapped task (decision 82).
@@ -147,12 +147,12 @@ pub enum Command {
     /// finish; kept across restarts until resumed.
     DrainWorker {
         /// The worker.
-        worker_id: String,
+        worker_id: WorkerId,
     },
     /// Let a drained worker take tasks again (`schedr workers resume`).
     ResumeWorker {
         /// The worker.
-        worker_id: String,
+        worker_id: WorkerId,
     },
     /// Render connections on a worker (`schedr connections check`, decisions 174, 193): every
     /// secret present or missing, never a value. Each root on a worker having its current
@@ -166,7 +166,7 @@ pub enum Command {
         name: Option<String>,
         /// The worker to run it on; none: one the master picks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        worker: Option<String>,
+        worker: Option<WorkerId>,
     },
     /// Open a connection on a worker and run its check (`schedr connections test`, decisions
     /// 193, 198-200): beside the tasks, no slot, one at a time per worker.
@@ -178,7 +178,7 @@ pub enum Command {
         root: Option<String>,
         /// The worker to run it on; none: one the master picks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        worker: Option<String>,
+        worker: Option<WorkerId>,
         /// How long it may take (decision 200: 60 s unless given), in milliseconds.
         timeout_ms: u64,
     },
@@ -219,7 +219,7 @@ pub struct ConnectionJobResult {
     /// The root.
     pub root: String,
     /// The worker running it.
-    pub worker: String,
+    pub worker: WorkerId,
     /// Where it stands.
     pub state: JobState,
     /// Why it has no answer (`lost`).

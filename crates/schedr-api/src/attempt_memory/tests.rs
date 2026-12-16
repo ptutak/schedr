@@ -1,10 +1,11 @@
 use pretty_assertions::assert_eq;
+use schedr_model::TaskId;
 
 use super::*;
 
 fn peaks(task: &str, peaks: &[u64]) -> TaskPeaks {
     TaskPeaks {
-        task_id: task.to_owned(),
+        task_id: TaskId::new(task.to_owned()).unwrap(),
         peaks: peaks.to_vec(),
         oom_killed: 0,
     }

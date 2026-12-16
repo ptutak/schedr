@@ -1,6 +1,7 @@
 //! Fenced writes, transactions, a takeover and listening.
 
 use pretty_assertions::assert_eq;
+use schedr_model::WorkerId;
 
 use super::*;
 
@@ -10,12 +11,15 @@ async fn a_fenced_write_is_refused_once_taken_over_and_its_connection_stays_usab
     let period = std::time::Duration::from_millis(300);
     assert_eq!(db.take_lease("a", period).await.unwrap(), Some(1));
     let fenced = db.fenced("a", 1);
-    fenced.worker_seen("w1", ts(NOW)).await.unwrap();
+    fenced
+        .worker_seen(&WorkerId::new("w1"), ts(NOW))
+        .await
+        .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     assert_eq!(db.take_lease("b", period).await.unwrap(), Some(2));
     // More refusals than the pool has connections: each one's connection goes back to it.
     for _ in 0..20 {
-        let refused = fenced.worker_seen("w1", ts(NOW)).await;
+        let refused = fenced.worker_seen(&WorkerId::new("w1"), ts(NOW)).await;
         assert!(
             matches!(refused, Err(schedr_db::DbError::NotLeading)),
             "{refused:?}"
@@ -23,7 +27,10 @@ async fn a_fenced_write_is_refused_once_taken_over_and_its_connection_stays_usab
     }
     let leading = db.fenced("b", 2);
     for _ in 0..20 {
-        leading.worker_seen("w1", ts(NOW)).await.unwrap();
+        leading
+            .worker_seen(&WorkerId::new("w1"), ts(NOW))
+            .await
+            .unwrap();
     }
 }
 
@@ -35,10 +42,13 @@ async fn a_holder_named_with_quotes_and_dollars_is_fenced_as_written() {
     let period = std::time::Duration::from_secs(30);
     assert_eq!(db.take_lease(holder, period).await.unwrap(), Some(1));
     db.fenced(holder, 1)
-        .worker_seen("w1", ts(NOW))
+        .worker_seen(&WorkerId::new("w1"), ts(NOW))
         .await
         .unwrap();
-    let other = db.fenced("it's", 1).worker_seen("w1", ts(NOW)).await;
+    let other = db
+        .fenced("it's", 1)
+        .worker_seen(&WorkerId::new("w1"), ts(NOW))
+        .await;
     assert!(
         matches!(other, Err(schedr_db::DbError::NotLeading)),
         "{other:?}"
@@ -107,7 +117,7 @@ async fn a_master_stalled_in_a_write_doesnt_block_the_takeover() {
     // A write begun, then the master stalls with its transaction open.
     let stalled = tokio::spawn(async move {
         Box::pin(fenced.atomically(async {
-            fenced.worker_seen("w1", ts(NOW)).await?;
+            fenced.worker_seen(&WorkerId::new("w1"), ts(NOW)).await?;
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             Ok::<_, schedr_db::DbError>(())
         }))

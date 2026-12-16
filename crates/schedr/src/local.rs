@@ -1496,25 +1496,29 @@ async fn report(
         }
         // Read from its files, not the API: masked as the API masks a log (B207).
         let log = schedr_config::masked::mask_text(&log);
-        let output =
-            if task.instances.is_some() {
-                client
-                    .instance_output(run_id, &task.task_id, None)
-                    .await
-                    .ok()
-                    .map(|o| o.value)
-            } else {
-                match schedr_model::TaskId::new(task.task_id.clone()) {
-                    // From the database, not the API: masked as the API masks an output (B207).
-                    Ok(id) => db.instance_output(run_id, &id, task.map_index).await?.map(
-                        |(_, mut value)| {
-                            schedr_config::masked::mask_data(&mut value);
-                            value
-                        },
-                    ),
-                    Err(_) => None,
-                }
-            };
+        let output = if task.instances.is_some() {
+            client
+                .instance_output(run_id, &task.task_id, None)
+                .await
+                .ok()
+                .map(|o| o.value)
+        } else {
+            match schedr_model::TaskId::new(task.task_id.clone()) {
+                // From the database, not the API: masked as the API masks an output (B207).
+                Ok(id) => db
+                    .instance_output(
+                        &schedr_model::RunId::new(run_id.as_str()),
+                        &id,
+                        task.map_index,
+                    )
+                    .await?
+                    .map(|(_, mut value)| {
+                        schedr_config::masked::mask_data(&mut value);
+                        value
+                    }),
+                Err(_) => None,
+            }
+        };
         tasks.push(json!({
             "task_id": task.task_id,
             "map_index": task.map_index,

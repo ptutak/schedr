@@ -2,6 +2,7 @@
 //! links by label. Written as the master hears them; read with the attempt.
 
 use jiff::Timestamp;
+use schedr_model::{AttemptId, DagId, RunId, TaskId, WorkerId};
 
 use crate::database::{Database, DbError};
 use crate::query::{db_time, in_tx, on_pool, parse_time, sql};
@@ -36,10 +37,10 @@ pub struct AttemptLink {
 /// A status a worker reported for one of its attempts, to store (decision 521).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReportedStatus {
-    /// The attempt.
+    /// The attempt, as the worker names its hold (`HoldId::parse` reads it).
     pub attempt_id: String,
     /// The worker that reported it: kept only when the attempt is its.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// The extension whose plugin reported it.
     pub extension: String,
     /// Its version (DN40, B292).
@@ -51,10 +52,10 @@ pub struct ReportedStatus {
 /// A link a worker reported for one of its attempts, to store (decision 521).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportedLink {
-    /// The attempt.
+    /// The attempt, as the worker names its hold (`HoldId::parse` reads it).
     pub attempt_id: String,
     /// The worker that reported it: kept only when the attempt is its.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// The link.
     pub link: AttemptLink,
 }
@@ -68,7 +69,7 @@ impl Database {
     /// [`DbError`] if the database fails.
     pub async fn add_attempt_status(
         &self,
-        attempt_id: &str,
+        attempt_id: &AttemptId,
         (extension, version): (&str, &str),
         status: &AttemptStatus,
     ) -> Result<(), DbError> {
@@ -115,7 +116,7 @@ impl Database {
     /// [`DbError`] if the database fails.
     pub async fn set_attempt_link(
         &self,
-        attempt_id: &str,
+        attempt_id: &AttemptId,
         link: &AttemptLink,
     ) -> Result<bool, DbError> {
         const REPLACE: &str = "UPDATE attempt_links SET url = $3 \
@@ -270,7 +271,7 @@ impl Database {
     /// [`DbError`] if the database fails, or a stored time doesn't read.
     pub async fn attempt_reports(
         &self,
-        attempt_id: &str,
+        attempt_id: &AttemptId,
     ) -> Result<(Vec<AttemptStatus>, Vec<AttemptLink>), DbError> {
         const STATUSES: &str = "SELECT {ts<}at{>ts}, phase, message, progress FROM attempt_statuses \
             WHERE attempt_id = $1{uuid} ORDER BY seq";
@@ -380,10 +381,10 @@ impl Database {
                     progress,
                 )| {
                     Ok(ExtensionAttempt {
-                        attempt_id,
-                        dag_id,
-                        run_id,
-                        task_id,
+                        attempt_id: attempt_id.into(),
+                        dag_id: crate::runs::dag_id_of(dag_id)?,
+                        run_id: run_id.into(),
+                        task_id: crate::runs::stored_task_id(task_id)?,
                         map_index,
                         try_number,
                         ended,
@@ -404,13 +405,13 @@ impl Database {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtensionAttempt {
     /// The attempt.
-    pub attempt_id: String,
+    pub attempt_id: AttemptId,
     /// Its DAG.
-    pub dag_id: String,
+    pub dag_id: DagId,
     /// Its run.
-    pub run_id: String,
+    pub run_id: RunId,
     /// Its task.
-    pub task_id: String,
+    pub task_id: TaskId,
     /// Its map index, -1 for a task that isn't mapped.
     pub map_index: i64,
     /// Its try.

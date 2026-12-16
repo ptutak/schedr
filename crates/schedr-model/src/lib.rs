@@ -33,7 +33,10 @@ pub mod version;
 
 pub use connection::ConnectionDef;
 pub use dag::{Dag, DagLocation, Edge, EdgeKind, Group, Params, Resource, ResourceState};
-pub use ids::{DagId, EventName, EventPrefix, IdError, TaskId};
+pub use ids::{
+    AttemptId, DagId, EventName, EventPrefix, IdError, RunId, TaskId, TaskInstanceId,
+    TriggerInstanceId, WorkerId,
+};
 pub use notify::{
     Body, ChannelRef, NotifyEntry, NotifyEvent, Part, PathKey, Placeholder, Ref, WebhookChannel,
 };

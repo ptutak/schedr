@@ -10,6 +10,7 @@
 //! The limits across runs (`max_active_tasks`, `max_active`) are the DAG's current version's,
 //! `max_active_per_run` the run's own version's (87A).
 
+use schedr_model::{AttemptId, RunId};
 use std::collections::BTreeMap;
 
 use schedr_db::attempts::{ActiveAttempt, ReadyInstance};
@@ -24,18 +25,18 @@ pub struct Active {
     /// Whether they were read from the database (until then nothing is counted).
     loaded: bool,
     /// Each open attempt and what it counts toward.
-    attempts: BTreeMap<String, Holder>,
+    attempts: BTreeMap<AttemptId, Holder>,
     /// Open attempts per DAG, and per task of it.
     dags: BTreeMap<DagId, Counted>,
     /// Open attempts per run, by task.
-    runs: BTreeMap<String, BTreeMap<TaskId, u32>>,
+    runs: BTreeMap<RunId, BTreeMap<TaskId, u32>>,
 }
 
 /// What an open attempt counts toward.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Holder {
     dag: DagId,
-    run: String,
+    run: RunId,
     task: TaskId,
 }
 
@@ -86,7 +87,7 @@ impl Active {
     }
 
     /// Counts an attempt just assigned (once: again changes nothing).
-    pub fn add(&mut self, attempt_id: &str, dag_id: DagId, run_id: String, task_id: TaskId) {
+    pub fn add(&mut self, attempt_id: &AttemptId, dag_id: DagId, run_id: RunId, task_id: TaskId) {
         if self.attempts.contains_key(attempt_id) {
             return;
         }
@@ -110,13 +111,13 @@ impl Active {
     }
 
     /// Counts `attempt_id`, just assigned for `ready` (see [`Self::add`]).
-    pub fn assigned(&mut self, attempt_id: &str, ready: &ReadyInstance) {
+    pub fn assigned(&mut self, attempt_id: &AttemptId, ready: &ReadyInstance) {
         let (dag, run, task) = (&ready.dag.id, &ready.run_id, &ready.task_id);
         self.add(attempt_id, dag.clone(), run.clone(), task.clone());
     }
 
     /// An attempt ended or was taken back: it no longer counts (one not counted: nothing).
-    pub fn remove(&mut self, attempt_id: &str) {
+    pub fn remove(&mut self, attempt_id: &AttemptId) {
         let Some(holder) = self.attempts.remove(attempt_id) else {
             return;
         };
@@ -153,7 +154,7 @@ impl Active {
 
     /// The task's open attempts within one run.
     #[must_use]
-    pub fn of_run_task(&self, run_id: &str, task_id: &TaskId) -> u32 {
+    pub fn of_run_task(&self, run_id: &RunId, task_id: &TaskId) -> u32 {
         self.runs
             .get(run_id)
             .and_then(|r| r.get(task_id))
@@ -164,7 +165,7 @@ impl Active {
     /// The open attempts counted, by ID (for the fault-injection harness's check).
     #[cfg(test)]
     pub(crate) fn attempt_ids(&self) -> std::collections::BTreeSet<&str> {
-        self.attempts.keys().map(String::as_str).collect()
+        self.attempts.keys().map(AttemptId::as_str).collect()
     }
 
     /// The first limit that one more instance of `task_id` in run `run_id` would go over, if
@@ -175,7 +176,7 @@ impl Active {
     pub fn reached(
         &self,
         (current, own): (&Dag, &Dag),
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
     ) -> Option<Reached> {
         self.reached_with(
@@ -194,7 +195,7 @@ impl Active {
         &self,
         (current, own): (&Dag, &Dag),
         (in_current, in_own): (Option<&Task>, Option<&Task>),
-        run_id: &str,
+        run_id: &RunId,
         task_id: &TaskId,
     ) -> Option<Reached> {
         let dag_id = &own.id;

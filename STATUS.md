@@ -3,29 +3,31 @@
 
 Start here, then read only what the step needs: `PLAN.md` (the step's row), `DECISIONS.md` and `design/<topic>.md`, `BUGS.md`. Reasons are in `JOURNAL.md` (`archive/PROJECT.md` before D367). The notes below come from `status.toml`: edit that, then `make records`.
 
-## Now (2026-12-15)
+## Now (2026-12-16)
 
 - **Milestone:** 1.5.2, 1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations; a Go library.
-- **Next step:** R1.5.2f, Typed IDs: the types, the database and the master. Done when: the two crates take the types; the schema files byte for byte the same; the tests changed only
-from strings to the types.
+- **Next step:** R1.5.2f2, What a wait was handed: a union, its kind stored. Done when: a handed item's kind is never guessed; a trigger changed from `RunOf` to `EventNamed` (and back)
+with an item handed is tested, as are retention and both backends' migration from 1.5.1's data
+(`make upgrade-check`).
 - **Then:** R1.5.2g, R1.5.2h, R1.5.2i, R1.5.2j, R1.5.2k.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
-- **Open bugs:** 3; first: B369 (low/possible), B39 (low/possible), B38 (low/possible) (`BUGS.md`).
+- **Open bugs:** 4; first: B371 (high/rare), B39 (low/possible), B38 (low/possible), B372 (low/rare) (`BUGS.md`).
 
 ## Recent
 
+- D558 (2026-12-16): Typed IDs, checked where they are read
 - DN132 (2026-12-16): Annotation keys named as event names are (corrects D556)
 - DN131 (2026-12-16): Every Parcel topic item accepts fields it doesn't know; an unknown kind dropped and counted; test vectors for both (adds to D554)
 - DN130 (2026-12-16): A refused or expired receipt implies delivered; a receipt word not known kept as a hint (adds to D557)
 - DN129 (2026-12-15): A refused copy is neither read nor returned when its run settles: held and settled-by say unless refused (adds to D557)
-- D557 (2026-12-15): Parcels and receipts: refused, a reading run's explicit refusal of its copy
+- R1.5.2f (2026-12-16): Typed IDs: the types, the database and the master
 - R1.5.2e (2026-12-16): Settings handed over as parts, not copied field by field
 - R1.5.2d5 (2026-12-16): The large test files split by feature
-- R1.5.2d4 (2026-12-16): Python's DAG builder split
 
 ## In progress
 
+- R1.5.2f done (2026-12-16): typed IDs in the database and the master (WorkerId, AttemptId, RunId, TaskInstanceId, TriggerInstanceId, with DagId and TaskId), decision 558: a stored DAG or task ID checked as it is read, a worker's trigger message with an invalid DAG ID taken as naming an unknown DAG. agy reviewed it in two rounds: 2 findings (1 high: FetchInputs passed on an attempt where a hold was meant, a moved cleanup's inputs refused for ever; 1 low), both fixed; then none. With it: B367 to B370 fixed (B370: the clock simulator answered a worker counted lost, CI's Stress run 49808447276), decision notes 130 to 132, and the plan's R1.5.2f2 (what a wait was handed, a union with its kind stored, the user's option A) and R1.5.2p (Vault outside Kubernetes: AppRole and a token file, the user's option A, after k). Next: B371 (the service's own short window of B370's kind), then R1.5.2f2. Small decisions the user may overrule: sqlx a feature of schedr-model only schedr-db turns on; a trigger run of no known DAG has no DAG (None) and so no timeline note; the API's trigger events and task memory answer 400 for an invalid ID; a worker's watcher slots two sets, wait steps and trigger runs; a receipt's DAG, another deployment's, stays text.
 - R1.5.2e done (2026-12-16): settings handed to the master's parts whole: DispatchSettings, the dispatcher's part of core::Settings (Settings.dispatch), taken by Dispatcher::new with the message size and the arrivals in place of fourteen with_* calls; Discovery::of, Commander::of and Scheduler::of from the master's settings; RetentionSettings::of the whole configuration; the webserver's ApiSettings taken by ApiState::with_settings. agy reviewed it once (6 findings, 4 medium: tests not checking every value a constructor takes; 2 low: builders left with no caller): all fixed. Small decisions the user may overrule: the lease and cancel grace in the dispatcher's part (the core reads them there to tell workers); the message size and round limits, shared by several parts, passed beside it; Dispatcher::tested (feature testing) keeps a test's dispatcher by itself as it was (a 10 s lease, the trigger grace the cancel grace). B369 logged (stress 15b's round_p99_ratio limit inside SQLite's spread). Next R1.5.2f.
 - R1.5.2d2 to d5 done (2026-12-16), one agy review for the four (the user): moves only, each checked mechanically (every line moved, every multi-line attribute on its item, openapi.json and the schema files the same, the Stress workflow finding its 40 scenarios); the safety net held (6972 tests, 296 renamed by their new module path; coverage the same per crate). roles.rs by role, config.rs by section, the UI's runs.rs, the API's routes.rs and views.rs, the database's attempts.rs and the client by resource, _build.py's helpers into _build_types, _build_values and _build_services, the four big test files by feature. agy found 7, all low (items beside what doesn't use them, cycles between the new modules, a star import narrowed, annotations unreadable at run time): all fixed. Small decisions the user may overrule: config's tests kept whole (most read several sections); the run graph's layout in runs/layout.rs, not graph.rs (the crate's own graph module is imported there); DagBuilder's methods stay in its class (a split needs mixins declaring its attributes: not a move); ruff's PLC0414 ignored for _build.py alone (its re-exports are `X as X` for mypy). B367 logged (a Kafka unit test fails under load). Next R1.5.2e.
 - R1.5.2d0 done (2026-12-15): B364's racy covered lines get deterministic tests, checked by three make test runs under load on frozen code (a worktree of its own, nothing edited meanwhile): the first check left B364's 34 lines steady and found 24 more in five places, the second one line (the gauges' read limit), each given a test that reaches it every run; the third left two lines of a draining agent's free slots varying, not logged (the user: we move on); B365 (stress 15b's floor per backend: SQLite 0.75) and B366 (the postman's timing tests on tokio's paused clock) fixed with it. agy reviewed it in two rounds (4 findings, 3 medium; then 3, 1 medium; all fixed). R1.5.2o (Parcels and receipts: refused, decision 557, decision note 129) planned before the Go library (R1.5.2m).
@@ -47,6 +49,7 @@ Nothing.
 
 ## Rules in force
 
+- Coverage over 1.6.0's refactor (the user, 2026-12-16): at most 0.5 points lost in all, Rust and Python measured apart, against before R1.5.2f (Rust 87.43%, Python 93.45%); above it, tests are added. A step's own drop of hundredths is reported, not chased (decision 552 allowed none).
 - Unattended through R1.5.2k (the user, 2026-12-15): d1 reviewed alone, d2 to d5 by one agy review and pushed together; a move's coverage compare judged per crate, lines that also vary between runs of the same code ignored and named; R1.5.2i: `Started` in the round's type alone (option A); R1.5.2j: a slowdown in its paired Stress runs stops the run for the user.
 - Bugs (the user, 2026-12-09): a behaviour bug found (B327 on) is fixed before moving on; a test flaking only under load is logged and fixed after the 1.5.0 candidate (B338, B339 and the like).
 - Each plan step is pushed by Claude once done and checked (review ended, make check, records, squash, undone gate); anything else waits for the user's word (the user, 2026-12-02).

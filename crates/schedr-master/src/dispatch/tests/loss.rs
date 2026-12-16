@@ -1,6 +1,7 @@
 //! Tests of attempts whose worker went, and cleanups moved.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{AttemptId, WorkerId};
 
 use super::*;
 
@@ -22,17 +23,21 @@ async fn a_start_for_an_attempt_taken_back_is_answered_with_a_cancel() {
     let second = assignment(&out[0]);
     assert_eq!(second.try_number, 2);
     assert_eq!(
-        state_of(&db, &run_id, "extract").await,
+        state_of(&db, run_id.as_str(), "extract").await,
         (TaskInstanceState::Running, 2)
     );
     let late = dispatcher
-        .started("w1", &started(&attempt), later(12))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(12))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(cancelled_attempt(&late), attempt);
     let other = dispatcher
-        .started("w2", &started(&second.attempt_id), later(12))
+        .started(
+            &WorkerId::new("w2"),
+            &started(&second.attempt_id),
+            later(12),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -51,7 +56,7 @@ async fn an_attempt_whose_start_arrived_is_not_taken_back() {
     let attempt = assignment(&out[0]).attempt_id.clone();
     handled_unstarted(&dispatcher, "w1", &[&attempt]);
     // Its `Started` arrived; the master hasn't handled it yet.
-    arrivals.start_arrived("w1", &hold(&attempt));
+    arrivals.start_arrived(&WorkerId::new("w1"), &hold(&attempt));
     assert_eq!(
         dispatcher
             .step(&InRound::for_tests(), later(11))
@@ -60,7 +65,7 @@ async fn an_attempt_whose_start_arrived_is_not_taken_back() {
         []
     );
     // Handled, it no longer protects the attempt: with no `Started` stored, it expires.
-    arrivals.start_handled("w1", &hold(&attempt));
+    arrivals.start_handled(&WorkerId::new("w1"), &hold(&attempt));
     let out = dispatcher
         .step(&InRound::for_tests(), later(12))
         .await
@@ -77,20 +82,29 @@ async fn a_lost_workers_attempts_use_a_retry() {
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(dispatcher.workers().get("w1"), None);
     assert_eq!(
-        state_of(&db, &run_id, "extract").await.0,
+        state_of(&db, run_id.as_str(), "extract").await.0,
         TaskInstanceState::UpForRetry
     );
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::Lost)
     );
     let shown = db.task_attempts(&run_id, &id("extract")).await.unwrap();
@@ -119,23 +133,33 @@ async fn a_worker_lost_during_the_cleanup_leaves_the_tasks_result() {
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     let result = finished(&attempt, pb::AttemptStatus::Success, &json!(7));
     dispatcher
-        .task_ended(&InRound::for_tests(), "w1", &result, ts(NOW))
+        .task_ended(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &result,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        extract_instance(&db, &run_id).await.state,
+        extract_instance(&db, run_id.as_str()).await.state,
         TaskInstanceState::CleaningUp
     );
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
-    let extract = extract_instance(&db, &run_id).await;
+    let extract = extract_instance(&db, run_id.as_str()).await;
     assert_eq!(
         (extract.state, extract.retries_used, extract.cleanup_result),
         (
@@ -145,12 +169,20 @@ async fn a_worker_lost_during_the_cleanup_leaves_the_tasks_result() {
         )
     );
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::Success)
     );
     let outputs = db.run_outputs(&run_id).await.unwrap();
     assert_eq!(outputs.get(&id("extract")), Some(&json!(7)));
-    assert_eq!(db.task_result(&attempt).await.unwrap(), None, "let go");
+    assert_eq!(
+        db.task_result(&AttemptId::new(&attempt)).await.unwrap(),
+        None,
+        "let go"
+    );
 }
 
 #[tokio::test]
@@ -163,14 +195,19 @@ async fn a_task_lost_with_its_worker_has_a_failed_cleanup_and_its_retry() {
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
-    let extract = extract_instance(&db, &run_id).await;
+    let extract = extract_instance(&db, run_id.as_str()).await;
     assert_eq!(
         (extract.state, extract.cleanup_result),
         (
@@ -179,7 +216,11 @@ async fn a_task_lost_with_its_worker_has_a_failed_cleanup_and_its_retry() {
         )
     );
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::Lost)
     );
 }
@@ -193,23 +234,28 @@ async fn an_attempt_a_restarted_agent_doesnt_report_keeps_its_tasks_result() {
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     let result = finished(&attempt, pb::AttemptStatus::Success, &json!(7));
     dispatcher
-        .task_ended(&InRound::for_tests(), "w1", &result, ts(NOW))
+        .task_ended(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &result,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .incarnation_replaced("w1", &BTreeSet::new(), ts(NOW))
+        .incarnation_replaced(&WorkerId::new("w1"), &BTreeSet::new(), ts(NOW))
         .await
         .unwrap();
     dispatcher
         .end_replaced(&InRound::for_tests(), later(10))
         .await
         .unwrap();
-    let extract = extract_instance(&db, &run_id).await;
+    let extract = extract_instance(&db, run_id.as_str()).await;
     assert_eq!(
         (extract.state, extract.cleanup_result),
         (TaskInstanceState::Success, Some(CleanupResult::WorkerLost))
@@ -221,14 +267,27 @@ async fn a_cleanup_anywhere_moves_to_another_worker_with_its_handles() {
     let (mut dispatcher, db, run_id) = with_run(dag_with_anywhere(1, 3)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     let added = handles_of(&attempt, 0, &[job("j-1")]);
-    dispatcher.handles_added("w1", &added).await.unwrap();
+    dispatcher
+        .handles_added(&WorkerId::new("w1"), &added)
+        .await
+        .unwrap();
     let result = finished(&attempt, pb::AttemptStatus::Success, &json!(7));
     dispatcher
-        .task_ended(&InRound::for_tests(), "w1", &result, ts(NOW))
+        .task_ended(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &result,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     // No worker: it waits, its attempt open, the reason shown (decisions 221, 244).
@@ -239,17 +298,24 @@ async fn a_cleanup_anywhere_moves_to_another_worker_with_its_handles() {
             .unwrap(),
         Vec::new()
     );
-    let extract = extract_instance(&db, &run_id).await;
+    let extract = extract_instance(&db, run_id.as_str()).await;
     assert_eq!(extract.state, TaskInstanceState::CleaningUp);
     let waiting = db.waiting_cleanups(ts(NOW)).await.unwrap();
     assert_eq!(
         waiting[0].1.queued_reason.as_deref(),
         Some(NO_CLEANUP_WORKER)
     );
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().status, None);
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        None
+    );
 
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -266,20 +332,24 @@ async fn a_cleanup_anywhere_moves_to_another_worker_with_its_handles() {
     let only = assigned.cleanup_only.as_ref().expect("only the cleanup");
     assert_eq!(only.handle_json, added.handle_json);
     dispatcher
-        .started("w2", &started(&format!("{attempt}_1")), ts(NOW))
+        .started(
+            &WorkerId::new("w2"),
+            &started(&format!("{attempt}_1")),
+            ts(NOW),
+        )
         .await
         .unwrap();
     // The new worker knows nothing of the task: the kept result stands.
     dispatcher
         .finished(
             &InRound::for_tests(),
-            "w2",
+            &WorkerId::new("w2"),
             &held(cleaned(&attempt), 1),
             ts(NOW),
         )
         .await
         .unwrap();
-    let extract = extract_instance(&db, &run_id).await;
+    let extract = extract_instance(&db, run_id.as_str()).await;
     assert_eq!(
         (extract.state, extract.cleanup_result),
         (TaskInstanceState::Success, Some(CleanupResult::Ok))
@@ -293,16 +363,21 @@ async fn a_task_lost_with_its_worker_is_retried_after_its_moved_cleanup() {
     let (mut dispatcher, db, run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        extract_instance(&db, &run_id).await.state,
+        extract_instance(&db, run_id.as_str()).await.state,
         TaskInstanceState::CleaningUp,
         "the retry waits (decision 221)"
     );
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     dispatcher
@@ -310,24 +385,28 @@ async fn a_task_lost_with_its_worker_is_retried_after_its_moved_cleanup() {
         .await
         .unwrap();
     dispatcher
-        .started("w2", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w2"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     dispatcher
         .finished(
             &InRound::for_tests(),
-            "w2",
+            &WorkerId::new("w2"),
             &held(cleaned(&attempt), 1),
             ts(NOW),
         )
         .await
         .unwrap();
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::Lost)
     );
     assert_eq!(
-        extract_instance(&db, &run_id).await.state,
+        extract_instance(&db, run_id.as_str()).await.state,
         TaskInstanceState::UpForRetry
     );
 }
@@ -338,11 +417,16 @@ async fn a_cleanup_that_keeps_losing_workers_ends_worker_lost() {
     let (mut dispatcher, db, run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     dispatcher
@@ -350,19 +434,28 @@ async fn a_cleanup_that_keeps_losing_workers_ends_worker_lost() {
         .await
         .unwrap();
     dispatcher
-        .started("w2", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w2"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w2", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w2"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        extract_instance(&db, &run_id).await.cleanup_result,
+        extract_instance(&db, run_id.as_str()).await.cleanup_result,
         Some(CleanupResult::WorkerLost)
     );
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::Lost)
     );
 }
@@ -375,7 +468,7 @@ async fn a_replaced_incarnations_cleanup_moves_once() {
     let attempt = started_attempt(&mut dispatcher).await;
     let none = BTreeSet::new();
     dispatcher
-        .incarnation_replaced("w1", &none, ts(NOW))
+        .incarnation_replaced(&WorkerId::new("w1"), &none, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -385,7 +478,11 @@ async fn a_replaced_incarnations_cleanup_moves_once() {
             .unwrap(),
         1
     );
-    let moved = db.attempt(&attempt).await.unwrap().unwrap();
+    let moved = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((moved.cleanup_moves, moved.status), (1, None));
     // Moved, assigned again after its wait, and started.
     dispatcher
@@ -393,7 +490,7 @@ async fn a_replaced_incarnations_cleanup_moves_once() {
         .await
         .unwrap();
     dispatcher
-        .started("w1", &started(&attempt), later(600))
+        .started(&WorkerId::new("w1"), &started(&attempt), later(600))
         .await
         .unwrap();
     assert_eq!(
@@ -403,7 +500,11 @@ async fn a_replaced_incarnations_cleanup_moves_once() {
             .unwrap(),
         0
     );
-    let kept = db.attempt(&attempt).await.unwrap().unwrap();
+    let kept = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (kept.cleanup_moves, kept.worker_id.as_str(), kept.status),
         (1, "w1", None)
@@ -418,22 +519,31 @@ async fn a_moved_cleanup_not_started_when_its_worker_restarts_keeps_waiting() {
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    let moving = db.attempt(&attempt).await.unwrap().unwrap();
+    let moving = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((moving.worker_id.as_str(), moving.moving), ("w2", true));
     assert_eq!(
         dispatcher
-            .incarnation_replaced("w2", &BTreeSet::new(), later(9))
+            .incarnation_replaced(&WorkerId::new("w2"), &BTreeSet::new(), later(9))
             .await
             .unwrap(),
         1,
@@ -443,7 +553,11 @@ async fn a_moved_cleanup_not_started_when_its_worker_restarts_keeps_waiting() {
         .end_replaced(&InRound::for_tests(), later(19))
         .await
         .unwrap();
-    let waiting = db.attempt(&attempt).await.unwrap().unwrap();
+    let waiting = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (
             waiting.cleanup_moves,
@@ -462,11 +576,16 @@ async fn a_moved_cleanup_its_worker_surely_never_started_waits_again_at_once() {
         let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 3)).await;
         let attempt = started_attempt(&mut dispatcher).await;
         dispatcher
-            .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+            .worker_lost(
+                &InRound::for_tests(),
+                &WorkerId::new("w1"),
+                KeptResults::Used,
+                ts(NOW),
+            )
             .await
             .unwrap();
         dispatcher
-            .register("w2", "i1", &[], 1, ts(NOW))
+            .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
             .await
             .unwrap();
         dispatcher
@@ -477,12 +596,17 @@ async fn a_moved_cleanup_its_worker_surely_never_started_waits_again_at_once() {
         handled_unstarted(&dispatcher, "w2", &[&held]);
         if lost {
             dispatcher
-                .worker_lost(&InRound::for_tests(), "w2", KeptResults::Used, later(9))
+                .worker_lost(
+                    &InRound::for_tests(),
+                    &WorkerId::new("w2"),
+                    KeptResults::Used,
+                    later(9),
+                )
                 .await
                 .unwrap();
         } else {
             let held = dispatcher
-                .incarnation_replaced("w2", &BTreeSet::new(), later(9))
+                .incarnation_replaced(&WorkerId::new("w2"), &BTreeSet::new(), later(9))
                 .await
                 .unwrap();
             assert_eq!(held, 0, "nothing held");
@@ -492,7 +616,11 @@ async fn a_moved_cleanup_its_worker_surely_never_started_waits_again_at_once() {
                 .await
                 .unwrap();
         }
-        let waiting = db.attempt(&attempt).await.unwrap().unwrap();
+        let waiting = db
+            .attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             (
                 waiting.cleanup_moves,
@@ -512,11 +640,16 @@ async fn a_moved_cleanup_never_sent_waits_again_without_a_move() {
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 3)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     dispatcher
@@ -525,12 +658,21 @@ async fn a_moved_cleanup_never_sent_waits_again_without_a_move() {
         .unwrap();
     dispatcher
         .arrivals
-        .unsent("w2", &hold(&format!("{attempt}_1")));
+        .unsent(&WorkerId::new("w2"), &hold(&format!("{attempt}_1")));
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w2", KeptResults::Used, later(61))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w2"),
+            KeptResults::Used,
+            later(61),
+        )
         .await
         .unwrap();
-    let waiting = db.attempt(&attempt).await.unwrap().unwrap();
+    let waiting = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (
             waiting.cleanup_moves,
@@ -549,14 +691,23 @@ async fn a_lost_workers_held_cleanup_moves_once() {
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 3)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     dispatcher
-        .incarnation_replaced("w1", &BTreeSet::new(), ts(NOW))
+        .incarnation_replaced(&WorkerId::new("w1"), &BTreeSet::new(), ts(NOW))
         .await
         .unwrap();
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, later(1))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            later(1),
+        )
         .await
         .unwrap();
-    let moved = db.attempt(&attempt).await.unwrap().unwrap();
+    let moved = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((moved.cleanup_moves, moved.status), (1, None));
     assert_eq!(
         dispatcher
@@ -566,7 +717,11 @@ async fn a_lost_workers_held_cleanup_moves_once() {
         0
     );
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().cleanup_moves,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .cleanup_moves,
         1
     );
 }
@@ -576,11 +731,16 @@ async fn a_moved_cleanup_refused_or_never_started_waits_again_without_a_move() {
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     dispatcher
@@ -593,10 +753,19 @@ async fn a_moved_cleanup_refused_or_never_started_waits_again_without_a_move() {
         "not yet",
     );
     dispatcher
-        .rejected(&InRound::for_tests(), "w2", &refused, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w2"),
+            &refused,
+            ts(NOW),
+        )
         .await
         .unwrap();
-    let stored = db.attempt(&attempt).await.unwrap().unwrap();
+    let stored = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((stored.worker_id.as_str(), stored.cleanup_moves), ("", 1));
     assert_eq!(dispatcher.workers().get("w2").unwrap().attempts.len(), 0);
     // Its line says why it came back (agy's third review of M5.3k).
@@ -621,7 +790,11 @@ async fn a_moved_cleanup_refused_or_never_started_waits_again_without_a_move() {
         .expire(&InRound::for_tests(), expired)
         .await
         .unwrap();
-    let stored = db.attempt(&attempt).await.unwrap().unwrap();
+    let stored = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((stored.worker_id.as_str(), stored.status), ("", None));
 }
 
@@ -632,22 +805,36 @@ async fn a_cleanup_reported_by_the_worker_it_moved_from_counts_and_doesnt_move()
     let (mut dispatcher, db, run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &cleaned(&attempt), ts(NOW))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &cleaned(&attempt),
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::Lost)
     );
-    let extract = extract_instance(&db, &run_id).await;
+    let extract = extract_instance(&db, run_id.as_str()).await;
     assert_eq!(extract.cleanup_result, Some(CleanupResult::Ok));
     assert_eq!(db.waiting_cleanups(ts(NOW)).await.unwrap().len(), 0);
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
@@ -668,15 +855,25 @@ async fn a_cleanup_reported_by_a_worker_it_moved_from_again_keeps_the_tasks_resu
     let attempt = started_attempt(&mut dispatcher).await;
     let result = finished(&attempt, pb::AttemptStatus::Success, &json!(7));
     dispatcher
-        .task_ended(&InRound::for_tests(), "w1", &result, ts(NOW))
+        .task_ended(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &result,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -688,25 +885,34 @@ async fn a_cleanup_reported_by_a_worker_it_moved_from_again_keeps_the_tasks_resu
         1
     );
     dispatcher
-        .started("w2", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w2"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w2", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w2"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
-    let waiting = db.attempt(&attempt).await.unwrap().unwrap();
+    let waiting = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((waiting.worker_id.as_str(), waiting.cleanup_moves), ("", 2));
     dispatcher
         .finished(
             &InRound::for_tests(),
-            "w2",
+            &WorkerId::new("w2"),
             &held(cleaned(&attempt), 1),
             ts(NOW),
         )
         .await
         .unwrap();
-    let extract = extract_instance(&db, &run_id).await;
+    let extract = extract_instance(&db, run_id.as_str()).await;
     assert_eq!(
         (extract.state, extract.cleanup_result),
         (TaskInstanceState::Success, Some(CleanupResult::Ok))
@@ -722,10 +928,19 @@ async fn a_cleanup_reported_by_its_old_worker_after_it_moved_is_ignored() {
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = moved_to_w2(&mut dispatcher).await;
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &cleaned(&attempt), ts(NOW))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &cleaned(&attempt),
+            ts(NOW),
+        )
         .await
         .unwrap();
-    let stored = db.attempt(&attempt).await.unwrap().unwrap();
+    let stored = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((stored.worker_id.as_str(), stored.status), ("w2", None));
 }
 
@@ -735,11 +950,16 @@ async fn a_lost_workers_cleanup_waits_for_a_task_it_cant_see_to_stop() {
     let mut dispatcher = dispatcher.with_cleanup_move_wait(Duration::from_secs(40));
     let attempt = started_attempt(&mut dispatcher).await;
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .register("w2", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -749,7 +969,14 @@ async fn a_lost_workers_cleanup_waits_for_a_task_it_cant_see_to_stop() {
             .unwrap(),
         Vec::new()
     );
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().worker_id, "");
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .worker_id,
+        ""
+    );
     assert_eq!(
         dispatcher
             .step(&InRound::for_tests(), later(40))
@@ -758,7 +985,14 @@ async fn a_lost_workers_cleanup_waits_for_a_task_it_cant_see_to_stop() {
             .len(),
         1
     );
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().worker_id, "w2");
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .worker_id,
+        "w2"
+    );
 }
 
 #[tokio::test]
@@ -769,30 +1003,54 @@ async fn a_moved_cleanup_whose_start_arrived_is_not_taken_back() {
     let attempt = moved_to_w2(&mut dispatcher).await;
     let held = format!("{attempt}_1");
     handled_unstarted(&dispatcher, "w2", &[&held]);
-    arrivals.start_arrived("w2", &hold(&held));
+    arrivals.start_arrived(&WorkerId::new("w2"), &hold(&held));
     dispatcher
         .expire(&InRound::for_tests(), later(1200))
         .await
         .unwrap();
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().worker_id, "w2");
-    arrivals.start_handled("w2", &hold(&held));
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .worker_id,
+        "w2"
+    );
+    arrivals.start_handled(&WorkerId::new("w2"), &hold(&held));
     dispatcher
         .expire(&InRound::for_tests(), later(1200))
         .await
         .unwrap();
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().worker_id, "");
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .worker_id,
+        ""
+    );
 }
 
 #[tokio::test]
 async fn a_moved_cleanup_adopted_after_a_reconnect_is_not_taken_back() {
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = moved_to_w2(&mut dispatcher).await;
-    dispatcher.adopt("w2", &attempt, later(5)).await.unwrap();
+    dispatcher
+        .adopt(&WorkerId::new("w2"), &AttemptId::new(&attempt), later(5))
+        .await
+        .unwrap();
     dispatcher
         .expire(&InRound::for_tests(), later(1200))
         .await
         .unwrap();
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().worker_id, "w2");
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .worker_id,
+        "w2"
+    );
 }
 
 #[tokio::test]
@@ -801,11 +1059,11 @@ async fn a_moved_cleanup_refused_goes_to_another_worker_and_back_if_none_is_left
     let attempt = moved_to_w2(&mut dispatcher).await;
     // Fewer slots than the worker refusing it: picked on room alone, it would never get it.
     dispatcher
-        .register("w3", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w3"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     dispatcher
-        .register("w2", "i1", &[], 9, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 9, ts(NOW))
         .await
         .unwrap();
     let refused = rejected(
@@ -814,7 +1072,12 @@ async fn a_moved_cleanup_refused_goes_to_another_worker_and_back_if_none_is_left
         "full",
     );
     dispatcher
-        .rejected(&InRound::for_tests(), "w2", &refused, ts(NOW))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w2"),
+            &refused,
+            ts(NOW),
+        )
         .await
         .unwrap();
     let out = dispatcher
@@ -829,7 +1092,12 @@ async fn a_moved_cleanup_refused_goes_to_another_worker_and_back_if_none_is_left
         "full",
     );
     dispatcher
-        .rejected(&InRound::for_tests(), "w3", &by_w3, later(600))
+        .rejected(
+            &InRound::for_tests(),
+            &WorkerId::new("w3"),
+            &by_w3,
+            later(600),
+        )
         .await
         .unwrap();
     let out = dispatcher
@@ -857,11 +1125,20 @@ async fn a_worker_leaving_gives_back_what_it_never_started_without_a_retry() {
     // Its worker said it had handled it, with no start before (B240).
     handled_unstarted(&dispatcher, "w1", &[&attempt]);
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::AssignmentExpired)
     );
     // Queued again, its retries untouched (none here, and the run goes on).
@@ -892,14 +1169,25 @@ async fn an_unstarted_assignment_is_taken_back_once_its_worker_shows_it_never_st
         .expire(&InRound::for_tests(), later(3_600))
         .await
         .unwrap();
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().status, None);
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        None
+    );
     handled_unstarted(&dispatcher, "w1", &[&attempt]);
     dispatcher
         .expire(&InRound::for_tests(), later(3_600))
         .await
         .unwrap();
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::AssignmentExpired)
     );
 }
@@ -913,13 +1201,24 @@ async fn an_assignment_that_never_left_the_master_goes_back_without_a_retry() {
         .await
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
-    dispatcher.arrivals.unsent("w1", &hold(&attempt));
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, later(61))
+        .arrivals
+        .unsent(&WorkerId::new("w1"), &hold(&attempt));
+    dispatcher
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            later(61),
+        )
         .await
         .unwrap();
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::AssignmentExpired)
     );
 }
@@ -934,13 +1233,13 @@ async fn a_replaced_incarnation_loses_only_its_started_unreported_attempts() {
     let attempt = assignment(&out[0]).attempt_id.clone();
     let none = BTreeSet::new();
     dispatcher
-        .started("w1", &started(&attempt), ts(NOW))
+        .started(&WorkerId::new("w1"), &started(&attempt), ts(NOW))
         .await
         .unwrap();
     let reported = BTreeSet::from([attempt.as_str()]);
     assert_eq!(
         dispatcher
-            .incarnation_replaced("w1", &reported, ts(NOW))
+            .incarnation_replaced(&WorkerId::new("w1"), &reported, ts(NOW))
             .await
             .unwrap(),
         0,
@@ -948,7 +1247,7 @@ async fn a_replaced_incarnation_loses_only_its_started_unreported_attempts() {
     );
     assert_eq!(
         dispatcher
-            .incarnation_replaced("w1", &none, ts(NOW))
+            .incarnation_replaced(&WorkerId::new("w1"), &none, ts(NOW))
             .await
             .unwrap(),
         1
@@ -962,7 +1261,14 @@ async fn a_replaced_incarnation_loses_only_its_started_unreported_attempts() {
             .unwrap(),
         0
     );
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().status, None);
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        None
+    );
     assert_eq!(dispatcher.metrics.replaced_held.get(), 1, "held, and shown");
     assert_eq!(
         dispatcher
@@ -972,7 +1278,11 @@ async fn a_replaced_incarnation_loses_only_its_started_unreported_attempts() {
         1
     );
     assert_eq!(dispatcher.metrics.replaced_held.get(), 0);
-    let ended = db.attempt(&attempt).await.unwrap().unwrap();
+    let ended = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(ended.status, Some(AttemptStatus::Lost));
     let task = assignment(&out[0]).task_id.clone();
     let shown = db.task_attempts(&run_id, &id(&task)).await.unwrap();
@@ -1000,15 +1310,17 @@ async fn a_replaced_incarnation_gives_back_what_it_surely_never_started_and_hold
         assignment(&out[0]).attempt_id.clone(),
         assignment(&out[1]).attempt_id.clone(),
     );
-    let stream = dispatcher.arrivals.new_stream("w1");
-    dispatcher.arrivals.assigned("w1", stream, &hold(&known), 1);
+    let stream = dispatcher.arrivals.new_stream(&WorkerId::new("w1"));
     dispatcher
         .arrivals
-        .assigned("w1", stream, &hold(&unknown), 2);
-    dispatcher.arrivals.read("w1", stream, 1);
+        .assigned(&WorkerId::new("w1"), stream, &hold(&known), 1);
+    dispatcher
+        .arrivals
+        .assigned(&WorkerId::new("w1"), stream, &hold(&unknown), 2);
+    dispatcher.arrivals.read(&WorkerId::new("w1"), stream, 1);
     let none = BTreeSet::new();
     let held = dispatcher
-        .incarnation_replaced("w1", &none, ts(NOW))
+        .incarnation_replaced(&WorkerId::new("w1"), &none, ts(NOW))
         .await
         .unwrap();
     assert_eq!(held, 1, "the one not known unstarted");
@@ -1018,10 +1330,21 @@ async fn a_replaced_incarnation_gives_back_what_it_surely_never_started_and_hold
         .await
         .unwrap();
     assert_eq!(
-        db.attempt(&known).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&known))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::AssignmentExpired)
     );
-    assert_eq!(db.attempt(&unknown).await.unwrap().unwrap().status, None);
+    assert_eq!(
+        db.attempt(&AttemptId::new(&unknown))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        None
+    );
     assert_eq!(
         dispatcher
             .end_replaced(&InRound::for_tests(), later(10))
@@ -1030,7 +1353,11 @@ async fn a_replaced_incarnation_gives_back_what_it_surely_never_started_and_hold
         1
     );
     assert_eq!(
-        db.attempt(&unknown).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&unknown))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::Lost)
     );
 }
@@ -1047,17 +1374,31 @@ async fn the_same_process_registering_again_gives_back_what_its_journal_lacks() 
     let attempt = assignment(&out[0]).attempt_id.clone();
     let none = BTreeSet::new();
     assert_eq!(
-        dispatcher.unreported_unstarted("w1", &none).await.unwrap(),
+        dispatcher
+            .unreported_unstarted(&WorkerId::new("w1"), &none)
+            .await
+            .unwrap(),
         1
     );
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().status, None);
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        None
+    );
     assert!(dispatcher.takes_back());
     dispatcher
         .prepare(&InRound::for_tests(), ts(NOW), &mut Vec::new())
         .await
         .unwrap();
     assert_eq!(
-        db.attempt(&attempt).await.unwrap().unwrap().status,
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         Some(AttemptStatus::AssignmentExpired)
     );
     assert!(!dispatcher.takes_back());
@@ -1070,7 +1411,13 @@ async fn a_round_assigns_and_takes_back_at_most_so_many_the_rest_in_the_next() {
     let width = ASSIGNMENTS_PER_ROUND + 5;
     let (mut dispatcher, db, _run_id) = with_run(dag_with_tasks(width)).await;
     dispatcher
-        .register("w1", "i1", &[], u32::try_from(width * 2).unwrap(), ts(NOW))
+        .register(
+            &WorkerId::new("w1"),
+            "i1",
+            &[],
+            u32::try_from(width * 2).unwrap(),
+            ts(NOW),
+        )
         .await
         .unwrap();
     let mut sent = dispatcher
@@ -1131,7 +1478,13 @@ async fn starts_waiting_in_memory_dont_fill_a_rounds_expiries() {
     let arrivals = crate::core::Arrivals::default();
     let mut dispatcher = dispatcher.with_arrivals(arrivals.clone());
     dispatcher
-        .register("w1", "i1", &[], u32::try_from(width * 2).unwrap(), ts(NOW))
+        .register(
+            &WorkerId::new("w1"),
+            "i1",
+            &[],
+            u32::try_from(width * 2).unwrap(),
+            ts(NOW),
+        )
         .await
         .unwrap();
     while !dispatcher
@@ -1146,14 +1499,14 @@ async fn starts_waiting_in_memory_dont_fill_a_rounds_expiries() {
     handled_unstarted(&dispatcher, "w1", &ids_of);
     // The oldest ones' starts arrived and wait for a busy master.
     for attempt in &unstarted[..EXPIRIES_PER_ROUND] {
-        arrivals.start_arrived("w1", &hold(&attempt.id));
+        arrivals.start_arrived(&WorkerId::new("w1"), &hold(attempt.id.as_str()));
     }
     dispatcher
         .step(&InRound::for_tests(), later(11))
         .await
         .unwrap();
     let left = db.unstarted_attempts(later(11), &[], 1000).await.unwrap();
-    let ids = |attempts: &[schedr_db::attempts::StoredAttempt]| -> Vec<String> {
+    let ids = |attempts: &[schedr_db::attempts::StoredAttempt]| -> Vec<AttemptId> {
         attempts.iter().map(|a| a.id.clone()).collect()
     };
     assert_eq!(ids(&left), ids(&unstarted[..EXPIRIES_PER_ROUND]));
@@ -1172,7 +1525,7 @@ async fn a_rejected_or_expired_attempt_stops_counting() {
     dispatcher
         .rejected(
             &InRound::for_tests(),
-            "w1",
+            &WorkerId::new("w1"),
             &rejected(&first[0], pb::RejectReason::NoFreeSlot, ""),
             ts(NOW),
         )
@@ -1256,7 +1609,7 @@ async fn a_maintenance_drain_moves_pokes_and_leaves_the_others() {
         .await
         .unwrap();
     let attempt = assignment(&out[0]).attempt_id.clone();
-    let sent = dispatcher.drain("w1");
+    let sent = dispatcher.drain(&WorkerId::new("w1"));
     let Some(pb::master_message::Message::CancelAttempt(cancel)) = &sent[0].message.message else {
         panic!("{sent:?}");
     };
@@ -1268,7 +1621,7 @@ async fn a_maintenance_drain_moves_pokes_and_leaves_the_others() {
         .step(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    assert_eq!(dispatcher.drain("w1"), []);
+    assert_eq!(dispatcher.drain(&WorkerId::new("w1")), []);
 }
 
 /// F14's review: a moved cleanup isn't taken back while its worker may come back with it
@@ -1277,21 +1630,35 @@ async fn a_maintenance_drain_moves_pokes_and_leaves_the_others() {
 async fn a_moved_cleanup_isnt_taken_back_while_its_worker_may_come_back() {
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = moved_to_w2(&mut dispatcher).await;
-    dispatcher.worker_disconnected("w2");
+    dispatcher.worker_disconnected(&WorkerId::new("w2"));
     dispatcher
         .expire(&InRound::for_tests(), later(1200))
         .await
         .unwrap();
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().worker_id, "w2");
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .worker_id,
+        "w2"
+    );
 
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = moved_to_w2(&mut dispatcher).await;
-    dispatcher.worker_away("w2");
+    dispatcher.worker_away(&WorkerId::new("w2"));
     dispatcher
         .expire(&InRound::for_tests(), later(1200))
         .await
         .unwrap();
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().worker_id, "w2");
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .worker_id,
+        "w2"
+    );
 }
 
 /// F14's review: the attempts of a worker that may come back don't fill a round's expiries,
@@ -1311,7 +1678,7 @@ async fn attempts_of_a_worker_that_may_come_back_dont_fill_a_rounds_expiries() {
     let (mut dispatcher, db, _run_id) = with_run(wide).await;
     let slots = u32::try_from(EXPIRIES_PER_ROUND).unwrap();
     dispatcher
-        .register("w1", "i1", &[], slots, ts(NOW))
+        .register(&WorkerId::new("w1"), "i1", &[], slots, ts(NOW))
         .await
         .unwrap();
     while !dispatcher
@@ -1320,18 +1687,18 @@ async fn attempts_of_a_worker_that_may_come_back_dont_fill_a_rounds_expiries() {
         .unwrap()
         .is_empty()
     {}
-    dispatcher.worker_disconnected("w1");
+    dispatcher.worker_disconnected(&WorkerId::new("w1"));
     dispatcher
-        .register("w2", "i1", &[], 1, later(1))
+        .register(&WorkerId::new("w2"), "i1", &[], 1, later(1))
         .await
         .unwrap();
     dispatcher
         .step(&InRound::for_tests(), later(1))
         .await
         .unwrap();
-    let on_w2 = db.open_attempts(Some("w2")).await.unwrap();
+    let on_w2 = db.open_attempts(Some(&WorkerId::new("w2"))).await.unwrap();
     assert_eq!(on_w2.len(), 1);
-    handled_unstarted(&dispatcher, "w2", &[&on_w2[0].id]);
+    handled_unstarted(&dispatcher, "w2", &[on_w2[0].id.as_str()]);
     dispatcher
         .expire(&InRound::for_tests(), later(30))
         .await
@@ -1339,7 +1706,10 @@ async fn attempts_of_a_worker_that_may_come_back_dont_fill_a_rounds_expiries() {
     let stored = db.attempt(&on_w2[0].id).await.unwrap().unwrap();
     assert_eq!(stored.status, Some(AttemptStatus::AssignmentExpired));
     assert_eq!(
-        db.open_attempts(Some("w1")).await.unwrap().len(),
+        db.open_attempts(Some(&WorkerId::new("w1")))
+            .await
+            .unwrap()
+            .len(),
         EXPIRIES_PER_ROUND
     );
 }
@@ -1361,12 +1731,21 @@ async fn a_moved_cleanup_adopted_unrecorded_isnt_taken_back() {
     .execute(pool)
     .await
     .unwrap();
-    let _ = dispatcher.adopt("w2", &attempt, later(5)).await;
+    let _ = dispatcher
+        .adopt(&WorkerId::new("w2"), &AttemptId::new(&attempt), later(5))
+        .await;
     dispatcher
         .expire(&InRound::for_tests(), later(1200))
         .await
         .unwrap();
-    assert_eq!(db.attempt(&attempt).await.unwrap().unwrap().worker_id, "w2");
+    assert_eq!(
+        db.attempt(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .unwrap()
+            .worker_id,
+        "w2"
+    );
 }
 
 /// Decision 535: handles come only from the attempt's current hold; a dying earlier run's,
@@ -1376,8 +1755,17 @@ async fn handles_of_an_earlier_hold_are_not_the_moved_cleanups() {
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = moved_back_to_w1(&mut dispatcher).await;
     let stale = handles_of(&attempt, 0, &[job("late")]);
-    dispatcher.handles_added("w1", &stale).await.unwrap();
-    assert_eq!(db.cleanup_handles(&attempt).await.unwrap().len(), 0);
+    dispatcher
+        .handles_added(&WorkerId::new("w1"), &stale)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.cleanup_handles(&AttemptId::new(&attempt))
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 /// Decision 535: a worker holding a moved cleanup that reports only its earlier hold at
@@ -1389,7 +1777,7 @@ async fn reporting_an_earlier_hold_is_not_reporting_the_moved_cleanup() {
     let attempt = moved_back_to_w1(&mut dispatcher).await;
     let only_stale = BTreeSet::from([attempt.as_str()]);
     let found = dispatcher
-        .unreported_unstarted("w1", &only_stale)
+        .unreported_unstarted(&WorkerId::new("w1"), &only_stale)
         .await
         .unwrap();
     assert_eq!(found, 1, "the moved cleanup, unreported");
@@ -1397,7 +1785,7 @@ async fn reporting_an_earlier_hold_is_not_reporting_the_moved_cleanup() {
     let reported = BTreeSet::from([held.as_str()]);
     assert_eq!(
         dispatcher
-            .unreported_unstarted("w1", &reported)
+            .unreported_unstarted(&WorkerId::new("w1"), &reported)
             .await
             .unwrap(),
         0
@@ -1418,16 +1806,21 @@ async fn hold_0s_cleanup_from_the_moved_cleanups_own_worker_counts_as_the_rest()
         ..pb::CleanupResult::default()
     });
     dispatcher
-        .finished(&InRound::for_tests(), "w1", &whole, later(601))
+        .finished(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            &whole,
+            later(601),
+        )
         .await
         .unwrap();
     assert_eq!(
-        db.rest_owed_by(&attempt).await.unwrap(),
+        db.rest_owed_by(&AttemptId::new(&attempt)).await.unwrap(),
         None,
         "the rest came"
     );
     assert_eq!(
-        extract_instance(&db, &run_id).await.cleanup_result,
+        extract_instance(&db, run_id.as_str()).await.cleanup_result,
         Some(CleanupResult::Failed)
     );
 }
@@ -1440,20 +1833,29 @@ async fn a_moved_cleanup_takes_a_queue_slot_when_no_slot_is_free() {
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     // w2's slots are none of them free; its queue has room.
     dispatcher
-        .register("w2", "i1", &[], 0, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 0, ts(NOW))
         .await
         .unwrap();
-    dispatcher.set_queue_depth("w2", 1);
+    dispatcher.set_queue_depth(&WorkerId::new("w2"), 1);
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    let moved = db.attempt(&attempt).await.unwrap().unwrap();
+    let moved = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (moved.worker_id.as_str(), out.len()),
         ("w2", 1),
@@ -1469,14 +1871,19 @@ async fn a_moved_cleanup_given_back_as_slow_goes_into_a_free_slot_at_once() {
     let (mut dispatcher, db, _run_id) = with_run(dag_with_anywhere(1, 0)).await;
     let attempt = started_attempt(&mut dispatcher).await;
     dispatcher
-        .worker_lost(&InRound::for_tests(), "w1", KeptResults::Used, ts(NOW))
+        .worker_lost(
+            &InRound::for_tests(),
+            &WorkerId::new("w1"),
+            KeptResults::Used,
+            ts(NOW),
+        )
         .await
         .unwrap();
     dispatcher
-        .register("w2", "i1", &[], 0, ts(NOW))
+        .register(&WorkerId::new("w2"), "i1", &[], 0, ts(NOW))
         .await
         .unwrap();
-    dispatcher.set_queue_depth("w2", 1);
+    dispatcher.set_queue_depth(&WorkerId::new("w2"), 1);
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await
@@ -1484,14 +1891,14 @@ async fn a_moved_cleanup_given_back_as_slow_goes_into_a_free_slot_at_once() {
     let hold = assignment(&out[0]).attempt_id.clone();
     // w3: no free slot, room in its queue; w2 gives the cleanup back as slow.
     dispatcher
-        .register("w3", "i1", &[], 0, ts(NOW))
+        .register(&WorkerId::new("w3"), "i1", &[], 0, ts(NOW))
         .await
         .unwrap();
-    dispatcher.set_queue_depth("w3", 1);
+    dispatcher.set_queue_depth(&WorkerId::new("w3"), 1);
     dispatcher
         .rejected(
             &InRound::for_tests(),
-            "w2",
+            &WorkerId::new("w2"),
             &rejected(&hold, pb::RejectReason::Withdrawn, "slow"),
             ts(NOW),
         )
@@ -1513,13 +1920,17 @@ async fn a_moved_cleanup_given_back_as_slow_goes_into_a_free_slot_at_once() {
     assert!(out.is_empty(), "not into a queue again: {out:?}");
     // w4, a free slot: it takes the cleanup at once, no minute set aside.
     dispatcher
-        .register("w4", "i1", &[], 1, ts(NOW))
+        .register(&WorkerId::new("w4"), "i1", &[], 1, ts(NOW))
         .await
         .unwrap();
     let out = dispatcher
         .step(&InRound::for_tests(), ts(NOW))
         .await
         .unwrap();
-    let moved = db.attempt(&attempt).await.unwrap().unwrap();
+    let moved = db
+        .attempt(&AttemptId::new(&attempt))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!((moved.worker_id.as_str(), out.len()), ("w4", 1), "{out:?}");
 }

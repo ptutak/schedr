@@ -1,3 +1,4 @@
+use schedr_model::{DagId, RunId, TaskId};
 use std::sync::{Arc, Mutex};
 
 use pretty_assertions::assert_eq;
@@ -113,10 +114,11 @@ fn an_event_fills_a_body_value_by_value_and_text_with_its_link() {
         }}))
     ]));
     let mut event = Event::new(&dag, ts("2026-11-09T10:00:00Z"));
-    event.run_id = Some("r1");
+    let run_id = RunId::new("r1");
+    event.run_id = Some(&run_id);
     event.state = Some("failed");
     event.failed_tasks = vec![FailedTask {
-        task_id: "load".into(),
+        task_id: TaskId::new("load").unwrap(),
         map_index: 2,
         error: Some("ValueError: \"bad\" row".into()),
     }];
@@ -285,7 +287,7 @@ async fn outbox(settings: Notifications) -> (Database, Sender) {
 
 fn to_ops(body: serde_json::Value) -> NewNotification {
     NewNotification {
-        dag_id: "etl".into(),
+        dag_id: DagId::new("etl").unwrap(),
         channel: "ops".into(),
         kind: "webhook".into(),
         url: None,
@@ -687,10 +689,11 @@ fn an_email_is_plain_text_with_the_summary_as_its_subject() {
     let dag = dag(&json!([{"channel": {"kind": "server", "name": "oncall"}}]));
     assert_eq!(settings.problems(&dag), Vec::<String>::new());
     let mut event = Event::new(&dag, ts("2026-11-09T10:00:00Z"));
-    event.run_id = Some("r1");
+    let run_id = RunId::new("r1");
+    event.run_id = Some(&run_id);
     event.planned_for = Some(ts("2026-11-09T02:00:00Z"));
     event.failed_tasks = vec![FailedTask {
-        task_id: "load".into(),
+        task_id: TaskId::new("load").unwrap(),
         map_index: -1,
         error: Some("ValueError: bad row".into()),
     }];
@@ -738,7 +741,8 @@ fn an_email_is_plain_text_with_the_summary_as_its_subject() {
     let told = self::dag(&json!([{"channel": {"kind": "server", "name": "oncall"},
                              "events": ["RUN_STARTED"]}]));
     let mut started = Event::new(&told, ts("2026-11-09T10:00:00Z"));
-    started.run_id = Some("r2");
+    let r2 = RunId::new("r2");
+    started.run_id = Some(&r2);
     started.details = json!({"reason": "manual", "by": "ana"});
     let email = &settings.queued(&started, NotifyEvent::RunStarted, &MasterMetrics::default())[0];
     let text = email.body["text"].as_str().unwrap();
@@ -802,7 +806,8 @@ async fn smtp_server(rcpt: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
 fn to_oncall(settings: &Notifications) -> NewNotification {
     let dag = dag(&json!([{"channel": {"kind": "server", "name": "oncall"}}]));
     let mut event = Event::new(&dag, ts("2026-11-09T10:00:00Z"));
-    event.run_id = Some("r1");
+    let run_id = RunId::new("r1");
+    event.run_id = Some(&run_id);
     settings
         .queued(&event, NotifyEvent::RunFailed, &MasterMetrics::default())
         .remove(0)

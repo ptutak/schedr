@@ -519,8 +519,8 @@ impl Cluster {
         }
     }
 
-    /// Migrates the database and starts the master, the webserver and the worker.
-    pub fn up(&mut self) {
+    /// Migrates the database, on limits of its own: every test migrates through here.
+    pub fn migrate(&self) {
         // The migration holds the lease while it runs and ends when a renewal fails: on the
         // roles' short query limit a loaded database's renewal ended it (B368). Its own limits
         // are a production's; a finished migration gives the lease back, so the master waits
@@ -538,6 +538,11 @@ impl Cluster {
             String::from_utf8_lossy(&output.stderr).into_owned(),
         );
         assert_eq!(code, 0, "{err}");
+    }
+
+    /// Migrates the database and starts the master, the webserver and the worker.
+    pub fn up(&mut self) {
+        self.migrate();
         for role in ["master", "webserver", "worker"] {
             self.start(role);
         }

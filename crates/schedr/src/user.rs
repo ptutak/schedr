@@ -748,7 +748,7 @@ fn write_connections(out: &mut impl Write, result: &ConnectionsResult) -> Result
             rows.push(vec![
                 job.root.clone(),
                 "-".to_owned(),
-                job.worker.clone(),
+                job.worker.as_str().to_owned(),
                 match job.state {
                     JobState::Lost => "lost".to_owned(),
                     _ => "no answer".to_owned(),
@@ -768,7 +768,7 @@ fn write_connections(out: &mut impl Write, result: &ConnectionsResult) -> Result
             rows.push(vec![
                 job.root.clone(),
                 report.name.clone(),
-                job.worker.clone(),
+                job.worker.as_str().to_owned(),
                 state,
             ]);
             for secret in &report.secrets {

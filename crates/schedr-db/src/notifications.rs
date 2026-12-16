@@ -3,6 +3,7 @@
 //! retries it later, or gives up on it.
 
 use jiff::Timestamp;
+use schedr_model::{AttemptId, DagId, RunId, TaskId, TaskInstanceId, WorkerId};
 use uuid::Uuid;
 
 use crate::database::{Database, DbError};
@@ -15,7 +16,7 @@ mod tests;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewNotification {
     /// The DAG it is about.
-    pub dag_id: String,
+    pub dag_id: DagId,
     /// The channel's name.
     pub channel: String,
     /// How it is sent: `webhook` (the body is posted) or `email` (the body holds the email).
@@ -34,7 +35,7 @@ pub struct Notification {
     /// Its ID.
     pub id: String,
     /// The DAG it is about.
-    pub dag_id: String,
+    pub dag_id: DagId,
     /// The channel's name.
     pub channel: String,
     /// How it is sent: `webhook` or `email`.
@@ -55,7 +56,7 @@ pub struct Notification {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedTask {
     /// Its ID.
-    pub task_id: String,
+    pub task_id: TaskId,
     /// Its instance's index, for a mapped task; -1 otherwise.
     pub map_index: i32,
     /// Its last attempt's error summary (masked by the agent), if any.
@@ -134,7 +135,7 @@ impl Database {
                 |(id, dag_id, channel, kind, url, event, body, created_at, tries)| {
                     Ok(Notification {
                         id,
-                        dag_id,
+                        dag_id: crate::runs::dag_id_of(dag_id)?,
                         channel,
                         kind,
                         url,
@@ -199,7 +200,7 @@ impl Database {
     pub async fn count_attempt_notification(
         &self,
         hold: &schedr_model::hold::HoldId,
-        worker_id: &str,
+        worker_id: &WorkerId,
         max: u32,
     ) -> Result<NotificationCount, DbError> {
         const COUNT: &str = "UPDATE attempts SET notifications_sent = notifications_sent + 1 \
@@ -244,7 +245,7 @@ impl Database {
     /// [`DbError::Sqlx`] if the statement fails.
     pub async fn first_notification_request(
         &self,
-        attempt_id: &str,
+        attempt_id: &AttemptId,
         request_key: &str,
     ) -> Result<bool, DbError> {
         const INSERT: &str = "INSERT INTO notification_requests (attempt_id, request_key) \
@@ -265,7 +266,11 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the query fails.
-    pub async fn previous_run_failed(&self, dag_id: &str, run_id: &str) -> Result<bool, DbError> {
+    pub async fn previous_run_failed(
+        &self,
+        dag_id: &DagId,
+        run_id: &RunId,
+    ) -> Result<bool, DbError> {
         const PREVIOUS: &str = "SELECT state FROM runs WHERE dag_id = $1 AND id <> $2{uuid} \
             AND ended_at IS NOT NULL AND state IN ('success', 'failed') \
             ORDER BY ended_at DESC, id DESC LIMIT 1";
@@ -286,7 +291,11 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the query fails.
-    pub async fn failed_tasks(&self, run_id: &str, limit: u32) -> Result<Vec<FailedTask>, DbError> {
+    pub async fn failed_tasks(
+        &self,
+        run_id: &RunId,
+        limit: u32,
+    ) -> Result<Vec<FailedTask>, DbError> {
         const FAILED: &str = "SELECT ti.task_id, ti.map_index, \
             (SELECT a.error_summary{text} FROM attempts a WHERE a.task_instance_id = ti.id \
              ORDER BY a.try_number DESC LIMIT 1) \
@@ -295,7 +304,7 @@ impl Database {
                  WHERE c.run_id = ti.run_id AND c.task_id = ti.task_id AND c.map_index >= 0 \
                  AND c.state = 'failed')) \
             ORDER BY ti.task_id, ti.map_index LIMIT $2";
-        let rows: Vec<(String, i32, Option<String>)> = on_pool!(self, |pool, backend| {
+        let rows: Vec<(TaskId, i32, Option<String>)> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, FAILED))
                 .bind(run_id)
                 .bind(i64::from(limit))
@@ -317,7 +326,10 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Sqlx`] if the query fails.
-    pub async fn instance_error(&self, instance_id: &str) -> Result<Option<String>, DbError> {
+    pub async fn instance_error(
+        &self,
+        instance_id: &TaskInstanceId,
+    ) -> Result<Option<String>, DbError> {
         const ERROR: &str = "SELECT error_summary{text} FROM attempts \
             WHERE task_instance_id = $1{uuid} ORDER BY try_number DESC LIMIT 1";
         let row: Option<(Option<String>,)> = on_pool!(self, |pool, backend| {
@@ -352,7 +364,7 @@ pub fn readable(stored: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartedRun {
     /// The run.
-    pub id: String,
+    pub id: RunId,
     /// The DAG version it runs.
     pub dag_version_id: String,
     /// How it was created.
@@ -364,7 +376,7 @@ pub struct StartedRun {
     /// The key of the event that started it (an event trigger's or a `RunOf`'s run).
     pub event_key: Option<String>,
     /// The run that started it, and that run's DAG (a chained or `RunOf` run).
-    pub parent: Option<(String, String)>,
+    pub parent: Option<(RunId, DagId)>,
     /// Its backfill and the backfill's range.
     pub backfill: Option<(String, Timestamp, Timestamp)>,
 }
@@ -398,8 +410,8 @@ impl Database {
             String,
             String,
             Option<String>,
-            Option<String>,
-            Option<String>,
+            Option<RunId>,
+            Option<DagId>,
             Option<String>,
             Option<String>,
             Option<String>,
@@ -443,7 +455,7 @@ impl Database {
                         _ => None,
                     };
                     Ok(StartedRun {
-                        id,
+                        id: id.into(),
                         dag_version_id: version,
                         kind: crate::query::from_name("runs.kind", kind)?,
                         triggered_by: by,
@@ -462,7 +474,7 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError`] if a statement fails.
-    pub async fn mark_announced(&self, ids: &[String]) -> Result<(), DbError> {
+    pub async fn mark_announced(&self, ids: &[RunId]) -> Result<(), DbError> {
         const MARK: &str = "UPDATE runs SET announced = $1 \
             WHERE id IN (SELECT value{uuid} FROM {json_each}($2{json}))";
         if ids.is_empty() {

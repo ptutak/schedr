@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::{DagId, RunId, TaskId, TaskInstanceState, WorkerId};
 use serde_json::json;
 
 use super::*;
@@ -26,7 +27,7 @@ async fn with_dag() -> (Database, String) {
             root: "etl",
             content_hash: "h1",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-10-01T00:00:00Z"),
             files: &[],
         })
@@ -359,6 +360,46 @@ async fn stored_values_that_dont_read_are_errors() {
     );
 }
 
+/// R1.5.2f: a stored ID is checked as it is read, an error of the data like any other value's.
+#[tokio::test]
+async fn a_stored_id_that_isnt_one_is_an_error_of_the_data() {
+    let (db, version) = with_dag().await;
+    let id = sync();
+    let run_id = db
+        .insert_run(&run(
+            &id,
+            &version,
+            RunKind::Manual,
+            RunState::Running,
+            "2026-10-15T03:00:00Z",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    let now = ts("2026-10-15T03:00:01Z");
+    let load = TaskId::new("load").unwrap();
+    db.create_instances(&run_id, &[(load, -1, TaskInstanceState::Queued)], now)
+        .await
+        .unwrap();
+    assert_eq!(db.run_instances(&run_id).await.unwrap().len(), 1);
+    let crate::database::Pool::Sqlite(pool) = db.pool() else {
+        panic!("expected SQLite")
+    };
+    for sql in [
+        "PRAGMA foreign_keys = OFF",
+        "UPDATE task_instances SET task_id = 'not an id'",
+        "UPDATE runs SET dag_id = 'not an id'",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+    let task = db.run_instances(&run_id).await.unwrap_err();
+    assert!(task.is_data_fault(), "{task:?}");
+    assert!(task.to_string().contains("not an id"), "{task}");
+    let dag = db.run_record(&run_id).await.unwrap_err();
+    assert!(dag.is_data_fault(), "{dag:?}");
+    assert!(dag.to_string().contains("not an id"), "{dag}");
+}
+
 #[tokio::test]
 async fn runs_in_progress_are_the_queued_and_running_ones() {
     let (db, version) = with_dag().await;
@@ -414,10 +455,17 @@ async fn a_run_inserted_with_its_id_is_stored_once() {
         "2026-10-21T08:00:00Z",
     );
     assert_eq!(
-        db.insert_run_as(id, &manual).await.unwrap().as_deref(),
+        db.insert_run_as(&RunId::new(id), &manual)
+            .await
+            .unwrap()
+            .as_ref()
+            .map(RunId::as_str),
         Some(id)
     );
-    assert_eq!(db.insert_run_as(id, &manual).await.unwrap(), None);
+    assert_eq!(
+        db.insert_run_as(&RunId::new(id), &manual).await.unwrap(),
+        None
+    );
     assert_eq!(db.running_count(&dag).await.unwrap(), 1);
 }
 
@@ -428,7 +476,7 @@ async fn add_other(db: &Database) -> String {
             root: "etl",
             content_hash: "h2",
             schedr_version: "1.0.0",
-            worker_id: "w1",
+            worker_id: &WorkerId::new("w1"),
             parsed_at: ts("2026-10-01T00:00:00Z"),
             files: &[],
         })
@@ -515,7 +563,7 @@ fn a_hold_is_explained_as_the_files_failure_with_what_to_do() {
             message: "the details".to_owned(),
             schedr_version: "1.0.0".to_owned(),
         }
-        .reason("sync")
+        .reason(&DagId::new("sync").unwrap())
     };
     let too_large = held("ParseResultTooLarge");
     for part in [

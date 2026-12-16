@@ -69,8 +69,7 @@ impl Cluster {
     /// Over mTLS: master, webserver and workers `w1` and `w2` (its data in `w2/`), with
     /// `chain` run for 2026-10-15: its run ID.
     fn mtls_chain_on_two_workers(&mut self) -> String {
-        let (code, err) = self.schedr(&["db", "migrate"]);
-        assert_eq!(code, 0, "{err}");
+        self.migrate();
         self.start_tls("master", "master", &["127.0.0.1"], None, &[]);
         self.start_tls("webserver", "webserver", &["schedr-webserver"], None, &[]);
         self.start_tls("worker", "worker", &["schedr-worker"], None, &[]);
@@ -168,8 +167,7 @@ fn running(dag: &str) -> (Cluster, String) {
     let mut cluster = Cluster::new(Some(postgres_database()), "100ms");
     std::fs::write(cluster.root().join("left_behind.py"), dag).unwrap();
     std::fs::remove_file(cluster.root().join("chain.py")).unwrap();
-    let (code, err) = cluster.schedr(&["db", "migrate"]);
-    assert_eq!(code, 0, "{err}");
+    cluster.migrate();
     for role in ["master", "webserver", "worker"] {
         cluster.start(role);
     }
