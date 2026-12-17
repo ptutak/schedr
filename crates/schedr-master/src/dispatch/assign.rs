@@ -229,12 +229,6 @@ pub(super) struct Wants {
 
 /// `task` as an assignment carries it: without what it maps over (B119: a literal list sent with
 /// each instance, its square in all); the instance's element comes in its inputs (`$expand`).
-/// A protocol timestamp as a time, if it is one.
-#[must_use]
-pub(crate) fn time_of(time: &prost_types::Timestamp) -> Option<Timestamp> {
-    Timestamp::new(time.seconds, time.nanos).ok()
-}
-
 /// Why `message` can't go to a worker that takes at most `limit` bytes, if it can't: a run
 /// handed to a `wait_for=` function rides in it (decision 353; Grok's and Codex's reviews).
 pub(crate) fn too_big_to_send(message: &pb::MasterMessage, limit: usize) -> Option<String> {
@@ -327,10 +321,9 @@ pub(super) fn waits_for_a_run(task: &schedr_model::Task) -> bool {
 /// Whether a run found (or its task) has ended, whatever its state: an `@sensor(wait_for=...)`
 /// is called for any (`missing`: the run ended without the task).
 pub(super) fn run_ended(state: &str) -> bool {
-    matches!(
-        state,
-        "success" | "failed" | "upstream_failed" | "skipped" | "cancelled" | "missing"
-    )
+    state == "missing"
+        || schedr_model::TaskInstanceState::named(state)
+            .is_some_and(schedr_model::TaskInstanceState::is_final)
 }
 
 /// What the run found says (the newest planned for the moment, or the first to end): its ID
@@ -338,11 +331,11 @@ pub(super) fn run_ended(state: &str) -> bool {
 /// is there.
 pub(super) fn decide(found: Option<&OtherRun>) -> Option<WaitEnd> {
     let run = found?;
-    match run.state.as_str() {
-        "success" => Some(WaitEnd::Ran {
+    match schedr_model::TaskInstanceState::named(&run.state) {
+        Some(schedr_model::TaskInstanceState::Success) => Some(WaitEnd::Ran {
             run_id: run.run_id.clone(),
         }),
-        "failed" | "upstream_failed" | "skipped" | "cancelled" => Some(WaitEnd::Failed {
+        Some(state) if state.is_final() => Some(WaitEnd::Failed {
             state: run.state.clone(),
             run_id: run.run_id.clone(),
         }),
@@ -1142,7 +1135,9 @@ impl Dispatcher {
             .filter(|run| seen.is_none_or(|(seen, _)| run.run_id != seen))
             .map(|mut run| {
                 if run.ended_at.is_some_and(|at| at > deadline) {
-                    "running".clone_into(&mut run.state);
+                    schedr_model::RunState::Running
+                        .as_str()
+                        .clone_into(&mut run.state);
                 }
                 run
             }))

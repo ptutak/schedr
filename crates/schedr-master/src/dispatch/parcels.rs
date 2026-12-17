@@ -455,9 +455,7 @@ fn taken_value(
 /// written canonically; anything else is refused before it reaches the database, where
 /// Postgres would refuse the statement (agy's review of M5.5d2).
 pub(crate) fn parcel_ref(text: &str) -> Result<String, String> {
-    uuid::Uuid::parse_str(text)
-        .map(|id| id.to_string())
-        .map_err(|_| format!("`{text}` isn't a Parcel ID (a UUID)"))
+    schedr_db::canonical_uuid(text).ok_or_else(|| format!("`{text}` isn't a Parcel ID (a UUID)"))
 }
 
 /// What a step reading `reader` says it waits for.

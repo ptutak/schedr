@@ -26,9 +26,12 @@ pub struct MemoryChart {
 
 /// How an attempt's bar is coloured: by how it ended.
 fn class_of(status: &str) -> &'static str {
-    match status {
-        "success" => "ok",
-        "failed" | "timed_out" | "oom_killed" => "failed",
+    use schedr_model::AttemptStatus;
+    match AttemptStatus::named(status) {
+        Some(AttemptStatus::Success) => "ok",
+        Some(AttemptStatus::Failed | AttemptStatus::TimedOut | AttemptStatus::OomKilled) => {
+            "failed"
+        }
         _ => "other",
     }
 }
@@ -56,7 +59,7 @@ pub fn memory_chart(
         .map(|attempt| Bar {
             value: attempt.peak_memory_bytes.map(|b| b as f64),
             class: class_of(&attempt.status),
-            marked: attempt.status == "oom_killed",
+            marked: attempt.status == schedr_model::AttemptStatus::OomKilled.as_str(),
             href: attempt_href(attempt, list.task_id.as_str(), &run_href),
             title: bar_title(attempt, zone),
         })

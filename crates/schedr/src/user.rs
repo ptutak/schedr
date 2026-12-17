@@ -1119,15 +1119,13 @@ async fn ended_untried<T: Transport>(
         .find(|task| task.task_id == task_id && task.map_index == index)
         .map(|task| task.state.as_str());
     let final_task = state
-        .and_then(|state| serde_json::from_value(serde_json::Value::from(state)).ok())
+        .and_then(schedr_model::TaskInstanceState::named)
         .is_some_and(schedr_model::TaskInstanceState::is_final);
     if final_task {
         return Ok(state.map(|state| format!("`{state}`")));
     }
-    let run_ended = matches!(
-        detail.run.state.as_str(),
-        "success" | "failed" | "cancelled"
-    );
+    let run_ended = schedr_model::RunState::named(&detail.run.state)
+        .is_some_and(schedr_model::RunState::is_final);
     Ok(run_ended.then(|| format!("(its run `{}`)", detail.run.state)))
 }
 

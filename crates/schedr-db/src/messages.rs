@@ -98,7 +98,7 @@ fn sending_task(sent_by: &str) -> Option<(&str, &str, Option<i32>)> {
         Some((task, index)) => (task, Some(index.parse::<i32>().ok().filter(|i| *i >= 0)?)),
         None => (task, None),
     };
-    (!dag.is_empty() && uuid::Uuid::parse_str(run).is_ok() && !task.is_empty())
+    (!dag.is_empty() && crate::canonical_uuid(run).is_some() && !task.is_empty())
         .then_some((run, task, index))
 }
 

@@ -166,9 +166,9 @@ pub(super) async fn first_of_winners<T: Transport>(
 ) -> BTreeMap<String, Vec<String>> {
     let nodes: Vec<String> = first_of_nodes(dag)
         .filter(|id| {
-            tasks
-                .iter()
-                .any(|t| t.task_id == *id && t.state == "success")
+            tasks.iter().any(|t| {
+                t.task_id == *id && t.state == schedr_model::TaskInstanceState::Success.as_str()
+            })
         })
         .map(str::to_owned)
         .collect();
@@ -270,9 +270,9 @@ pub(crate) async fn chosen_by_branches<T: Transport>(
     tasks: &[TaskView],
 ) -> BTreeMap<String, Vec<String>> {
     let succeeded = |id: &str| {
-        tasks
-            .iter()
-            .any(|t| t.task_id == id && t.state == "success")
+        tasks.iter().any(|t| {
+            t.task_id == id && t.state == schedr_model::TaskInstanceState::Success.as_str()
+        })
     };
     // Owned: a stream of borrowed IDs isn't `Send` for every lifetime the router asks.
     let branches: Vec<String> = dag["tasks"]
@@ -923,20 +923,21 @@ pub(super) fn resource_edges(edges: &mut Vec<Joined>, resources: &[GraphResource
 
 /// How far a mapped task's `n` instances are: `2/3 done`, with how many failed.
 pub(super) fn counts(task_id: &str, n: usize, tasks: &[TaskView]) -> String {
+    use schedr_model::TaskInstanceState as Task;
     let instances = || {
         tasks
             .iter()
             .filter(move |t| t.task_id == task_id && t.map_index >= 0)
     };
-    let finished = |s: &str| {
-        matches!(
-            s,
-            "success" | "failed" | "cancelled" | "skipped" | "upstream_failed"
-        )
-    };
+    let finished = |s: &str| Task::named(s).is_some_and(Task::is_final);
     let done = instances().filter(|t| finished(&t.state)).count();
     let failed = instances()
-        .filter(|t| matches!(t.state.as_str(), "failed" | "upstream_failed"))
+        .filter(|t| {
+            matches!(
+                Task::named(&t.state),
+                Some(Task::Failed | Task::UpstreamFailed)
+            )
+        })
         .count();
     let mut line = format!("{done}/{n} done");
     if failed > 0 {
@@ -1046,14 +1047,15 @@ pub(super) fn not_taken(
     to: &str,
 ) -> bool {
     let (_, _, kind, on) = edge;
-    let skipped = upstream.is_some_and(|t| t.state == "skipped");
+    let skipped =
+        upstream.is_some_and(|t| t.state == schedr_model::TaskInstanceState::Skipped.as_str());
     if kind == "selection" {
         return skipped || chose.is_some_and(|targets| !targets.iter().any(|t| t == to));
     }
     on.as_ref().is_some_and(|on| {
         skipped
             || upstream.is_some_and(|t| {
-                t.state == "success"
+                t.state == schedr_model::TaskInstanceState::Success.as_str()
                     && !on.contains(t.outcome.as_ref().unwrap_or(&"SUCCESS".to_owned()))
             })
     })

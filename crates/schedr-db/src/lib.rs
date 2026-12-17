@@ -42,3 +42,12 @@ pub use backend::{Backend, UnsupportedUrl, database_place, redact_password};
 pub use database::{Database, DbError, Pool, VersionCode};
 pub use query::{db_time, stored_time};
 pub use status::SchemaStatus;
+
+/// A UUID given in any form as it is stored: lowercase, hyphenated (SQLite compares text, Postgres
+/// casts); none for one that isn't a UUID, which Postgres would refuse in a statement.
+#[must_use]
+pub fn canonical_uuid(text: &str) -> Option<String> {
+    uuid::Uuid::parse_str(text)
+        .ok()
+        .map(|id| id.hyphenated().to_string())
+}

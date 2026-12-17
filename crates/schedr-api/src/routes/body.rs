@@ -8,15 +8,7 @@ use super::ApiError;
 /// Postgres would refuse it). Lowercased, as schedr writes them: Postgres compares UUIDs
 /// whatever their case, SQLite compares the text, and commands name runs in JSON (text on both).
 pub(super) fn parse_uuid(text: &str, what: &str) -> Result<String, ApiError> {
-    let canonical = text.len() == 36
-        && text.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        });
-    if canonical {
+    if schedr_model::ids::is_uuid(text) {
         Ok(text.to_ascii_lowercase())
     } else {
         Err(ApiError::BadRequest(format!("`{text}` isn't a {what} ID")))

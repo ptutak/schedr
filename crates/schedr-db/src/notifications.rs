@@ -281,7 +281,7 @@ impl Database {
                 .fetch_optional(pool)
                 .await?
         });
-        Ok(state.is_some_and(|(state,)| state == "failed"))
+        Ok(state.is_some_and(|(state,)| state == schedr_model::RunState::Failed.as_str()))
     }
 
     /// At most `limit` failed tasks of run `run_id`, with their last attempt's error summary:

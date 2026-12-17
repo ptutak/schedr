@@ -1,9 +1,16 @@
 //! The runs page: its query, its cursor, the runs of every deployment merged.
 
 use super::*;
+use schedr_model::RunState;
 
 /// The run states, as the filter offers them.
-pub(super) const RUN_STATES: [&str; 5] = ["queued", "running", "success", "failed", "cancelled"];
+pub(super) const RUN_STATES: [&str; 5] = [
+    RunState::Queued.as_str(),
+    RunState::Running.as_str(),
+    RunState::Success.as_str(),
+    RunState::Failed.as_str(),
+    RunState::Cancelled.as_str(),
+];
 
 /// The runs list's query: filters and the page.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -475,9 +482,8 @@ pub(super) fn api_query(query: &ListQuery) -> Result<AllRunsQuery, String> {
     let state = query
         .state
         .as_deref()
-        .map(|s| serde_json::from_value(serde_json::Value::String(s.to_owned())))
-        .transpose()
-        .map_err(|_| "That isn't a run state.".to_owned())?;
+        .map(|s| RunState::named(s).ok_or("That isn't a run state."))
+        .transpose()?;
     if (query.before_run.is_some() && query.before.is_none())
         || (query.after_run.is_some() && query.after.is_none())
     {

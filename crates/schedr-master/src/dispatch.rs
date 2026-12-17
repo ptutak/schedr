@@ -27,6 +27,7 @@ use schedr_model::{
     AttemptId, AttemptStatus, CleanupResult, Dag, DagId, Reference, RunId, SchedrVersion, Task,
     TaskId, TaskInstanceId, TaskInstanceState, TaskKind, WorkerId,
 };
+use schedr_proto::convert::proto_time;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
@@ -71,7 +72,7 @@ mod results;
 mod triggers;
 pub use assign::AssignReads;
 use assign::{CodeMissing, RoundReads, Wants, extension_of, upstream_outcomes};
-pub(crate) use assign::{Waits, time_of, too_big_to_send};
+pub(crate) use assign::{Waits, too_big_to_send};
 #[cfg(test)]
 use assign::{decide, pending_reason};
 use commands::cancel;
@@ -1223,13 +1224,6 @@ pub const LATE_CLEANUP_FAILED: &str = "late_cleanup_failed";
 
 fn non_empty(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
-}
-
-fn proto_time(t: Timestamp) -> prost_types::Timestamp {
-    prost_types::Timestamp {
-        seconds: t.as_second(),
-        nanos: t.subsec_nanosecond(),
-    }
 }
 
 /// The inputs of an open attempt as JSON (what `FetchInputs` streams when they were too big for

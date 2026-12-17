@@ -7,6 +7,7 @@
 //! as TOML. Every configuration was masked by the node it belongs to before it left that
 //! node's process, and is masked again before it is shown.
 
+use schedr_model::WorkerState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -1330,7 +1331,7 @@ fn worker_node(
     if let Some(master) = &worker.master_id
         && view.masters.iter().any(|m| &m.master_id == master)
     {
-        let connected = matches!(worker.state.as_str(), "active" | "draining");
+        let connected = WorkerState::named(&worker.state).is_some_and(WorkerState::is_connected);
         links.push(Link {
             from: master_anchor(name, master),
             to: anchor,
@@ -1429,7 +1430,13 @@ fn worker_panel(deployment: &str, view: &DeploymentView, worker: &WorkerNodeView
 
 /// The worker states in the order the Status block counts them: the ones that need a look
 /// first after `active`.
-pub const WORKER_STATES: [&str; 5] = ["active", "draining", "disconnected", "lost", "offline"];
+pub const WORKER_STATES: [&str; 5] = [
+    WorkerState::Active.as_str(),
+    WorkerState::Draining.as_str(),
+    WorkerState::Disconnected.as_str(),
+    WorkerState::Lost.as_str(),
+    WorkerState::Offline.as_str(),
+];
 
 /// A problem in the Status block's list, opening its node's panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1609,12 +1616,12 @@ fn status_row(asked: &Asked, now: jiff::Timestamp) -> StatusRow {
             .position(|s| *s == worker.state)
             .unwrap_or(WORKER_STATES.len() - 1);
         *states.entry(at).or_default() += 1;
-        if worker.state == "active" {
+        if worker.state == WorkerState::Active.as_str() {
             row.running += worker.running;
             row.slots += worker.slots;
             row.wait_steps += worker.running_wait_steps;
         }
-        if !matches!(worker.state.as_str(), "offline" | "lost") {
+        if !WorkerState::named(&worker.state).is_some_and(WorkerState::is_gone) {
             *versions.entry(&worker.schedr_version).or_default() += 1;
         }
         let href = format!("#{}", worker_anchor(name, worker.worker_id.as_str()));

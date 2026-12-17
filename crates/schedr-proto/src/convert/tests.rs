@@ -164,3 +164,18 @@ fn invalid_dag_json_names_the_file_and_the_dag() {
         "{error}"
     );
 }
+
+#[test]
+fn a_time_goes_through_the_protocol_and_back() {
+    for text in ["2026-12-17T08:30:00.123456789Z", "1969-12-31T23:59:59.5Z"] {
+        let time: jiff::Timestamp = text.parse().unwrap();
+        let sent = proto_time(time);
+        assert!((0..1_000_000_000).contains(&sent.nanos), "{sent:?}");
+        assert_eq!(time_of(&sent), Some(time), "{text}");
+    }
+    let beyond = prost_types::Timestamp {
+        seconds: i64::MAX,
+        nanos: 0,
+    };
+    assert_eq!(time_of(&beyond), None);
+}

@@ -783,9 +783,7 @@ async fn ack(State(state): State<ApiState>, body: Bytes) -> Result<Json<Acked>, 
 /// given in (agy's review of M5.4b: SQLite compares text, Postgres casts), or none for one that
 /// isn't a UUID. Every envelope ID entering through the mailbox goes through it.
 pub(crate) fn envelope_id(text: &str) -> Option<String> {
-    uuid::Uuid::parse_str(text)
-        .ok()
-        .map(|id| id.hyphenated().to_string())
+    schedr_db::canonical_uuid(text)
 }
 
 /// `message` (its envelope `id` canonical) as an event of this deployment, or why it isn't one

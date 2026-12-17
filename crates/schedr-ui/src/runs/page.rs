@@ -326,10 +326,11 @@ pub(super) fn live_run(page: Page, deployment: &str, run_id: &RunId) -> Page {
 /// The run's result in one line: its state, and for a failed or cancelled one the tasks that
 /// made it so.
 pub(super) fn summary(state: &str, tasks: &[TaskView]) -> String {
-    let named = |states: &[&str]| -> Vec<String> {
+    use schedr_model::{RunState, TaskInstanceState as Task};
+    let named = |states: &[Task]| -> Vec<String> {
         tasks
             .iter()
-            .filter(|t| states.contains(&t.state.as_str()))
+            .filter(|t| Task::named(&t.state).is_some_and(|state| states.contains(&state)))
             .map(|t| t.task_id.clone())
             .collect()
     };
@@ -340,19 +341,22 @@ pub(super) fn summary(state: &str, tasks: &[TaskView]) -> String {
             many => format!(": tasks {} {verb}", many.join(", ")),
         }
     };
-    match state {
-        "failed" => format!("failed{}", listed("failed", &named(&["failed"]))),
-        "cancelled" => format!("cancelled{}", listed("cancelled", &named(&["cancelled"]))),
-        "running" => {
-            let running = named(&["running", "cleaning_up"]).len();
-            let stuck = named(&["unschedulable"]);
+    match RunState::named(state) {
+        Some(RunState::Failed) => format!("failed{}", listed("failed", &named(&[Task::Failed]))),
+        Some(RunState::Cancelled) => format!(
+            "cancelled{}",
+            listed("cancelled", &named(&[Task::Cancelled]))
+        ),
+        Some(RunState::Running) => {
+            let running = named(&[Task::Running, Task::CleaningUp]).len();
+            let stuck = named(&[Task::Unschedulable]);
             let mut line = format!("running: {running} of {} tasks running", tasks.len());
             if !stuck.is_empty() {
                 let _ = write!(line, "; can't be scheduled: {}", stuck.join(", "));
             }
             line
         }
-        other => other.to_owned(),
+        _ => state.to_owned(),
     }
 }
 

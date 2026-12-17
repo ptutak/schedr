@@ -85,7 +85,7 @@ impl Database {
                 query.fetch_all(pool).await?
             });
             for (task_id, state, outcome) in rows {
-                let outcome = (state == "success")
+                let outcome = (state == schedr_model::TaskInstanceState::Success.as_str())
                     .then(|| outcome.unwrap_or_else(|| schedr_model::DEFAULT_OUTCOME.to_owned()));
                 outcomes.insert(task_id_of(task_id)?, outcome);
             }
@@ -141,13 +141,13 @@ impl Database {
             if !wanted.contains(&key) {
                 continue;
             }
-            match state.as_str() {
-                "success" => {
+            match schedr_model::TaskInstanceState::named(&state) {
+                Some(schedr_model::TaskInstanceState::Success) => {
                     let outcome =
                         outcome.unwrap_or_else(|| schedr_model::DEFAULT_OUTCOME.to_owned());
                     reads.outcomes.insert(key.clone(), Some(outcome));
                 }
-                "skipped" => {
+                Some(schedr_model::TaskInstanceState::Skipped) => {
                     reads.outcomes.insert(key.clone(), None);
                 }
                 _ => {}

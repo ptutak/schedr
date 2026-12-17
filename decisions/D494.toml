@@ -18,4 +18,4 @@ M5.1.
 history = "JOURNAL.md#D494"  # <a id="D494"></a> starts its JOURNAL.md entry
 step = "M5.1l2"  # the plan step that builds it; "later"; "n/a" for a rule
 code = ["crates/schedr-db/src/task_flow.rs::attempts_ended", "crates/schedr-db/src/task_flow.rs::start_latency", "crates/schedr-api/src/task_flow.rs::task_flow", "crates/schedr-api/src/task_flow.rs::FlowCache", "crates/schedr-ui/src/metrics/flow.rs::charts"]
-checked = 2026-11-15
+checked = 2026-12-17

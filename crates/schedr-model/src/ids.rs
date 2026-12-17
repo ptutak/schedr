@@ -26,6 +26,20 @@ pub const MAX_ID_LEN: usize = 250;
 /// prefix.
 pub const MAX_EVENT_NAME_LEN: usize = 200;
 
+/// Whether `text` is a UUID as schedr writes one: 36 characters, hex digits with `-` at 8, 13, 18
+/// and 23, in any case.
+#[must_use]
+pub fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
 /// Characters allowed in a DAG ID, as shown in error messages.
 const DAG_ID_ALLOWED: &str = "ASCII letters, digits and `_ . - : / #`";
 

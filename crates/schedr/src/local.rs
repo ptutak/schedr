@@ -651,7 +651,7 @@ pub(crate) fn compare_active_workers(
     server: &str,
     workers: &[WorkerView],
 ) -> VersionCheck {
-    let active_name = WorkerState::Active.to_string();
+    let active_name = WorkerState::Active.as_str();
     let mut compared = Vec::new();
     for worker in workers {
         if worker.state == active_name {
@@ -1376,7 +1376,13 @@ async fn drive(
         let detail = client.run(&run_id).await?;
         if !json {
             for task in &detail.tasks {
-                let worth_showing = !["scheduled", "queued"].contains(&task.state.as_str());
+                let worth_showing = !matches!(
+                    schedr_model::TaskInstanceState::named(&task.state),
+                    Some(
+                        schedr_model::TaskInstanceState::Scheduled
+                            | schedr_model::TaskInstanceState::Queued
+                    )
+                );
                 let name = shown_name(task);
                 if worth_showing && shown.get(&name) != Some(&task.state) {
                     writeln!(out, "{:<10} {name}", task.state)?;
@@ -1384,7 +1390,9 @@ async fn drive(
                 }
             }
         }
-        if ["success", "failed", "cancelled"].contains(&detail.run.state.as_str()) {
+        if schedr_model::RunState::named(&detail.run.state)
+            .is_some_and(schedr_model::RunState::is_final)
+        {
             break detail;
         }
         if started.elapsed() > run_timeout {
@@ -1404,7 +1412,7 @@ async fn drive(
     } else {
         print_report(&report, out)?;
     }
-    if detail.run.state == "success" {
+    if detail.run.state == schedr_model::RunState::Success.as_str() {
         Ok(())
     } else {
         Err(AppError::Failed(format!(

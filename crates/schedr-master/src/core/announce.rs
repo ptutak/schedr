@@ -81,7 +81,7 @@ impl MasterCore {
             let mut event = Event::new(&dag, now);
             event.run_id = Some(&run.id);
             event.planned_for = Some(run.planned_for);
-            event.state = Some("running");
+            event.state = Some(schedr_model::RunState::Running.as_str());
             event.details = started_details(run);
             queued.extend(self.notifications.queued(
                 &event,

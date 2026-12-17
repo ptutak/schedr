@@ -208,11 +208,9 @@ pub async fn list<T: Transport + Send + Sync + 'static>(
 fn row<T>(page: &Page, deployment: &Deployment<T>, worker: &WorkerView) -> WorkerRow {
     let verb = if worker.drained { "resume" } else { "drain" };
     // A disconnected worker's wait steps run on; a gone one's ended, whatever it said last.
-    let hosts: &[WatcherHostView] = if matches!(worker.state.as_str(), "offline" | "lost") {
-        &[]
-    } else {
-        &worker.watcher_hosts
-    };
+    let state = schedr_model::WorkerState::named(&worker.state);
+    let gone = state.is_some_and(schedr_model::WorkerState::is_gone);
+    let hosts: &[WatcherHostView] = if gone { &[] } else { &worker.watcher_hosts };
     let wait_steps = hosts
         .iter()
         .fold(0_u32, |sum, host| sum.saturating_add(host.wait_steps));
@@ -260,10 +258,7 @@ fn row<T>(page: &Page, deployment: &Deployment<T>, worker: &WorkerView) -> Worke
             path_segment(&deployment.name),
             path_segment(worker.worker_id.as_str())
         ),
-        actionable: matches!(
-            worker.state.as_str(),
-            "active" | "draining" | "disconnected"
-        ),
+        actionable: state.is_some() && !gone,
         master: worker
             .master_id
             .as_deref()
@@ -277,6 +272,6 @@ fn row<T>(page: &Page, deployment: &Deployment<T>, worker: &WorkerView) -> Worke
                 crate::deployments::master_anchor(&deployment.name, id)
             )
         }),
-        master_now: matches!(worker.state.as_str(), "active" | "draining"),
+        master_now: state.is_some_and(schedr_model::WorkerState::is_connected),
     }
 }

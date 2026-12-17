@@ -254,7 +254,9 @@ impl Database {
                 .bind(holder)
                 .fetch_optional(&mut *tx)
                 .await?;
-            let taking = state.as_deref().is_none_or(|s| s == "queued");
+            let taking = state
+                .as_deref()
+                .is_none_or(|s| s == schedr_model::TaskInstanceState::Queued.as_str());
             let held: Vec<Row> = if taking {
                 crate::query::query_as(sql(backend, HELD))
                     .bind(holder)
@@ -650,7 +652,8 @@ fn classify(rows: Vec<SettledRow>, max_returns: u32) -> [SettledAlike; 4] {
     for (federation, sender, parcel, dag, run, depot, returns, run_state, step_settled) in rows {
         // Its named step decides; without one, its run's success (decision note 120; Codex's
         // review of DN120: a run succeeding past a skipped step read the copy).
-        let is_read = step_settled.unwrap_or(run_state.as_deref() == Some("success"));
+        let is_read = step_settled
+            .unwrap_or(run_state.as_deref() == Some(schedr_model::RunState::Success.as_str()));
         let alike = if is_read {
             &mut read
         } else if depot.is_none() {

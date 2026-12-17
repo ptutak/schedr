@@ -6,6 +6,7 @@ use super::{
     worker_message, wrap,
 };
 use schedr_model::TriggerInstanceId;
+use schedr_proto::convert::proto_time;
 
 /// What a trigger did.
 pub(super) enum TriggerDone {
@@ -112,13 +113,6 @@ pub(super) fn poke_report(
         at: trigger.poke.at.map(proto_time),
         error: trigger.poke.error.clone().unwrap_or_default(),
         failures: trigger.poke.failures,
-    }
-}
-
-pub(super) fn proto_time(time: Timestamp) -> prost_types::Timestamp {
-    prost_types::Timestamp {
-        seconds: time.as_second(),
-        nanos: time.subsec_nanosecond(),
     }
 }
 

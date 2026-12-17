@@ -1680,7 +1680,7 @@ impl Triggers<'_> {
         let at = poked
             .at
             .as_ref()
-            .and_then(crate::dispatch::time_of)
+            .and_then(schedr_proto::convert::time_of)
             .unwrap_or(now);
         // A poke trigger that keeps failing stays alive: its channels hear of it as it crosses
         // `failing_after` (Codex's review of M4.13a), in the write that records it.
@@ -2082,7 +2082,7 @@ impl Triggers<'_> {
             let at = poked
                 .at
                 .as_ref()
-                .and_then(crate::dispatch::time_of)
+                .and_then(schedr_proto::convert::time_of)
                 .unwrap_or(now);
             // As `trigger_poked`: channels hear of one that keeps failing as it crosses.
             let crossed = limit > 0 && record.failures < limit && poked.failures >= limit;
@@ -2722,7 +2722,7 @@ fn event_of(event: &pb::TriggerEvent, dag: &ActiveDag) -> Result<RunEvent, Strin
     Ok(RunEvent {
         key: key.clone(),
         data,
-        at: event.at.as_ref().and_then(crate::dispatch::time_of),
+        at: event.at.as_ref().and_then(schedr_proto::convert::time_of),
         ..Default::default()
     })
 }

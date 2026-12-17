@@ -494,11 +494,9 @@ pub(super) async fn task_panel<T: Transport>(
             format!("{run_href}?task={segment}&tab=instances")
         }),
         actions: panel_href.clone(),
-        cancellable: !matches!(
-            task.state.as_str(),
-            "success" | "failed" | "cancelled" | "skipped" | "upstream_failed"
-        ),
-        retryable: task.state == "unschedulable",
+        cancellable: !schedr_model::TaskInstanceState::named(&task.state)
+            .is_some_and(schedr_model::TaskInstanceState::is_final),
+        retryable: task.state == schedr_model::TaskInstanceState::Unschedulable.as_str(),
         cancel_note: cancel_note(&detail.resources, task_id),
         tabs,
         body,

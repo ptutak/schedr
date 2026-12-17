@@ -78,9 +78,12 @@ impl FlowCache {
 
 /// How an attempt that ended counts: succeeded, failed or stopped.
 fn counts(status: &str) -> (u64, u64, u64) {
-    match status {
-        "success" => (1, 0, 0),
-        "failed" | "timed_out" | "oom_killed" => (0, 1, 0),
+    use schedr_model::AttemptStatus;
+    match AttemptStatus::named(status) {
+        Some(AttemptStatus::Success) => (1, 0, 0),
+        Some(AttemptStatus::Failed | AttemptStatus::TimedOut | AttemptStatus::OomKilled) => {
+            (0, 1, 0)
+        }
         _ => (0, 0, 1),
     }
 }

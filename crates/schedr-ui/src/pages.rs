@@ -537,11 +537,11 @@ impl BackfillRow {
     fn of<T>(page: &Page, deployment: &Deployment<T>, backfill: &BackfillView) -> Self {
         let counts = &backfill.runs;
         let runs = [
-            (counts.success, "success"),
-            (counts.running, "running"),
-            (counts.queued, "queued"),
-            (counts.failed, "failed"),
-            (counts.cancelled, "cancelled"),
+            (counts.success, schedr_model::RunState::Success),
+            (counts.running, schedr_model::RunState::Running),
+            (counts.queued, schedr_model::RunState::Queued),
+            (counts.failed, schedr_model::RunState::Failed),
+            (counts.cancelled, schedr_model::RunState::Cancelled),
         ]
         .iter()
         .filter(|(n, _)| *n > 0)

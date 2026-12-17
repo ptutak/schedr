@@ -339,7 +339,8 @@ error.
 done_when = '''
 each written once; the tests unchanged.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-17
 
 [[steps]]
 id = "R1.5.2p"

@@ -117,3 +117,50 @@ fn a_cleanup_ran_only_when_it_succeeded_or_failed() {
     assert!(!CleanupResult::NotNeeded.ran());
     assert!(!CleanupResult::WorkerLost.ran());
 }
+
+/// A state's name is what serde writes and reads (the database and the API hold it), and only a
+/// name it has is read back.
+#[test]
+fn every_name_is_the_serialized_one() {
+    fn checked<T>(all: &[T], as_str: fn(T) -> &'static str, named: fn(&str) -> Option<T>)
+    where
+        T: Copy + PartialEq + std::fmt::Debug + std::fmt::Display + serde::Serialize,
+    {
+        for one in all {
+            let name = as_str(*one);
+            assert_eq!(serde_json::to_value(one).unwrap(), name);
+            assert_eq!(one.to_string(), name);
+            assert_eq!(named(name), Some(*one));
+        }
+        assert_eq!(named("not_a_name"), None);
+        assert_eq!(named(""), None);
+    }
+    checked(RunKind::ALL, RunKind::as_str, RunKind::named);
+    checked(RunState::ALL, RunState::as_str, RunState::named);
+    checked(
+        TaskInstanceState::ALL,
+        TaskInstanceState::as_str,
+        TaskInstanceState::named,
+    );
+    checked(
+        CleanupResult::ALL,
+        CleanupResult::as_str,
+        CleanupResult::named,
+    );
+    checked(
+        AttemptStatus::ALL,
+        AttemptStatus::as_str,
+        AttemptStatus::named,
+    );
+    checked(WorkerState::ALL, WorkerState::as_str, WorkerState::named);
+}
+
+#[test]
+fn a_worker_is_connected_gone_or_neither() {
+    let of = |rule: fn(WorkerState) -> bool| -> Vec<&str> {
+        let held = WorkerState::ALL.iter().filter(|state| rule(**state));
+        held.map(|state| state.as_str()).collect()
+    };
+    assert_eq!(of(WorkerState::is_connected), ["active", "draining"]);
+    assert_eq!(of(WorkerState::is_gone), ["offline", "lost"]);
+}

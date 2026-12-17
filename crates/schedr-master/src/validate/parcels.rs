@@ -223,7 +223,7 @@ pub(super) fn reader_spec_problems(
                 {
                     problems.push(format!("{who}: its reader's `key`: {why}"));
                 }
-                if name == "in_reply_to" && uuid::Uuid::parse_str(text).is_err() {
+                if name == "in_reply_to" && schedr_db::canonical_uuid(text).is_none() {
                     problems.push(format!(
                         "{who}: its reader's `in_reply_to` `{text}` isn't a Parcel ID (a UUID)"
                     ));
@@ -367,7 +367,7 @@ pub(super) fn parcel_node_problems(
     if let Some(Value::Literal(literal)) = in_reply_to
         && literal
             .as_str()
-            .is_none_or(|text| uuid::Uuid::parse_str(text).is_err())
+            .is_none_or(|text| schedr_db::canonical_uuid(text).is_none())
     {
         problems.push(format!(
             "task `{id}`: its `in_reply_to` {literal} isn't a Parcel ID (a UUID)"

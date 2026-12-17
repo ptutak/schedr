@@ -7,6 +7,7 @@
 //! [`crate::launch`]'s job.
 
 use schedr_model::WorkId;
+use schedr_proto::convert::time_of;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -207,6 +208,7 @@ impl AttemptSpec {
     ) -> Result<Self, InvalidAssignment> {
         let invalid =
             |what: &str, e: &dyn std::fmt::Display| InvalidAssignment(format!("{what}: {e}"));
+        let time = |t: &Option<_>| t.as_ref().and_then(time_of);
         let task: Task =
             serde_json::from_slice(&assign.task_json).map_err(|e| invalid("task", &e))?;
         let waits = matches!(task.kind, schedr_model::TaskKind::Sensor { .. });
@@ -236,9 +238,9 @@ impl AttemptSpec {
                 dag_id: run.dag_id.clone(),
                 run_id: run.run_id.clone(),
                 kind: run_kind_from_proto(&run.kind).map_err(|e| invalid("run kind", &e))?,
-                planned_for: time(run.planned_for.as_ref())
+                planned_for: time(&run.planned_for)
                     .ok_or_else(|| invalid("planned_for", &"missing"))?,
-                since: time(run.since.as_ref()).ok_or_else(|| invalid("since", &"missing"))?,
+                since: time(&run.since).ok_or_else(|| invalid("since", &"missing"))?,
                 try_number: assign.try_number,
                 map_index: u32::try_from(assign.map_index).ok(),
                 params: if run.params_json.is_empty() {
@@ -257,8 +259,7 @@ impl AttemptSpec {
                 },
                 // On its first try, a wait step's start is now: kept with the request, so a host
                 // restarted in the same attempt counts from it too (Codex's review, M4.11g).
-                first_started: time(assign.first_started.as_ref())
-                    .or_else(|| waits.then(Timestamp::now)),
+                first_started: time(&assign.first_started).or_else(|| waits.then(Timestamp::now)),
             },
             inputs,
             parcels: if assign.parcels_json.is_empty() {
@@ -1401,9 +1402,4 @@ fn run_vars(spec: &AttemptSpec) -> RunVars {
         planned_for: spec.run.planned_for.to_string(),
         since: spec.run.since.to_string(),
     }
-}
-
-fn time(t: Option<&prost_types::Timestamp>) -> Option<Timestamp> {
-    let t = t?;
-    Timestamp::new(t.seconds, t.nanos).ok()
 }

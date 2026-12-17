@@ -217,7 +217,7 @@ impl NotifyJob {
         event.run_id = Some(&attempt.run_id);
         event.task = Some(&task);
         event.attempt = Some(attempt.try_number);
-        event.state = Some("running");
+        event.state = Some(schedr_model::TaskInstanceState::Running.as_str());
         event.text = request.text;
         event.data = request.data;
         event.planned_for = self

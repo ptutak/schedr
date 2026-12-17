@@ -159,6 +159,12 @@ pub enum WorkerState {
 }
 
 impl WorkerState {
+    /// Whether it is connected to a master: it has a stream.
+    #[must_use]
+    pub const fn is_connected(self) -> bool {
+        matches!(self, Self::Active | Self::Draining)
+    }
+
     /// Whether the worker is gone (it is kept listed, so its logs can be found).
     #[must_use]
     pub const fn is_gone(self) -> bool {
@@ -193,23 +199,89 @@ impl AttemptStatus {
     }
 }
 
-/// Implements `Display` as the serialized (snake case) name.
-macro_rules! display_as_serialized {
-    ($($ty:ty),+) => {$(
+/// Gives each type its variants' names, as they are serialized: the one spelling that the
+/// database, the API and every comparison with a stored or received text use.
+macro_rules! names {
+    ($($ty:ident { $($variant:ident => $name:literal,)+ })+) => {$(
+        impl $ty {
+            /// Every one there is.
+            pub const ALL: &[Self] = &[$(Self::$variant),+];
+
+            /// Its name, as it is serialized.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+
+            /// The one named `text`; none for a name this version doesn't know.
+            #[must_use]
+            pub fn named(text: &str) -> Option<Self> {
+                match text {
+                    $($name => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+
         impl fmt::Display for $ty {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                let value = serde_json::to_value(self).map_err(|_| fmt::Error)?;
-                f.write_str(value.as_str().ok_or(fmt::Error)?)
+                f.write_str(self.as_str())
             }
         }
     )+};
 }
 
-display_as_serialized!(
-    RunKind,
-    RunState,
-    TaskInstanceState,
-    CleanupResult,
-    AttemptStatus,
-    WorkerState
-);
+names! {
+    RunKind {
+        Scheduled => "scheduled",
+        Manual => "manual",
+        Backfill => "backfill",
+        Chained => "chained",
+        Event => "event",
+    }
+    RunState {
+        Queued => "queued",
+        Running => "running",
+        Success => "success",
+        Failed => "failed",
+        Cancelled => "cancelled",
+    }
+    TaskInstanceState {
+        Scheduled => "scheduled",
+        Queued => "queued",
+        Unschedulable => "unschedulable",
+        Running => "running",
+        CleaningUp => "cleaning_up",
+        UpForRetry => "up_for_retry",
+        Success => "success",
+        Failed => "failed",
+        Cancelled => "cancelled",
+        Skipped => "skipped",
+        UpstreamFailed => "upstream_failed",
+    }
+    CleanupResult {
+        Ok => "ok",
+        Failed => "failed",
+        WorkerLost => "worker_lost",
+        NotNeeded => "not_needed",
+    }
+    AttemptStatus {
+        Success => "success",
+        Failed => "failed",
+        TimedOut => "timed_out",
+        OomKilled => "oom_killed",
+        Cancelled => "cancelled",
+        Interrupted => "interrupted",
+        Lost => "lost",
+        AssignmentExpired => "assignment_expired",
+    }
+    WorkerState {
+        Active => "active",
+        Draining => "draining",
+        Disconnected => "disconnected",
+        Offline => "offline",
+        Lost => "lost",
+    }
+}

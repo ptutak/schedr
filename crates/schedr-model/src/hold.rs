@@ -62,7 +62,7 @@ impl HoldId {
     #[must_use]
     pub fn is_valid(wire: &str) -> bool {
         let hold = Self::parse(wire);
-        is_uuid(hold.attempt().as_str())
+        crate::ids::is_uuid(hold.attempt().as_str())
     }
 
     /// The attempt.
@@ -97,11 +97,3 @@ impl fmt::Display for HoldId {
 
 #[cfg(test)]
 mod tests;
-
-/// A UUID as text: 36 characters, hex digits with `-` at 8, 13, 18 and 23.
-fn is_uuid(text: &str) -> bool {
-    text.len() == 36
-        && text.bytes().enumerate().all(|(i, b)| {
-            matches!(i, 8 | 13 | 18 | 23) == (b == b'-') && (b == b'-' || b.is_ascii_hexdigit())
-        })
-}

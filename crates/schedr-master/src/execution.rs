@@ -387,7 +387,7 @@ impl Execution {
         }
         let mut event = Event::new(&run.dag, now);
         event.run_id = Some(run_id);
-        event.state = Some("success");
+        event.state = Some(schedr_model::RunState::Success.as_str());
         event.task = Some(task.as_str());
         event.error = error;
         event.planned_for = self.db.run_record(run_id).await?.map(|r| r.planned_for);

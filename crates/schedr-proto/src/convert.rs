@@ -1,6 +1,7 @@
 //! Conversions between protocol enums and `schedr-model`, and the master's reaction to each
 //! rejection reason.
 
+use jiff::Timestamp;
 use schedr_model::runner::{ErrorSummary, ParsedFile};
 use schedr_model::{AttemptStatus, CleanupResult, RunKind};
 
@@ -8,6 +9,26 @@ use crate::pb;
 
 #[cfg(test)]
 mod tests;
+
+/// `time` as a protocol timestamp: its nanoseconds count forward, before 1970 too, as protobuf
+/// defines them (jiff's go back there).
+#[must_use]
+pub fn proto_time(time: Timestamp) -> prost_types::Timestamp {
+    let (seconds, nanos) = (time.as_second(), time.subsec_nanosecond());
+    if nanos < 0 {
+        return prost_types::Timestamp {
+            seconds: seconds - 1,
+            nanos: nanos + 1_000_000_000,
+        };
+    }
+    prost_types::Timestamp { seconds, nanos }
+}
+
+/// A protocol timestamp as a time, if it is one.
+#[must_use]
+pub fn time_of(time: &prost_types::Timestamp) -> Option<Timestamp> {
+    Timestamp::new(time.seconds, time.nanos).ok()
+}
 
 /// A protocol value that has no `schedr-model` equivalent.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -258,14 +279,7 @@ pub fn run_kind_to_proto(kind: RunKind) -> String {
 ///
 /// Returns [`ConversionError::UnknownRunKind`] for a name that isn't a `RunKind`.
 pub fn run_kind_from_proto(name: &str) -> Result<RunKind, ConversionError> {
-    match name {
-        "scheduled" => Ok(RunKind::Scheduled),
-        "manual" => Ok(RunKind::Manual),
-        "backfill" => Ok(RunKind::Backfill),
-        "chained" => Ok(RunKind::Chained),
-        "event" => Ok(RunKind::Event),
-        other => Err(ConversionError::UnknownRunKind(other.to_owned())),
-    }
+    RunKind::named(name).ok_or_else(|| ConversionError::UnknownRunKind(name.to_owned()))
 }
 
 /// How the master reacts to a rejection (see archive/PROJECT.md, Task rejections). A rejection

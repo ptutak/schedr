@@ -190,11 +190,15 @@ impl WaitSteps {
     /// `TimedOut` all the same, as it did run.
     fn look(&self, task: &TaskView) -> String {
         let wait_step = self.all.contains(task.task_id.as_str());
-        let waits_queued =
-            self.queued_waits.contains(task.task_id.as_str()) && task.state == "queued";
-        if (wait_step && task.state == "running") || waits_queued {
+        let waits_queued = self.queued_waits.contains(task.task_id.as_str())
+            && task.state == schedr_model::TaskInstanceState::Queued.as_str();
+        if (wait_step && task.state == schedr_model::TaskInstanceState::Running.as_str())
+            || waits_queued
+        {
             "running waiting".to_owned()
-        } else if wait_step && task.state == "success" && task.outcome.as_deref() == Some(TIMED_OUT)
+        } else if wait_step
+            && task.state == schedr_model::TaskInstanceState::Success.as_str()
+            && task.outcome.as_deref() == Some(TIMED_OUT)
         {
             "skipped waited-out".to_owned()
         } else {
@@ -224,7 +228,10 @@ fn resource_row(run_href: &str, resource: &ResourceView, tasks: &[TaskView]) -> 
             state: tasks
                 .iter()
                 .find(|t| t.task_id == task_id && t.map_index == -1)
-                .map_or_else(|| "scheduled".to_owned(), |t| t.state.clone()),
+                .map_or_else(
+                    || schedr_model::TaskInstanceState::Scheduled.to_string(),
+                    |t| t.state.clone(),
+                ),
             panel: format!("{run_href}/tasks/{segment}"),
             href: format!("{run_href}?task={segment}"),
         }
@@ -246,10 +253,11 @@ const TIMED_OUT: &str = "TimedOut";
 /// How a cleanup ended, when it says something: `cleanup failed`, `cleanup lost` (its worker
 /// was lost with what it should have cleaned up).
 fn cleanup_said(result: Option<&str>) -> Option<&'static str> {
-    match result? {
-        "failed" => Some("cleanup failed"),
-        "worker_lost" => Some("cleanup lost"),
-        _ => None,
+    use schedr_model::CleanupResult;
+    match CleanupResult::named(result?)? {
+        CleanupResult::Failed => Some("cleanup failed"),
+        CleanupResult::WorkerLost => Some("cleanup lost"),
+        CleanupResult::Ok | CleanupResult::NotNeeded => None,
     }
 }
 

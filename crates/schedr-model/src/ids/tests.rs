@@ -325,3 +325,23 @@ fn a_dag_or_task_id_compares_with_its_string() {
     assert_ne!(task, "load");
     assert_eq!("extract", task);
 }
+
+#[test]
+fn a_uuid_is_its_canonical_form_in_any_case() {
+    for good in [
+        "0190a0a0-0000-7000-8000-00000000000a",
+        "0190A0A0-0000-7000-8000-00000000000A",
+    ] {
+        assert!(is_uuid(good), "{good}");
+    }
+    for bad in [
+        "",
+        "0190a0a0000070008000000000000001",
+        "{0190a0a0-0000-7000-8000-000000000001}",
+        "0190a0a0-0000-7000-8000-00000000000g",
+        "0190a0a0-0000-7000-80000-0000000000a",
+        "0190a0a0-0000-7000-8000-00000000000é",
+    ] {
+        assert!(!is_uuid(bad), "{bad}");
+    }
+}
