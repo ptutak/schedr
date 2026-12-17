@@ -124,26 +124,23 @@ impl SecretPlan {
 /// The service account's token file, where Kubernetes mounts it.
 const SERVICE_ACCOUNT_TOKEN: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
 
-/// A Vault storage from its table (the loader checked its fields; nothing is sent to Vault
-/// until a read).
-fn vault(
-    name: &str,
-    configured: &schedr_config::config::SecretStorageConfig,
-    renewal: schedr_agent::vault::VaultRenewal,
-) -> Result<Arc<dyn schedr_agent::secrets::SecretStorage>, AppError> {
-    use schedr_agent::vault::{VaultAuth, VaultSettings, VaultStorage};
+/// How `auth`, checked by the loader, logs in; `token` is the environment's.
+fn vault_auth(
+    auth: &schedr_config::config::VaultAuthConfig,
+    token: Option<&str>,
+) -> schedr_agent::vault::VaultAuth {
+    use schedr_agent::vault::VaultAuth;
     use schedr_config::config::VaultAuthMethod;
-    let bad = |what: String| AppError::BadArgument(format!("[secret_storage.{name}] {what}"));
-    let address = configured
-        .address
-        .clone()
-        .ok_or_else(|| bad("needs `address`".to_owned()))?;
-    let auth = configured
-        .auth
-        .as_ref()
-        .ok_or_else(|| bad("needs `auth`".to_owned()))?;
-    let auth = match auth.method {
-        VaultAuthMethod::Token => VaultAuth::Token(configured.token.clone().unwrap_or_default()),
+    match auth.method {
+        VaultAuthMethod::Token => match &auth.token_file {
+            Some(path) => VaultAuth::TokenFile(path.clone()),
+            None => VaultAuth::Token(token.unwrap_or_default().to_owned()),
+        },
+        VaultAuthMethod::AppRole => VaultAuth::AppRole {
+            role_id: auth.role_id.clone().unwrap_or_default(),
+            secret_id_file: auth.secret_id_file.clone().unwrap_or_default(),
+            mount: auth.mount.clone().unwrap_or_else(|| "approle".to_owned()),
+        },
         VaultAuthMethod::Kubernetes => VaultAuth::Kubernetes {
             role: auth.role.clone().unwrap_or_default(),
             mount: auth
@@ -155,7 +152,27 @@ fn vault(
                 .clone()
                 .unwrap_or_else(|| SERVICE_ACCOUNT_TOKEN.into()),
         },
-    };
+    }
+}
+
+/// A Vault storage from its table (the loader checked its fields; nothing is sent to Vault
+/// until a read).
+fn vault(
+    name: &str,
+    configured: &schedr_config::config::SecretStorageConfig,
+    renewal: schedr_agent::vault::VaultRenewal,
+) -> Result<Arc<dyn schedr_agent::secrets::SecretStorage>, AppError> {
+    use schedr_agent::vault::{VaultSettings, VaultStorage};
+    let bad = |what: String| AppError::BadArgument(format!("[secret_storage.{name}] {what}"));
+    let address = configured
+        .address
+        .clone()
+        .ok_or_else(|| bad("needs `address`".to_owned()))?;
+    let auth = configured
+        .auth
+        .as_ref()
+        .ok_or_else(|| bad("needs `auth`".to_owned()))?;
+    let auth = vault_auth(auth, configured.token.as_deref());
     let ca_cert = match &configured.ca_cert {
         Some(path) => Some(
             std::fs::read(path)

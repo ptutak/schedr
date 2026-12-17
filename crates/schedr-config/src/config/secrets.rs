@@ -69,7 +69,7 @@ pub struct SecretStorageConfig {
     /// How the agent logs in to Vault (`vault`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<VaultAuthConfig>,
-    /// The Vault token for `auth = { method = "token" }`: only from
+    /// The Vault token for `auth = { method = "token" }` without a `token_file`: only from
     /// `SCHEDR_CONFIG__SECRET_STORAGE__<NAME>__TOKEN`, never the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
@@ -127,9 +127,12 @@ impl std::fmt::Debug for SecretStorageConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VaultAuthMethod {
-    /// A token from the environment (`SCHEDR_CONFIG__SECRET_STORAGE__<NAME>__TOKEN`): local
-    /// development.
+    /// A token from `token_file` (Vault Agent's sink), read again when it ends or is refused; or
+    /// from the environment (`SCHEDR_CONFIG__SECRET_STORAGE__<NAME>__TOKEN`), which nothing
+    /// replaces: local development.
     Token,
+    /// Vault's `AppRole` auth method, for a machine outside Kubernetes.
+    AppRole,
     /// Vault's Kubernetes auth method, with the pod's service-account token.
     Kubernetes,
 }
@@ -138,18 +141,26 @@ pub enum VaultAuthMethod {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VaultAuthConfig {
-    /// `token` or `kubernetes`.
+    /// `token`, `app_role` or `kubernetes`.
     pub method: VaultAuthMethod,
     /// The Vault role (`kubernetes`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    /// The auth method's mount (`kubernetes`; default `kubernetes`).
+    /// The auth method's mount (`kubernetes`, by default `kubernetes`; `app_role`, by default
+    /// `approle`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mount: Option<String>,
-    /// The service-account token's file (`kubernetes`; default
-    /// `/var/run/secrets/kubernetes.io/serviceaccount/token`).
+    /// The file holding the token: Vault's (`token`), or the service account's (`kubernetes`,
+    /// by default `/var/run/secrets/kubernetes.io/serviceaccount/token`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_file: Option<PathBuf>,
+    /// The `AppRole`'s role ID (`app_role`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
+    /// The file holding the `AppRole`'s secret ID, read at each login (`app_role`). The secret ID
+    /// itself is never written here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_id_file: Option<PathBuf>,
 }
 
 pub(super) const fn default_vault_request_timeout() -> Duration {

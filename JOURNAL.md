@@ -5532,3 +5532,25 @@ made its old tasks wait longer than one never coming back.
 
 Not chosen: from the registration, as decided in D443 (a second time kept for this rule alone, for a
 margin nothing needs).
+
+### <a id="D560"></a>2026-12-17: A Vault storage logs in without Kubernetes too: AppRole, or a token file
+
+A gap another agent pointed out: outside Kubernetes a Vault storage had only a token from the
+environment, which nothing replaces once it ends. The user: schedr must be usable with Vault without
+Kubernetes; on 2026-12-16 they chose AppRole and a token file (option A) as a step of 1.6.0, and on
+2026-12-17 the statement `secrets/storage/vault-login` as Claude worded it.
+
+- **AppRole** for a machine of its own: the role ID in the configuration (no secret), the secret ID
+  in a file read at each login, so a rotated one is used without a restart.
+- **A token file** for any other method: Vault Agent logs in however it is told and keeps its sink
+  fresh; schedr reads it again when the token ends or is refused.
+- Both keep the rule Kubernetes auth had: one login for the reads waiting on it, one again when a
+  read is refused. The token from the environment stays, for development.
+- The token of a file is renewed like any other where Vault says it can be: harmless beside Vault
+  Agent, needed without it.
+- A task can read these files as its worker's user, as it can the service account's token (decision
+  173): said in the guide. The chart keeps Kubernetes auth alone (a small decision of Claude's).
+
+Not chosen: AppRole alone (every other method left out); client certificates (no one asked); the
+secret ID or the token as a configuration value, from the environment too (read once, it can't be
+rotated).

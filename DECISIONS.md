@@ -171,6 +171,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | State | Topic | Title |
 |---|---|---|---|---|---|
+| D560 | 2026-12-17 | user | built R1.5.2p | secrets | A Vault storage logs in without Kubernetes too: AppRole, or a token file |
 | D559 | 2026-12-16 | user | built R1.5.2f2 | wait-steps | What a wait was handed is stored with its kind |
 | D558 | 2026-12-16 | user | built R1.5.2f | state | Typed IDs, checked where they are read |
 | D557 | 2026-12-15 | user | planned (R1.5.2o) | parcels | Parcels and receipts: refused, a reading run's explicit refusal of its copy |
@@ -1106,6 +1107,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 ### secrets
 
+- D560: A Vault storage logs in without Kubernetes too: AppRole, or a token file
 - D511: A worker may use the db secret storage by opting in, warned; one without a default storage refuses secrets loudly
 - D178: secrets= accepts strings and placeholders
 - D177: schedr.text marks a t-string as a string for Python tasks

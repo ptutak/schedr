@@ -6,27 +6,27 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 ## Now (2026-12-17)
 
 - **Milestone:** 1.5.2, 1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations; a Go library.
-- **Next step:** R1.5.2p, Vault outside Kubernetes: AppRole, and a token file. Done when: both tested against a real Vault (`make test-integration`): a login, a read, a login again after
-the token is revoked, a file replaced while it runs, each refusal's message naming what to fix;
-the guide's secrets page and the configuration reference say how to run it without Kubernetes.
-- **Then:** R1.5.2n, R1.5.2o, R1.5.2m, R1.5.2l, M6.1.
+- **Next step:** R1.5.2n, Messages, Parcels and replies carry annotations, making the release 1.6.0 (decisions D556). Done when: annotations are sent from every place a message, Parcel or reply is sent, travel signed on Kafka
+and RabbitMQ, and stop at the receiving postman; the release is 1.6.0 in the plan and the notes.
+- **Then:** R1.5.2o, R1.5.2m, R1.5.2l, M6.1, M6.2.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 3; first: B39 (low/possible), B38 (low/possible), B372 (low/rare) (`BUGS.md`).
 
 ## Recent
 
+- D560 (2026-12-17): A Vault storage logs in without Kubernetes too: AppRole, or a token file
 - DN133 (2026-12-17): A replaced incarnation's hold counts from when it was last heard (corrects D443)
 - D559 (2026-12-16): What a wait was handed is stored with its kind
 - D558 (2026-12-16): Typed IDs, checked where they are read
 - DN132 (2026-12-16): Annotation keys named as event names are (corrects D556)
-- DN131 (2026-12-16): Every Parcel topic item accepts fields it doesn't know; an unknown kind dropped and counted; test vectors for both (adds to D554)
+- R1.5.2p (2026-12-17): Vault outside Kubernetes: AppRole, and a token file
 - R1.5.2k (2026-12-17): One copy of small things written several times
 - R1.5.2j (2026-12-17): The core's trigger handling as a component of its own
-- R1.5.2i (2026-12-17): Messages by where they are handled: a turn can't be given a result
 
 ## In progress
 
+- R1.5.2p done (2026-12-17): a Vault storage logs in outside Kubernetes too (decision 560): with AppRole, its secret ID read from a file at each login, or with a token read from a file (Vault Agent's sink) and read again when it ends or is refused; a credential never in an error, a refused token kept until a login replaces it. Checked against a real Vault 2.1.2 (4 tests). agy reviewed it twice (10 findings, 2 critical, four of them older than the step; then 6: 1 critical but rare, 2 medium, 3 low), Grok once for security (5, all among agy's); all fixed, series ended. Small decisions the user may overrule: a renewal Vault doesn't answer is tried again, only a refused one logs in again; a mount's name may hold no space, `?`, `#` or `%`. Next R1.5.2n.
 - R1.5.2k done (2026-12-17): one copy of small things: the states' names (`as_str`, `named` and `ALL` from one macro, Display the same name without serde), used by every comparison with a state's text; the protocol's times (`schedr_proto::convert::proto_time`, `time_of`); the UUID checks, one strict (`schedr_model::ids::is_uuid`), one that takes any form (`schedr_db::canonical_uuid`). agy reviewed it once: 3 low findings (places missed; a time before 1970 sent with negative nanoseconds, older than the step), all fixed, series ended. The unattended run the user asked for (f to k) ends here: report before R1.5.2p.
 - R1.5.2j done (2026-12-17), two commits: one record of when each worker process was last heard from (`core/last_word.rs`), asked by a worker's loss, a trigger run's release and a replaced incarnation's hold; and the core's trigger handling a component of its own (`Triggers`, its state private, the workers' connections through `core/links.rs`). One change of behaviour, the user's (decision note 133): a replaced incarnation's unreported attempts wait one lease from its last word, not from the new one's registration. agy reviewed it twice: 5 findings (1 high, a crash-looping worker moving the first hold on for ever, in the note's change; 1 medium, older: a waiting registration taken for the older process's word; 3 low), then 2 (1 critical but rare, an earlier hold's beginning kept after a lost commit answer; 1 low), all fixed, series ended. The clock simulator: 1,600 random scenarios. CI 49997378108 and Stress 49997479094 on R1.5.2i passed. Next: Stress paired against fdcb721c (a slowdown stops for the user), then R1.5.2k.
 - R1.5.2i done (2026-12-17): a worker's message is sorted once, as it is read, into the round's (Started, Finished, TaskEnded, Rejected, Deregister), a trigger's or the turn's (`core/said.rs`), each handler taking its own type; the refusal at run time and the in_round flag gone, a turn given a result no longer compiling; behaviour unchanged. agy reviewed it once: 2 findings, 1 medium and 1 low, both in the clock simulator (a trigger's message waited behind results there, as it never does in the service; older than the step), fixed by giving it the service's queue. Small decisions the user may overrule: the type is TriggerReport, TriggerMessage being the master's own; a second Register stays a turn's message, refused as before. CI 49977610144 on R1.5.2h passed. Next R1.5.2j, with decision note 133.

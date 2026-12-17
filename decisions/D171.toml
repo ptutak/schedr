@@ -11,4 +11,4 @@ The resulting text is masked as a secret.
 history = "archive/PROJECT.md#D171"
 step = "M4.6d"
 code = ["crates/schedr-agent/src/vault.rs::text"]
-checked = 2026-11-09
+checked = 2026-12-17

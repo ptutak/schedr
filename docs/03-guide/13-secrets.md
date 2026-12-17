@@ -169,14 +169,75 @@ as its JSON text, as `vault kv get -field=` prints it: `5432` is `"5432"`, `true
   auth with the pod's service-account token (`token_file`, by default
   `/var/run/secrets/kubernetes.io/serviceaccount/token`; the chart mounts its own). The
   Vault role binds the service account. On OpenShift the auth mount is often `openshift`.
+- `auth = { method = "app_role", role_id = "...", secret_id_file = "..." }`: Vault's AppRole
+  auth, for a machine outside Kubernetes. The role ID is no secret; the secret ID is read from
+  its file at each login. `mount` is the auth method's mount (`approle` by default).
+- `auth = { method = "token", token_file = "..." }`: a token from a file that something else
+  keeps fresh, such as Vault Agent, which logs in by any of Vault's methods. The file is read
+  again when its token ends, is refused or can't be renewed.
 - `auth = { method = "token" }`: a token from `SCHEDR_CONFIG__SECRET_STORAGE__<NAME>__TOKEN`,
-  for development. A token in the configuration file is a startup error.
+  for development: nothing replaces it once it ends.
+
+A token or a secret ID written in the configuration file is a startup error, and so are a field
+of another method, and a `token_file` beside the token from the environment. See
+[Vault without Kubernetes](#vault-without-kubernetes) for a setup of each.
 
 Nothing is sent to Vault before the first read, so a worker starts while Vault is down. The
 agent keeps its token and, if it is renewable, renews it at two thirds of its time to live
-(with a minimum wait of 1 s). With Kubernetes auth it logs in again when renewal fails;
-with a supplied token it retries renewal while that token is still valid. A read refused with Kubernetes auth logs in again once and retries.
+(with a minimum wait of 1 s). When Vault refuses the renewal it logs in again, or reads the
+token file again; when Vault doesn't answer, it tries the renewal again shortly. A token from the environment it only tries to renew again while it is still valid. When a
+read is refused, the agent asks Vault whether its token is still good: if not, it logs in again
+once and retries (never with a token from the environment); if so, the role may not read that
+path, and the read fails.
 Reads never wait for a renewal while the token is still good.
+
+### Vault without Kubernetes
+
+**AppRole.** Make a role for the workers, and give each machine its role ID and a secret ID:
+
+```bash
+vault auth enable approle
+vault write auth/approle/role/schedr-worker token_policies=schedr-worker token_ttl=1h
+vault read -field=role_id auth/approle/role/schedr-worker/role-id
+vault write -field=secret_id -f auth/approle/role/schedr-worker/secret-id \
+  > /etc/schedr/vault-secret-id.new
+mv /etc/schedr/vault-secret-id.new /etc/schedr/vault-secret-id
+```
+
+```toml
+[secret_storage.vault]
+type = "vault"
+address = "https://vault.example.com:8200"
+auth = { method = "app_role", role_id = "1b0f...", secret_id_file = "/etc/schedr/vault-secret-id" }
+```
+
+Make the file readable by the worker's user only (mode 0600). To replace a secret ID, write the
+new one to the file, then destroy the old one in Vault: the next login uses the new one, with no
+restart. A token the old one gave stays valid until it ends (`token_ttl`, `token_max_ttl`); revoke
+it in Vault to cut it off at once. The worker logs in again whenever its token ends, so a secret ID limited in uses
+(`secret_id_num_uses`) or in time (`secret_id_ttl`) must be replaced before it runs out.
+
+**Vault Agent.** Let the agent log in, by any method, and keep a token in a file (its sink):
+
+```text
+auto_auth {
+  method "cert" { }
+  sink "file" {
+    config = { path = "/run/vault/schedr-token", mode = 0600 }
+  }
+}
+```
+
+```toml
+auth = { method = "token", token_file = "/run/vault/schedr-token" }
+```
+
+Run Vault Agent as the worker's user, or give that user the right to read the file. The sink must
+hold the plain token: a response-wrapped or encrypted sink isn't supported.
+
+The Helm chart uses Kubernetes auth only.
+
+### Vault's answers
 
 **Answers:** Vault's JSON 404 response to a secret read is `secret_not_found`. A
 non-JSON 404, such as a proxy's error page, is `secret_unavailable`. Responses 400, 401
@@ -213,8 +274,8 @@ With another storage in `config` too, set `SECRET_STORAGE__DEFAULT` there.
 ## What a task can reach
 
 Every task on a worker runs as the agent's user. So a task can read what the agent can:
-its environment (standalone's `SCHEDR_SECRET_KEY`), its files, and the token Vault's login
-uses. With that token it can log in as its worker and read **whatever the worker's Vault
+its environment (standalone's `SCHEDR_SECRET_KEY`), its files, and what Vault's login uses
+(the service account's token, the AppRole's secret ID, a token file). With that it can log in as its worker and read **whatever the worker's Vault
 role allows**, also secrets it never declared, and the UI won't list them. This reaches no
 more than a DAG could declare (any path can be declared); it skips only the declaration.
 

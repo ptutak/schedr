@@ -1,6 +1,6 @@
 //! The Vault storage against a real Vault in dev mode (`SCHEDR_TEST_VAULT_URL`, its root token
-//! `SCHEDR_TEST_VAULT_TOKEN`; `make test-integration` starts one): KV v2 with a token, and
-//! Kubernetes auth with a fake Kubernetes API that Vault calls for its `TokenReview`. Vault
+//! `SCHEDR_TEST_VAULT_TOKEN`; `make test-integration` starts one): KV v2 with a token, from a
+//! file too, `AppRole` auth, and Kubernetes auth with a fake Kubernetes API that Vault calls for its `TokenReview`. Vault
 //! runs on the host's network, so it reaches the fake API on 127.0.0.1.
 
 #![allow(clippy::unwrap_used)] // a test unwraps freely (clippy.toml allows it in unit tests)
@@ -199,9 +199,128 @@ async fn kubernetes_auth_logs_in_and_reads_what_its_role_allows() {
         1,
         "one login for both reads"
     );
-    // Outside the role's policy: denied (after one login again, in case the token was the
-    // problem).
+    // Outside the role's policy: denied, with no login again (the token is good).
     let error = vault.read(&format!("{path}-other/db")).await.unwrap_err();
+    assert_eq!(reviews.load(Ordering::SeqCst), 1, "the token is good");
     assert_eq!(error.kind(), "secret_denied", "{error}");
     assert!(!error.to_string().contains("hvs."), "{error}");
+}
+
+/// A policy reading `path`'s secrets, and one of them written.
+async fn readable(path: &str) -> String {
+    let policy = unique("policy");
+    admin(
+        reqwest::Method::PUT,
+        &format!("sys/policies/acl/{policy}"),
+        &json!({"policy": format!(r#"path "secret/data/{path}/*" {{ capabilities = ["read"] }}"#)}),
+    )
+    .await;
+    admin(
+        reqwest::Method::POST,
+        &format!("secret/data/{path}/db"),
+        &json!({"data": {"password": "hunter22-pw"}}),
+    )
+    .await;
+    policy
+}
+
+/// Decision 560: logged in with `AppRole`, again once its token is revoked, with the secret ID its
+/// file holds by then.
+#[tokio::test]
+async fn app_role_logs_in_again_after_its_token_is_revoked() {
+    let (mount, path) = (unique("approle"), unique("team"));
+    let policy = readable(&path).await;
+    let post = reqwest::Method::POST;
+    let role = format!("auth/{mount}/role/schedr-worker");
+    admin(
+        post.clone(),
+        &format!("sys/auth/{mount}"),
+        &json!({"type": "approle"}),
+    )
+    .await;
+    admin(
+        post.clone(),
+        &role,
+        &json!({"token_policies": [policy], "token_ttl": "60s"}),
+    )
+    .await;
+    let role_id = admin(reqwest::Method::GET, &format!("{role}/role-id"), &json!({})).await;
+    let secret_id = async || {
+        let made = admin(
+            reqwest::Method::POST,
+            &format!("{role}/secret-id"),
+            &json!({}),
+        )
+        .await;
+        made["data"]["secret_id"].as_str().unwrap().to_owned()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let secret_id_file = dir.path().join("secret-id");
+    let first = secret_id().await;
+    std::fs::write(&secret_id_file, &first).unwrap();
+    let vault = VaultStorage::new(settings(VaultAuth::AppRole {
+        role_id: role_id["data"]["role_id"].as_str().unwrap().to_owned(),
+        secret_id_file: secret_id_file.clone(),
+        mount: mount.clone(),
+    }))
+    .unwrap();
+    let secret = format!("{path}/db");
+    assert_eq!(
+        vault.read(&secret).await.unwrap()["password"],
+        "hunter22-pw"
+    );
+    // Its secret ID destroyed (the token it gave lives on), then that token revoked.
+    let destroy = format!("{role}/secret-id/destroy");
+    admin(post.clone(), &destroy, &json!({"secret_id": first})).await;
+    vault.read(&secret).await.unwrap();
+    let revoke = format!("sys/leases/revoke-prefix/auth/{mount}/login");
+    admin(reqwest::Method::PUT, &revoke, &json!({})).await;
+    let error = vault.read(&secret).await.unwrap_err();
+    assert_eq!(error.kind(), "secret_denied", "{error}");
+    let error = error.to_string();
+    assert!(
+        error.contains(&secret_id_file.display().to_string()),
+        "{error}"
+    );
+    assert!(!error.contains(&first), "{error}");
+    std::fs::write(&secret_id_file, secret_id().await).unwrap();
+    assert_eq!(
+        vault.read(&secret).await.unwrap()["password"],
+        "hunter22-pw"
+    );
+}
+
+/// Decision 560: a token file's token revoked, the file replaced meanwhile.
+#[tokio::test]
+async fn a_token_file_replaced_is_read_again_after_its_token_is_revoked() {
+    let path = unique("team");
+    let policy = readable(&path).await;
+    let token = async || {
+        let body = json!({"policies": [policy], "ttl": "60s", "no_parent": true});
+        let made = admin(reqwest::Method::POST, "auth/token/create", &body).await;
+        made["auth"]["client_token"].as_str().unwrap().to_owned()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sink");
+    let first = token().await;
+    std::fs::write(&file, &first).unwrap();
+    let vault = VaultStorage::new(settings(VaultAuth::TokenFile(file.clone()))).unwrap();
+    let secret = format!("{path}/db");
+    assert_eq!(
+        vault.read(&secret).await.unwrap()["password"],
+        "hunter22-pw"
+    );
+    admin(
+        reqwest::Method::POST,
+        "auth/token/revoke",
+        &json!({"token": first}),
+    )
+    .await;
+    let error = vault.read(&secret).await.unwrap_err().to_string();
+    assert!(error.contains(&file.display().to_string()), "{error}");
+    std::fs::write(&file, token().await).unwrap();
+    assert_eq!(
+        vault.read(&secret).await.unwrap()["password"],
+        "hunter22-pw"
+    );
 }

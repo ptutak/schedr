@@ -214,9 +214,11 @@ pub fn load(
     if let Some(file) = file {
         figment = figment.merge(FileProvider(file));
     }
+    let written = figment.clone();
     figment = figment
         .merge(env_provider(env)?)
         .merge(override_provider(overrides));
+    check_vault_credentials(&figment, &written)?;
     let mut config: Config = figment.extract()?;
     config.timings = hidden_timings(env)?;
     check_lease(&config.timings)?;
@@ -260,16 +262,6 @@ pub fn load(
     check_role_names(&config.tls)?;
     check_secret_storage(&config.secret_storage)?;
     check_extensions(&config.extensions)?;
-    for name in config.secret_storage.storages.keys() {
-        // As every credential: from the environment, never the file.
-        if from_file(&figment, &format!("secret_storage.{name}.token")) {
-            return Err(ConfigError::SecretStorage(format!(
-                "[secret_storage.{name}] token: a token isn't written in the file; set \
-                 SCHEDR_CONFIG__SECRET_STORAGE__{}__TOKEN",
-                name.to_ascii_uppercase()
-            )));
-        }
-    }
     if !config.interpreters.contains_key(DEFAULT_DAG_INTERPRETER) {
         config.interpreters.insert(
             DEFAULT_DAG_INTERPRETER.to_owned(),
@@ -312,6 +304,43 @@ fn from_file(figment: &Figment, key: &str) -> bool {
     figment
         .find_metadata(key)
         .is_some_and(|m| m.source.as_ref().is_some_and(|s| s.file_path().is_some()))
+}
+
+/// Refuses a Vault credential written as a value (decision 560), before the fields are read and
+/// checked, saying where it goes instead: the secret ID in a file only, the token in a file or
+/// in the environment's one variable. `written` is the file alone: a token there is refused
+/// beside the environment's too, which would hide it.
+fn check_vault_credentials(figment: &Figment, written: &Figment) -> Result<(), ConfigError> {
+    let Ok(storages) = figment.find_value("secret_storage") else {
+        return Ok(());
+    };
+    for name in storages.as_dict().into_iter().flat_map(|dict| dict.keys()) {
+        let key = |field: &str| format!("secret_storage.{name}.{field}");
+        let refused = |why: String| {
+            Err(ConfigError::SecretStorage(format!(
+                "[secret_storage.{name}] {why}"
+            )))
+        };
+        for field in ["secret_id", "auth.secret_id"] {
+            if figment.contains(&key(field)) {
+                return refused(format!(
+                    "{field}: a secret ID isn't a configuration value; write it to a file and set \
+                     `secret_id_file` in `auth`"
+                ));
+            }
+        }
+        for field in ["token", "auth.token"] {
+            let there = if field == "token" { written } else { figment };
+            if there.contains(&key(field)) {
+                return refused(format!(
+                    "{field}: a token isn't written in the file; set \
+                     SCHEDR_CONFIG__SECRET_STORAGE__{}__TOKEN, or `token_file` in `auth`",
+                    name.to_ascii_uppercase()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a credential written in the file: those come from the environment only.
@@ -1047,7 +1076,7 @@ fn check_storage_fields(
     name: &str,
     storage: &crate::config::SecretStorageConfig,
 ) -> Result<(), ConfigError> {
-    use crate::config::{SecretStorageType, VaultAuthMethod};
+    use crate::config::SecretStorageType;
     let problem = |what: String| {
         Err(ConfigError::SecretStorage(format!(
             "[secret_storage.{name}] {what}"
@@ -1074,9 +1103,7 @@ fn check_storage_fields(
         return problem(format!("address `{address}`: an http:// or https:// URL"));
     }
     if let Some(mount) = &storage.mount
-        && mount
-            .split('/')
-            .any(|p| p.is_empty() || p == "." || p == "..")
+        && !is_mount(mount)
     {
         return problem(format!(
             "mount `{mount}`: a path such as `secret` or `team/kv`"
@@ -1084,31 +1111,91 @@ fn check_storage_fields(
     }
     let Some(auth) = &storage.auth else {
         return problem(
-            "needs `auth`: { method = \"kubernetes\", role = \"...\" } or { method = \"token\" }"
+            "needs `auth`: { method = \"kubernetes\", role = \"...\" }, { method = \"app_role\", \
+             role_id = \"...\", secret_id_file = \"...\" } or { method = \"token\" }"
                 .to_owned(),
         );
     };
+    check_vault_auth(name, auth, storage.token.as_deref()).or_else(problem)
+}
+
+/// Whether `path` is a Vault mount's: parts between `/`, none empty, `.` or `..`, nothing that
+/// would end or change the address it goes into.
+fn is_mount(path: &str) -> bool {
+    let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '%');
+    !path
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == ".." || part.contains(odd))
+}
+
+/// What a Vault storage's auth method needs, and nothing of another method's. `token` is the
+/// environment's.
+fn check_vault_auth(
+    name: &str,
+    auth: &crate::config::VaultAuthConfig,
+    token: Option<&str>,
+) -> Result<(), String> {
+    use crate::config::VaultAuthMethod;
     let env = format!(
         "SCHEDR_CONFIG__SECRET_STORAGE__{}__TOKEN",
         name.to_ascii_uppercase()
     );
+    let empty = |path: &Option<std::path::PathBuf>| {
+        path.as_ref().is_none_or(|path| path.as_os_str().is_empty())
+    };
+    let blank = |text: &Option<String>| text.as_deref().is_none_or(|t| t.trim().is_empty());
+    let (method, has): (_, &[&str]) = match auth.method {
+        VaultAuthMethod::Token => ("token", &["token_file"]),
+        VaultAuthMethod::AppRole => ("app_role", &["role_id", "secret_id_file", "mount"]),
+        VaultAuthMethod::Kubernetes => ("kubernetes", &["role", "mount", "token_file"]),
+    };
+    let set = [
+        ("role", auth.role.is_some()),
+        ("mount", auth.mount.is_some()),
+        ("token_file", auth.token_file.is_some()),
+        ("role_id", auth.role_id.is_some()),
+        ("secret_id_file", auth.secret_id_file.is_some()),
+    ];
+    if let Some((field, _)) = set.iter().find(|(field, set)| *set && !has.contains(field)) {
+        return Err(format!(
+            "auth method `{method}` has no `{field}`, only: {}",
+            has.join(", ")
+        ));
+    }
+    let missing = |what: &str| Err(format!("auth method `{method}` needs {what}"));
+    if let Some(mount) = &auth.mount
+        && !is_mount(mount)
+    {
+        return Err(format!(
+            "auth method `{method}`: mount `{mount}`: a path such as `approle` or `team/approle`, \
+             with no `/` at its ends"
+        ));
+    }
+    if auth.token_file.is_some() && empty(&auth.token_file) {
+        return missing("a path in `token_file`");
+    }
     match auth.method {
-        VaultAuthMethod::Token => {
-            if storage.token.as_deref().is_none_or(str::is_empty) {
-                return problem(format!("auth method `token` needs the token in {env}"));
+        VaultAuthMethod::Token if auth.token_file.is_some() => {
+            if token.is_some() {
+                return Err(format!(
+                    "auth method `token`: both `token_file` and {env} are set: keep one"
+                ));
             }
-            if auth.role.is_some() || auth.mount.is_some() || auth.token_file.is_some() {
-                return problem("auth method `token` has no role, mount or token_file".to_owned());
-            }
+            return Ok(());
         }
-        VaultAuthMethod::Kubernetes => {
-            if auth.role.as_deref().is_none_or(str::is_empty) {
-                return problem("auth method `kubernetes` needs `role`".to_owned());
-            }
-            if storage.token.is_some() {
-                return problem(format!("auth method `kubernetes` takes no token ({env})"));
-            }
+        VaultAuthMethod::Token if token.is_none_or(|t| t.trim().is_empty()) => {
+            return missing(&format!("the token in {env}, or a `token_file`"));
         }
+        VaultAuthMethod::Token => return Ok(()),
+        VaultAuthMethod::AppRole if blank(&auth.role_id) => return missing("`role_id`"),
+        VaultAuthMethod::AppRole if empty(&auth.secret_id_file) => {
+            return missing("`secret_id_file`, a file holding the secret ID");
+        }
+        VaultAuthMethod::Kubernetes if blank(&auth.role) => return missing("`role`"),
+        VaultAuthMethod::AppRole | VaultAuthMethod::Kubernetes => {}
+    }
+    if token.is_some() {
+        return Err(format!("auth method `{method}` takes no token ({env})"));
     }
     Ok(())
 }

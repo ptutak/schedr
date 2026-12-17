@@ -363,7 +363,13 @@ both tested against a real Vault (`make test-integration`): a login, a read, a l
 the token is revoked, a file replaced while it runs, each refusal's message naming what to fix;
 the guide's secrets page and the configuration reference say how to run it without Kubernetes.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-17
+spec_changes = ["secrets/storage/vault-login"]
+spec_diff = [
+  "-- `secrets/storage/vault-login` [decided R1.5.2p] (D560): A Vault storage logs in with Kubernetes auth, with AppRole (`role_id`, and `secret_id_file` read at each login), or with a token: from `token_file`, or from the environment for development, never both. When its token ends, is refused or can't be renewed, it logs in again or reads `token_file` again by itself; a token from the environment is never replaced. A `secret_id` or `token` written in the configuration file, or a field of another method, is refused at start, naming it.",
+  "+- `secrets/storage/vault-login` [built] (D560): A Vault storage logs in with Kubernetes auth, with AppRole (`role_id`, and `secret_id_file` read at each login), or with a token: from `token_file`, or from the environment for development, never both. When its token ends, is refused or can't be renewed, it logs in again or reads `token_file` again by itself; a token from the environment is never replaced. A `secret_id` or `token` written in the configuration file, or a field of another method, is refused at start, naming it.",
+]
 
 [[steps]]
 id = "R1.5.2n"

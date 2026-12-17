@@ -122,6 +122,8 @@ fn vault_storage(ca_cert: Option<std::path::PathBuf>) -> SecretStorageConfig {
             role: Some("schedr-worker".into()),
             mount: None,
             token_file: None,
+            role_id: None,
+            secret_id_file: None,
         }),
         ca_cert,
         ..db_storage()
@@ -158,5 +160,46 @@ async fn a_worker_has_its_vault_as_the_default() {
     assert!(
         error.contains("[secret_storage.vault] ca_cert: can't read /nonexistent/ca.pem"),
         "{error}"
+    );
+}
+
+/// Decision 560: each way of logging in gets its own fields, its mount Vault's usual one.
+#[test]
+fn a_vault_storages_auth_is_what_its_table_says() {
+    use schedr_agent::vault::VaultAuth;
+    use schedr_config::config::{VaultAuthConfig, VaultAuthMethod};
+    let bare = VaultAuthConfig {
+        method: VaultAuthMethod::AppRole,
+        role: None,
+        mount: None,
+        token_file: None,
+        role_id: Some("r-1".into()),
+        secret_id_file: Some("/run/secret-id".into()),
+    };
+    let app_role = |mount: &str| VaultAuth::AppRole {
+        role_id: "r-1".into(),
+        secret_id_file: "/run/secret-id".into(),
+        mount: mount.into(),
+    };
+    assert_eq!(vault_auth(&bare, None), app_role("approle"));
+    let mounted = VaultAuthConfig {
+        mount: Some("team/approle".into()),
+        ..bare.clone()
+    };
+    assert_eq!(vault_auth(&mounted, None), app_role("team/approle"));
+    let token = VaultAuthConfig {
+        method: VaultAuthMethod::Token,
+        role_id: None,
+        secret_id_file: None,
+        ..bare
+    };
+    assert_eq!(vault_auth(&token, Some("t")), VaultAuth::Token("t".into()));
+    let file = VaultAuthConfig {
+        token_file: Some("/run/sink".into()),
+        ..token
+    };
+    assert_eq!(
+        vault_auth(&file, None),
+        VaultAuth::TokenFile("/run/sink".into())
     );
 }

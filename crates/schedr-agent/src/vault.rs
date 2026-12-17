@@ -1,8 +1,9 @@
 //! The Vault secret storage (see archive/PROJECT.md, Secret storage): KV v2 reads of a mount, with
-//! a token from the environment or Vault's Kubernetes auth (the pod's service-account token). The
-//! agent's own token is renewed before it expires; with Kubernetes auth, an expired or refused one
-//! is replaced by logging in again, once per read. Values that aren't strings are read as their
-//! JSON text (decision 171).
+//! a token from the environment or from a file, Vault's Kubernetes auth (the pod's
+//! service-account token) or its `AppRole` auth (decision 560). The agent's own token is renewed
+//! before it expires; an expired or refused one is replaced by logging in again (a token file
+//! read again), once per read, but a token from the environment, which nothing replaces. Values
+//! that aren't strings are read as their JSON text (decision 171).
 //!
 //! A token never reaches a log, an error or a `Debug` print.
 
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 use crate::secrets::{ReadFuture, SecretData, SecretError, SecretStorage};
 
@@ -27,11 +28,29 @@ const RENEW_AT: f64 = 2.0 / 3.0;
 /// The shortest wait between two renewals (a token with a very short time to live).
 const MIN_RENEW_WAIT: Duration = Duration::from_secs(1);
 
+/// How long a credential's file being written gets before it is read again.
+const FILE_SETTLES: Duration = Duration::from_millis(50);
+
+/// How many more times an empty one is looked at.
+const EMPTY_LOOKS: u32 = 4;
+
 /// How the agent logs in to Vault.
 #[derive(Clone, PartialEq, Eq)]
 pub enum VaultAuth {
     /// A token given to the agent (`SCHEDR_CONFIG__SECRET_STORAGE__<NAME>__TOKEN`).
     Token(String),
+    /// A file holding a token, which something else keeps fresh (Vault Agent's sink): read again
+    /// when its token ends or is refused.
+    TokenFile(PathBuf),
+    /// Vault's `AppRole` auth method.
+    AppRole {
+        /// The role's ID, no secret of its own.
+        role_id: String,
+        /// The file with the role's secret ID, read at each login.
+        secret_id_file: PathBuf,
+        /// The auth method's mount (`approle`).
+        mount: String,
+    },
     /// Vault's Kubernetes auth method: the pod's service-account token for a Vault token.
     Kubernetes {
         /// The Vault role.
@@ -47,6 +66,17 @@ impl fmt::Debug for VaultAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Token(_) => f.write_str("Token(****)"),
+            Self::TokenFile(path) => f.debug_tuple("TokenFile").field(path).finish(),
+            Self::AppRole {
+                role_id,
+                secret_id_file,
+                mount,
+            } => f
+                .debug_struct("AppRole")
+                .field("role_id", role_id)
+                .field("secret_id_file", secret_id_file)
+                .field("mount", mount)
+                .finish(),
             Self::Kubernetes {
                 role,
                 mount,
@@ -58,6 +88,14 @@ impl fmt::Debug for VaultAuth {
                 .field("jwt_file", jwt_file)
                 .finish(),
         }
+    }
+}
+
+impl VaultAuth {
+    /// Whether a new token can be had once one ends or is refused: a token from the environment
+    /// is the only one there is.
+    const fn logs_in_again(&self) -> bool {
+        !matches!(self, Self::Token(_))
     }
 }
 
@@ -147,6 +185,8 @@ pub struct VaultStorage {
     me: Weak<Self>,
     /// Whether the renewal task runs.
     renewing: AtomicBool,
+    /// Told of each new session: the renewal task sleeps until the one it knows of.
+    replaced: Arc<Notify>,
 }
 
 impl VaultStorage {
@@ -178,6 +218,7 @@ impl VaultStorage {
             tried: AtomicU64::new(0),
             me: me.clone(),
             renewing: AtomicBool::new(false),
+            replaced: Arc::new(Notify::new()),
         }))
     }
 
@@ -191,6 +232,22 @@ impl VaultStorage {
             Some(namespace) => request.header("X-Vault-Namespace", namespace),
             None => request,
         }
+    }
+
+    /// Sends `request` with `token` and reads the answer to `what`: the one way a token goes to
+    /// Vault, marked sensitive (a `Debug` print of the request hides it) and never in the error.
+    async fn ask(
+        &self,
+        request: reqwest::RequestBuilder,
+        token: &str,
+        what: &str,
+    ) -> Result<Value, SecretError> {
+        let response = request
+            .header("X-Vault-Token", token_header(token)?)
+            .send()
+            .await
+            .map_err(unreachable)?;
+        answer(response, what, token).await
     }
 
     fn session(&self) -> std::sync::MutexGuard<'_, Option<Session>> {
@@ -210,13 +267,21 @@ impl VaultStorage {
 
     /// The token to read with: the current one, or a new one.
     async fn token(&self) -> Result<String, SecretError> {
-        if let Some(token) = self.current() {
+        self.token_but(None).await
+    }
+
+    /// The token to read with, not `refused`, which Vault refused: another, or a new one. The
+    /// session stays until a login replaces it: a token refused its own lookup may still read
+    /// other paths (Grok's review of R1.5.2p).
+    async fn token_but(&self, refused: Option<&str>) -> Result<String, SecretError> {
+        let usable = || self.current().filter(|t| Some(t.as_str()) != refused);
+        if let Some(token) = usable() {
             return Ok(token);
         }
         let tried = self.tried.load(Ordering::SeqCst);
         let mut logins = self.logins.lock().await;
         // Another read logged in meanwhile, or failed to: its outcome is this one's.
-        if let Some(token) = self.current() {
+        if let Some(token) = usable() {
             return Ok(token);
         }
         if self.tried.load(Ordering::SeqCst) != tried
@@ -239,6 +304,7 @@ impl VaultStorage {
                 logins.failed = None;
                 let token = fresh.token.clone();
                 *self.session() = Some(fresh);
+                self.replaced.notify_one();
                 Ok(token)
             }
             Err(error) => {
@@ -248,59 +314,127 @@ impl VaultStorage {
         }
     }
 
-    /// A new session: the given token looked up, or a Kubernetes login.
+    /// A new session: the token from the environment looked up, or a login with what the auth
+    /// method's file holds. A refused login is tried once more where the file holds something
+    /// else a moment later: it was read half written.
     async fn log_in(&self) -> Result<Session, SecretError> {
-        match &self.settings.auth {
-            VaultAuth::Token(token) => {
-                let response = self
-                    .request(reqwest::Method::GET, "auth/token/lookup-self")
-                    .header("X-Vault-Token", token)
-                    .send()
-                    .await
-                    .map_err(unreachable)?;
-                let body = answer(response, "the token's lookup").await?;
-                let ttl = body["data"]["ttl"].as_u64().unwrap_or(0);
-                let renewable = body["data"]["renewable"].as_bool().unwrap_or(false);
-                Ok(self::session(
-                    token.clone(),
-                    ttl,
-                    renewable,
-                    self.settings.renewal,
-                ))
+        let (what, file) = match &self.settings.auth {
+            // As one read from a file: what a header would lose at its ends isn't the token's.
+            VaultAuth::Token(token) => return self.look_up(token.trim()).await,
+            VaultAuth::TokenFile(path) => ("Vault's token file", path),
+            VaultAuth::AppRole { secret_id_file, .. } => {
+                ("Vault's AppRole login: the secret ID", secret_id_file)
             }
-            VaultAuth::Kubernetes {
-                role,
-                mount,
+            VaultAuth::Kubernetes { jwt_file, .. } => (
+                "Vault's Kubernetes login: the service-account token",
                 jwt_file,
+            ),
+        };
+        let held = credential(what, file).await?;
+        let refused = match self.log_in_with(&held).await {
+            Err(SecretError::Denied(why)) => why,
+            outcome => return outcome,
+        };
+        tokio::time::sleep(FILE_SETTLES).await;
+        match credential(what, file).await {
+            Ok(now) if now != held => self.log_in_with(&now).await,
+            _ => Err(SecretError::Denied(refused)),
+        }
+    }
+
+    /// A new session, logged in with `held`, what the auth method's file held.
+    async fn log_in_with(&self, held: &str) -> Result<Session, SecretError> {
+        match &self.settings.auth {
+            VaultAuth::Token(_) => self.look_up(held).await,
+            VaultAuth::TokenFile(path) => self
+                .look_up(held)
+                .await
+                .map_err(|e| e.within(&format!("the token of {}", path.display()))),
+            VaultAuth::AppRole {
+                role_id,
+                secret_id_file,
+                mount,
             } => {
-                let jwt = tokio::fs::read_to_string(jwt_file).await.map_err(|e| {
-                    SecretError::Denied(format!(
-                        "Vault's Kubernetes login: can't read the service-account token {}: {e}",
-                        jwt_file.display()
-                    ))
-                })?;
-                let response = self
-                    .request(reqwest::Method::POST, &format!("auth/{mount}/login"))
-                    .json(&serde_json::json!({"role": role, "jwt": jwt.trim()}))
-                    .send()
-                    .await
-                    .map_err(unreachable)?;
-                let body = answer(response, "the Kubernetes login").await?;
-                let auth = &body["auth"];
-                let token = auth["client_token"].as_str().ok_or_else(|| {
-                    SecretError::Unavailable(
-                        "Vault's Kubernetes login answered without a token".to_owned(),
-                    )
-                })?;
-                let ttl = auth["lease_duration"].as_u64().unwrap_or(0);
-                let renewable = auth["renewable"].as_bool().unwrap_or(false);
-                Ok(self::session(
-                    token.to_owned(),
-                    ttl,
-                    renewable,
-                    self.settings.renewal,
-                ))
+                let body = serde_json::json!({"role_id": role_id, "secret_id": held});
+                let outcome = self.log_in_at(mount, "AppRole", &body, held).await;
+                outcome.map_err(|e| {
+                    let file = secret_id_file.display();
+                    e.within(&format!("role_id `{role_id}`, the secret ID of {file}"))
+                })
             }
+            VaultAuth::Kubernetes { role, mount, .. } => {
+                let body = serde_json::json!({"role": role, "jwt": held});
+                self.log_in_at(mount, "Kubernetes", &body, held).await
+            }
+        }
+    }
+
+    /// A session for `token`, as Vault's lookup of it says how long it lasts.
+    async fn look_up(&self, token: &str) -> Result<Session, SecretError> {
+        let asked = Instant::now();
+        let request = self.request(reqwest::Method::GET, "auth/token/lookup-self");
+        let body = self.ask(request, token, "the token's lookup").await?;
+        let data = &body["data"];
+        if !data.is_object() {
+            return Err(SecretError::Unavailable(
+                "Vault's answer to the token's lookup isn't one (a proxy's?)".to_owned(),
+            ));
+        }
+        // Whole seconds: 0 is a token in its last second too, which has a time it expires at.
+        let lasts = match data["ttl"].as_u64().unwrap_or(0) {
+            0 if data["expire_time"].is_null() => None,
+            ttl => Some(Duration::from_secs(ttl)),
+        };
+        let renewable = data["renewable"].as_bool().unwrap_or(false);
+        Ok(self.session_of(token, asked, lasts, renewable))
+    }
+
+    /// A session from the auth method `method` mounted at `mount`, logged in to with `body`,
+    /// which holds the credential `held`.
+    async fn log_in_at(
+        &self,
+        mount: &str,
+        method: &str,
+        body: &Value,
+        held: &str,
+    ) -> Result<Session, SecretError> {
+        let asked = Instant::now();
+        let response = self
+            .request(reqwest::Method::POST, &format!("auth/{mount}/login"))
+            .json(body)
+            .send()
+            .await
+            .map_err(unreachable)?;
+        let body = answer(response, &format!("the {method} login"), held).await?;
+        let auth = &body["auth"];
+        let token = auth["client_token"].as_str().ok_or_else(|| {
+            SecretError::Unavailable(format!("Vault's {method} login answered without a token"))
+        })?;
+        // No lease said: kept until a read is refused.
+        let lasts = auth["lease_duration"]
+            .as_u64()
+            .filter(|ttl| *ttl > 0)
+            .map(Duration::from_secs);
+        let renewable = auth["renewable"].as_bool().unwrap_or(false);
+        Ok(self.session_of(token, asked, lasts, renewable))
+    }
+
+    /// A session for `token`, which lasts `lasts` from when it was `asked` for (none: it doesn't
+    /// end), renewed at [`RENEW_AT`] of it if `renewable`.
+    fn session_of(
+        &self,
+        token: &str,
+        asked: Instant,
+        lasts: Option<Duration>,
+        renewable: bool,
+    ) -> Session {
+        let min_wait = self.settings.renewal.min_wait;
+        Session {
+            token: token.to_owned(),
+            renew_at: lasts
+                .filter(|lasts| renewable && !lasts.is_zero())
+                .map(|lasts| asked + lasts.mul_f64(RENEW_AT).max(min_wait)),
+            expires: lasts.map(|lasts| asked + lasts),
         }
     }
 
@@ -309,96 +443,93 @@ impl VaultStorage {
         if self.renewing.swap(true, Ordering::SeqCst) {
             return;
         }
-        let me = self.me.clone();
+        // The storage itself isn't held while asleep: the task ends once it is dropped.
+        let (me, replaced) = (self.me.clone(), self.replaced.clone());
         let check = self.settings.renewal.check;
         tokio::spawn(async move {
             loop {
                 let Some(storage) = me.upgrade() else { return };
                 let renew_at = storage.session().as_ref().and_then(|s| s.renew_at);
                 drop(storage);
-                let Some(renew_at) = renew_at else {
-                    // Nothing to renew until a new session: checked again later.
-                    tokio::time::sleep(check).await;
-                    continue;
-                };
-                tokio::time::sleep_until(renew_at.into()).await;
-                let Some(storage) = me.upgrade() else { return };
-                storage.renew().await;
+                // Nothing to renew until a new session: checked again later.
+                let wake = renew_at.unwrap_or_else(|| Instant::now() + check);
+                tokio::select! {
+                    // Another session, perhaps a shorter one: its time read again.
+                    () = replaced.notified() => continue,
+                    () = tokio::time::sleep_until(wake.into()) => {}
+                }
+                if renew_at.is_some() {
+                    let Some(storage) = me.upgrade() else { return };
+                    storage.renew().await;
+                }
             }
         });
     }
 
-    /// Renews the token; on failure, logs in again (Kubernetes auth) or keeps it until it
-    /// expires (a given token).
+    /// The current session's token is `token`.
+    fn holds(&self, token: &str) -> bool {
+        self.session().as_ref().is_some_and(|s| s.token == token)
+    }
+
+    /// Renews the token; refused, or with nothing left to renew (its longest life reached), logs
+    /// in again, or keeps it until it expires (a token from the environment). Replaced
+    /// meanwhile (a login after a refused read), the new one stays as it is.
     async fn renew(&self) {
         let Some(token) = self.session().as_ref().map(|s| s.token.clone()) else {
             return;
         };
-        let renewed = self
+        let asked = Instant::now();
+        let request = self
             .request(reqwest::Method::POST, "auth/token/renew-self")
-            .header("X-Vault-Token", &token)
-            .json(&serde_json::json!({}))
-            .send()
-            .await
-            .map_err(unreachable);
-        let renewed = match renewed {
-            Ok(response) => answer(response, "the token's renewal").await,
-            Err(error) => Err(error),
-        };
-        match renewed {
+            .json(&serde_json::json!({}));
+        let renewed = self.ask(request, &token, "the token's renewal").await;
+        let error = match renewed {
             Ok(body) => {
                 let auth = &body["auth"];
                 let ttl = auth["lease_duration"].as_u64().unwrap_or(0);
-                let renewable = auth["renewable"].as_bool().unwrap_or(false);
-                let mut session = self.session();
-                // Replaced meanwhile (a login after a refused read): that one stays.
-                if session.as_ref().is_some_and(|s| s.token == token) {
-                    *session = Some(self::session(token, ttl, renewable, self.settings.renewal));
-                }
-            }
-            Err(error) => {
-                if let VaultAuth::Kubernetes { .. } = self.settings.auth {
-                    let mut logins = self.logins.lock().await;
-                    match self.log_in_now(&mut logins).await {
-                        Ok(_) => return,
-                        Err(again) => {
-                            tracing::warn!(error = %again, "Vault: no new token");
-                        }
+                if ttl > 0 {
+                    let renewable = auth["renewable"].as_bool().unwrap_or(false);
+                    let lasts = Some(Duration::from_secs(ttl));
+                    let renewed = self.session_of(&token, asked, lasts, renewable);
+                    let mut session = self.session();
+                    if session.as_ref().is_some_and(|s| s.token == token) {
+                        *session = Some(renewed);
                     }
-                } else {
-                    tracing::warn!(%error, "Vault: the token wasn't renewed");
+                    return;
                 }
-                // Tried again shortly, while the token lasts.
-                if let Some(current) = self.session().as_mut() {
-                    current.renew_at = Some(Instant::now() + self.settings.renewal.retry);
-                    if current.expires.is_some_and(|at| at <= Instant::now()) {
-                        current.renew_at = None;
-                    }
-                }
+                SecretError::Denied("Vault renewed the token for no longer".to_owned())
             }
+            Err(error) => error,
+        };
+        // Only a refusal costs a login: a Vault that doesn't answer is asked again shortly.
+        let refused = matches!(error, SecretError::Denied(_));
+        if refused && self.settings.auth.logs_in_again() {
+            let mut logins = self.logins.lock().await;
+            if !self.holds(&token) {
+                return;
+            }
+            match self.log_in_now(&mut logins).await {
+                Ok(_) => return,
+                Err(again) => tracing::warn!(error = %again, "Vault: no new token"),
+            }
+        } else {
+            tracing::warn!(%error, "Vault: the token wasn't renewed");
         }
-    }
-
-    /// Forgets the session (a refused token), so the next read logs in again.
-    fn forget(&self, token: &str) {
-        let mut session = self.session();
-        if session.as_ref().is_some_and(|s| s.token == token) {
-            *session = None;
+        // Tried again shortly, while the token lasts.
+        if let Some(current) = self.session().as_mut().filter(|s| s.token == token) {
+            let retry = Instant::now() + self.settings.renewal.retry;
+            let lasts = current.expires.is_none_or(|at| Instant::now() < at);
+            current.renew_at = lasts.then_some(retry);
         }
     }
 
     async fn read_once(&self, path: &str, token: &str) -> Result<SecretData, SecretError> {
         let mount = &self.settings.mount;
-        let response = self
-            .request(
-                reqwest::Method::GET,
-                &format!("{mount}/data/{}", encode_path(path)),
-            )
-            .header("X-Vault-Token", token)
-            .send()
-            .await
-            .map_err(unreachable)?;
-        let body = answer(response, READ).await?;
+        let request = self.request(
+            reqwest::Method::GET,
+            &format!("{mount}/data/{}", encode_path(path)),
+        );
+        let body = self.ask(request, token, READ).await?;
         let data = match &body["data"]["data"] {
             Value::Object(data) => data,
             // A deleted or destroyed latest version (Vault answers those with a 404 too).
@@ -431,12 +562,17 @@ impl SecretStorage for VaultStorage {
             }
             let token = self.token().await?;
             match self.read_once(path, &token).await {
-                // A token revoked or expired early: with Kubernetes auth, a login again.
-                Err(SecretError::Denied(_))
-                    if matches!(self.settings.auth, VaultAuth::Kubernetes { .. }) =>
-                {
-                    self.forget(&token);
-                    let token = self.token().await?;
+                // A token revoked or expired early: a login again, where there is one. Not for a
+                // path the role may not read, its token good: a login each would use up a secret
+                // ID of so many uses.
+                Err(SecretError::Denied(why)) if self.settings.auth.logs_in_again() => {
+                    match self.look_up(&token).await {
+                        Ok(_) => return Err(SecretError::Denied(why)),
+                        Err(SecretError::Denied(_)) => {}
+                        // Vault couldn't say: the token is kept, and the read tried again later.
+                        Err(unknown) => return Err(unknown),
+                    }
+                    let token = self.token_but(Some(&token)).await?;
                     self.read_once(path, &token).await
                 }
                 result => result,
@@ -445,23 +581,13 @@ impl SecretStorage for VaultStorage {
     }
 }
 
-/// A session for `token`, renewed at [`RENEW_AT`] of `ttl` seconds if `renewable`.
-fn session(token: String, ttl: u64, renewable: bool, renewal: VaultRenewal) -> Session {
-    let now = Instant::now();
-    if ttl == 0 {
-        return Session {
-            token,
-            renew_at: None,
-            expires: None,
-        };
-    }
-    let ttl = Duration::from_secs(ttl);
-    let renew_at = renewable.then(|| now + ttl.mul_f64(RENEW_AT).max(renewal.min_wait));
-    Session {
-        token,
-        renew_at,
-        expires: Some(now + ttl),
-    }
+/// `token` as a request's header, which a `Debug` print hides.
+fn token_header(token: &str) -> Result<reqwest::header::HeaderValue, SecretError> {
+    let mut header = reqwest::header::HeaderValue::from_str(token).map_err(|_| {
+        SecretError::Denied("Vault's token isn't one line of plain text".to_owned())
+    })?;
+    header.set_sensitive(true);
+    Ok(header)
 }
 
 /// A value as text: a string as it is, anything else as its JSON (decision 171).
@@ -490,6 +616,26 @@ fn encode_path(path: &str) -> String {
         .join("/")
 }
 
+/// The one line `path` holds, `what` it is in the error. An empty file is looked at again for a
+/// moment: it may be being written.
+async fn credential(what: &str, path: &std::path::Path) -> Result<String, SecretError> {
+    let at = path.display();
+    let mut looks = 0;
+    loop {
+        let text = tokio::fs::read_to_string(path)
+            .await
+            .map_err(|e| SecretError::Denied(format!("{what}: can't read {at}: {e}")))?;
+        if !text.trim().is_empty() {
+            return Ok(text.trim().to_owned());
+        }
+        looks += 1;
+        if looks > EMPTY_LOOKS {
+            return Err(SecretError::Denied(format!("{what}: {at} is empty")));
+        }
+        tokio::time::sleep(FILE_SETTLES).await;
+    }
+}
+
 fn unreachable(error: reqwest::Error) -> SecretError {
     // Without the URL: it holds the path, which is fine, but the error says enough.
     SecretError::Unavailable(format!("Vault is unreachable: {}", error.without_url()))
@@ -498,8 +644,9 @@ fn unreachable(error: reqwest::Error) -> SecretError {
 /// What a secret's read is called in messages (and how `answer` knows one).
 const READ: &str = "the read";
 
-/// The JSON body of a success; otherwise the error its status means, with Vault's messages.
-async fn answer(response: reqwest::Response, what: &str) -> Result<Value, SecretError> {
+/// The JSON body of a success; otherwise the error its status means, with Vault's messages, the
+/// credential `sent` taken out of them where one repeats it.
+async fn answer(response: reqwest::Response, what: &str, sent: &str) -> Result<Value, SecretError> {
     let status = response.status();
     let body = response.json::<Value>().await;
     if status.is_success() {
@@ -522,7 +669,12 @@ async fn answer(response: reqwest::Response, what: &str) -> Result<Value, Secret
     let detail = if errors.is_empty() {
         String::new()
     } else {
-        format!(": {}", errors.join("; "))
+        let said = format!(": {}", errors.join("; "));
+        if sent.is_empty() {
+            said
+        } else {
+            said.replace(sent, "****")
+        }
     };
     let message = format!("Vault refused {what} ({status}){detail}");
     Err(match status {

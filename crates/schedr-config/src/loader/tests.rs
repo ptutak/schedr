@@ -593,8 +593,76 @@ default = "vault"
     "mount `a//b`"
 )]
 #[case(
-    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\ntoken = \"hvs.x\"\nauth = { method = \"token\" }\n",
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\ntoken = \"hvs.s3cr3t\"\nauth = { method = \"token\" }\n",
     "a token isn't written in the file; set SCHEDR_CONFIG__SECRET_STORAGE__V__TOKEN"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"app_role\", role_id = \" \", secret_id_file = \"/s\" }\n",
+    "auth method `app_role` needs `role_id`"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"app_role\", secret_id_file = \"/s\" }\n",
+    "auth method `app_role` needs `role_id`"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"app_role\", role_id = \"r\" }\n",
+    "auth method `app_role` needs `secret_id_file`, a file holding the secret ID"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"app_role\", role_id = \"r\", secret_id_file = \"\" }\n",
+    "auth method `app_role` needs `secret_id_file`"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"app_role\", role_id = \"r\", secret_id_file = \"/s\", role = \"x\" }\n",
+    "auth method `app_role` has no `role`, only: role_id, secret_id_file, mount"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"app_role\", role_id = \"r\", secret_id = \"s3cr3t\" }\n",
+    "auth.secret_id: a secret ID isn't a configuration value; write it to a file and set `secret_id_file`"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"token\", token = \"s3cr3t\" }\n",
+    "auth.token: a token isn't written in the file; set SCHEDR_CONFIG__SECRET_STORAGE__V__TOKEN, or `token_file`"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"token\", token_file = \"\" }\n",
+    "auth method `token` needs a path in `token_file`"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"token\", token_file = \"/t\", mount = \"m\" }\n",
+    "auth method `token` has no `mount`, only: token_file"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"kubernetes\", role = \"r\", role_id = \"x\" }\n",
+    "auth method `kubernetes` has no `role_id`, only: role, mount, token_file"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\ntoken = \"hvs.s3cr3t\"\nauth = { method = \"token\", token_file = \"/t\" }\n",
+    "token: a token isn't written in the file"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nsecret_id = \"s3cr3t\"\nauth = { method = \"app_role\", role_id = \"r\" }\n",
+    "secret_id: a secret ID isn't a configuration value"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"app_role\", role_id = \"r\", secret_id_file = \"/s\", mount = \"approle/\" }\n",
+    "mount `approle/`: a path such as `approle`"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"kubernetes\", role = \"r\", token_file = \"\" }\n",
+    "auth method `kubernetes` needs a path in `token_file`"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"app_role\", role_id = \"r\", secret_id_file = \"/s\", mount = \"app role\" }\n",
+    "a path such as `approle`"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"app_role\", role_id = \"r\", secret_id_file = \"/s\", mount = \"approle?x=1\" }\n",
+    "a path such as `approle`"
+)]
+#[case(
+    "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\nauth = { method = \"app_role\", role_id = \"r\", secret_id_file = \"/s\", mount = \"approle#x\" }\n",
+    "a path such as `approle`"
 )]
 #[case(
     "[secret_storage.x]\ntype = \"db\"\nunmasked_prefixes = [\"etl\"]\n",
@@ -613,6 +681,85 @@ fn a_bad_secret_storage_is_refused(#[case] toml: &str, #[case] message: &str) {
         .unwrap_err()
         .to_string();
     assert!(error.contains(message), "{error}");
+    assert!(!error.contains("s3cr3t"), "{error}");
+}
+
+/// agy's second review of R1.5.2p: the environment's token hid one written in the file; a blank
+/// one was taken for a token.
+#[test]
+fn a_vault_token_in_the_file_is_refused_beside_the_environments() {
+    let toml = |token: &str| {
+        format!(
+            "[secret_storage.v]\ntype = \"vault\"\naddress = \"https://v\"\n{token}\
+             auth = {{ method = \"token\" }}\n"
+        )
+    };
+    for (written, given, message) in [
+        (
+            "token = \"hvs.s3cr3t\"\n",
+            "hvs.env",
+            "token: a token isn't written in the file",
+        ),
+        ("", " \t", "auth method `token` needs the token in"),
+    ] {
+        let vars = env(&[("SCHEDR_CONFIG__SECRET_STORAGE__V__TOKEN", given)]);
+        let error = load(Some(file(&toml(written))), &vars, &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(message), "{error}");
+        assert!(!error.contains("s3cr3t"), "{error}");
+    }
+}
+
+/// Decision 560: what keeps a Vault login going outside Kubernetes is a file, never a value.
+#[test]
+fn a_vault_storage_logs_in_outside_kubernetes_from_files() {
+    let toml = r#"
+[secret_storage.role]
+type = "vault"
+address = "https://vault.example.com:8200"
+auth = { method = "app_role", role_id = "r-1", secret_id_file = "/run/schedr/secret-id" }
+
+[secret_storage.agent]
+type = "vault"
+address = "https://vault.example.com:8200"
+auth = { method = "token", token_file = "/run/vault/token" }
+
+[secret_storage]
+default = "role"
+"#;
+    let storages = load(Some(file(toml)), &env(&[]), &[])
+        .unwrap()
+        .secret_storage
+        .storages;
+    let role = storages["role"].auth.clone().unwrap();
+    assert_eq!(role.method, crate::config::VaultAuthMethod::AppRole);
+    assert_eq!(role.role_id.as_deref(), Some("r-1"));
+    assert_eq!(role.secret_id_file, Some("/run/schedr/secret-id".into()));
+    let agent = storages["agent"].auth.clone().unwrap();
+    assert_eq!(agent.token_file, Some("/run/vault/token".into()));
+    // A token from the environment beside a file, or for another method: refused, naming both.
+    for (name, message) in [
+        (
+            "AGENT",
+            "both `token_file` and SCHEDR_CONFIG__SECRET_STORAGE__AGENT__TOKEN are set",
+        ),
+        (
+            "ROLE",
+            "auth method `app_role` takes no token (SCHEDR_CONFIG__SECRET_STORAGE__ROLE__TOKEN)",
+        ),
+    ] {
+        let variable = format!("SCHEDR_CONFIG__SECRET_STORAGE__{name}__TOKEN");
+        let error = load(
+            Some(file(toml)),
+            &env(&[(variable.as_str(), "hvs.s3cr3t")]),
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(message), "{error}");
+        assert!(!error.contains("s3cr3t"), "{error}");
+    }
 }
 
 #[test]

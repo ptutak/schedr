@@ -1,0 +1,21 @@
+title = "A Vault storage logs in without Kubernetes too: AppRole, or a token file"
+date = 2026-12-17
+by = "user"  # user, claude
+status = "active"  # active, superseded, dropped, untraced
+topic = "secrets"  # a topic of design/README.md
+section = "Storage and keys"  # the subheading of the topic's page it goes under
+summary = '''
+A Vault storage logs in with Kubernetes auth, with AppRole (`role_id`, its secret ID read from
+`secret_id_file` at each login, mount `approle`), or with a token, from `token_file` (Vault Agent's
+sink) or the environment, never both. An ended, refused or unrenewed token is replaced by logging
+in again or reading the file again; the environment's never is. A credential written in the
+configuration, or another method's field, is refused at start. The chart stays on Kubernetes auth.
+'''
+history = "JOURNAL.md#D560"  # <a id="D560"></a> starts its JOURNAL.md entry
+step = "R1.5.2p"  # the plan step that builds it; "later"; "n/a" for a rule
+code = ["crates/schedr-agent/src/vault.rs::VaultAuth", "crates/schedr-config/src/loader.rs::check_vault_auth", "crates/schedr-config/src/loader.rs::check_vault_credentials"]
+changes = ["secrets/storage/vault-login"]
+diff = [
+  "+- `secrets/storage/vault-login` [decided R1.5.2p] (D560): A Vault storage logs in with Kubernetes auth, with AppRole (`role_id`, and `secret_id_file` read at each login), or with a token: from `token_file`, or from the environment for development, never both. When its token ends, is refused or can't be renewed, it logs in again or reads `token_file` again by itself; a token from the environment is never replaced. A `secret_id` or `token` written in the configuration file, or a field of another method, is refused at start, naming it.",
+]
+checked = 2026-12-17
