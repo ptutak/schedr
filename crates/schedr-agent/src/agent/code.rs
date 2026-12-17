@@ -2,7 +2,7 @@
 //! jobs.
 
 use super::{
-    AGENT_VERSION, Agent, Arc, AttemptSpec, Channel, ConnectionJob, Done, Duration, Executor,
+    AGENT_VERSION, Acks, Agent, Arc, AttemptSpec, Channel, ConnectionJob, Done, Duration, Executor,
     Instant, MESSAGE_OVERHEAD, MasterClient, ParseCode, ParsedFile, Path, Poll, Registry,
     RootWatcher, Spawned, ToMaster, WorkerSetup, parse_upload_parts, parsed_file_to_proto, pb,
     worker_message, wrap,
@@ -95,7 +95,7 @@ impl<E: Executor> Agent<E> {
                 };
                 if let Some(wait) = wait
                     && self
-                        .waiting_for(tokio::time::sleep(wait), true)
+                        .waiting_for(tokio::time::sleep(wait), Acks::Awaited)
                         .await
                         .is_none()
                 {

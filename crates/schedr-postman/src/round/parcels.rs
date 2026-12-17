@@ -126,8 +126,17 @@ fn wire_of(item: &OutItem) -> Option<ParcelWire> {
     }
 }
 
+/// Whose the sender of a Parcel is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SentBy {
+    /// The postman's own federation's.
+    OwnFederation,
+    /// Another's.
+    AnotherFederation,
+}
+
 /// `wire` as a deployment takes it, from `federation`'s `sender`; none for a receipt.
-fn in_item(wire: &ParcelWire, federation: &str, sender: &str, own: bool) -> Option<InItem> {
+fn in_item(wire: &ParcelWire, federation: &str, sender: &str, by: SentBy) -> Option<InItem> {
     let (kind, id, depot, key, in_reply_to, data, deadline) = match wire {
         ParcelWire::Parcel {
             id,
@@ -170,7 +179,7 @@ fn in_item(wire: &ParcelWire, federation: &str, sender: &str, own: bool) -> Opti
         id: id.clone(),
         federation: federation.to_owned(),
         sender: sender.to_owned(),
-        own,
+        own: by == SentBy::OwnFederation,
         depot,
         key,
         in_reply_to,
@@ -386,7 +395,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                     continue;
                 };
                 if item.to_federation == *own
-                    && let Some(delivered) = in_item(&wire, own, sender, true)
+                    && let Some(delivered) = in_item(&wire, own, sender, SentBy::OwnFederation)
                 {
                     local.push((sender.clone(), item.to_sender.clone(), delivered));
                 }
@@ -521,9 +530,12 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                 )),
                 wire => {
                     let to = wire.to().1.to_owned();
-                    if let Some(item) =
-                        in_item(wire, &one.federation, &one.sender, one.federation == own)
-                    {
+                    let by = if one.federation == own {
+                        SentBy::OwnFederation
+                    } else {
+                        SentBy::AnotherFederation
+                    };
+                    if let Some(item) = in_item(wire, &one.federation, &one.sender, by) {
                         origins.push((one.at, one.federation.clone(), one.sender.clone()));
                         incoming.push((to, item));
                     }

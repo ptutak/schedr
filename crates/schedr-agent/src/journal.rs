@@ -129,6 +129,15 @@ enum Stored {
     },
 }
 
+/// What becomes of the files a write cut short left, and those that don't read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leftovers {
+    /// Removed: nothing else writes the journal.
+    Removed,
+    /// Left where they are, not read: an agent may be writing them.
+    LeftOut,
+}
+
 /// The journal directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Journal {
@@ -411,7 +420,7 @@ impl Journal {
     /// An I/O error if the directory can't be read or created.
     pub fn recover(&self) -> io::Result<Vec<(WorkId, JournalRecord)>> {
         fs::create_dir_all(&self.dir)?;
-        self.scan(true)
+        self.scan(Leftovers::Removed)
     }
 
     /// Every attempt recorded, by ID, changing nothing: files being written or that don't
@@ -421,7 +430,7 @@ impl Journal {
     ///
     /// An I/O error if the directory can't be read.
     pub fn records(&self) -> io::Result<Vec<(WorkId, JournalRecord)>> {
-        self.scan(false)
+        self.scan(Leftovers::LeftOut)
     }
 
     /// What is recorded for one attempt, changing nothing; `None` when nothing is (or the
@@ -434,7 +443,8 @@ impl Journal {
         Ok(read(&self.path(attempt_id)?, attempt_id).ok())
     }
 
-    fn scan(&self, clean: bool) -> io::Result<Vec<(WorkId, JournalRecord)>> {
+    fn scan(&self, leftovers: Leftovers) -> io::Result<Vec<(WorkId, JournalRecord)>> {
+        let clean = leftovers == Leftovers::Removed;
         let mut records = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
             let path = entry?.path();

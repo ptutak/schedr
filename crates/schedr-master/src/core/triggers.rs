@@ -24,7 +24,7 @@ use schedr_model::value::Value;
 use schedr_proto::pb::{self, master_message, worker_message};
 use serde_json::json;
 
-use super::stream_read::TriggerWord;
+use super::stream_read::{StreamOf, TriggerWord};
 use super::{CoreError, MasterCore};
 use crate::dispatch::Outgoing;
 use crate::metrics::TriggerCounts;
@@ -2293,14 +2293,14 @@ impl MasterCore {
         }
     }
 
-    /// Whether `hold`'s worker's current stream is the process the run was given to: only its
-    /// word settles the run (Codex's review of decision note 53).
-    fn its_process(&self, hold: &TriggerHold) -> bool {
-        hold.incarnation.as_deref().is_some_and(|process| {
-            self.connections
-                .get(&hold.worker_id)
-                .is_some_and(|known| known.incarnation == process)
-        })
+    /// Whose `hold`'s worker's current stream is: only the word of the process the run was given
+    /// to settles it (Codex's review of decision note 53).
+    fn stream_of(&self, hold: &TriggerHold) -> StreamOf {
+        let current = self.connections.get(&hold.worker_id);
+        match (&hold.incarnation, current) {
+            (Some(process), Some(known)) if known.incarnation == *process => StreamOf::ItsProcess,
+            _ => StreamOf::AnotherProcess,
+        }
     }
 
     /// Whether the run a stopped call was handed is the one its DAG's trigger still waits on:
@@ -2465,13 +2465,13 @@ impl MasterCore {
         let by_silence = !hold.stopping
             && word == TriggerWord::Unsettled
             && !self.trigger_facts.never_sent.contains(&hold.instance_id);
-        if !by_silence || !self.its_process(hold) {
+        if !by_silence || self.stream_of(hold) == StreamOf::AnotherProcess {
             return Ok(ControlFlow::Continue(word));
         }
         self.disconnected(&hold.worker_id, now).await?;
-        let word = self
-            .arrivals
-            .trigger_word(&hold.worker_id, &hold.instance_id, true);
+        let word =
+            self.arrivals
+                .trigger_word(&hold.worker_id, &hold.instance_id, StreamOf::ItsProcess);
         let moment = self.release_moment(hold, word, (self.steady)(now));
         Ok(moment.map_or(ControlFlow::Continue(word), ControlFlow::Break))
     }
@@ -2507,7 +2507,7 @@ impl MasterCore {
             let word = self.arrivals.trigger_word(
                 &hold.worker_id,
                 &hold.instance_id,
-                self.its_process(hold),
+                self.stream_of(hold),
             );
             if word == TriggerWord::StopWaits {
                 continue;
@@ -2528,10 +2528,10 @@ impl MasterCore {
                 };
                 // A stop that arrived while an earlier one was let go is honoured (agy's review
                 // of decision note 53); the word decided on is the one acted on.
-                let its_process = self.its_process(hold);
+                let stream = self.stream_of(hold);
                 if self
                     .arrivals
-                    .trigger_word(&hold.worker_id, &hold.instance_id, its_process)
+                    .trigger_word(&hold.worker_id, &hold.instance_id, stream)
                     == TriggerWord::StopWaits
                 {
                     continue;

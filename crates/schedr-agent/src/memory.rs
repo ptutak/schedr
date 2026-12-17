@@ -275,12 +275,29 @@ pub fn budget(
     configured.or_else(|| Some(ceiling(limit?, reserve) / u64::from(slots.max(1))))
 }
 
-/// The memory of the processes in group `pgid`, in bytes (PSS, else RSS where
-/// `rss_fallback`); 0 when none is left. A zombie counts as nothing. `None` when a process's PSS can't be read and RSS
-/// mustn't stand in: a forked process's RSS counts the pages it shares with its fork server
-/// (most of the server's), so it would look far bigger than it is.
+/// What a process whose PSS can't be read counts as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPss {
+    /// Its RSS.
+    UseRss,
+    /// Nothing known: a forked process's RSS counts the pages it shares with its fork server
+    /// (most of the server's), so it would look far bigger than it is.
+    Unknown,
+}
+
+impl NoPss {
+    /// For a process `forked` from a fork server ([`Self::Unknown`]) or started on its own.
+    #[must_use]
+    pub const fn when_forked(forked: bool) -> Self {
+        if forked { Self::Unknown } else { Self::UseRss }
+    }
+}
+
+/// The memory of the processes in group `pgid`, in bytes (PSS, else as `no_pss` says); 0 when
+/// none is left. A zombie counts as nothing. `None` when a process's PSS can't be read and its
+/// RSS mustn't stand in ([`NoPss::Unknown`]).
 #[must_use]
-pub fn group_memory(proc_root: &Path, pgid: i32, rss_fallback: bool) -> Option<u64> {
+pub fn group_memory(proc_root: &Path, pgid: i32, no_pss: NoPss) -> Option<u64> {
     let Ok(entries) = std::fs::read_dir(proc_root) else {
         return Some(0);
     };
@@ -315,7 +332,7 @@ pub fn group_memory(proc_root: &Path, pgid: i32, rss_fallback: bool) -> Option<u
         };
         match pss(&dir) {
             Some(bytes) => total += bytes,
-            None if rss_fallback => total += rss(&dir, page).unwrap_or(0),
+            None if no_pss == NoPss::UseRss => total += rss(&dir, page).unwrap_or(0),
             None => return None,
         }
     }
@@ -356,21 +373,15 @@ fn page_size() -> u64 {
 /// Samples group `pgid` every `watch.interval`, recording the peak in `seen`; completes with
 /// the sample once one is over the budget (never without a budget). A sample that can't be
 /// read (see [`group_memory`]) is skipped: no kill on a guess.
-pub async fn over_budget(
-    watch: &MemoryWatch,
-    pgid: i32,
-    seen: &SharedSeen,
-    rss_fallback: bool,
-) -> u64 {
+pub async fn over_budget(watch: &MemoryWatch, pgid: i32, seen: &SharedSeen, no_pss: NoPss) -> u64 {
     let mut tick = tokio::time::interval(watch.interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
         let root = watch.proc_root.clone();
-        let Some(used) =
-            tokio::task::spawn_blocking(move || group_memory(&root, pgid, rss_fallback))
-                .await
-                .unwrap_or(None)
+        let Some(used) = tokio::task::spawn_blocking(move || group_memory(&root, pgid, no_pss))
+            .await
+            .unwrap_or(None)
         else {
             continue;
         };
@@ -403,8 +414,7 @@ impl Drop for GroupWatch {
 /// over the budget it tells `stop` ([`StopReason::OomKilled`]), kills the group at once
 /// (SIGKILL) and counts it in `kills`. The reason goes first, so the supervisor has it before
 /// the process's end. Started as soon as the process is, it covers a runner's start and a
-/// stopped task's grace period too. `forked`: the group's processes share pages with a fork
-/// server, so RSS never stands in for PSS (see [`group_memory`]).
+/// stopped task's grace period too. `no_pss` as [`group_memory`] takes it.
 #[must_use]
 pub fn watch_group(
     watch: MemoryWatch,
@@ -412,10 +422,10 @@ pub fn watch_group(
     seen: SharedSeen,
     stop: StopSender,
     kills: Counter,
-    forked: bool,
+    no_pss: NoPss,
 ) -> GroupWatch {
     let task = tokio::spawn(async move {
-        over_budget(&watch, pgid, &seen, !forked).await;
+        over_budget(&watch, pgid, &seen, no_pss).await;
         let _ = stop.send(StopReason::OomKilled);
         if let Some(group) = Pid::from_raw(pgid) {
             // A group that is gone already is fine.

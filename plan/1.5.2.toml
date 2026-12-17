@@ -271,7 +271,8 @@ them byte for byte the same (the arms moved, not rewritten).
 done_when = '''
 the listed functions changed; the tests changed only at their calls.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-17
 
 [[steps]]
 id = "R1.5.2i"

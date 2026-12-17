@@ -320,11 +320,27 @@ impl Sender<'_> {
 /// M5.4c).
 const PUSHED_OUT_A_DELIVERY: i64 = 1000;
 
-/// The query for a sender's messages past the cap, oldest first: of a name, or of every name
-/// under a prefix (`prefix`, decision note 76); of a verified sender (`verified`: its federation
-/// and sender bound as `$4` and `$5`) or every unverified one. Plain equalities on the index
+/// Which messages a sender's cap counts together, by their name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Names {
+    /// Those of one name.
+    One,
+    /// Those of every name under a prefix (decision note 76).
+    UnderPrefix,
+}
+
+/// Whose messages a cap counts together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Senders {
+    /// One verified sender's, its federation and sender bound as `$4` and `$5`.
+    OneVerified,
+    /// Every unverified one's.
+    AllUnverified,
+}
+
+/// The query for the messages past the cap, oldest first, of `names` and `senders`. Plain equalities on the index
 /// `named_events_by_sender`, its predicate written as the backend's index has it.
-fn past_cap(backend: crate::Backend, prefix: bool, verified: bool) -> String {
+fn past_cap(backend: crate::Backend, names: Names, senders: Senders) -> String {
     // The group's condition on the table named `t`.
     let group = |t: &str| {
         let not_local = if backend == crate::Backend::Postgres {
@@ -332,18 +348,16 @@ fn past_cap(backend: crate::Backend, prefix: bool, verified: bool) -> String {
         } else {
             format!("{t}.local = 0")
         };
-        let of = if prefix {
-            format!(
+        let of = match names {
+            Names::UnderPrefix => format!(
                 "{t}.name >= $1 AND {t}.name < {} AND substr({t}.name, 1, length($1)) = $1",
                 crate::named_events::prefix_end("$1")
-            )
-        } else {
-            format!("{t}.name = $1")
+            ),
+            Names::One => format!("{t}.name = $1"),
         };
-        let from = if verified {
-            format!("{t}.federation = $4 AND {t}.sender = $5")
-        } else {
-            format!("{t}.federation IS NULL AND {t}.sender IS NULL")
+        let from = match senders {
+            Senders::OneVerified => format!("{t}.federation = $4 AND {t}.sender = $5"),
+            Senders::AllUnverified => format!("{t}.federation IS NULL AND {t}.sender IS NULL"),
         };
         format!("{not_local} AND {of} AND {from}")
     };
@@ -916,15 +930,24 @@ impl Database {
                         let name = message.event.name;
                         received.stored += 1;
                         names.insert(name);
-                        groups.insert(((name, false), federation, sender));
+                        groups.insert(((name, Names::One), federation, sender));
                         for of in taking {
                             if let schedr_model::task::EventOf::Prefix(prefix) = of {
-                                groups.insert(((prefix.as_str(), true), federation, sender));
+                                groups.insert((
+                                    (prefix.as_str(), Names::UnderPrefix),
+                                    federation,
+                                    sender,
+                                ));
                             }
                         }
                     }
-                    for ((of, prefix), federation, sender) in groups {
-                        let past = past_cap(backend, prefix, federation.is_some());
+                    for ((of, names), federation, sender) in groups {
+                        let senders = if federation.is_some() {
+                            Senders::OneVerified
+                        } else {
+                            Senders::AllUnverified
+                        };
+                        let past = past_cap(backend, names, senders);
                         let query = crate::query::query_scalar(sql_text(backend, &past))
                             .bind(of)
                             .bind(cap)

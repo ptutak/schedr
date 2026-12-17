@@ -11,4 +11,4 @@ The layout performs layering, crossing reduction and x-placement.
 history = "archive/PROJECT.md#D22"
 step = "M3.2b"
 code = ["crates/schedr-ui/src/graph.rs::reduce_crossings", "crates/schedr-ui/src/graph.rs::layered"]
-checked = 2026-11-09
+checked = 2026-12-17

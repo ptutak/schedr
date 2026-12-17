@@ -23,4 +23,4 @@ code = [
   "crates/schedr-master/src/dispatch.rs::DispatchSettings",
   "crates/schedr-master/src/core/triggers.rs::stop_trigger",
 ]
-checked = 2026-12-16
+checked = 2026-12-17

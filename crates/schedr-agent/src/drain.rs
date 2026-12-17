@@ -72,6 +72,15 @@ impl Default for DrainPeriods {
 /// How long a drained agent waits for the master to acknowledge the last results.
 pub const ACK_WAIT: Duration = Duration::from_secs(5);
 
+/// Whether a drain waits, a while, for the master to acknowledge the results it was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Acks {
+    /// The master is connected, or being connected to: they are sent, or about to be again.
+    Awaited,
+    /// There is no master to acknowledge them: the journal keeps them for the next start.
+    NotAwaited,
+}
+
 /// What a draining agent does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrainStep {
@@ -145,15 +154,9 @@ impl Drain {
         self.deadline = self.deadline.min(now);
     }
 
-    /// The next step at `now`, with `running` attempts, `unacked` results and whether the
-    /// master is connected.
-    pub fn step(
-        &mut self,
-        now: Instant,
-        running: usize,
-        unacked: usize,
-        connected: bool,
-    ) -> DrainStep {
+    /// The next step at `now`, with `running` attempts and `unacked` results, `acks` whether
+    /// their acknowledgements can come.
+    pub fn step(&mut self, now: Instant, running: usize, unacked: usize, acks: Acks) -> DrainStep {
         if running > 0 {
             self.idle_since = None;
             if !self.interrupted && now >= self.deadline {
@@ -162,7 +165,7 @@ impl Drain {
             }
             return DrainStep::Wait;
         }
-        if unacked == 0 || !connected {
+        if unacked == 0 || acks == Acks::NotAwaited {
             return DrainStep::Finish;
         }
         let idle = *self.idle_since.get_or_insert(now);

@@ -107,9 +107,13 @@ fn a_second_shutdown_request_interrupts_at_once() {
     let (stop, mut stopped) = Stops::new();
     agent.running.insert(WorkId::new("a1"), stop);
     assert!(agent.on_shutdown(1));
-    assert_eq!(agent.drain_step(true), DrainStep::Wait, "600 s of grace");
+    assert_eq!(
+        agent.drain_step(Acks::Awaited),
+        DrainStep::Wait,
+        "600 s of grace"
+    );
     assert!(!agent.on_shutdown(2));
-    assert_eq!(agent.drain_step(true), DrainStep::Interrupt);
+    assert_eq!(agent.drain_step(Acks::Awaited), DrainStep::Interrupt);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
@@ -136,7 +140,7 @@ async fn a_forced_drain_interrupts_a_start_still_being_journaled() {
     );
     assert!(agent.on_shutdown(1));
     assert!(!agent.on_shutdown(2), "forced");
-    agent.drain_step(true);
+    agent.drain_step(Acks::Awaited);
     assert_eq!(
         agent.starting.get("a1").and_then(|s| s.stop),
         Some(StopReason::Interrupted)

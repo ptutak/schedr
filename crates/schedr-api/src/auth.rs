@@ -45,6 +45,15 @@ pub const DEFAULT_PROXY_HEADER: &str = "x-forwarded-user";
 /// The longest name taken (a longer one is refused, not cut).
 pub const MAX_NAME: usize = 256;
 
+/// How a request arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    /// As `schedr ui`'s, proven ([`ProvenUi`]): the user it names is taken.
+    ProvenUi,
+    /// With nothing proven: it is judged by its headers.
+    Unproven,
+}
+
 /// A request from `schedr ui`, proven by how it arrived (the UI port's mTLS, or in-process):
 /// a request extension, which no client can set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -634,20 +643,19 @@ impl Auth {
         self.mode
     }
 
-    /// Who a request with `headers` (and `proven`: arrived as `schedr ui`'s) is from, or why
-    /// it is refused.
+    /// Who a request with `headers`, arrived `via`, is from, or why it is refused.
     ///
     /// # Errors
     ///
     /// [`Refused`] in `proxy_header` and `basic` modes.
-    pub async fn user(&self, headers: &HeaderMap, proven: bool) -> Result<String, Refused> {
+    pub async fn user(&self, headers: &HeaderMap, via: Via) -> Result<String, Refused> {
         let value = |name: &str| {
             single(headers, name)
                 .map(str::trim)
                 .filter(|v| !v.is_empty() && v.len() <= MAX_NAME && printable(v))
                 .map(str::to_owned)
         };
-        if proven || self.token_matches(headers) {
+        if via == Via::ProvenUi || self.token_matches(headers) {
             return Ok(value(USER_HEADER).unwrap_or_else(|| ANONYMOUS.to_owned()));
         }
         match self.mode {
@@ -811,8 +819,11 @@ pub async fn require(
     if is_open(request.uri().path()) {
         return next.run(request).await;
     }
-    let proven = request.extensions().get::<ProvenUi>().is_some();
-    match state.auth.user(request.headers(), proven).await {
+    let via = match request.extensions().get::<ProvenUi>() {
+        Some(_) => Via::ProvenUi,
+        None => Via::Unproven,
+    };
+    match state.auth.user(request.headers(), via).await {
         Ok(user) => {
             request.extensions_mut().insert(User(user));
             next.run(request).await

@@ -4,6 +4,7 @@ use pretty_assertions::assert_eq;
 use schedr_model::{AttemptId, WorkerId};
 
 use super::*;
+use crate::service::round::SlowParts;
 
 #[tokio::test]
 async fn restoring_counts_from_the_hubs_clock() {
@@ -250,7 +251,7 @@ async fn idle_rounds_settle_writing_nothing_and_asking_for_no_follow_up() {
     let (_to_master, _stream) = parsed_worker(&mut client).await;
     let mut settled = false;
     for _ in 0..10 {
-        if !hub.round(Duration::ZERO, true).await.unwrap() {
+        if !hub.round(Duration::ZERO, SlowParts::Run).await.unwrap() {
             settled = true;
             break;
         }
@@ -259,7 +260,7 @@ async fn idle_rounds_settle_writing_nothing_and_asking_for_no_follow_up() {
     for n in 0..3 {
         let writes = db.writes_ended();
         assert!(
-            !hub.round(Duration::ZERO, true).await.unwrap(),
+            !hub.round(Duration::ZERO, SlowParts::Run).await.unwrap(),
             "idle round {n} asked for another"
         );
         assert_eq!(db.writes_ended(), writes, "idle round {n} wrote");
@@ -418,13 +419,13 @@ async fn the_slow_parts_run_once_an_interval_and_commands_also_when_announced() 
     // (B336: 300 ms, and a slow second round ran them again); zero for the last, due at once.
     let every = Duration::from_mins(10);
     let first = (part_runs(&hub, "expire"), part_runs(&hub, "rest"));
-    hub.round(every, false).await.unwrap();
+    hub.round(every, SlowParts::WhenDue).await.unwrap();
     assert_eq!(
         (part_runs(&hub, "expire"), part_runs(&hub, "rest")),
         (first.0 + 1, first.1 + 1),
         "the first round runs every part"
     );
-    hub.round(every, false).await.unwrap();
+    hub.round(every, SlowParts::WhenDue).await.unwrap();
     assert_eq!(
         part_runs(&hub, "expire"),
         first.0 + 1,
@@ -432,7 +433,7 @@ async fn the_slow_parts_run_once_an_interval_and_commands_also_when_announced() 
     );
     let commands = part_runs(&hub, "commands");
     hub.commands_due.store(true, Ordering::SeqCst);
-    hub.round(every, false).await.unwrap();
+    hub.round(every, SlowParts::WhenDue).await.unwrap();
     assert_eq!(
         part_runs(&hub, "commands"),
         commands + 1,
@@ -443,7 +444,7 @@ async fn the_slow_parts_run_once_an_interval_and_commands_also_when_announced() 
         first.0 + 1,
         "the others still not"
     );
-    hub.round(Duration::ZERO, false).await.unwrap();
+    hub.round(Duration::ZERO, SlowParts::WhenDue).await.unwrap();
     assert_eq!(
         part_runs(&hub, "expire"),
         first.0 + 2,

@@ -35,13 +35,14 @@ pub struct Page {
 }
 
 impl Page {
-    /// The context of a request with `headers`.
+    /// The context of a request with `headers`, the documentation not linked (a whole page's is
+    /// [`crate::Ui::page`]).
     #[must_use]
-    pub fn new(headers: &HeaderMap, docs: bool) -> Self {
+    pub fn new(headers: &HeaderMap) -> Self {
         Self {
             base: prefix(headers),
             zone: zone(headers),
-            docs,
+            docs: false,
             events: String::new(),
             refresh: String::new(),
             postmen: false,

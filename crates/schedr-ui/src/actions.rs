@@ -19,7 +19,9 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use schedr_api::views::{BackfillRequest, CommandView, TriggerRequest};
 use schedr_client::times::{parse_for, parse_time_flag};
-use schedr_client::{Client, ClientError, TaskAction, Transport, WorkerAction, path_segment};
+use schedr_client::{
+    Client, ClientError, Switch, TaskAction, Transport, WorkerAction, path_segment,
+};
 use serde::Deserialize;
 
 use crate::page::Page;
@@ -95,16 +97,17 @@ pub async fn pause<T: Transport>(
     headers: HeaderMap,
     Form(form): Form<PauseForm>,
 ) -> Response {
-    let cancel_runs = form.cancel_runs.is_some();
-    let what = if cancel_runs {
-        format!("Pause {dag_id} and cancel its runs")
+    let (switch, what) = if form.cancel_runs.is_some() {
+        (
+            Switch::PauseAndCancelRuns,
+            format!("Pause {dag_id} and cancel its runs"),
+        )
     } else {
-        format!("Pause {dag_id}")
+        (Switch::Pause, format!("Pause {dag_id}"))
     };
     let pause = Action::Pause {
         dag_id: &dag_id,
-        paused: true,
-        cancel_runs,
+        switch,
     };
     act(&ui, &headers, &deployment, what, pause).await
 }
@@ -122,8 +125,7 @@ pub async fn unpause<T: Transport>(
         format!("Unpause {dag_id}"),
         Action::Pause {
             dag_id: &dag_id,
-            paused: false,
-            cancel_runs: false,
+            switch: Switch::Unpause,
         },
     )
     .await
@@ -491,7 +493,7 @@ pub async fn command<T: Transport>(
 /// `GET /time?for=`: the moment a trigger's "for" names, in UTC and the browser's zone, or why
 /// it can't be read (the dialog shows it as it is typed).
 pub async fn time(Query(form): Query<TriggerForm>, headers: HeaderMap) -> Html<String> {
-    let page = Page::new(&headers, false);
+    let page = Page::new(&headers);
     let text = form.planned_for.trim();
     Html(if text.is_empty() {
         "Now.".to_owned()
@@ -532,7 +534,7 @@ async fn act<T: Transport>(
         .submit(key, || action.send(&deployment.client))
         .await
     {
-        Ok(command) => shown(&Page::new(headers, false), deployment, what, &command),
+        Ok(command) => shown(&Page::new(headers), deployment, what, &command),
         // The webserver answered: it refused the command, nothing stored.
         Err(error @ ClientError::Server { status, .. }) if status < 500 => {
             failed(what, &error.to_string())
@@ -562,8 +564,7 @@ async fn act<T: Transport>(
 enum Action<'a> {
     Pause {
         dag_id: &'a str,
-        paused: bool,
-        cancel_runs: bool,
+        switch: Switch,
     },
     Trigger {
         dag_id: &'a str,
@@ -604,11 +605,7 @@ impl Action<'_> {
     /// Sends it with `client` (once: [`Client::submit`] sends it again under its key).
     async fn send<T: Transport>(self, client: &Client<T>) -> Result<CommandView, ClientError> {
         match self {
-            Self::Pause {
-                dag_id,
-                paused,
-                cancel_runs,
-            } => client.set_paused(dag_id, paused, cancel_runs).await,
+            Self::Pause { dag_id, switch } => client.set_paused(dag_id, switch).await,
             Self::Trigger { dag_id, request } => client.trigger_with(dag_id, request).await,
             Self::RestartTrigger { dag_id } => client.restart_trigger(dag_id).await,
             Self::SkipTriggerRun { dag_id } => client.skip_trigger_run(dag_id).await,

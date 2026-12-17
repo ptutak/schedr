@@ -365,18 +365,26 @@ fn http(values: &Map<String, Value>, dir: &Path, view: &mut View) -> Result<(), 
     Ok(())
 }
 
-/// An SSH config value: double-quoted (spaces kept), `%` written `%%` where `escape` (the
-/// keywords OpenSSH expands tokens in). OpenSSH has no escape for `"` or a line break.
-fn ssh_value(what: &str, text: &str, escape: bool) -> Result<String, String> {
+/// How a `%` is written in an SSH config value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Percent {
+    /// `%%`: in the keywords OpenSSH expands tokens in.
+    Doubled,
+    /// As it is.
+    Plain,
+}
+
+/// An SSH config value: double-quoted (spaces kept), its `%` as `percent` says. OpenSSH has no
+/// escape for `"` or a line break.
+fn ssh_value(what: &str, text: &str, percent: Percent) -> Result<String, String> {
     if text.contains(['"', '\n', '\r', '\0']) {
         return Err(format!(
             "`{what}` can't be written in an SSH config (a quote or a line break in it)"
         ));
     }
-    let text = if escape {
-        text.replace('%', "%%")
-    } else {
-        text.to_owned()
+    let text = match percent {
+        Percent::Doubled => text.replace('%', "%%"),
+        Percent::Plain => text.to_owned(),
     };
     Ok(format!("\"{text}\""))
 }
@@ -386,9 +394,21 @@ fn ssh(values: &Map<String, Value>, dir: &Path, view: &mut View) -> Result<(), S
     let user = required(values, "user")?;
     let port = text(values, "port").unwrap_or_else(|| "22".to_owned());
     let mut config = String::from("Host target\n");
-    let _ = writeln!(config, "  HostName {}", ssh_value("host", &host, true)?);
-    let _ = writeln!(config, "  Port {}", ssh_value("port", &port, false)?);
-    let _ = writeln!(config, "  User {}", ssh_value("user", &user, false)?);
+    let _ = writeln!(
+        config,
+        "  HostName {}",
+        ssh_value("host", &host, Percent::Doubled)?
+    );
+    let _ = writeln!(
+        config,
+        "  Port {}",
+        ssh_value("port", &port, Percent::Plain)?
+    );
+    let _ = writeln!(
+        config,
+        "  User {}",
+        ssh_value("user", &user, Percent::Plain)?
+    );
     view.var("HOST", host);
     view.var("PORT", port);
     view.var("USER", user);
@@ -401,7 +421,7 @@ fn ssh(values: &Map<String, Value>, dir: &Path, view: &mut View) -> Result<(), S
         let _ = writeln!(
             config,
             "  IdentityFile {}",
-            ssh_value("key file", &path, true)?
+            ssh_value("key file", &path, Percent::Doubled)?
         );
         config.push_str("  IdentitiesOnly yes\n");
     }
@@ -422,7 +442,7 @@ fn ssh(values: &Map<String, Value>, dir: &Path, view: &mut View) -> Result<(), S
         let _ = writeln!(
             config,
             "  UserKnownHostsFile {}",
-            ssh_value("known_hosts file", &path, true)?
+            ssh_value("known_hosts file", &path, Percent::Doubled)?
         );
         // Only its own keys: the machine's own aren't the connection's.
         config.push_str("  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking yes\n");

@@ -65,6 +65,15 @@ struct Keyed {
     kept: bool,
 }
 
+/// What became of the Parcel of an answered call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Parcel {
+    /// Refused (a 4xx but 409): nothing stored.
+    Refused,
+    /// Stored, or it may have been: no answer says it wasn't.
+    MaybeStored,
+}
+
 impl Sent {
     /// The count of a call with `key` sending `fields`: the key's when it was sent before, else
     /// the lowest free for its content. Each call is answered through [`Self::answered`].
@@ -98,14 +107,14 @@ impl Sent {
         next
     }
 
-    /// A call with `key` answered: `refused` when nothing was stored (a 4xx but 409). The count
+    /// A call with `key` answered, `parcel` what became of its Parcel. The count
     /// is given back once no call of the key may have stored and none is still unanswered.
-    fn answered(&mut self, key: &str, refused: bool) {
+    fn answered(&mut self, key: &str, parcel: Parcel) {
         let Some(keyed) = self.by_key.get_mut(key) else {
             return;
         };
         keyed.in_flight = keyed.in_flight.saturating_sub(1);
-        keyed.kept |= !refused;
+        keyed.kept |= parcel == Parcel::MaybeStored;
         if keyed.kept || keyed.in_flight > 0 {
             return;
         }
@@ -279,21 +288,25 @@ impl ApiCaller {
                 // Refused, nothing stored: its count may be free for the next send; but for an
                 // ID another Parcel holds (409), which stays taken.
                 if numbered {
-                    let refused = (400..500).contains(&status) && status != 409;
-                    self.answered(&key, refused);
+                    let parcel = if (400..500).contains(&status) && status != 409 {
+                        Parcel::Refused
+                    } else {
+                        Parcel::MaybeStored
+                    };
+                    self.answered(&key, parcel);
                 }
                 (status, body)
             }
             // No answer: it may have been stored, so its count stays taken.
             Ok(Err(_)) => {
                 if numbered {
-                    self.answered(&key, false);
+                    self.answered(&key, Parcel::MaybeStored);
                 }
                 unavailable_with_key("the agent stopped before the master answered", &key)
             }
             Err(_) => {
                 if numbered {
-                    self.answered(&key, false);
+                    self.answered(&key, Parcel::MaybeStored);
                 }
                 unavailable_with_key(
                     &format!(
@@ -308,11 +321,11 @@ impl ApiCaller {
     }
 
     /// Notes a numbered Parcel call with `key` answered (see [`Sent::answered`]).
-    fn answered(&self, key: &str, refused: bool) {
+    fn answered(&self, key: &str, parcel: Parcel) {
         self.parcels_sent
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .answered(key, refused);
+            .answered(key, parcel);
     }
 }
 
@@ -601,19 +614,26 @@ mod tests {
     #[test]
     fn a_keys_count_is_freed_only_when_none_of_its_calls_stored() {
         let fields = serde_json::json!({"data": 1}).as_object().unwrap().clone();
+        let of = |stored| {
+            if stored {
+                Parcel::MaybeStored
+            } else {
+                Parcel::Refused
+            }
+        };
         for stored_first in [true, false] {
             let mut sent = Sent::default();
             assert_eq!(sent.count("k1", &fields), 0);
             assert_eq!(sent.count("k1", &fields), 0);
-            sent.answered("k1", !stored_first);
-            sent.answered("k1", stored_first);
+            sent.answered("k1", of(stored_first));
+            sent.answered("k1", of(!stored_first));
             assert_eq!(sent.count("k2", &fields), 1, "stored first: {stored_first}");
         }
         let mut sent = Sent::default();
         sent.count("k1", &fields);
         sent.count("k1", &fields);
-        sent.answered("k1", true);
-        sent.answered("k1", true);
+        sent.answered("k1", Parcel::Refused);
+        sent.answered("k1", Parcel::Refused);
         assert_eq!(sent.count("k2", &fields), 0, "both refused: free");
     }
 }

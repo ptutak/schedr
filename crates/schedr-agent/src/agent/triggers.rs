@@ -1,9 +1,9 @@
 //! Triggers: started, watched, poked and ended.
 
 use super::{
-    Agent, ApiCaller, Arc, AttemptSpec, BTreeMap, Done, Executor, NotRun, Spawned, StopSender,
-    Stops, TRIGGER_NOT_PLACED, TRIGGER_TASK_UNREADABLE, Timestamp, ToMaster, pb, worker_message,
-    wrap,
+    Agent, ApiCaller, Arc, AttemptSpec, BTreeMap, Done, Executor, NotRun, Slot, Spawned,
+    StopSender, Stops, TRIGGER_NOT_PLACED, TRIGGER_TASK_UNREADABLE, Timestamp, ToMaster, pb,
+    worker_message, wrap,
 };
 use schedr_model::TriggerInstanceId;
 
@@ -206,7 +206,7 @@ impl<E: Executor> Agent<E> {
                 },
             ))
         };
-        if let Some((_, detail)) = self.cannot_take(true) {
+        if let Some((_, detail)) = self.cannot_take(Slot::Watcher) {
             let _ = to_master.send(stopped(TRIGGER_NOT_PLACED, detail.to_owned()));
             return;
         }

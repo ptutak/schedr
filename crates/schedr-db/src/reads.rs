@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 
+use crate::backend::Backend;
 use crate::database::{Database, DbError};
 use crate::query::{
     db_time, from_json, from_name, on_pool, optional_time, parse_time, sql, to_json,
@@ -376,28 +377,27 @@ const COUNTED: [[&str; 3]; 2] = [
     ],
 ];
 
-/// The statement of `table` for `filter`'s order, its DAGs by name or not, on `postgres`.
+/// The statement of `table` for `filter`'s order, its DAGs found by name (`dags`) or not.
 fn runs_statement(
     table: &'static [[&'static str; 3]; 2],
     filter: &RunFilter,
-    by_name: bool,
-    postgres: bool,
+    dags: Option<&[String]>,
+    backend: Backend,
 ) -> &'static str {
-    let kind = match (by_name, postgres) {
-        (false, _) => 0,
-        (true, false) => 1,
-        (true, true) => 2,
+    let kind = match (dags, backend) {
+        (None, _) => 0,
+        (Some(_), Backend::Sqlite) => 1,
+        (Some(_), Backend::Postgres) => 2,
     };
     table[usize::from(filter.ascending)][kind]
 }
 
 /// The DAG IDs as [`RUNS_OF_DAGS_POSTGRES`] (joined by commas) or [`RUNS_OF_DAGS_SQLITE`] (a
 /// JSON list) bind them.
-fn dag_list(dags: &[String], postgres: bool) -> String {
-    if postgres {
-        dags.join(",")
-    } else {
-        to_json(&dags)
+fn dag_list(dags: &[String], backend: Backend) -> String {
+    match backend {
+        Backend::Postgres => dags.join(","),
+        Backend::Sqlite => to_json(&dags),
     }
 }
 
@@ -489,10 +489,9 @@ impl Database {
         };
         let offset = i64::try_from(filter.offset).unwrap_or(i64::MAX);
         let rows: Vec<RunRow> = on_pool!(self, |pool, backend| {
-            let postgres = matches!(backend, crate::backend::Backend::Postgres);
             let query = crate::query::query_as(sql(
                 backend,
-                runs_statement(&LISTED, filter, dags.is_some(), postgres),
+                runs_statement(&LISTED, filter, dags.as_deref(), backend),
             ))
             .bind(filter.dag_id.as_ref().map(DagId::as_str))
             .bind(filter.state.map(|s| s.to_string()))
@@ -502,7 +501,7 @@ impl Database {
             match &dags {
                 Some(dags) => {
                     query
-                        .bind(dag_list(dags, postgres))
+                        .bind(dag_list(dags, backend))
                         .bind(offset)
                         .fetch_all(pool)
                         .await?
@@ -528,10 +527,9 @@ impl Database {
             .saturating_add(u64::from(filter.limit.min(MAX_RUNS)));
         let past = i64::try_from(past).unwrap_or(i64::MAX);
         let count: i64 = on_pool!(self, |pool, backend| {
-            let postgres = matches!(backend, crate::backend::Backend::Postgres);
             let query = crate::query::query_scalar(sql(
                 backend,
-                runs_statement(&COUNTED, filter, dags.is_some(), postgres),
+                runs_statement(&COUNTED, filter, dags.as_deref(), backend),
             ))
             .bind(filter.dag_id.as_ref().map(DagId::as_str))
             .bind(filter.state.map(|s| s.to_string()))
@@ -541,7 +539,7 @@ impl Database {
             match &dags {
                 Some(dags) => {
                     query
-                        .bind(dag_list(dags, postgres))
+                        .bind(dag_list(dags, backend))
                         .bind(past)
                         .fetch_one(pool)
                         .await?

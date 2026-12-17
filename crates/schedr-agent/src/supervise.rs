@@ -202,19 +202,19 @@ pub async fn supervise<P: Process>(
     let reason = tokio::select! {
         biased;
         reason = stops.next_reason() => reason,
-        termination = process.wait() => return Ok(ended(termination?, None, false)),
+        termination = process.wait() => return Ok(ended(termination?, None, Kill::NotSent)),
         () = deadline => StopReason::TimedOut,
     };
     // Its end may not be seen by its wait yet (Grok, on scenario 21: a spawned cleanup's
     // `waitid` thread stopped with the frozen worker, ready only after the timer; a forked
     // one's shim message unread): asked of the system, a leader already ended isn't a timeout.
     if reason == StopReason::TimedOut && process.leader_ended() {
-        return Ok(ended(process.wait().await?, None, false));
+        return Ok(ended(process.wait().await?, None, Kill::NotSent));
     }
     if reason == StopReason::OomKilled {
         // Over its memory budget: a spike can't wait for a grace period.
         process.signal(Signal::Kill)?;
-        return Ok(ended(process.wait().await?, Some(reason), true));
+        return Ok(ended(process.wait().await?, Some(reason), Kill::Sent));
     }
     let grace = if reason == StopReason::Interrupted {
         limits.interrupt_grace
@@ -243,13 +243,13 @@ pub async fn supervise<P: Process>(
             termination = process.wait() => {
                 let termination = termination?;
                 left_after_leader(process, &mut stops, limits, kill_at).await?;
-                return Ok(ended(termination, Some(reason), false));
+                return Ok(ended(termination, Some(reason), Kill::NotSent));
             }
             () = tokio::time::sleep_until(kill_at) => break,
         }
     }
     process.signal(Signal::Kill)?;
-    Ok(ended(process.wait().await?, Some(reason), true))
+    Ok(ended(process.wait().await?, Some(reason), Kill::Sent))
 }
 
 /// The leader ended while its task is being stopped: what is left of its group (a child still
@@ -284,10 +284,17 @@ async fn left_after_leader<P: Process>(
     Ok(())
 }
 
-fn ended(termination: Termination, stopped: Option<StopReason>, killed: bool) -> Supervised {
+/// Whether a process was sent SIGKILL before it ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kill {
+    Sent,
+    NotSent,
+}
+
+fn ended(termination: Termination, stopped: Option<StopReason>, kill: Kill) -> Supervised {
     Supervised {
         termination,
         stopped,
-        killed,
+        killed: kill == Kill::Sent,
     }
 }

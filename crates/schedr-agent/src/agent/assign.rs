@@ -2,12 +2,12 @@
 //! results.
 
 use super::{
-    Agent, ApiCaller, Arc, AttemptSpec, Channel, CleanupGate, DAG_FILE_MISSING, Done, Duration,
-    Executor, Gate, HandleSink, Held, JournalRecord, Journaled, Local, MasterClient, NotRun, Path,
-    Plan, Prepared, ProcessIdentity, RootWatcher, Spawned, StopReason, Stops, TaskEnded, TaskKind,
-    ToMaster, VecDeque, assigned_a_wait_step, at, attempt_status_from_proto, earliest,
-    failed_before_start, fit_result, has_cleanup, moved_handles, oneshot, pb, plan, plan_at,
-    refusal_detail, stopped_before_start, use_cleanup_script, watch, worker_message, wrap,
+    Agent, ApiCaller, Arc, AttemptSpec, Channel, CleanupGate, CodeNoted, DAG_FILE_MISSING, Done,
+    Duration, Executor, Gate, HandleSink, Held, JournalRecord, Journaled, Local, MasterClient,
+    NotRun, Path, Plan, Prepared, ProcessIdentity, RootWatcher, Slot, Spawned, StopReason, Stops,
+    TaskEnded, TaskKind, ToMaster, VecDeque, assigned_a_wait_step, at, attempt_status_from_proto,
+    earliest, failed_before_start, fit_result, has_cleanup, moved_handles, oneshot, pb, plan,
+    plan_at, refusal_detail, stopped_before_start, use_cleanup_script, watch, worker_message, wrap,
 };
 use schedr_model::WorkId;
 
@@ -332,7 +332,7 @@ impl<E: Executor> Agent<E> {
     ) {
         for prepared in ready {
             if matches!(prepared.planned, Err(NotRun::Rejected { .. })) {
-                Box::pin(self.after_journal(prepared, Ok(()), to_master, false)).await;
+                Box::pin(self.after_journal(prepared, Ok(()), to_master, CodeNoted::NotYet)).await;
                 continue;
             }
             #[cfg(test)]
@@ -344,7 +344,8 @@ impl<E: Executor> Agent<E> {
             }
             if let Err(error) = self.keep_for_cleanup(&prepared).await {
                 let why = Some(self.disk_not_writable(&error));
-                Box::pin(self.after_journal(prepared, Err(why), to_master, false)).await;
+                Box::pin(self.after_journal(prepared, Err(why), to_master, CodeNoted::NotYet))
+                    .await;
                 continue;
             }
             let id = prepared.spec.attempt_id.clone();
@@ -471,7 +472,7 @@ impl<E: Executor> Agent<E> {
             (Ok(()), Some(reason)) => {
                 // A cleanup's attempt goes the usual way, stopped at once (a moved cleanup isn't:
                 // a cancel doesn't stop a per-task cleanup, decision 219).
-                Box::pin(self.after_journal(prepared, Ok(()), to_master, true)).await;
+                Box::pin(self.after_journal(prepared, Ok(()), to_master, CodeNoted::Already)).await;
                 if let Some(stop) = self.running.get(&id) {
                     let _ = stop.send(reason);
                 }
@@ -481,7 +482,8 @@ impl<E: Executor> Agent<E> {
                 if outcome.is_err() {
                     self.drop_code(&id);
                 }
-                Box::pin(self.after_journal(prepared, outcome, to_master, true)).await;
+                Box::pin(self.after_journal(prepared, outcome, to_master, CodeNoted::Already))
+                    .await;
             }
         }
         if let Some(sequence) = starting.sequence {
@@ -586,7 +588,7 @@ impl<E: Executor> Agent<E> {
             );
             return None;
         }
-        if let Some((reason, detail)) = self.cannot_take_held(assigned_a_wait_step(&assign), held) {
+        if let Some((reason, detail)) = self.cannot_take_held(Slot::of(&assign), held) {
             let _ = to_master.send(reject(reason, detail.to_owned()));
             return None;
         }
@@ -651,7 +653,7 @@ impl<E: Executor> Agent<E> {
         prepared: Prepared,
         journaled: Result<(), Option<(pb::RejectReason, String)>>,
         to_master: &ToMaster,
-        remembered: bool,
+        code: CodeNoted,
     ) {
         let Prepared {
             assign,
@@ -674,7 +676,7 @@ impl<E: Executor> Agent<E> {
             }
             return;
         }
-        if !remembered {
+        if code == CodeNoted::NotYet {
             self.remember_code(&assign, &spec);
         }
         self.note_cleanup(&mut spec, &assign);
@@ -1029,12 +1031,10 @@ impl<E: Executor> Agent<E> {
     }
 
     /// Why this worker takes no new attempt now, if it doesn't: draining, or no free slot.
-    pub(super) fn cannot_take(&self, wait_step: bool) -> Option<(pb::RejectReason, &'static str)> {
-        self.cannot_take_held(wait_step, &Held::default())
+    pub(super) fn cannot_take(&self, slot: Slot) -> Option<(pb::RejectReason, &'static str)> {
+        self.cannot_take_held(slot, &Held::default())
     }
 
-    /// As [`Self::cannot_take`], with `held`'s slots taken too (a group's assignments not yet
-    /// started, M5.1b).
     /// Why `task` can't start here for a service it calls (`extension `<name>`: why`, what the
     /// master reads a refusal's service from); none when each can answer it.
     pub(super) fn services_refusal(&self, task: &schedr_model::Task) -> Option<String> {
@@ -1054,16 +1054,18 @@ impl<E: Executor> Agent<E> {
         })
     }
 
+    /// As [`Self::cannot_take`], with `held`'s slots taken too (a group's assignments not yet
+    /// started, M5.1b).
     pub(super) fn cannot_take_held(
         &self,
-        wait_step: bool,
+        slot: Slot,
         held: &Held,
     ) -> Option<(pb::RejectReason, &'static str)> {
         if self.drain.is_some() {
             Some((pb::RejectReason::Draining, "the worker is draining"))
-        } else if wait_step && self.free_watcher_slots() <= held.wait_steps {
+        } else if slot == Slot::Watcher && self.free_watcher_slots() <= held.wait_steps {
             Some((pb::RejectReason::NoFreeSlot, "no free watcher slot"))
-        } else if !wait_step && self.free_slots() <= held.tasks {
+        } else if slot == Slot::Task && self.free_slots() <= held.tasks {
             Some((pb::RejectReason::NoFreeSlot, "no free slot"))
         } else {
             None

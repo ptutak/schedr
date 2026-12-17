@@ -1125,7 +1125,7 @@ impl ProcessExecutor {
                 seen.clone(),
                 oom,
                 self.metrics.watchdog_kills.clone(),
-                forked,
+                crate::memory::NoPss::when_forked(forked),
             ));
             match process_identity(pid) {
                 Ok(identity) => shared_spawned(identity, forked),

@@ -608,7 +608,11 @@ impl Hub {
             .await;
         let took = began.elapsed();
         drop(core);
-        self.sent(done.outgoing, done.finished);
+        if done.finished {
+            // A stored `Finished`: a round follows.
+            self.finished.notify_one();
+        }
+        self.deliver(done.outgoing);
         let end = if goes_on && !done.unhandled {
             TurnEnd::Goes
         } else {
@@ -656,7 +660,7 @@ impl Hub {
         let group = match handled {
             Ok(outgoing) => {
                 handled_all();
-                self.sent(outgoing, false);
+                self.deliver(outgoing);
                 return (TurnEnd::Goes, took);
             }
             Err(crate::core::TriggersFailed::Again(group)) => group,
@@ -681,14 +685,6 @@ impl Hub {
         }
         handled_all();
         (TurnEnd::Goes, took)
-    }
-
-    /// Delivers what a transaction of a turn sends, waking a round if it stored a `Finished`.
-    pub(super) fn sent(&self, outgoing: Vec<Outgoing>, finished: bool) {
-        if finished {
-            self.finished.notify_one();
-        }
-        self.deliver(outgoing);
     }
 
     /// One message handled on its own, as every message was before M4B.3; whether the turn

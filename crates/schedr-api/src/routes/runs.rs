@@ -255,7 +255,7 @@ pub async fn get_output(
             value: shown(serde_json::Value::Array(list)),
         }));
     }
-    let map_index = instance_of(mapped, &task_id, query.map_index, false)?;
+    let map_index = instance_of(mapped, &task_id, query.map_index, NoInstance::WholeTask)?;
     let Some((outcome, value)) = state
         .db
         .instance_output(&run_id, &task_id, map_index)
@@ -336,20 +336,31 @@ pub(super) async fn run_tasks(
     }))
 }
 
-/// The `map_index` a request about `task_id` means: the instance asked for of a mapped task
-/// (`required`: a mapped task needs one, decision 82), -1 for an unmapped one.
+/// What a request about a mapped task naming no instance is (decision 82).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoInstance {
+    /// Refused: it needs one.
+    Refused,
+    /// About the whole task.
+    WholeTask,
+}
+
+/// The `map_index` a request about `task_id` means: the instance asked for of a mapped task, or
+/// what naming none is (`unnamed`); -1 for an unmapped one.
 pub(super) fn instance_of(
     mapped: Option<usize>,
     task_id: &TaskId,
     asked: Option<i32>,
-    required: bool,
+    unnamed: NoInstance,
 ) -> Result<i32, ApiError> {
     // -1 is the whole task, as listed: the same as naming no instance.
     match (mapped, asked.filter(|index| *index != -1)) {
-        (Some(count), None) if required => Err(ApiError::BadRequest(format!(
-            "task `{task_id}` is mapped ({count} instances): give ?map_index=N, from 0 to {}",
-            count.saturating_sub(1)
-        ))),
+        (Some(count), None) if unnamed == NoInstance::Refused => {
+            Err(ApiError::BadRequest(format!(
+                "task `{task_id}` is mapped ({count} instances): give ?map_index=N, from 0 to {}",
+                count.saturating_sub(1)
+            )))
+        }
         (Some(_) | None, None) => Ok(-1),
         (Some(count), Some(index)) if usize::try_from(index).is_ok_and(|i| i < count) => Ok(index),
         (Some(0), Some(index)) => Err(ApiError::BadRequest(format!(
@@ -570,8 +581,13 @@ pub async fn cancel_task(
     let mut map_index = query.map_index.filter(|index| *index != -1);
     if let Some(found) = state.db.run_record(&run_id).await? {
         let mapped = mapped_count(&state, &found.id, &task_id).await?;
-        map_index = Some(instance_of(mapped, &task_id, query.map_index, false)?)
-            .filter(|index| *index >= 0);
+        map_index = Some(instance_of(
+            mapped,
+            &task_id,
+            query.map_index,
+            NoInstance::WholeTask,
+        )?)
+        .filter(|index| *index >= 0);
     }
     let command = Command::CancelTask {
         run_id,
@@ -608,8 +624,13 @@ pub async fn retry_task(
     let mut map_index = query.map_index.filter(|index| *index != -1);
     if let Some(found) = state.db.run_record(&run_id).await? {
         let mapped = mapped_count(&state, &found.id, &task_id).await?;
-        map_index =
-            Some(instance_of(mapped, &task_id, query.map_index, true)?).filter(|index| *index >= 0);
+        map_index = Some(instance_of(
+            mapped,
+            &task_id,
+            query.map_index,
+            NoInstance::Refused,
+        )?)
+        .filter(|index| *index >= 0);
     }
     let command = Command::RetryTask {
         run_id,
@@ -640,7 +661,7 @@ pub async fn list_attempts(
     let Query(query) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     let run_id = known_run(&state, &run_id).await?.id;
     let mapped = mapped_count(&state, &run_id, &task_id).await?;
-    let map_index = instance_of(mapped, &task_id, query.map_index, true)?;
+    let map_index = instance_of(mapped, &task_id, query.map_index, NoInstance::Refused)?;
     let attempts = state
         .db
         .instance_attempts(&run_id, &task_id, map_index)

@@ -759,14 +759,18 @@ pub(super) fn cap_of(
     let (from, to) = (left + CAP_RADIUS, left + NODE_WIDTH - CAP_RADIUS);
     if let Some(r) = resources.iter().find(|r| Some(r.setup) == at) {
         return (
-            cap_path(left, top, true),
+            cap_path(left, top, Cap::Setup),
             (from, to, top + 1.5),
             ids[r.setup].clone(),
         );
     }
     if let Some(r) = resources.iter().find(|r| Some(r.cleanup) == at) {
         let band = (from, to, top + NODE_HEIGHT - 1.5);
-        return (cap_path(left, top, false), band, ids[r.setup].clone());
+        return (
+            cap_path(left, top, Cap::Cleanup),
+            band,
+            ids[r.setup].clone(),
+        );
     }
     (String::new(), (0.0, 0.0, 0.0), String::new())
 }
@@ -801,13 +805,20 @@ pub(super) const RAIL_GUTTER: f64 = 8.0;
 /// The radius of a cap's rounded side.
 pub(super) const CAP_RADIUS: f64 = 14.0;
 
+/// Which of a resource's two caps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cap {
+    Setup,
+    Cleanup,
+}
+
 /// A cap's outline at `(left, top)`: rounded on top (a setup) or at the bottom (a cleanup).
-pub(super) fn cap_path(left: f64, top: f64, setup: bool) -> String {
+pub(super) fn cap_path(left: f64, top: f64, side: Cap) -> String {
     let (w, h, r, k) = (NODE_WIDTH, NODE_HEIGHT, CAP_RADIUS, 3.0);
     let (right, bottom) = (left + w, top + h);
     // The other side's corners stay slightly rounded, like the other boxes.
-    if setup {
-        format!(
+    match side {
+        Cap::Setup => format!(
             "M{left:.1},{:.1} A{r},{r} 0 0 1 {:.1},{top:.1} H{:.1} A{r},{r} 0 0 1 {right:.1},{:.1} \
              V{:.1} A{k},{k} 0 0 1 {:.1},{bottom:.1} H{:.1} A{k},{k} 0 0 1 {left:.1},{:.1} Z",
             top + r,
@@ -818,9 +829,8 @@ pub(super) fn cap_path(left: f64, top: f64, setup: bool) -> String {
             right - k,
             left + k,
             bottom - k,
-        )
-    } else {
-        format!(
+        ),
+        Cap::Cleanup => format!(
             "M{left:.1},{:.1} A{k},{k} 0 0 1 {:.1},{top:.1} H{:.1} A{k},{k} 0 0 1 {right:.1},{:.1} \
              V{:.1} A{r},{r} 0 0 1 {:.1},{bottom:.1} H{:.1} A{r},{r} 0 0 1 {left:.1},{:.1} Z",
             top + k,
@@ -831,7 +841,7 @@ pub(super) fn cap_path(left: f64, top: f64, setup: bool) -> String {
             right - r,
             left + r,
             bottom - r,
-        )
+        ),
     }
 }
 

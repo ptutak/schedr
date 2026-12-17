@@ -245,8 +245,12 @@ impl MasterCore {
                 },
                 stream: None,
             });
-            self.follow_up(worker_id.into(), drained, outgoing, now)
-                .await;
+            let worker_id = WorkerId::from(worker_id);
+            if drained {
+                self.follow_drain(&worker_id, outgoing, now);
+            } else {
+                self.follow_resume(worker_id, outgoing, now).await;
+            }
         }
         result.map_err(CoreError::from)
     }
@@ -260,24 +264,25 @@ impl MasterCore {
         // A resume whose follow-up failed is tried again each round until it succeeds, or the
         // worker is drained again (B99).
         for worker_id in std::mem::take(&mut self.unresumed) {
-            self.follow_up(worker_id, false, outgoing, now).await;
+            self.follow_resume(worker_id, outgoing, now).await;
         }
     }
 
-    /// A drain's (`drained`) or resume's follow-up: the worker's parse jobs moved away, or
-    /// given back to it.
-    pub(super) async fn follow_up(
+    /// A drain's follow-up: the worker's parse jobs moved away.
+    fn follow_drain(&mut self, worker_id: &WorkerId, outgoing: &mut Vec<Outgoing>, now: Timestamp) {
+        self.unresumed.remove(worker_id);
+        let moved = self.discovery.stop_parsing(worker_id, now);
+        outgoing.extend(moved.into_iter().map(assign_parse));
+    }
+
+    /// A resume's follow-up: parse jobs given back to the worker.
+    async fn follow_resume(
         &mut self,
         worker_id: WorkerId,
-        drained: bool,
         outgoing: &mut Vec<Outgoing>,
         now: Timestamp,
     ) {
-        if drained {
-            self.unresumed.remove(&worker_id);
-            let moved = self.discovery.stop_parsing(&worker_id, now);
-            outgoing.extend(moved.into_iter().map(assign_parse));
-        } else if self
+        if self
             .dispatcher
             .workers()
             .get(worker_id.as_str())

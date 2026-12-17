@@ -604,10 +604,10 @@ fn reduce_crossings(graph: &mut Layered) {
     let mut fewest = crossings(graph);
     for _ in 0..SWEEPS {
         for l in 1..graph.layers.len() {
-            reorder(graph, l, true);
+            reorder(graph, l, Neighbours::Above);
         }
         for l in (0..graph.layers.len().saturating_sub(1)).rev() {
-            reorder(graph, l, false);
+            reorder(graph, l, Neighbours::Below);
         }
         let now = crossings(graph);
         if now < fewest {
@@ -621,15 +621,25 @@ fn reduce_crossings(graph: &mut Layered) {
     graph.layers = best;
 }
 
-/// Sorts layer `l` by its items' mean position among their neighbours above (`by_up`) or
-/// below; an item without such neighbours keeps its place.
-fn reorder(graph: &mut Layered, l: usize, by_up: bool) {
+/// The neighbours of a layer's items, one side of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Neighbours {
+    Above,
+    Below,
+}
+
+/// Sorts layer `l` by its items' mean position among their `neighbours`; an item without such
+/// neighbours keeps its place.
+fn reorder(graph: &mut Layered, l: usize, neighbours: Neighbours) {
     let position = positions(graph);
     let keys: Vec<(f64, usize)> = graph.layers[l]
         .iter()
         .enumerate()
         .map(|(place, &i)| {
-            let near = if by_up { &graph.up[i] } else { &graph.down[i] };
+            let near = match neighbours {
+                Neighbours::Above => &graph.up[i],
+                Neighbours::Below => &graph.down[i],
+            };
             let key = if near.is_empty() {
                 to_f64(place)
             } else {

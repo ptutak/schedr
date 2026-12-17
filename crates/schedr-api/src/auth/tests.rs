@@ -124,7 +124,7 @@ async fn the_user_is_who_the_mode_says(
     #[case] expected: Result<&str, Refused>,
 ) {
     let got = auth(mode, identity_header, Some("t0ken"))
-        .user(&headers(pairs), false)
+        .user(&headers(pairs), Via::Unproven)
         .await;
     assert_eq!(got, expected.map(str::to_owned));
 }
@@ -133,15 +133,21 @@ async fn the_user_is_who_the_mode_says(
 async fn a_proven_ui_passes_the_name_on_and_an_empty_token_proves_nothing() {
     let auth = auth(AuthMode::Basic, None, Some(""));
     let named = headers(&[("x-schedr-user", "anna")]);
-    assert_eq!(auth.user(&named, true).await, Ok("anna".to_owned()));
+    assert_eq!(
+        auth.user(&named, Via::ProvenUi).await,
+        Ok("anna".to_owned())
+    );
     let with_empty = headers(&[("x-schedr-ui-token", ""), ("x-schedr-user", "anna")]);
     assert_eq!(
-        auth.user(&with_empty, false).await,
+        auth.user(&with_empty, Via::Unproven).await,
         Err(Refused::Credentials)
     );
     // A control character in a name (a forged log line) isn't taken.
     let forged = headers(&[("x-schedr-user", "anna\tadmin")]);
-    assert_eq!(auth.user(&forged, true).await, Ok("anonymous".to_owned()));
+    assert_eq!(
+        auth.user(&forged, Via::ProvenUi).await,
+        Ok("anonymous".to_owned())
+    );
 }
 
 #[test]
@@ -311,13 +317,13 @@ async fn a_header_sent_twice_names_no_one() {
     let proxy = auth(AuthMode::ProxyHeader, None, Some("t0ken"));
     assert_eq!(
         proxy
-            .user(&twice("x-forwarded-user", "forged", "anna"), false)
+            .user(&twice("x-forwarded-user", "forged", "anna"), Via::Unproven)
             .await,
         Err(Refused::NoProxyHeader("x-forwarded-user".to_owned()))
     );
     let none = auth(AuthMode::None, Some("x-forwarded-user"), None);
     assert_eq!(
-        none.user(&twice("x-forwarded-user", "forged", "anna"), false)
+        none.user(&twice("x-forwarded-user", "forged", "anna"), Via::Unproven)
             .await,
         Ok("anonymous".to_owned())
     );
@@ -328,14 +334,14 @@ async fn a_header_sent_twice_names_no_one() {
     );
     assert_eq!(
         auth(AuthMode::Basic, None, None)
-            .user(&basic_twice, false)
+            .user(&basic_twice, Via::Unproven)
             .await,
         Err(Refused::Credentials)
     );
     let mut named_twice = twice("x-schedr-user", "admin", "anna");
     named_twice.insert("x-schedr-ui-token", HeaderValue::from_static("t0ken"));
     assert_eq!(
-        proxy.user(&named_twice, false).await,
+        proxy.user(&named_twice, Via::Unproven).await,
         Ok("anonymous".to_owned())
     );
 }
@@ -360,11 +366,13 @@ async fn the_rules_without_the_uis_token_take_none() {
     let auth = auth(AuthMode::Basic, None, Some("t0ken"));
     let with_token = headers(&[("x-schedr-ui-token", "t0ken")]);
     assert_eq!(
-        auth.user(&with_token, false).await,
+        auth.user(&with_token, Via::Unproven).await,
         Ok("anonymous".to_owned())
     );
     assert_eq!(
-        auth.without_ui_token().user(&with_token, false).await,
+        auth.without_ui_token()
+            .user(&with_token, Via::Unproven)
+            .await,
         Err(Refused::Credentials)
     );
 }
@@ -449,18 +457,19 @@ async fn the_uis_token_follows_its_file() {
     .unwrap();
     let named = |token: &str| headers(&[("x-schedr-ui-token", token), ("x-schedr-user", "anna")]);
     assert_eq!(
-        auth.user(&named("0123456789abcdef"), false).await,
+        auth.user(&named("0123456789abcdef"), Via::Unproven).await,
         Ok("anna".to_owned())
     );
     // A new token, as the Secret's volume brings it: the old one stops proving anything.
     std::fs::write(&path, "fedcba9876543210-new\n").unwrap();
     due(&token);
     assert_eq!(
-        auth.user(&named("fedcba9876543210-new"), false).await,
+        auth.user(&named("fedcba9876543210-new"), Via::Unproven)
+            .await,
         Ok("anna".to_owned())
     );
     assert_eq!(
-        auth.user(&named("0123456789abcdef"), false).await,
+        auth.user(&named("0123456789abcdef"), Via::Unproven).await,
         Ok("anonymous".to_owned())
     );
     // One too short is refused, the token kept.

@@ -7,6 +7,17 @@ use super::{
     DagView, ImportErrorList, Method, PauseRequest, TimelineList, Transport, path, to_body,
 };
 
+/// What [`Client::set_paused`] does to a DAG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// Pauses it, its runs going on.
+    Pause,
+    /// Pauses it and cancels its runs.
+    PauseAndCancelRuns,
+    /// Unpauses it.
+    Unpause,
+}
+
 impl<T: Transport> Client<T> {
     /// `GET /api/v1/dags/{dag}/timeline?limit=`: a DAG's own (its trigger's), newest first
     /// (M5.3k).
@@ -69,22 +80,20 @@ impl<T: Transport> Client<T> {
             .await
     }
 
-    /// `POST /api/v1/dags/{dag}/pause` or `.../unpause`: the command.
+    /// `POST /api/v1/dags/{dag}/pause` or `.../unpause`, as `switch` says: the command.
     ///
     /// # Errors
     ///
     /// [`ClientError`] if the request fails or the answer doesn't read.
-    pub async fn set_paused(
-        &self,
-        dag: &str,
-        paused: bool,
-        cancel_runs: bool,
-    ) -> Result<CommandView, ClientError> {
-        let (action, body) = if paused {
-            let request = PauseRequest { cancel_runs };
-            ("pause", Some(to_body(&request)?))
-        } else {
-            ("unpause", None)
+    pub async fn set_paused(&self, dag: &str, switch: Switch) -> Result<CommandView, ClientError> {
+        let (action, body) = match switch {
+            Switch::Pause | Switch::PauseAndCancelRuns => {
+                let request = PauseRequest {
+                    cancel_runs: switch == Switch::PauseAndCancelRuns,
+                };
+                ("pause", Some(to_body(&request)?))
+            }
+            Switch::Unpause => ("unpause", None),
         };
         self.call(
             Method::Post,

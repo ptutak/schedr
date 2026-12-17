@@ -755,6 +755,15 @@ struct Drawing<'a> {
 /// A chart and its legend.
 type Drawn = (String, Vec<(usize, String)>);
 
+/// How a chart shows its series.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// A line each.
+    AsLines,
+    /// One on the other.
+    Stacked,
+}
+
 impl Drawing<'_> {
     fn spec(&self, lines: Vec<Line>, stacked: Vec<Line>, unit: Unit) -> Spec {
         Spec {
@@ -803,12 +812,11 @@ impl Drawing<'_> {
             .collect()
     }
 
-    fn charted(&self, lines: Vec<Line>, stacked: bool, unit: Unit) -> Drawn {
+    fn charted(&self, lines: Vec<Line>, shown: Shown, unit: Unit) -> Drawn {
         let legend = lines.iter().map(|l| (l.slot, l.label.clone())).collect();
-        let spec = if stacked {
-            self.spec(Vec::new(), lines, unit)
-        } else {
-            self.spec(lines, Vec::new(), unit)
+        let spec = match shown {
+            Shown::Stacked => self.spec(Vec::new(), lines, unit),
+            Shown::AsLines => self.spec(lines, Vec::new(), unit),
         };
         (chart::draw(&spec), legend)
     }
@@ -835,7 +843,7 @@ impl Drawing<'_> {
             f64::from(self.metrics.bucket_s.max(1))
         };
         let lines = self.lines(&|p| Some(self.counted(p) / seconds));
-        self.charted(lines, false, Unit::Number)
+        self.charted(lines, Shown::AsLines, Unit::Number)
     }
 
     /// A line's figure over the whole range: its increase or count; per second, over the range's
@@ -915,7 +923,7 @@ impl Drawing<'_> {
                     .collect(),
             })
             .collect();
-        self.charted(lines, false, self.unit)
+        self.charted(lines, Shown::AsLines, self.unit)
     }
 
     /// The range's observations per bucket, every series together.
@@ -1053,10 +1061,16 @@ fn drawn(
         scale,
     };
     match panel.chart {
-        ChartKind::Line => drawing.charted(drawing.lines(&|p| Some(p.value * scale)), false, unit),
-        ChartKind::Stacked => {
-            drawing.charted(drawing.lines(&|p| Some(p.value * scale)), true, unit)
-        }
+        ChartKind::Line => drawing.charted(
+            drawing.lines(&|p| Some(p.value * scale)),
+            Shown::AsLines,
+            unit,
+        ),
+        ChartKind::Stacked => drawing.charted(
+            drawing.lines(&|p| Some(p.value * scale)),
+            Shown::Stacked,
+            unit,
+        ),
         ChartKind::Rate => drawing.rate(),
         ChartKind::Bars => drawing.bars(),
         ChartKind::Quantiles => drawing.quantiles(),

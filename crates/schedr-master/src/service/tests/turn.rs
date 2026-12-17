@@ -616,8 +616,11 @@ async fn a_cancel_processed_behind_a_held_assignment_counts_and_the_held_one_sta
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !matches!(
-            hub.arrivals
-                .trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
+            hub.arrivals.trigger_word(
+                &WorkerId::new("w1"),
+                &TriggerInstanceId::new("t1"),
+                crate::core::stream_read::StreamOf::ItsProcess
+            ),
             TriggerWord::CancelHandled(_)
         ) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -656,10 +659,11 @@ async fn a_stop_read_on_a_stream_waits_until_its_turn_handles_it() {
     });
     to_master.send(numbered(stopped, 1, 1)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while hub
-            .arrivals
-            .trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true)
-            != TriggerWord::StopWaits
+        while hub.arrivals.trigger_word(
+            &WorkerId::new("w1"),
+            &TriggerInstanceId::new("t1"),
+            crate::core::stream_read::StreamOf::ItsProcess,
+        ) != TriggerWord::StopWaits
         {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -668,10 +672,11 @@ async fn a_stop_read_on_a_stream_waits_until_its_turn_handles_it() {
     .expect("read, waiting to be handled");
     drop(busy);
     tokio::time::timeout(Duration::from_secs(5), async {
-        while hub
-            .arrivals
-            .trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true)
-            == TriggerWord::StopWaits
+        while hub.arrivals.trigger_word(
+            &WorkerId::new("w1"),
+            &TriggerInstanceId::new("t1"),
+            crate::core::stream_read::StreamOf::ItsProcess,
+        ) == TriggerWord::StopWaits
         {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

@@ -426,7 +426,7 @@ async fn a_partition_read_from_before_its_join_commits_where_it_was_read_from() 
         let start = Instant::now();
         while first.assigned().is_none() {
             assert!(start.elapsed() < Duration::from_secs(30), "never assigned");
-            assert_eq!(first.read_now(10, false).unwrap().len(), 0);
+            assert_eq!(first.read_now(10, Renewal::Never).unwrap().len(), 0);
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         // librdkafka finds the log's end (offset 1) for itself first.
@@ -438,7 +438,7 @@ async fn a_partition_read_from_before_its_join_commits_where_it_was_read_from() 
         let mut read = Vec::new();
         while read.is_empty() {
             assert!(start.elapsed() < Duration::from_secs(30), "never read");
-            read = first.read_now(10, false).unwrap();
+            read = first.read_now(10, Renewal::Never).unwrap();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(read[0].envelope, envelope(5));
@@ -511,7 +511,7 @@ async fn assigned(bus: &KafkaBus) {
     let start = Instant::now();
     while bus.assigned().is_none() {
         assert!(start.elapsed() < Duration::from_secs(30), "never assigned");
-        let _ = bus.read_now(10, false);
+        let _ = bus.read_now(10, Renewal::Never);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -631,7 +631,7 @@ async fn a_partition_whose_offset_the_broker_couldnt_say_keeps_its_offset() {
     let start = Instant::now();
     while bus.assigned().is_none() {
         assert!(start.elapsed() < Duration::from_secs(30), "never assigned");
-        let _ = bus.read_now(0, false);
+        let _ = bus.read_now(0, Renewal::Never);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     cluster.request_errors(
@@ -664,7 +664,7 @@ async fn a_partition_read_from_and_not_joined_commits_at_the_end() {
     let start = Instant::now();
     while bus.assigned().is_none() {
         assert!(start.elapsed() < Duration::from_secs(30), "never assigned");
-        assert_eq!(bus.read_now(10, false).unwrap().len(), 0);
+        assert_eq!(bus.read_now(10, Renewal::Never).unwrap().len(), 0);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // librdkafka finds the log's end (offset 1) for itself first.
@@ -676,7 +676,7 @@ async fn a_partition_read_from_and_not_joined_commits_at_the_end() {
     let mut read = Vec::new();
     while read.is_empty() {
         assert!(start.elapsed() < Duration::from_secs(30), "never read");
-        read = bus.read_now(10, false).unwrap();
+        read = bus.read_now(10, Renewal::Never).unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     cluster.request_errors(
@@ -801,7 +801,9 @@ async fn a_call_sent_behind_a_join_still_placing_the_consumer_doesnt_let_a_read_
     join.moving
         .store(true, std::sync::atomic::Ordering::Release);
     hold(&bus, &join);
-    let commit = bus.start_on_broker("committing", false, |_| ()).unwrap();
+    let commit = bus
+        .start_on_broker("committing", Consumer::Stays, |_| ())
+        .unwrap();
     commit.await.unwrap();
     let refused = bus.read(10).await.unwrap_err();
     // B362: said as what it is, not as a call past its time.
@@ -821,7 +823,7 @@ async fn a_call_is_refused_behind_an_older_one_past_its_time_though_a_newer_one_
     std::thread::sleep(Duration::from_millis(350));
     hold(&bus, &std::sync::Arc::new(Flight::new()));
     let refused = bus
-        .start_on_broker("committing", false, |_| ())
+        .start_on_broker("committing", Consumer::Stays, |_| ())
         .unwrap_err();
     assert_eq!(
         refused,
@@ -831,7 +833,7 @@ async fn a_call_is_refused_behind_an_older_one_past_its_time_though_a_newer_one_
     // B363 (agy's third look): two calls unanswered within their time are the most a round has.
     hold(&bus, &std::sync::Arc::new(Flight::new()));
     let refused = bus
-        .start_on_broker("committing", false, |_| ())
+        .start_on_broker("committing", Consumer::Stays, |_| ())
         .unwrap_err();
     assert_eq!(
         refused,
@@ -844,7 +846,7 @@ async fn finished_calls_are_let_go_as_others_are_sent() {
     let cluster = MockCluster::new(1).unwrap();
     let bus = bus_on(&cluster, "pruned");
     for _ in 0..5 {
-        bus.start_on_broker("committing", false, |_| ())
+        bus.start_on_broker("committing", Consumer::Stays, |_| ())
             .unwrap()
             .await
             .unwrap();
@@ -868,7 +870,7 @@ async fn an_idle_look_gives_nothing_while_a_join_behind_a_newer_call_places_the_
     join.moving
         .store(true, std::sync::atomic::Ordering::Release);
     hold(&bus, &join);
-    bus.start_on_broker("committing", false, |_| ())
+    bus.start_on_broker("committing", Consumer::Stays, |_| ())
         .unwrap()
         .await
         .unwrap();
@@ -1342,9 +1344,9 @@ fn an_outage_renews_though_messages_are_read() {
 async fn a_pause_ends_with_room_though_no_partition_is_assigned() {
     let cluster = MockCluster::new(1).unwrap();
     let bus = bus_on(&cluster, "schedr-acme.p");
-    let _ = bus.read_now(0, false);
+    let _ = bus.read_now(0, Renewal::Never);
     assert!(bus.watch.lock().unwrap().paused);
-    let _ = bus.read_now(100, false);
+    let _ = bus.read_now(100, Renewal::Never);
     assert!(!bus.watch.lock().unwrap().paused);
 }
 

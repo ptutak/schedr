@@ -26,8 +26,8 @@ fn no_pyenv(_: &Path, _: &Host<'_>) -> Result<PathBuf, String> {
     panic!("pyenv must not be asked")
 }
 
-fn find(host: &Host<'_>, project: bool) -> Found {
-    discover(host, project, no_pyenv).unwrap()
+fn find(host: &Host<'_>, found_in: FoundIn) -> Found {
+    discover(host, found_in, no_pyenv).unwrap()
 }
 
 #[test]
@@ -42,13 +42,13 @@ fn an_active_virtualenv_comes_first_for_local_commands() {
         exe: None,
     };
     assert_eq!(
-        find(&host, true),
+        find(&host, FoundIn::ProjectToo),
         Found {
             path: active,
             how: How::ActiveVenv
         }
     );
-    assert_eq!(find(&host, false).how, How::NotFound);
+    assert_eq!(find(&host, FoundIn::HostOnly).how, How::NotFound);
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn a_virtualenv_without_python3_is_skipped() {
         cwd: None,
         exe: None,
     };
-    assert_eq!(find(&host, true).how, How::NotFound);
+    assert_eq!(find(&host, FoundIn::ProjectToo).how, How::NotFound);
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn a_project_venv_is_the_nearest_dot_venv_then_venv() {
                 cwd: Some(cwd),
                 exe: None,
             },
-            true,
+            FoundIn::ProjectToo,
         )
     };
     let deep = tmp.path().join("proj/dags/team_a");
@@ -107,7 +107,7 @@ fn next_to_the_binary_follows_a_symlinked_binary() {
         cwd: None,
         exe: Some(&link),
     };
-    let found = find(&host, false);
+    let found = find(&host, FoundIn::HostOnly);
     assert_eq!(found.how, How::NextToBinary);
     assert_eq!(found.path, fs::canonicalize(&python).unwrap());
 }
@@ -133,7 +133,7 @@ fn python3_on_path_is_used_as_found() {
         exe: Some(&tmp.path().join("bin/schedr")),
     };
     assert_eq!(
-        find(&host, true),
+        find(&host, FoundIn::ProjectToo),
         Found {
             path: python,
             how: How::Path
@@ -163,7 +163,7 @@ fn a_pyenv_shim_is_resolved_with_pyenv() {
         cwd: Some(&cwd),
         exe: None,
     };
-    let found = discover(&host, true, |pyenv, host| {
+    let found = discover(&host, FoundIn::ProjectToo, |pyenv, host| {
         assert_eq!(pyenv, tmp.path().join("pyenv/bin/pyenv"));
         assert_eq!(host.cwd, Some(cwd.as_path()));
         Ok(PathBuf::from("/pyenv/versions/3.14.8/bin/python3"))
@@ -196,7 +196,7 @@ fn the_pyenv_root_defaults_to_home_and_pyenv_on_path_wins() {
         cwd: None,
         exe: None,
     };
-    let found = discover(&host, true, |bin, _| {
+    let found = discover(&host, FoundIn::ProjectToo, |bin, _| {
         assert_eq!(bin, pyenv);
         Ok(PathBuf::from("/x/python3"))
     })
@@ -213,7 +213,7 @@ fn a_shim_pyenv_cant_resolve_is_an_error_saying_what_to_do() {
         cwd: None,
         exe: None,
     };
-    let error = discover(&host, true, |_, _| {
+    let error = discover(&host, FoundIn::ProjectToo, |_, _| {
         Err("pyenv: version `3.99` is not installed".to_owned())
     })
     .unwrap_err();
@@ -244,7 +244,7 @@ fn nothing_found_leaves_python3_to_the_system() {
         exe: None,
     };
     assert_eq!(
-        find(&host, true),
+        find(&host, FoundIn::ProjectToo),
         Found {
             path: PathBuf::from("python3"),
             how: How::NotFound
@@ -305,7 +305,7 @@ fn apply_replaces_only_the_builtin_python() {
         builtin_python: Some(BUILTIN_PYTHON_ORIGIN.to_owned()),
         ..Config::default()
     };
-    apply(&mut builtin, &host, true).unwrap();
+    apply(&mut builtin, &host, FoundIn::ProjectToo).unwrap();
     assert_eq!(builtin.interpreters["python"], Interpreter::path(&python));
     assert_eq!(builtin.builtin_python.as_deref(), Some("project venv"));
     let mut configured = Config::default();
@@ -313,7 +313,7 @@ fn apply_replaces_only_the_builtin_python() {
         "python".to_owned(),
         Interpreter::path("/usr/bin/python3.14"),
     );
-    apply(&mut configured, &host, true).unwrap();
+    apply(&mut configured, &host, FoundIn::ProjectToo).unwrap();
     assert_eq!(
         configured.interpreters["python"],
         Interpreter::path("/usr/bin/python3.14")
@@ -339,7 +339,7 @@ fn apply_doesnt_look_when_the_dag_interpreter_is_another() {
     config
         .interpreters
         .insert("python".to_owned(), Interpreter::path("python3"));
-    apply(&mut config, &host, true).unwrap();
+    apply(&mut config, &host, FoundIn::ProjectToo).unwrap();
     assert_eq!(config.interpreters["python"], Interpreter::path("python3"));
     assert_eq!(
         config.builtin_python.as_deref(),

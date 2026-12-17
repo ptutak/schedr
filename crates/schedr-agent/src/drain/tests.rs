@@ -19,20 +19,29 @@ fn running_attempts_get_the_grace_period_minus_the_terminate_and_report_periods_
  {
     let start = Instant::now();
     let mut drain = Drain::new(start, periods(30));
-    assert_eq!(drain.step(start + secs(24), 2, 0, true), DrainStep::Wait);
     assert_eq!(
-        drain.step(start + secs(25), 2, 0, true),
+        drain.step(start + secs(24), 2, 0, Acks::Awaited),
+        DrainStep::Wait
+    );
+    assert_eq!(
+        drain.step(start + secs(25), 2, 0, Acks::Awaited),
         DrainStep::Interrupt
     );
-    assert_eq!(drain.step(start + secs(26), 2, 0, true), DrainStep::Wait);
-    assert_eq!(drain.step(start + secs(27), 0, 0, true), DrainStep::Finish);
+    assert_eq!(
+        drain.step(start + secs(26), 2, 0, Acks::Awaited),
+        DrainStep::Wait
+    );
+    assert_eq!(
+        drain.step(start + secs(27), 0, 0, Acks::Awaited),
+        DrainStep::Finish
+    );
 }
 
 #[test]
 fn a_grace_period_shorter_than_the_terminate_and_report_periods_interrupts_at_once() {
     let start = Instant::now();
     let mut drain = Drain::new(start, periods(2));
-    assert_eq!(drain.step(start, 1, 0, true), DrainStep::Interrupt);
+    assert_eq!(drain.step(start, 1, 0, Acks::Awaited), DrainStep::Interrupt);
 }
 
 #[test]
@@ -41,29 +50,44 @@ fn a_second_request_interrupts_now() {
     let mut drain = Drain::new(start, periods(600));
     drain.force(start + secs(1));
     assert_eq!(
-        drain.step(start + secs(1), 1, 0, true),
+        drain.step(start + secs(1), 1, 0, Acks::Awaited),
         DrainStep::Interrupt
     );
     // A later deadline never comes back.
     drain.force(start + secs(500));
-    assert_eq!(drain.step(start + secs(2), 1, 0, true), DrainStep::Wait);
+    assert_eq!(
+        drain.step(start + secs(2), 1, 0, Acks::Awaited),
+        DrainStep::Wait
+    );
 }
 
 #[test]
 fn the_last_results_are_waited_for_a_while_unless_the_master_is_gone() {
     let start = Instant::now();
     let mut drain = Drain::new(start, periods(30));
-    assert_eq!(drain.step(start, 0, 1, true), DrainStep::Wait);
-    assert_eq!(drain.step(start + secs(4), 0, 1, true), DrainStep::Wait);
-    assert_eq!(drain.step(start + secs(5), 0, 1, true), DrainStep::Finish);
+    assert_eq!(drain.step(start, 0, 1, Acks::Awaited), DrainStep::Wait);
+    assert_eq!(
+        drain.step(start + secs(4), 0, 1, Acks::Awaited),
+        DrainStep::Wait
+    );
+    assert_eq!(
+        drain.step(start + secs(5), 0, 1, Acks::Awaited),
+        DrainStep::Finish
+    );
 
     let mut drain = Drain::new(start, periods(30));
-    assert_eq!(drain.step(start, 0, 1, false), DrainStep::Finish);
+    assert_eq!(drain.step(start, 0, 1, Acks::NotAwaited), DrainStep::Finish);
     let mut drain = Drain::new(start, periods(30));
-    assert_eq!(drain.step(start, 0, 1, true), DrainStep::Wait);
+    assert_eq!(drain.step(start, 0, 1, Acks::Awaited), DrainStep::Wait);
     // Something runs again (a result resent): the wait starts over.
-    assert_eq!(drain.step(start + secs(4), 1, 1, true), DrainStep::Wait);
-    assert_eq!(drain.step(start + secs(6), 0, 1, true), DrainStep::Wait);
+    assert_eq!(
+        drain.step(start + secs(4), 1, 1, Acks::Awaited),
+        DrainStep::Wait
+    );
+    assert_eq!(
+        drain.step(start + secs(6), 0, 1, Acks::Awaited),
+        DrainStep::Wait
+    );
 }
 
 #[test]
@@ -77,9 +101,12 @@ fn the_terminate_and_report_periods_are_configurable() {
     };
     let mut drain = Drain::new(start, periods);
     assert_eq!(drain.end(), start + secs(60));
-    assert_eq!(drain.step(start + secs(44), 1, 0, true), DrainStep::Wait);
     assert_eq!(
-        drain.step(start + secs(45), 1, 0, true),
+        drain.step(start + secs(44), 1, 0, Acks::Awaited),
+        DrainStep::Wait
+    );
+    assert_eq!(
+        drain.step(start + secs(45), 1, 0, Acks::Awaited),
         DrainStep::Interrupt
     );
     assert_eq!(DrainPeriods::default(), periods_of(30, 3, 2));
@@ -101,11 +128,17 @@ fn waiting_for_acknowledgements_never_runs_past_the_end_of_the_grace_period() {
     // Interrupted at 25 s, the results sent at 28 s: 1 s is left, not ACK_WAIT, and the last
     // second (half the 2 s report period) is for deregistering and exiting.
     assert_eq!(
-        drain.step(start + secs(25), 1, 0, true),
+        drain.step(start + secs(25), 1, 0, Acks::Awaited),
         DrainStep::Interrupt
     );
-    assert_eq!(drain.step(start + secs(28), 0, 1, true), DrainStep::Wait);
-    assert_eq!(drain.step(start + secs(29), 0, 1, true), DrainStep::Finish);
+    assert_eq!(
+        drain.step(start + secs(28), 0, 1, Acks::Awaited),
+        DrainStep::Wait
+    );
+    assert_eq!(
+        drain.step(start + secs(29), 0, 1, Acks::Awaited),
+        DrainStep::Finish
+    );
 }
 
 #[test]
@@ -153,11 +186,17 @@ fn waiting_for_acknowledgements_leaves_time_to_deregister_and_exit() {
     let start = Instant::now();
     let mut drain = Drain::new(start, periods(8));
     assert_eq!(
-        drain.step(start + secs(3), 1, 0, true),
+        drain.step(start + secs(3), 1, 0, Acks::Awaited),
         DrainStep::Interrupt
     );
-    assert_eq!(drain.step(start + secs(6), 0, 1, true), DrainStep::Wait);
-    assert_eq!(drain.step(start + secs(7), 0, 1, true), DrainStep::Finish);
+    assert_eq!(
+        drain.step(start + secs(6), 0, 1, Acks::Awaited),
+        DrainStep::Wait
+    );
+    assert_eq!(
+        drain.step(start + secs(7), 0, 1, Acks::Awaited),
+        DrainStep::Finish
+    );
     assert_eq!(drain.finish_by(), start + secs(7));
     // The master gets until 7.5 s to take the `Deregister`: 0.5 s is left to exit.
     assert_eq!(drain.deregister_by(), start + Duration::from_millis(7500));

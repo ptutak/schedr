@@ -20,3 +20,4 @@ diff = [
   "+- `triggers/running/handed-other-kind` [decided R1.5.2f2] (D559): A trigger whose `wait_for` changed to another kind passes over the item it was handed, saying that it no longer waits for that kind; its next call gets an item of the new kind.",
   "+- `wait-steps/steps/handed-kind` [decided R1.5.2f2] (D559): What a waiting sensor or trigger was handed, and what a sensor last answered `NOT_YET` to, is stored with its kind (a run, an event or a Parcel) as it is handed; retries, retention and the trigger's progress read that kind and never guess it.",
 ]
+checked = 2026-12-17

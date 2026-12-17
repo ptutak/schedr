@@ -217,33 +217,47 @@ pub struct MaskedPart {
     pub used: usize,
 }
 
+/// Where a part of a log starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartStart {
+    /// At the start of a line.
+    Line,
+    /// Inside one.
+    InLine,
+}
+
+/// Where a part of a log ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartEnd {
+    /// At the log's end: nothing is to come.
+    Log,
+    /// Before it, the part shorter than asked for: its last line may still get its end.
+    Short,
+    /// Before it, the part as long as asked for: a line with no end in it never ends in a part
+    /// this long.
+    Full,
+}
+
 /// `bytes`, a part of a log, as shown: masked (a task may print an address with its
 /// password), whole lines only, so no secret is shown in pieces (a reader picks where a part
-/// starts and how long it is). Not starting a line (`at_line` false), it starts after its
-/// first newline, all of it skipped when it has none. With `more` to come, it ends after its
-/// last newline, the rest left for the next part. With none in it, it waits for its line's
-/// end, unless it is `full` (as long as asked) and starts a line: then it is shown to its
-/// last whitespace (its last token may go on), ending with a note that it is cut, and the
-/// rest of that line is skipped, as a part not starting a line is. A short part shows a
-/// line's start at most, never its pieces. `before`, the bytes just before the part, is
-/// masked with it, not shown: a value begun there (a quoted one going on over lines) is
-/// hidden in the part too.
+/// starts and how long it is). Starting inside a line, it starts after its first newline, all of
+/// it skipped when it has none. With more to come, it ends after its last newline, the rest left
+/// for the next part. With none in it, it waits for its line's end, unless it is
+/// [`PartEnd::Full`] and starts a line: then it is shown to its last whitespace (its last token
+/// may go on), ending with a note that it is cut, and the rest of that line is skipped, as a part
+/// starting inside a line is. A short part shows a line's start at most, never its pieces.
+/// `before`, the bytes just before the part, is masked with it, not shown: a value begun there (a
+/// quoted one going on over lines) is hidden in the part too.
 #[must_use]
-pub fn masked_lines(
-    before: &[u8],
-    bytes: &[u8],
-    at_line: bool,
-    more: bool,
-    full: bool,
-) -> MaskedPart {
+pub fn masked_lines(before: &[u8], bytes: &[u8], starts: PartStart, ends: PartEnd) -> MaskedPart {
     let newline = |b: &u8| *b == b'\n';
-    let skipped = if at_line {
-        0
-    } else {
-        bytes
+    let more = ends != PartEnd::Log;
+    let skipped = match starts {
+        PartStart::Line => 0,
+        PartStart::InLine => bytes
             .iter()
             .position(newline)
-            .map_or(bytes.len(), |at| at + 1)
+            .map_or(bytes.len(), |at| at + 1),
     };
     let rest = &bytes[skipped..];
     let (lines, used) = if more {
@@ -251,7 +265,7 @@ pub fn masked_lines(
             Some(at) => (at + 1, at + 1),
             // Its last token may go on in the next part: not shown. Nothing to show
             // (no whitespace in a whole part): the line is passed over.
-            None if full && at_line => (
+            None if ends == PartEnd::Full && starts == PartStart::Line => (
                 rest.iter()
                     .rposition(u8::is_ascii_whitespace)
                     .map_or(0, |at| at + 1),

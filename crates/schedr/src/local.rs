@@ -1428,7 +1428,9 @@ async fn unpause_chained(client: &Client<HttpTransport>) -> Result<(), AppError>
             client
                 .wait(
                     client
-                        .send_command(|| client.set_paused(found.dag_id.as_str(), false, false))
+                        .send_command(|| {
+                            client.set_paused(found.dag_id.as_str(), schedr_client::Switch::Unpause)
+                        })
                         .await?,
                 )
                 .await?;

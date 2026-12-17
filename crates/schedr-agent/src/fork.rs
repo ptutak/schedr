@@ -600,7 +600,7 @@ async fn measure(
 pub fn servers_memory(proc_root: &std::path::Path, groups: &[i32]) -> Option<u64> {
     groups
         .iter()
-        .map(|group| crate::memory::group_memory(proc_root, *group, false))
+        .map(|group| crate::memory::group_memory(proc_root, *group, crate::memory::NoPss::Unknown))
         .sum()
 }
 

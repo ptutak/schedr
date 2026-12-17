@@ -4,6 +4,26 @@
 use super::FOLLOW_UP_ROUNDS;
 use super::{AssignReads, CoreError, Duration, Hub, Ordering, RoundPart, lock_slow};
 
+/// Whether a round runs the slow parts (Commands, Expire, Rest).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SlowParts {
+    /// Whatever the time since they last ran.
+    Run,
+    /// Only once they are due.
+    WhenDue,
+}
+
+/// The parts one round runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Parts {
+    /// The slow ones too.
+    All,
+    /// Those of every round, and the commands: one was announced.
+    FastAndCommands,
+    /// Those of every round.
+    Fast,
+}
+
 impl Hub {
     /// Reads the worker registry back (see [`MasterCore::restore`](super::MasterCore::restore)) at the hub's clock, the
     /// one its lease checks use.
@@ -27,7 +47,7 @@ impl Hub {
     #[cfg(any(test, feature = "testing"))]
     pub async fn tick(&self) -> Result<(), CoreError> {
         for _ in 0..=FOLLOW_UP_ROUNDS {
-            if !self.round(Duration::ZERO, true).await? {
+            if !self.round(Duration::ZERO, SlowParts::Run).await? {
                 break;
             }
         }
@@ -43,7 +63,7 @@ impl Hub {
     ///
     /// The core's failure (the next tick goes on).
     pub async fn tick_ahead(&self, ahead: Duration) -> Result<(), CoreError> {
-        if self.round(ahead, false).await? {
+        if self.round(ahead, SlowParts::WhenDue).await? {
             // As for a stored `Finished`: another round after the gap, for what a write made
             // possible after the probe.
             self.finished.notify_one();
@@ -53,18 +73,23 @@ impl Hub {
 
     /// One round, looking `ahead`: whether it skipped a read on a probe a write had made
     /// stale (M5.2b), so another round should follow. Results, the Scheduler, Prepare and Assign
-    /// run in every round; the slow parts (Commands, Expire, Rest) when `full`, or once `ahead`
+    /// run in every round; the slow parts (Commands, Expire, Rest) as `slow` says: due once `ahead`
     /// (the tick interval) has passed since they last ran, Commands also once a command was
     /// announced (M5.2cB4, the user's due flags). A failed round leaves them due.
-    pub(super) async fn round(&self, ahead: Duration, full: bool) -> Result<bool, CoreError> {
-        let slow = full || self.slow_due(ahead);
-        let commands = self.commands_due.swap(false, Ordering::SeqCst) || slow;
-        let done = self.round_parts(ahead, slow, commands).await;
+    pub(super) async fn round(&self, ahead: Duration, slow: SlowParts) -> Result<bool, CoreError> {
+        let slow = slow == SlowParts::Run || self.slow_due(ahead);
+        let announced = self.commands_due.swap(false, Ordering::SeqCst);
+        let parts = match (slow, announced) {
+            (true, _) => Parts::All,
+            (false, true) => Parts::FastAndCommands,
+            (false, false) => Parts::Fast,
+        };
+        let done = self.round_parts(ahead, parts).await;
         if done.is_err() {
-            if slow {
+            if parts == Parts::All {
                 *lock_slow(&self.slow_last) = None;
             }
-            if commands {
+            if parts != Parts::Fast {
                 self.commands_due.store(true, Ordering::SeqCst);
             }
         }
@@ -86,8 +111,7 @@ impl Hub {
     pub(super) async fn round_parts(
         &self,
         ahead: Duration,
-        slow: bool,
-        commands: bool,
+        parts: Parts,
     ) -> Result<bool, CoreError> {
         // The lock taken for each part on its own, so a worker's turn gets in between them
         // (decision 469), each part at the time it runs. What a part built before a failure is
@@ -120,12 +144,12 @@ impl Hub {
                 match part {
                     RoundPart::Triggers => continue,
                     RoundPart::Commands => {
-                        if commands {
+                        if parts != Parts::Fast {
                             self.commands().await?;
                         }
                         continue;
                     }
-                    RoundPart::Expire | RoundPart::Rest if !slow => {
+                    RoundPart::Expire | RoundPart::Rest if parts != Parts::All => {
                         continue;
                     }
                     _ => {}

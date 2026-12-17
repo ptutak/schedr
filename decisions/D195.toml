@@ -12,4 +12,4 @@ CAs for every client; a self-made certificate needs sslmode=require.
 history = "archive/PROJECT.md#D195"
 step = "M4.7b2"
 code = ["crates/schedr-agent/src/connection_env.rs::mysql"]
-checked = 2026-11-09
+checked = 2026-12-17

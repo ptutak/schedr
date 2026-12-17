@@ -1763,11 +1763,13 @@ fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
 async fn measure(proc_root: &Path, group: Pid) -> u64 {
     let root = proc_root.to_owned();
     let id = group.as_raw_nonzero().get();
-    tokio::task::spawn_blocking(move || crate::memory::group_memory(&root, id, true))
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(0)
+    tokio::task::spawn_blocking(move || {
+        crate::memory::group_memory(&root, id, crate::memory::NoPss::UseRss)
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(0)
 }
 
 /// Hands `connect`'s attempt a private connection: the service's end with `attempt_connected`.

@@ -64,7 +64,8 @@ impl<T> Ui<T> {
     /// review of M5.4g: a 404 there linked to the deployments' pages).
     #[must_use]
     pub fn page(&self, headers: &axum::http::HeaderMap) -> Page {
-        let mut page = Page::new(headers, self.docs_dir.is_some());
+        let mut page = Page::new(headers);
+        page.docs = self.docs_dir.is_some();
         page.postmen = !self.postmen.is_empty();
         page
     }
@@ -284,7 +285,11 @@ async fn signed_in<T: Transport>(
     if request.uri().path().starts_with("/assets/") {
         return next.run(request).await;
     }
-    match ui.auth.user(request.headers(), false).await {
+    match ui
+        .auth
+        .user(request.headers(), schedr_api::auth::Via::Unproven)
+        .await
+    {
         Ok(user) => schedr_client::USER.scope(user, next.run(request)).await,
         Err(refused) => {
             let page = ui.page(request.headers());

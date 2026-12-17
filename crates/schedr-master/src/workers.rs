@@ -473,12 +473,12 @@ impl Workers {
         &mut self,
         worker: &WorkerId,
         attempt: &AttemptId,
-        poke: bool,
+        mode: schedr_model::SensorMode,
         now: Timestamp,
     ) {
         if let Some(w) = self.workers.get_mut(worker) {
             w.wait_steps.insert(attempt.to_owned());
-            if poke {
+            if mode == schedr_model::SensorMode::Poke {
                 w.pokes.insert(attempt.to_owned());
             }
             w.last_assigned = Some(now);

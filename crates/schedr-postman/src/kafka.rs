@@ -89,6 +89,33 @@ type Job = Box<dyn FnOnce() + Send>;
 /// early, which would pile up behind a silent broker).
 const MOST_UNFINISHED: usize = 2;
 
+/// A call about to be made, for whether the broker is free for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Call {
+    /// A read: made beside the broker's thread.
+    Read,
+    /// One sent to the broker's thread.
+    Sent,
+}
+
+/// Whether a read makes the bus's clients anew first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Renewal {
+    /// When they are due for it: the round's read.
+    WhenDue,
+    /// Not here: a look between rounds.
+    Never,
+}
+
+/// What a call on the broker's thread may do to the bus's consumer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Consumer {
+    /// Move it, until it says it is placed.
+    MayMove,
+    /// Nothing.
+    Stays,
+}
+
 /// A call sent to the broker's thread: whether it ended, whether it may still move the
 /// consumer (a join placing it), when no read may run beside it, and when it was sent.
 #[derive(Debug)]
@@ -534,7 +561,7 @@ impl KafkaBus {
         let consumer = self.consumer();
         let sent = list.clone();
         let answer = self
-            .on_broker("committing its offsets", false, move |_| {
+            .on_broker("committing its offsets", move || {
                 consumer.commit(&sent, CommitMode::Sync)
             })
             .await?;
@@ -568,13 +595,13 @@ impl KafkaBus {
         busy: &[std::sync::Arc<Flight>],
         what: &str,
         timeout: Duration,
-        reading: bool,
+        call: Call,
     ) -> Result<(), String> {
         let unfinished: Vec<&std::sync::Arc<Flight>> = busy.iter().filter(|f| !f.done()).collect();
         // Another call queues behind one still within its time (a join a read started, B343),
         // never behind one past it, nor behind two (a join and the commit after it, the most a
         // round sends): the broker may be silent, and calls would pile up (DN112, B363).
-        let why = if reading {
+        let why = if call == Call::Read {
             unfinished
                 .iter()
                 .any(|f| f.moving())
@@ -619,18 +646,16 @@ impl KafkaBus {
         Ok(busy.iter().any(|flight| !flight.done()))
     }
 
-    /// Runs `call` (librdkafka's, which blocks) on the broker's thread, after every call sent
-    /// before, waiting for its answer the bus's timeout at most; `moving`: it may move the
-    /// consumer until it says it is placed. One still running from before (its caller gave up
-    /// on it) is waited out first: a failure until it ends, rather than a second call queued
-    /// behind it.
+    /// Runs `call` (librdkafka's, which blocks), one that doesn't move the consumer, on the
+    /// broker's thread, after every call sent before, waiting for its answer the bus's timeout at
+    /// most. One still running from before (its caller gave up on it) is waited out first: a
+    /// failure until it ends, rather than a second call queued behind it.
     async fn on_broker<T: Send + 'static>(
         &self,
         what: &str,
-        moving: bool,
-        call: impl FnOnce(&Flight) -> T + Send + 'static,
+        call: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, String> {
-        let answer = self.start_on_broker(what, moving, call)?;
+        let answer = self.start_on_broker(what, Consumer::Stays, move |_| call())?;
         match tokio::time::timeout(self.timeout, answer).await {
             Ok(Ok(answer)) => Ok(answer),
             Ok(Err(_)) => Err(format!("{what} failed: the call ended without an answer")),
@@ -639,20 +664,22 @@ impl KafkaBus {
     }
 
     /// Sends `call` to the broker's thread as [`Self::on_broker`] does, without waiting: its
-    /// answer comes on the receiver, for a later read to collect.
+    /// answer comes on the receiver, for a later read to collect. `consumer`: what the call may do
+    /// to the bus's.
     fn start_on_broker<T: Send + 'static>(
         &self,
         what: &str,
-        moving: bool,
+        consumer: Consumer,
         call: impl FnOnce(&Flight) -> T + Send + 'static,
     ) -> Result<tokio::sync::oneshot::Receiver<T>, String> {
         Ok({
             let mut busy = self.busy.lock().map_err(|_| "poisoned".to_owned())?;
-            Self::free(&busy, what, self.timeout, false)?;
+            Self::free(&busy, what, self.timeout, Call::Sent)?;
             let flight = std::sync::Arc::new(Flight::new());
-            flight
-                .moving
-                .store(moving, std::sync::atomic::Ordering::Release);
+            flight.moving.store(
+                consumer == Consumer::MayMove,
+                std::sync::atomic::Ordering::Release,
+            );
             let (told, answer) = tokio::sync::oneshot::channel();
             let landed = Landed(std::sync::Arc::clone(&flight));
             let job: Job = Box::new(move || {
@@ -674,9 +701,9 @@ impl KafkaBus {
         })
     }
 
-    /// What was published since, `most` at most, without waiting; `renewing`: the clients made
-    /// anew first when due (the round's read; not a look between rounds).
-    fn read_now(&self, most: usize, renewing: bool) -> Result<Vec<Received>, String> {
+    /// What was published since, `most` at most, without waiting, the clients made anew
+    /// first as `renewal` says.
+    fn read_now(&self, most: usize, renewal: Renewal) -> Result<Vec<Received>, String> {
         // Full: the partitions paused, the consumer still polled so it stays in its group.
         // Time paused isn't time stalled: the clock starts again as they resume. Told with no
         // partitions too, so a pause doesn't outlive them (Codex's review of DN122). Told
@@ -687,7 +714,7 @@ impl KafkaBus {
             .lock()
             .map_err(|_| "poisoned".to_owned())?
             .pause(most == 0, now);
-        if renewing {
+        if renewal == Renewal::WhenDue {
             self.renew(now)?;
         }
         if let Some(assigned) = self.assigned() {
@@ -863,7 +890,7 @@ impl KafkaBus {
         let keys_sent = keys.clone();
         let sent = self.start_on_broker(
             "committing where a new partition starts",
-            true,
+            Consumer::MayMove,
             move |flight| {
                 let unsaved = commit_starts(&consumer, asked, &read_from, timeout, earliest, flight)
                     .unwrap_or_else(|e| {
@@ -1232,9 +1259,9 @@ impl Bus for KafkaBus {
     async fn read(&self, most: usize) -> Result<Vec<Received>, String> {
         {
             let busy = self.busy.lock().map_err(|_| "poisoned".to_owned())?;
-            Self::free(&busy, "reading", self.timeout, true)?;
+            Self::free(&busy, "reading", self.timeout, Call::Read)?;
         }
-        let read = self.read_now(most, true)?;
+        let read = self.read_now(most, Renewal::WhenDue)?;
         match self.join() {
             Ok(()) => Ok(read),
             // What was read is handed over; the join is tried again next time.
@@ -1252,12 +1279,12 @@ impl Bus for KafkaBus {
         let free = self
             .busy
             .lock()
-            .is_ok_and(|busy| Self::free(&busy, "reading", self.timeout, true).is_ok());
+            .is_ok_and(|busy| Self::free(&busy, "reading", self.timeout, Call::Read).is_ok());
         if !free {
             return Vec::new();
         }
         // A failure comes again on the round's read (nothing is read when it fails).
-        self.read_now(most, false).unwrap_or_default()
+        self.read_now(most, Renewal::Never).unwrap_or_default()
     }
 
     async fn done(&self, handles: &[u64]) -> Result<(), String> {

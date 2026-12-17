@@ -1043,7 +1043,7 @@ impl ParseRunner for ProcessParseRunner {
                     seen.clone(),
                     Stops::new().0,
                     self.kills.clone(),
-                    forked,
+                    crate::memory::NoPss::when_forked(forked),
                 ));
             },
         )

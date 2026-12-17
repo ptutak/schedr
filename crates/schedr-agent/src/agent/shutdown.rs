@@ -1,7 +1,7 @@
 //! A shutdown asked of the agent: holding cleanups and draining what runs.
 
 use super::{
-    Agent, Drain, DrainStep, Duration, Executor, Gate, Instant, StopReason, ToMaster, pb,
+    Acks, Agent, Drain, DrainStep, Duration, Executor, Gate, Instant, StopReason, ToMaster, pb,
     worker_message, wrap,
 };
 
@@ -71,13 +71,13 @@ impl<E: Executor> Agent<E> {
     }
 
     /// The drain's next step; stops the attempts still running when their time is up.
-    pub(super) fn drain_step(&mut self, connected: bool) -> DrainStep {
+    pub(super) fn drain_step(&mut self, acks: Acks) -> DrainStep {
         let running = self.drain_running();
         let Some(drain) = &mut self.drain else {
             return DrainStep::Wait;
         };
         let now = Instant::now();
-        let step = drain.step(now, running, self.unacked.len(), connected);
+        let step = drain.step(now, running, self.unacked.len(), acks);
         // As a poke, they run on elsewhere, losing nothing.
         for trigger in self.triggers.values() {
             let _ = trigger.stop.send(StopReason::Interrupted);

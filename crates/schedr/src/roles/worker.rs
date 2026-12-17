@@ -260,12 +260,12 @@ pub async fn worker(config: &Config, env: &BTreeMap<String, String>) -> Result<(
     let mut registry = Registry::default();
     metrics.register(registry.sub_registry_with_prefix("schedr"));
     start_ops(config, "worker", Ops::new(registry, health.clone()), &stop).await?;
-    let config = role_config(config, env, false)?;
+    let config = role_config(config, env, crate::interpreter::FoundIn::HostOnly)?;
     let data_dir = data_dir(&config, env)?;
     tokio::fs::create_dir_all(&data_dir)
         .await
         .map_err(|e| AppError::BadArgument(format!("can't create {}: {e}", data_dir.display())))?;
-    warn_without_dag_roots(&config, false);
+    warn_without_dag_roots(&config, super::WorkerOf::WorkerRole);
     let mut agent = agent_settings(&config, env, &data_dir, WORKER_RESERVE)?;
     discover_plugins(&mut agent, &config, env).await;
     secure_logs(log_mode(&config), &agent.setup.log_dir)?;

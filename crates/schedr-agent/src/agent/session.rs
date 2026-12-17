@@ -2,7 +2,7 @@
 //! and the deadlines that end a session.
 
 use super::{
-    AGENT_VERSION, Agent, BTreeMap, Channel, DrainStep, Duration, Executor, Instant, Local,
+    AGENT_VERSION, Acks, Agent, BTreeMap, Channel, DrainStep, Duration, Executor, Instant, Local,
     MasterClient, NO_WORD, PROTOCOL_VERSION, SessionEnd, StopReason, ToMaster,
     UnboundedReceiverStream, at, earliest, heartbeat_timer, master_message, mpsc, pb, watch,
     worker_message, wrap,
@@ -216,7 +216,7 @@ impl<E: Executor> Agent<E> {
                     None => connect(None).await,
                 }
             };
-            let Some(connected) = self.waiting_for(connecting, true).await else {
+            let Some(connected) = self.waiting_for(connecting, Acks::Awaited).await else {
                 return;
             };
             let end = match connected {
@@ -262,16 +262,16 @@ impl<E: Executor> Agent<E> {
     /// Waits for `work` without a master: what ends meanwhile is still journalled (results
     /// are reported in the next `Register`), and a drain goes on. `None` once drained.
     pub(super) async fn offline<T>(&mut self, work: impl Future<Output = T>) -> Option<T> {
-        self.waiting_for(work, false).await
+        self.waiting_for(work, Acks::NotAwaited).await
     }
 
-    /// [`Self::offline`] while a session is being opened (`connecting`): a drain then waits for
+    /// [`Self::offline`] while a session is being opened ([`Acks::Awaited`]): a drain then waits for
     /// unacknowledged results as in a session, a while, since they are about to be sent again
     /// (Grok's review of B151).
     pub(super) async fn waiting_for<T>(
         &mut self,
         work: impl Future<Output = T>,
-        connecting: bool,
+        acks: Acks,
     ) -> Option<T> {
         tokio::pin!(work);
         let timeouts = self.settings.setup.timeouts;
@@ -289,7 +289,7 @@ impl<E: Executor> Agent<E> {
                     self.on_shutdown(count);
                 }
                 _ = tick.tick(), if self.drain.is_some() => {
-                    if self.drain_step(connecting) == DrainStep::Finish {
+                    if self.drain_step(acks) == DrainStep::Finish {
                         return None;
                     }
                 }
@@ -624,7 +624,7 @@ impl<E: Executor> Agent<E> {
                 () = at(unregistered_at) => Some(Err(tonic::Status::deadline_exceeded(NOT_REGISTERED))),
             }
         };
-        match self.waiting_for(opening, true).await {
+        match self.waiting_for(opening, Acks::Awaited).await {
             None => Err(SessionEnd::Stopped),
             Some(Some(Ok(response))) => Ok(response.into_inner()),
             Some(Some(Err(status))) if status.message() == NOT_REGISTERED => {
@@ -716,7 +716,7 @@ impl<E: Executor> Agent<E> {
                 () = at(self.triggers_cut_off_at()) => self.stop_triggers_cut_off(),
                 count = next_request(&mut self.shutdown) => self.shutdown_asked(count, &to_master),
                 _ = tick.tick(), if self.drain.is_some() => {
-                    if self.drain_step(true) == DrainStep::Finish {
+                    if self.drain_step(Acks::Awaited) == DrainStep::Finish {
                         let bye = worker_message::Message::Deregister(pb::Deregister {});
                         let _ = to_master.send(wrap(bye));
                         // Our side ends; the master's ends once it has handled everything

@@ -9,7 +9,7 @@ use schedr_db::{Database, DbError, SchemaStatus, redact_password};
 
 use crate::cli::{ClientArgs, Command, DagsCommand, DbCommand};
 use crate::client::{Auth, Client, ClientError, HttpTransport, POLL_INTERVAL};
-use crate::interpreter::{Host, apply};
+use crate::interpreter::{FoundIn, Host, apply};
 use crate::times::local_zone;
 use crate::user::{Output, run_dags, run_runs, run_tasks, run_workers};
 
@@ -277,11 +277,11 @@ pub async fn execute(
 ///
 /// [`AppError::BadArgument`] if a pyenv shim can't be resolved.
 pub fn local_config(config: &Config, env: &BTreeMap<String, String>) -> Result<Config, AppError> {
-    role_config(config, env, true)
+    role_config(config, env, FoundIn::ProjectToo)
 }
 
 /// The configuration with the built-in `python` interpreter looked for (see
-/// [`crate::interpreter::apply`]): `project` on for the local commands, off for a worker.
+/// [`crate::interpreter::apply`]): `found_in` as it takes it.
 ///
 /// # Errors
 ///
@@ -289,7 +289,7 @@ pub fn local_config(config: &Config, env: &BTreeMap<String, String>) -> Result<C
 pub fn role_config(
     config: &Config,
     env: &BTreeMap<String, String>,
-    project: bool,
+    found_in: FoundIn,
 ) -> Result<Config, AppError> {
     let mut config = config.clone();
     let cwd = std::env::current_dir().ok();
@@ -299,7 +299,7 @@ pub fn role_config(
         cwd: cwd.as_deref(),
         exe: exe.as_deref(),
     };
-    apply(&mut config, &host, project).map_err(|e| AppError::BadArgument(e.to_string()))?;
+    apply(&mut config, &host, found_in).map_err(|e| AppError::BadArgument(e.to_string()))?;
     Ok(config)
 }
 

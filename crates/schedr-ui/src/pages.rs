@@ -488,9 +488,15 @@ async fn connections_of<T: Transport>(
     // A webserver without the list (404) has none to show.
     match deployment.client.connections().await {
         Ok(list) => (
-            crate::connections::groups(page, deployment, &list, Some(dag.dag_id.as_str()), false)
-                .into_iter()
-                .next(),
+            crate::connections::groups(
+                page,
+                deployment,
+                &list,
+                Some(dag.dag_id.as_str()),
+                crate::connections::TitledBy::Root,
+            )
+            .into_iter()
+            .next(),
             String::new(),
         ),
         Err(ClientError::Server { status: 404, .. }) => (None, String::new()),

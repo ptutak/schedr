@@ -353,18 +353,25 @@ pub(super) fn checked_memory(
     Ok(memory)
 }
 
+/// What runs a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkerOf {
+    /// `schedr worker`.
+    WorkerRole,
+    /// A standalone: its warnings name its own options too (decision 488).
+    Standalone,
+}
+
 /// Warns when a worker (or a standalone's) watches no directory (D476). Not an error: it starts
 /// and serves, but nothing is there to run, which a first start otherwise only shows as an empty
 /// UI. Only the roles that run a worker call it: `dags check` and `dags test` build agent
 /// settings too (a fork server's), for a path that isn't among the roots.
-/// A standalone's says `--dag-path` too (decision 488).
-pub(crate) fn warn_without_dag_roots(config: &Config, standalone: bool) -> bool {
+pub(crate) fn warn_without_dag_roots(config: &Config, of: WorkerOf) -> bool {
     let none = config.dag_roots.is_empty() && config.script_roots.is_empty();
     if none {
-        let option = if standalone {
-            ", or start it with `--dag-path .` in their folder"
-        } else {
-            ""
+        let option = match of {
+            WorkerOf::Standalone => ", or start it with `--dag-path .` in their folder",
+            WorkerOf::WorkerRole => "",
         };
         tracing::warn!(
             "no DAG directories: this worker watches none, so it has nothing to parse or run; \

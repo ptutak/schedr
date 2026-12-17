@@ -2,9 +2,10 @@
 
 use super::{
     ApiError, ApiResult, ApiState, ErrorBody, Json, LogChunk, LogFetchError, LogQuery,
-    MASK_CONTEXT, MAX_CHUNK, MIN_CHUNK, Path, Query, QueryRejection, State, TaskId, instance_of,
-    known_run, mapped_count, masked_lines,
+    MASK_CONTEXT, MAX_CHUNK, MIN_CHUNK, NoInstance, Path, Query, QueryRejection, State, TaskId,
+    instance_of, known_run, mapped_count, masked_lines,
 };
+use crate::logs::{PartEnd, PartStart};
 use schedr_model::WorkId;
 use schedr_model::WorkerId;
 
@@ -26,7 +27,7 @@ pub(crate) async fn log_source(
     let task_id = TaskId::new(task_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let run_id = known_run(state, run_id).await?.id;
     let mapped = mapped_count(state, &run_id, &task_id).await?;
-    let map_index = instance_of(mapped, &task_id, map_index, true)?;
+    let map_index = instance_of(mapped, &task_id, map_index, NoInstance::Refused)?;
     let attempt = state
         .db
         .instance_attempts(&run_id, &task_id, map_index)
@@ -206,12 +207,20 @@ pub(super) fn shown_part(
         .min(log.bytes.len());
     let (context, bytes) = log.bytes.split_at(before);
     // `from` starts a line: the log's start, or a newline before it.
-    let at_line = from == 0 || context.last() == Some(&b'\n');
+    let starts = if from == 0 || context.last() == Some(&b'\n') {
+        PartStart::Line
+    } else {
+        PartStart::InLine
+    };
     let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let more = log.running || from + read < log.size;
-    // As long as asked: a line with no end in it would never end in a part this long.
     let full = u64::try_from(log.bytes.len()).unwrap_or(u64::MAX) >= fetched;
-    let part = masked_lines(context, bytes, at_line, more, full);
+    let ends = match (more, full) {
+        (false, _) => PartEnd::Log,
+        (true, false) => PartEnd::Short,
+        (true, true) => PartEnd::Full,
+    };
+    let part = masked_lines(context, bytes, starts, ends);
     let from = from + u64::try_from(part.skipped).unwrap_or(u64::MAX);
     let next = from + u64::try_from(part.used).unwrap_or(u64::MAX);
     (from, part.content, next)

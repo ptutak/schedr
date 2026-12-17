@@ -88,7 +88,7 @@ pub use settings::{
     master_settings, memory_text, memory_watch, secure_logs, services_memory, ui_timings,
     worker_timeouts,
 };
-pub(crate) use settings::{fork_config, warn_without_dag_roots};
+pub(crate) use settings::{WorkerOf, fork_config, warn_without_dag_roots};
 pub use ui::{LOCAL_DEPLOYMENT, LocalUi, check_ui_port, docs_dir, ui, ui_deployments, ui_postmen};
 pub use webserver::{
     Mailbox, MailboxProof, check_mailbox_port, mailbox_port, serve_api, webserver,

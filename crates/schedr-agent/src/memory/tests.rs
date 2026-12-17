@@ -43,13 +43,16 @@ fn a_groups_memory_is_the_pss_of_its_processes_else_their_rss() {
     ]);
     let page = page_size();
     assert_eq!(
-        group_memory(proc.path(), 100, true),
+        group_memory(proc.path(), 100, NoPss::UseRss),
         Some(1000 * 1024 + 3 * page)
     );
-    assert_eq!(group_memory(proc.path(), 200, true), Some(5000 * 1024));
-    assert_eq!(group_memory(proc.path(), 300, true), Some(0));
     assert_eq!(
-        group_memory(&proc.path().join("missing"), 100, true),
+        group_memory(proc.path(), 200, NoPss::UseRss),
+        Some(5000 * 1024)
+    );
+    assert_eq!(group_memory(proc.path(), 300, NoPss::UseRss), Some(0));
+    assert_eq!(
+        group_memory(&proc.path().join("missing"), 100, NoPss::UseRss),
         Some(0)
     );
 }
@@ -62,9 +65,12 @@ fn a_forked_groups_memory_is_unknown_without_every_pss() {
         (101, 100, None, 3),
         (200, 200, Some(5000), 1),
     ]);
-    assert_eq!(group_memory(proc.path(), 100, false), None);
-    assert_eq!(group_memory(proc.path(), 200, false), Some(5000 * 1024));
-    assert_eq!(group_memory(proc.path(), 300, false), Some(0));
+    assert_eq!(group_memory(proc.path(), 100, NoPss::Unknown), None);
+    assert_eq!(
+        group_memory(proc.path(), 200, NoPss::Unknown),
+        Some(5000 * 1024)
+    );
+    assert_eq!(group_memory(proc.path(), 300, NoPss::Unknown), Some(0));
 }
 
 #[test]
@@ -72,8 +78,14 @@ fn a_zombie_in_a_forked_group_counts_as_nothing() {
     // B54: an unreaped child has no PSS to read, and no memory either; the sample stands.
     let proc = fake_proc(&[(100, 100, Some(1000), 1), (101, 100, None, 3)]);
     zombie(proc.path(), 101, &[]);
-    assert_eq!(group_memory(proc.path(), 100, false), Some(1000 * 1024));
-    assert_eq!(group_memory(proc.path(), 100, true), Some(1000 * 1024));
+    assert_eq!(
+        group_memory(proc.path(), 100, NoPss::Unknown),
+        Some(1000 * 1024)
+    );
+    assert_eq!(
+        group_memory(proc.path(), 100, NoPss::UseRss),
+        Some(1000 * 1024)
+    );
 }
 
 #[test]
@@ -82,8 +94,14 @@ fn a_process_whose_main_thread_ended_while_others_run_is_counted() {
     // them (as on Linux, the ended main thread's own files have none).
     let proc = fake_proc(&[(100, 100, Some(1000), 1), (101, 100, None, 0)]);
     zombie(proc.path(), 101, &[(102, 2000, 5)]);
-    assert_eq!(group_memory(proc.path(), 100, false), Some(3000 * 1024));
-    assert_eq!(group_memory(proc.path(), 100, true), Some(3000 * 1024));
+    assert_eq!(
+        group_memory(proc.path(), 100, NoPss::Unknown),
+        Some(3000 * 1024)
+    );
+    assert_eq!(
+        group_memory(proc.path(), 100, NoPss::UseRss),
+        Some(3000 * 1024)
+    );
 }
 
 #[test]
@@ -98,10 +116,10 @@ fn a_process_whose_threads_cant_be_listed_is_read_through_its_own_files() {
     .unwrap();
     let page = page_size();
     assert_eq!(
-        group_memory(proc.path(), 100, true),
+        group_memory(proc.path(), 100, NoPss::UseRss),
         Some(1000 * 1024 + 3 * page)
     );
-    assert_eq!(group_memory(proc.path(), 100, false), None);
+    assert_eq!(group_memory(proc.path(), 100, NoPss::Unknown), None);
 }
 
 /// Makes process `pid` in a fake `/proc` a zombie: its state, and its main thread's, `Z`;
@@ -244,7 +262,7 @@ async fn over_budget_records_the_peak_and_completes_past_the_budget() {
         }
     };
     let used = tokio::select! {
-        used = over_budget(&watch, 100, &seen, true) => used,
+        used = over_budget(&watch, 100, &seen, NoPss::UseRss) => used,
         () = grow => unreachable!(),
     };
     assert_eq!(used, 3000 * 1024);
@@ -269,7 +287,7 @@ async fn without_a_budget_it_only_measures() {
     let seen = SharedSeen::default();
     let waited = tokio::time::timeout(
         Duration::from_millis(100),
-        over_budget(&watch, 100, &seen, true),
+        over_budget(&watch, 100, &seen, NoPss::UseRss),
     )
     .await;
     assert!(waited.is_err());
@@ -298,7 +316,7 @@ async fn a_group_watch_reports_its_kill_and_stops_when_dropped() {
         seen.clone(),
         killed_tx,
         kills.clone(),
-        false,
+        NoPss::UseRss,
     );
     let reason = tokio::time::timeout(Duration::from_secs(5), killed.next_reason())
         .await
@@ -326,7 +344,7 @@ async fn a_group_watch_reports_its_kill_and_stops_when_dropped() {
         SharedSeen::default(),
         quiet_tx,
         Counter::default(),
-        false,
+        NoPss::UseRss,
     );
     drop(watching);
     // Dropped: the task is aborted, nothing is ever sent.
@@ -355,14 +373,21 @@ async fn a_forked_group_over_the_budget_by_rss_alone_isnt_killed() {
         seen.clone(),
         stop_tx,
         kills.clone(),
-        true,
+        NoPss::Unknown,
     );
     let nothing = tokio::time::timeout(Duration::from_millis(100), stop.next_reason()).await;
     assert!(nothing.is_err());
     assert_eq!((kills.get(), seen.lock().unwrap().peak), (0, 0));
     // The same group spawned: RSS stands in, and it is killed.
     let (stop_tx, mut stop) = Stops::new();
-    let _spawned = watch_group(watch, pgid, SharedSeen::default(), stop_tx, kills, false);
+    let _spawned = watch_group(
+        watch,
+        pgid,
+        SharedSeen::default(),
+        stop_tx,
+        kills,
+        NoPss::UseRss,
+    );
     let reason = tokio::time::timeout(Duration::from_secs(5), stop.next_reason())
         .await
         .unwrap();

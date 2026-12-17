@@ -3,6 +3,7 @@
 use pretty_assertions::assert_eq;
 
 use super::*;
+use crate::roles::WorkerOf;
 
 #[test]
 fn the_master_settings_come_from_the_config() {
@@ -340,13 +341,13 @@ fn only_a_worker_without_dag_directories_warns() {
         agent_settings(&config, &env(&[]), Path::new("/d"), WORKER_RESERVE).unwrap();
     });
     assert_eq!(settings, "");
-    let warned = warnings_of(|| assert!(warn_without_dag_roots(&config, false)));
+    let warned = warnings_of(|| assert!(warn_without_dag_roots(&config, WorkerOf::WorkerRole)));
     assert!(warned.contains("no DAG directories"), "{warned}");
     assert!(
         !warned.contains("--dag-path"),
         "a worker has no such option: {warned}"
     );
-    let standalone = warnings_of(|| assert!(warn_without_dag_roots(&config, true)));
+    let standalone = warnings_of(|| assert!(warn_without_dag_roots(&config, WorkerOf::Standalone)));
     assert!(
         standalone.contains("`--dag-path .` in their folder"),
         "{standalone}"
@@ -356,7 +357,7 @@ fn only_a_worker_without_dag_directories_warns() {
         path: PathBuf::from("/jobs"),
         only: None,
     }];
-    let silent = warnings_of(|| assert!(!warn_without_dag_roots(&config, true)));
+    let silent = warnings_of(|| assert!(!warn_without_dag_roots(&config, WorkerOf::Standalone)));
     assert_eq!(silent, "");
 }
 

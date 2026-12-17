@@ -1990,8 +1990,11 @@ async fn delivery_keeps_a_trigger_messages_number_and_its_drops() {
         }),
     )]);
     assert_eq!(
-        hub.arrivals
-            .trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("away"), true),
+        hub.arrivals.trigger_word(
+            &WorkerId::new("w1"),
+            &TriggerInstanceId::new("away"),
+            crate::core::stream_read::StreamOf::ItsProcess
+        ),
         TriggerWord::NotThere
     );
     let (to_master, outbound) = mpsc::channel(16);
@@ -2020,8 +2023,11 @@ async fn delivery_keeps_a_trigger_messages_number_and_its_drops() {
         }
     };
     assert_eq!(
-        hub.arrivals
-            .trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
+        hub.arrivals.trigger_word(
+            &WorkerId::new("w1"),
+            &TriggerInstanceId::new("t1"),
+            crate::core::stream_read::StreamOf::ItsProcess
+        ),
         TriggerWord::Unsettled
     );
     to_master
@@ -2037,8 +2043,11 @@ async fn delivery_keeps_a_trigger_messages_number_and_its_drops() {
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !matches!(
-            hub.arrivals
-                .trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
+            hub.arrivals.trigger_word(
+                &WorkerId::new("w1"),
+                &TriggerInstanceId::new("t1"),
+                crate::core::stream_read::StreamOf::ItsProcess
+            ),
             TriggerWord::CancelHandled(_)
         ) {
             tokio::time::sleep(Duration::from_millis(20)).await;

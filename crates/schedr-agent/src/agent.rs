@@ -59,7 +59,7 @@ use crate::attempt::{
 };
 use crate::connection_jobs::ConnectionJob;
 use crate::ctx::CtxInfo;
-use crate::drain::{Drain, DrainPeriods, DrainStep};
+use crate::drain::{Acks, Drain, DrainPeriods, DrainStep};
 use crate::fork::ForkServers;
 use crate::handles::{AttemptHandles, HandleSink};
 use crate::journal::{
@@ -642,6 +642,34 @@ fn forked_started(attempt_id: &WorkId) -> pb::WorkerMessage {
         // The first `Started`'s time is kept: this one says only the method.
         ..pb::Started::default()
     }))
+}
+
+/// The slots a worker has: what runs takes one of its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    /// A task's or a cleanup's.
+    Task,
+    /// A watcher's: a wait step's or a trigger's.
+    Watcher,
+}
+
+impl Slot {
+    /// The slot `assign` takes.
+    fn of(assign: &pb::AssignTask) -> Self {
+        if assigned_a_wait_step(assign) {
+            Self::Watcher
+        } else {
+            Self::Task
+        }
+    }
+}
+
+/// Whether the hash of an assignment's code was noted for its `Finished` already: before its
+/// record was written beside the loop, so the copy is kept meanwhile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodeNoted {
+    Already,
+    NotYet,
 }
 
 /// Whether an assignment is of a wait step; one that doesn't read is found out later.

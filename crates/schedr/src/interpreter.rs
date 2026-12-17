@@ -89,10 +89,19 @@ pub struct PyenvError {
     pub message: String,
 }
 
+/// Where the Python for the built-in `python` interpreter is looked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoundIn {
+    /// The user's shell and directory first (an active virtualenv, a project venv), then the
+    /// host: for the local commands.
+    ProjectToo,
+    /// The host alone: for a worker.
+    HostOnly,
+}
+
 /// Finds the Python for the built-in `python` interpreter.
 ///
-/// `project` turns on the steps that depend on the user's shell and directory (an active
-/// virtualenv, a project venv): the local commands use them, a worker won't (milestone M2).
+/// It is looked for where `found_in` says.
 /// `pyenv` resolves a shim (normally [`pyenv_which`]).
 ///
 /// # Errors
@@ -100,11 +109,11 @@ pub struct PyenvError {
 /// [`PyenvError`] if `python3` on `PATH` is a pyenv shim that pyenv can't resolve.
 pub fn discover(
     host: &Host<'_>,
-    project: bool,
+    found_in: FoundIn,
     pyenv: impl Fn(&Path, &Host<'_>) -> Result<PathBuf, String>,
 ) -> Result<Found, PyenvError> {
     let found = |path: PathBuf, how| Ok(Found { path, how });
-    if project {
+    if found_in == FoundIn::ProjectToo {
         if let Some(venv) = host.env.get("VIRTUAL_ENV").filter(|v| !v.is_empty()) {
             let python = Path::new(venv).join("bin").join(BUILTIN_PYTHON);
             if python.is_file() {
@@ -184,17 +193,16 @@ pub fn pyenv_which(pyenv: &Path, host: &Host<'_>) -> Result<PathBuf, String> {
 
 /// Sets the built-in `python` interpreter, if `[interpreters]` doesn't define it and the DAG
 /// interpreter is `python`, and records how it was found ([`Config::builtin_python`]).
-/// Another DAG interpreter needs no lookup. `project` as for [`discover`]: on for the local
-/// commands, off for a worker.
+/// Another DAG interpreter needs no lookup. `found_in` as for [`discover`].
 ///
 /// # Errors
 ///
 /// [`PyenvError`] as for [`discover`].
-pub fn apply(config: &mut Config, host: &Host<'_>, project: bool) -> Result<(), PyenvError> {
+pub fn apply(config: &mut Config, host: &Host<'_>, found_in: FoundIn) -> Result<(), PyenvError> {
     if config.builtin_python.is_none() || config.dags.interpreter != PYTHON {
         return Ok(());
     }
-    let found = discover(host, project, pyenv_which)?;
+    let found = discover(host, found_in, pyenv_which)?;
     tracing::info!(python = %found.path.display(), how = %found.how, "DAG interpreter");
     config
         .interpreters

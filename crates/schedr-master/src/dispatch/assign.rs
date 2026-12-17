@@ -1893,8 +1893,7 @@ impl Dispatcher {
     ) {
         match task.kind {
             schedr_model::TaskKind::Sensor { mode, .. } => {
-                let poke = mode == schedr_model::SensorMode::Poke;
-                self.workers.reserve_wait_step(worker, attempt, poke, now);
+                self.workers.reserve_wait_step(worker, attempt, mode, now);
             }
             _ => self.workers.reserve(worker, attempt, now),
         }

@@ -95,6 +95,15 @@ fn cell_id(deployment: &str, root: &str, name: &str) -> String {
     element_id("connection", &[deployment, root, name])
 }
 
+/// What a group of connections is titled by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitledBy {
+    /// Its deployment and its root: the page shows several deployments.
+    DeploymentAndRoot,
+    /// Its root alone.
+    Root,
+}
+
 /// The groups of `deployment`'s `list`; with `dag`, only that DAG's connections (its root's
 /// it declares).
 #[must_use]
@@ -103,7 +112,7 @@ pub fn groups<T>(
     deployment: &Deployment<T>,
     list: &ConnectionList,
     dag: Option<&str>,
-    several: bool,
+    titled_by: TitledBy,
 ) -> Vec<Group> {
     let mut groups = Vec::new();
     for root in &list.roots {
@@ -123,10 +132,9 @@ pub fn groups<T>(
             .map(|r| r.name.as_str())
             .collect();
         groups.push(Group {
-            title: if several {
-                format!("{} · {}", deployment.name, root.root)
-            } else {
-                root.root.clone()
+            title: match titled_by {
+                TitledBy::DeploymentAndRoot => format!("{} · {}", deployment.name, root.root),
+                TitledBy::Root => root.root.clone(),
             },
             check_post: format!(
                 "{}/d/{}/connections/check?root={}&names={}",
@@ -202,13 +210,17 @@ pub async fn list<T: Transport + Send + Sync + 'static>(
     }
     let mut answers = asked.join_all().await;
     answers.sort_by_key(|(index, _)| *index);
-    let several = ui.deployments.len() > 1;
+    let titled_by = if ui.deployments.len() > 1 {
+        TitledBy::DeploymentAndRoot
+    } else {
+        TitledBy::Root
+    };
     let mut groups = Vec::new();
     let mut unavailable = Vec::new();
     for (index, answer) in answers {
         let deployment = &ui.deployments[index];
         match answer {
-            Ok(list) => groups.extend(self::groups(&page, deployment, &list, None, several)),
+            Ok(list) => groups.extend(self::groups(&page, deployment, &list, None, titled_by)),
             Err(error) => unavailable.push(format!("{}: {error}", deployment.name)),
         }
     }
@@ -298,7 +310,7 @@ pub async fn poll<T: Transport>(
     Query(query): Query<PollQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let page = Page::new(&headers, false);
+    let page = Page::new(&headers);
     let job = if query.kind == "test" {
         Job::Test { name: query.names }
     } else {
@@ -358,7 +370,7 @@ async fn send<T: Transport>(
     job: Job,
     request: Request<'_>,
 ) -> Response {
-    let page = Page::new(headers, false);
+    let page = Page::new(headers);
     let Some(deployment) = ui.deployments.iter().find(|d| d.name == deployment) else {
         return definite(fragment(
             &job.unsent(&format!("There is no deployment `{deployment}` here.")),

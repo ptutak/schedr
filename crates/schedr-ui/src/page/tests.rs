@@ -53,13 +53,13 @@ fn the_zone_comes_from_its_cookie_when_known() {
 #[test]
 fn times_are_utc_until_the_zone_is_known_then_both() {
     let at: Timestamp = "2026-10-15T03:00:00Z".parse().unwrap();
-    let utc_only = Page::new(&HeaderMap::new(), false);
+    let utc_only = Page::new(&HeaderMap::new());
     assert!(!utc_only.has_zone());
     assert_eq!(utc_only.time(&at), "2026-10-15 03:00 UTC");
-    let warsaw = Page::new(
-        &headers(&[(header::COOKIE.as_str(), "schedr_tz=Europe%2FWarsaw")]),
-        false,
-    );
+    let warsaw = Page::new(&headers(&[(
+        header::COOKIE.as_str(),
+        "schedr_tz=Europe%2FWarsaw",
+    )]));
     assert_eq!(warsaw.time(&at), "2026-10-15 03:00 UTC (05:00 CEST)");
 }
 
@@ -92,12 +92,12 @@ fn a_narrow_time_is_a_line_each_for_the_date_utc_and_local_time() {
         header::COOKIE,
         HeaderValue::from_static("schedr_tz=Europe%2FWarsaw"),
     );
-    let warsaw = Page::new(&headers, false);
+    let warsaw = Page::new(&headers);
     // A line each: the date, the UTC time, the local time.
     assert_eq!(
         warsaw.narrow_time(&at),
         "2026-10-15\n01:00\u{a0}UTC\n(03:00\u{a0}CEST)"
     );
-    let utc = Page::new(&HeaderMap::new(), false);
+    let utc = Page::new(&HeaderMap::new());
     assert_eq!(utc.narrow_time(&at), "2026-10-15\n01:00\u{a0}UTC");
 }

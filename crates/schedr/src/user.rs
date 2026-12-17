@@ -93,7 +93,7 @@ pub async fn run_dags<T: Transport>(
             let command = client
                 .wait(
                     client
-                        .send_command(|| client.set_paused(dag, true, false))
+                        .send_command(|| client.set_paused(dag, schedr_client::Switch::Pause))
                         .await?,
                 )
                 .await?;
@@ -103,7 +103,7 @@ pub async fn run_dags<T: Transport>(
             let command = client
                 .wait(
                     client
-                        .send_command(|| client.set_paused(dag, false, false))
+                        .send_command(|| client.set_paused(dag, schedr_client::Switch::Unpause))
                         .await?,
                 )
                 .await?;

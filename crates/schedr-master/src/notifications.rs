@@ -305,7 +305,7 @@ impl Notifications {
                     })
             })
             .filter_map(|entry| {
-                self.notification(event, &entry.channel, kind.name(), &vars, false)
+                self.notification(event, &entry.channel, kind.name(), &vars, Lacking::Null)
                     .map_err(|error| {
                         tracing::error!(dag_id = %event.dag.id, channel = entry.channel.name(),
                             event = kind.name(), %error, "a notification can't be sent; dropped");
@@ -345,7 +345,7 @@ impl Notifications {
             }
         };
         let vars = self.vars(event, MESSAGE);
-        self.notification(event, channel, MESSAGE, &vars, true)
+        self.notification(event, channel, MESSAGE, &vars, Lacking::Refused)
     }
 
     /// Whether `name` is a channel of the server's configuration, of either type.
@@ -366,7 +366,7 @@ impl Notifications {
         channel: &ChannelRef,
         event: &str,
         vars: &Vars,
-        strict: bool,
+        lacking: Lacking,
     ) -> Result<NewNotification, String> {
         let dag = happened.dag;
         if let ChannelRef::Server { name } = channel
@@ -399,7 +399,7 @@ impl Notifications {
             }
         };
         let body = if let Some(body) = body {
-            fill(body, vars, strict, &mut Budget::new(self.max_body))?
+            fill(body, vars, lacking, &mut Budget::new(self.max_body))?
         } else {
             // A task's data is in it whole: held to the same limit (Codex's docs round).
             let body = fixed(vars);
@@ -739,20 +739,34 @@ fn json_len(value: &Value) -> usize {
     count.0
 }
 
-/// `body` filled from `vars`, within `budget`. With `strict` (a task's own `send`), a path into
-/// `data` that the data lacks is an error; otherwise it fills as null (empty in text).
+/// What a path into `data` that the data lacks is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lacking {
+    /// An error: in a task's own `send`.
+    Refused,
+    /// Null (empty in text).
+    Null,
+}
+
+/// `body` filled from `vars`, within `budget`, a path into `data` that the data lacks as
+/// `lacking` says.
 ///
 /// # Errors
 ///
-/// Past the budget; with `strict`, a path into `data` that isn't there. The message says which.
-pub fn fill(body: &Body, vars: &Vars, strict: bool, budget: &mut Budget) -> Result<Value, String> {
+/// Past the budget; with [`Lacking::Refused`], a path into `data` that isn't there. The message says which.
+pub fn fill(
+    body: &Body,
+    vars: &Vars,
+    lacking: Lacking,
+    budget: &mut Budget,
+) -> Result<Value, String> {
     Ok(match body {
         Body::Value(value) => {
             budget.spend(json_len(value))?;
             value.clone()
         }
         Body::Ref(reference) => {
-            let value = resolve(reference, vars, strict)?;
+            let value = resolve(reference, vars, lacking)?;
             budget.spend(json_len(value))?;
             value.clone()
         }
@@ -764,7 +778,7 @@ pub fn fill(body: &Body, vars: &Vars, strict: bool, budget: &mut Budget) -> Resu
                         budget.spend(piece.len())?;
                         text.push_str(piece);
                     }
-                    Part::Ref(reference) => match resolve(reference, vars, strict)? {
+                    Part::Ref(reference) => match resolve(reference, vars, lacking)? {
                         Value::Null => {}
                         Value::String(value) => {
                             budget.spend(value.len())?;
@@ -783,14 +797,14 @@ pub fn fill(body: &Body, vars: &Vars, strict: bool, budget: &mut Budget) -> Resu
             map.iter()
                 .map(|(key, body)| {
                     budget.spend(key.len())?;
-                    Ok((key.clone(), fill(body, vars, strict, budget)?))
+                    Ok((key.clone(), fill(body, vars, lacking, budget)?))
                 })
                 .collect::<Result<_, String>>()?,
         ),
         Body::Array(items) => Value::Array(
             items
                 .iter()
-                .map(|body| fill(body, vars, strict, budget))
+                .map(|body| fill(body, vars, lacking, budget))
                 .collect::<Result<_, _>>()?,
         ),
     })
@@ -798,7 +812,7 @@ pub fn fill(body: &Body, vars: &Vars, strict: bool, budget: &mut Budget) -> Resu
 
 static NULL: Value = Value::Null;
 
-fn resolve<'a>(reference: &Ref, vars: &'a Vars, strict: bool) -> Result<&'a Value, String> {
+fn resolve<'a>(reference: &Ref, vars: &'a Vars, lacking: Lacking) -> Result<&'a Value, String> {
     let mut value = vars.get(&reference.name).unwrap_or(&NULL);
     for key in &reference.path {
         let next = match (key, value) {
@@ -810,7 +824,7 @@ fn resolve<'a>(reference: &Ref, vars: &'a Vars, strict: bool) -> Result<&'a Valu
         };
         match next {
             Some(next) => value = next,
-            None if strict && reference.name == Placeholder::Data => {
+            None if lacking == Lacking::Refused && reference.name == Placeholder::Data => {
                 return Err(format!(
                     "the channel's body uses `{reference}`, which the data sent hasn't"
                 ));

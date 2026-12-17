@@ -45,6 +45,15 @@ impl TriggerSent {
     }
 }
 
+/// Whose stream a worker's current one is, for one of its trigger runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamOf {
+    /// The process the run was given to.
+    ItsProcess,
+    /// Another, or none known: the worker started again since.
+    AnotherProcess,
+}
+
 /// What a worker's stream settles about a trigger run (decision note 53).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerWord {
@@ -272,15 +281,15 @@ impl Arrivals {
     }
 
     /// What `worker_id`'s current stream settles about `instance` (decision note 53): its
-    /// assignment never sent, whatever the stream; the rest only when the stream is
-    /// `its_process`'s, the process the run was given to (Codex's review: a cancel of an older
-    /// process's run, delivered to the new one and handled there, says nothing of the older).
+    /// assignment never sent, whatever the stream; the rest only when the stream is of
+    /// [`StreamOf::ItsProcess`] (Codex's review: a cancel of an older process's run, delivered to
+    /// the new one and handled there, says nothing of the older).
     #[must_use]
     pub fn trigger_word(
         &self,
         worker_id: &WorkerId,
         instance: &TriggerInstanceId,
-        its_process: bool,
+        stream: StreamOf,
     ) -> TriggerWord {
         let inner = self.inner();
         let read = inner.streams.get(worker_id);
@@ -295,7 +304,7 @@ impl Arrivals {
         {
             return TriggerWord::NotThere;
         }
-        if !its_process {
+        if stream == StreamOf::AnotherProcess {
             return TriggerWord::Unsettled;
         }
         read.map_or(TriggerWord::Unsettled, |read| read.word(instance))
@@ -390,7 +399,11 @@ mod tests {
         let new = arrivals.new_stream(&WorkerId::new("w1"));
         arrivals.processed(&WorkerId::new("w1"), new, 1, at(40_001));
         assert_eq!(
-            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
+            arrivals.trigger_word(
+                &WorkerId::new("w1"),
+                &TriggerInstanceId::new("t1"),
+                StreamOf::ItsProcess
+            ),
             TriggerWord::Unsettled
         );
     }
@@ -416,12 +429,20 @@ mod tests {
         arrivals.processed(&WorkerId::new("w1"), stream, 5, at(2_000));
         assert!(!arrivals.take_trigger_news(), "heard once");
         assert_eq!(
-            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
+            arrivals.trigger_word(
+                &WorkerId::new("w1"),
+                &TriggerInstanceId::new("t1"),
+                StreamOf::ItsProcess
+            ),
             TriggerWord::CancelHandled(at(1_000))
         );
         arrivals.keep_triggers(&BTreeSet::new());
         assert_eq!(
-            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
+            arrivals.trigger_word(
+                &WorkerId::new("w1"),
+                &TriggerInstanceId::new("t1"),
+                StreamOf::ItsProcess
+            ),
             TriggerWord::Unsettled
         );
     }
@@ -439,7 +460,11 @@ mod tests {
         arrivals.trigger_report((&WorkerId::new("w1"), stream), 4, &["t1".to_owned()]);
         arrivals.trigger_report((&WorkerId::new("w1"), stream), 2, &[]);
         assert_eq!(
-            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
+            arrivals.trigger_word(
+                &WorkerId::new("w1"),
+                &TriggerInstanceId::new("t1"),
+                StreamOf::ItsProcess
+            ),
             TriggerWord::Unsettled
         );
     }
@@ -472,7 +497,11 @@ mod tests {
         };
         arrivals.message_read((&WorkerId::new("w1"), stream), &stopped, at(1_000));
         assert_eq!(
-            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
+            arrivals.trigger_word(
+                &WorkerId::new("w1"),
+                &TriggerInstanceId::new("t1"),
+                StreamOf::ItsProcess
+            ),
             TriggerWord::StopWaits
         );
         arrivals.trigger_stops_handled(
@@ -480,7 +509,11 @@ mod tests {
             &[TriggerInstanceId::new("t1".to_owned())],
         );
         assert_eq!(
-            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
+            arrivals.trigger_word(
+                &WorkerId::new("w1"),
+                &TriggerInstanceId::new("t1"),
+                StreamOf::ItsProcess
+            ),
             TriggerWord::CancelHandled(at(1_000))
         );
     }
@@ -500,7 +533,11 @@ mod tests {
             (3, at(1_005)),
         );
         assert_eq!(
-            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t1"), true),
+            arrivals.trigger_word(
+                &WorkerId::new("w1"),
+                &TriggerInstanceId::new("t1"),
+                StreamOf::ItsProcess
+            ),
             TriggerWord::CancelHandled(at(1_005))
         );
         assert!(arrivals.take_trigger_news());
@@ -515,7 +552,11 @@ mod tests {
         );
         assert!(arrivals.take_trigger_news());
         assert_eq!(
-            arrivals.trigger_word(&WorkerId::new("w1"), &TriggerInstanceId::new("t2"), true),
+            arrivals.trigger_word(
+                &WorkerId::new("w1"),
+                &TriggerInstanceId::new("t2"),
+                StreamOf::ItsProcess
+            ),
             TriggerWord::NotThere
         );
     }

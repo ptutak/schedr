@@ -467,6 +467,15 @@ tokio::task_local! {
     static QUIET: ();
 }
 
+/// How a connection to Postgres keeps the queries it ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Statements {
+    /// Prepared, for their next use.
+    Prepared,
+    /// Not kept: each an unnamed statement.
+    Unnamed,
+}
+
 impl Database {
     /// On SQLite, this process's turn to write (B266, [`Self::writer`]), waited for up to the
     /// query limit, as SQLite's busy handler waited before.
@@ -507,7 +516,7 @@ impl Database {
     /// Returns [`DbError::UnsupportedUrl`] for an unknown scheme, or [`DbError::Sqlx`] if the
     /// URL is malformed or the connection fails.
     pub async fn connect(url: &str) -> Result<Self, DbError> {
-        Self::open(url, None, false).await
+        Self::open(url, None, Statements::Unnamed).await
     }
 
     /// Connects to the database at `url`, no query (or wait for a connection) taking longer
@@ -520,7 +529,7 @@ impl Database {
     ///
     /// As [`Self::connect`].
     pub async fn connect_with_timeout(url: &str, query_timeout: Duration) -> Result<Self, DbError> {
-        Self::open(url, Some(query_timeout), false).await
+        Self::open(url, Some(query_timeout), Statements::Unnamed).await
     }
 
     /// As [`Self::connect_with_timeout`], keeping each query prepared on its connection when
@@ -536,13 +545,18 @@ impl Database {
         query_timeout: Duration,
         prepared_statements: bool,
     ) -> Result<Self, DbError> {
-        Self::open(url, Some(query_timeout), prepared_statements).await
+        let statements = if prepared_statements {
+            Statements::Prepared
+        } else {
+            Statements::Unnamed
+        };
+        Self::open(url, Some(query_timeout), statements).await
     }
 
     async fn open(
         url: &str,
         query_timeout: Option<Duration>,
-        prepared_statements: bool,
+        statements: Statements,
     ) -> Result<Self, DbError> {
         // Without a limit, sqlx's default wait for a connection.
         let limit = query_timeout.unwrap_or(Duration::from_secs(30));
@@ -595,8 +609,8 @@ impl Database {
                 // A URL that turns the cache off (`statement-cache-capacity=0`) wins: a query
                 // left persistent without a cache would be prepared under a new name each time
                 // and never closed (B256; Codex's review of M5.2b).
-                let prepared_statements =
-                    prepared_statements && crate::backend::statement_cache_capacity(url) != Some(0);
+                let prepared_statements = statements == Statements::Prepared
+                    && crate::backend::statement_cache_capacity(url) != Some(0);
                 let options = PgConnectOptions::from_str(url)?;
                 let options = if prepared_statements {
                     options

@@ -575,11 +575,11 @@ impl WatcherHosts {
             host
         } else {
             // Held from before it starts: nothing removes its copies under it.
-            self.code_set(sys_path, true);
+            self.code_runs(sys_path);
             let host = match Host::start(setup, sys_path, self).await {
                 Ok(host) => Arc::new(host),
                 Err(error) => {
-                    self.code_set(sys_path, false);
+                    self.code_ended(sys_path);
                     return Err(error);
                 }
             };
@@ -629,7 +629,10 @@ impl WatcherHosts {
                 let pids: Vec<i32> = running.iter().map(|(_, host)| host.pid).collect();
                 let Ok(sizes) = tokio::task::spawn_blocking(move || {
                     pids.iter()
-                        .map(|pid| crate::memory::group_memory(&root, *pid, true).unwrap_or(0))
+                        .map(|pid| {
+                            crate::memory::group_memory(&root, *pid, crate::memory::NoPss::UseRss)
+                                .unwrap_or(0)
+                        })
                         .collect::<Vec<u64>>()
                 })
                 .await
@@ -747,7 +750,7 @@ impl WatcherHosts {
                 keep
             });
             if let Some(key) = gone {
-                self.code_set(&key, false);
+                self.code_ended(&key);
             }
         }
     }
@@ -756,32 +759,33 @@ impl WatcherHosts {
     /// and what the hosts' code moves to.
     #[cfg(test)]
     pub(crate) fn hosting(&self, sys_path: &[String]) -> watch::Receiver<Copies> {
-        self.code_set(sys_path, true);
+        self.code_runs(sys_path);
         self.host_lost(sys_path);
         self.looked_at(&[], &[]);
         self.code_channel().subscribe()
     }
 
-    fn code_set(&self, sys_path: &[String], running: bool) {
-        let mut sets = self
-            .code_sets
+    /// A host of `sys_path` runs, or is about to: its copies are kept.
+    fn code_runs(&self, sys_path: &[String]) {
+        self.code_sets().insert(sys_path.to_vec());
+    }
+
+    /// No host of `sys_path` runs any more.
+    fn code_ended(&self, sys_path: &[String]) {
+        self.code_sets().remove(sys_path);
+    }
+
+    fn code_sets(&self) -> std::sync::MutexGuard<'_, BTreeSet<Vec<String>>> {
+        self.code_sets
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if running {
-            sets.insert(sys_path.to_vec());
-        } else {
-            sets.remove(sys_path);
-        }
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The folders of the code copies hosts run: they outlive the attempt that started them,
     /// when a poke moved.
     #[must_use]
     pub fn code_in_use(&self) -> Vec<String> {
-        let sets = self
-            .code_sets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let sets = self.code_sets();
         sets.iter()
             .flatten()
             .filter_map(|dir| {

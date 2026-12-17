@@ -37,6 +37,7 @@ mod runs;
 mod tests;
 mod transport;
 mod triggers;
+pub use dags::Switch;
 pub use deployment::WorkerAction;
 pub use runs::TaskAction;
 pub use transport::{

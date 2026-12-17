@@ -82,7 +82,7 @@ pub use runs::{
     cancel_task, get_output, get_run, get_run_dag, get_run_resource, list_all_runs, list_attempts,
     list_run_commands, list_run_resources, list_runs, retry_task, trigger_run,
 };
-use runs::{instance_of, mapped_count};
+use runs::{NoInstance, instance_of, mapped_count};
 pub use timeline::{
     __path_dag_timeline, __path_run_timeline, TimelineQuery, dag_timeline, run_timeline,
 };

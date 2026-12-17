@@ -92,8 +92,10 @@ async fn requests_go_to_the_api_paths_with_their_bodies() {
     api.runs("my dag/x", Some("2026-10-15T03:00:00Z".parse().unwrap()))
         .await
         .unwrap();
-    api.set_paused("sync", true, true).await.unwrap();
-    api.set_paused("sync", false, false).await.unwrap();
+    api.set_paused("sync", Switch::PauseAndCancelRuns)
+        .await
+        .unwrap();
+    api.set_paused("sync", Switch::Unpause).await.unwrap();
     api.trigger("sync", None, None).await.unwrap();
     api.cancel(&RunId::new("r1")).await.unwrap();
     assert_eq!(
@@ -524,14 +526,14 @@ async fn a_command_carries_its_key_and_a_read_none() {
         (202, command("pending")),
     ]);
     with_command_key("k1".to_owned(), async {
-        client.set_paused("sync", true, false).await.unwrap();
+        client.set_paused("sync", Switch::Pause).await.unwrap();
         client
             .command("0190a3e5-0000-7000-8000-000000000000")
             .await
             .unwrap();
     })
     .await;
-    client.set_paused("sync", false, false).await.unwrap();
+    client.set_paused("sync", Switch::Unpause).await.unwrap();
     let keys: Vec<Option<String>> = client
         .transport()
         .seen
@@ -553,7 +555,7 @@ async fn a_command_no_connection_took_says_nothing_was_sent() {
         Duration::from_millis(50),
     );
     let error = api
-        .send_command(|| api.set_paused("sync", true, false))
+        .send_command(|| api.set_paused("sync", Switch::Pause))
         .await
         .unwrap_err();
     assert!(matches!(error, ClientError::Unreachable { .. }), "{error}");
@@ -595,7 +597,7 @@ async fn a_command_one_of_whose_tries_reached_the_server_may_have_arrived() {
         Duration::from_millis(50),
     );
     let error = api
-        .send_command(|| api.set_paused("sync", true, false))
+        .send_command(|| api.set_paused("sync", Switch::Pause))
         .await
         .unwrap_err();
     assert!(matches!(error, ClientError::Unanswered { .. }), "{error}");
