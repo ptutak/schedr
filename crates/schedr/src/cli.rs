@@ -654,6 +654,14 @@ pub enum MessagesCommand {
         /// Its data: JSON, or `@file.json`.
         #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
         data: Option<String>,
+        /// A text by name for the programs carrying it on a bus, never given to the receiving
+        /// deployment; repeat it for more.
+        #[arg(
+            long = "annotation",
+            value_name = "KEY=VALUE",
+            allow_hyphen_values = true
+        )]
+        annotations: Vec<String>,
         /// When it happened (UTC without an offset); now otherwise.
         #[arg(long, value_name = "TIME")]
         at: Option<String>,
@@ -685,6 +693,14 @@ pub enum ParcelsCommand {
         /// A Parcel this one refers to, by its ID.
         #[arg(long)]
         in_reply_to: Option<String>,
+        /// A text by name for the programs carrying it on a bus, never given to the receiving
+        /// deployment; repeat it for more.
+        #[arg(
+            long = "annotation",
+            value_name = "KEY=VALUE",
+            allow_hyphen_values = true
+        )]
+        annotations: Vec<String>,
         /// The receipt that stops its repeats: `delivered` (the default) or `read`.
         #[arg(long, value_parser = ["delivered", "read"])]
         wait_for: Option<String>,

@@ -559,6 +559,10 @@ pub enum TaskKind {
         /// The Parcel it refers to (not a reply's: that is `reply_to`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         in_reply_to: Option<Value>,
+        /// Its annotations, for programs carrying it on a bus (decision 556): each a text, a
+        /// literal or from upstream.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        annotations: BTreeMap<String, Value>,
         /// The receipt it waits for.
         #[serde(default)]
         wait_for: crate::parcels::ParcelAwaits,
@@ -899,6 +903,7 @@ impl Task {
                 data,
                 key,
                 in_reply_to,
+                annotations,
                 ..
             } => {
                 let address = match address {
@@ -912,6 +917,7 @@ impl Task {
                 std::iter::once(data)
                     .chain(key)
                     .chain(in_reply_to)
+                    .chain(annotations.values())
                     .chain(address)
                     .flat_map(Value::references)
                     .collect()

@@ -296,9 +296,11 @@ pub(super) fn parcel_step_problems(dag: &Dag) -> Vec<String> {
             data,
             key,
             in_reply_to,
+            annotations,
             ..
         } = &task.kind
         {
+            problems.extend(annotation_problems(&task.id, annotations));
             problems.extend(parcel_node_problems(
                 &task.id,
                 address,
@@ -309,6 +311,40 @@ pub(super) fn parcel_step_problems(dag: &Dag) -> Vec<String> {
         }
     }
     problems
+}
+
+/// What a `Parcel` node's annotations can't be (decision 556): over a limit, or what the master
+/// doesn't read, as its data.
+fn annotation_problems(
+    id: &schedr_model::TaskId,
+    annotations: &std::collections::BTreeMap<String, schedr_model::value::Value>,
+) -> Vec<String> {
+    use schedr_model::annotations::{check_count, check_key, check_value};
+    use schedr_model::value::Value;
+    let checked = |key: &str, value: &Value| {
+        check_key(key)?;
+        if let Some(what) = not_for_the_master(value) {
+            return Err(format!(
+                "annotation `{key}` can't be {what}: the master sends it, stored and shown"
+            ));
+        }
+        match value {
+            Value::Literal(serde_json::Value::String(text)) => check_value(key, text),
+            Value::Ref(_) => Ok(()),
+            _ => Err(format!(
+                "annotation `{key}`: a string or a reference to one"
+            )),
+        }
+    };
+    let each = annotations
+        .iter()
+        .filter_map(|(key, value)| checked(key, value).err());
+    check_count(annotations.len())
+        .err()
+        .into_iter()
+        .chain(each)
+        .map(|why| format!("task `{id}`: {why}"))
+        .collect()
 }
 
 /// What a `Parcel` node's values can't be: what the master doesn't read (a secret, a template:

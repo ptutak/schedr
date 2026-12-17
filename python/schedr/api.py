@@ -22,11 +22,12 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
+from schedr._annotations import annotations_problem
 from schedr.context import ApiCaller, current_task
 
 if TYPE_CHECKING:
@@ -153,6 +154,7 @@ class SentMessage:
         data: Its event's data, JSON.
         at: When its event happened.
         sent_at: When it was sent.
+        annotations: Its annotations, for the programs carrying it on a bus.
     """
 
     id: str
@@ -161,6 +163,7 @@ class SentMessage:
     data: object
     at: datetime
     sent_at: datetime
+    annotations: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_json(cls, value: Mapping[str, Any]) -> SentMessage:
@@ -179,7 +182,22 @@ class SentMessage:
             data=value.get("data"),
             at=datetime.fromisoformat(str(value["at"])),
             sent_at=datetime.fromisoformat(str(value["sent_at"])),
+            annotations={str(k): str(v) for k, v in value.get("annotations", {}).items()},
         )
+
+
+def _annotate(body: dict[str, object], annotations: Mapping[str, str] | None) -> None:
+    """Puts ``annotations`` in ``body``, checked here: as JSON, a name of another type is a text.
+
+    Raises:
+        TypeError: For what aren't annotations, or are over a limit (decision 556).
+    """
+    if annotations is None:
+        return
+    if (problem := annotations_problem(annotations)) is not None:
+        raise TypeError(problem)
+    if annotations:
+        body["annotations"] = dict(annotations)
 
 
 def _event_body(name: str, key: str, data: object, at: datetime | None) -> dict[str, object]:
@@ -356,6 +374,7 @@ class Client:
         key: str,
         at: datetime | None = None,
         idempotency_key: str | None = None,
+        annotations: Mapping[str, str] | None = None,
     ) -> SentMessage:
         """Sends a message to other deployments (decision 543).
 
@@ -372,11 +391,14 @@ class Client:
             at: When it happened (aware); now by default.
             idempotency_key: Sent again with the same key (a retried task), it is the message
                 queued the first time.
+            annotations: Texts by name for the programs carrying it on a bus, never given to a
+                receiving deployment: 32 at most, a name as an event's, 1,024 bytes each.
 
         Returns:
             The message as queued.
         """
         body = _event_body(name, key, data, at)
+        _annotate(body, annotations)
         answer = self.request("POST", _MESSAGES, json=body, idempotency_key=idempotency_key)
         return SentMessage.from_json(_object(answer))
 
@@ -390,6 +412,7 @@ class Client:
         in_reply_to: str | None = None,
         reply_to: str | None = None,
         wait_for: str | None = None,
+        annotations: Mapping[str, str] | None = None,
     ) -> str:
         """Sends a Parcel to a depot of one deployment, or a reply (decision 549).
 
@@ -406,6 +429,8 @@ class Client:
             in_reply_to: A Parcel it refers to, by its ID.
             reply_to: A Parcel received here it answers, by its ID: sent to its sender.
             wait_for: ``"read"`` to repeat it until read; ``"delivered"`` by default.
+            annotations: Texts by name for the programs carrying it on a bus, never given to
+                the receiving deployment: 32 at most, 1,024 bytes each.
 
         Returns:
             Its ID.
@@ -421,6 +446,7 @@ class Client:
         ):
             if value is not None:
                 body[name] = value
+        _annotate(body, annotations)
         answer = _object(self.request("POST", _PARCELS, json=body))
         return str(answer["id"])
 
@@ -497,6 +523,7 @@ def send(
     key: str,
     at: datetime | None = None,
     idempotency_key: str | None = None,
+    annotations: Mapping[str, str] | None = None,
 ) -> SentMessage:
     """Sends a message to other deployments as :meth:`Client.send`, with a client made here.
 
@@ -506,11 +533,15 @@ def send(
         key: Its key, stable for a retried task.
         at: When it happened (aware); now by default.
         idempotency_key: Sent again with the same key, it is the message queued the first time.
+        annotations: Texts by name for the programs carrying it on a bus, never given to a
+            receiving deployment: 32 at most, 1,024 bytes each.
 
     Returns:
         The message as queued.
     """
-    return Client().send(name, data, key=key, at=at, idempotency_key=idempotency_key)
+    return Client().send(
+        name, data, key=key, at=at, idempotency_key=idempotency_key, annotations=annotations
+    )
 
 
 async def asend(
@@ -520,6 +551,7 @@ async def asend(
     key: str,
     at: datetime | None = None,
     idempotency_key: str | None = None,
+    annotations: Mapping[str, str] | None = None,
 ) -> SentMessage:
     """:func:`send` from a coroutine: run in a thread, the loop goes on meanwhile.
 
@@ -529,13 +561,23 @@ async def asend(
         key: Its key, stable for a retried task.
         at: When it happened (aware); now by default.
         idempotency_key: Sent again with the same key, it is the message queued the first time.
+        annotations: Texts by name for the programs carrying it on a bus, never given to a
+            receiving deployment: 32 at most, 1,024 bytes each.
 
     Returns:
         The message as queued.
     """
     client = Client()
     return await asyncio.to_thread(
-        client.send, name, data, key=key, at=at, idempotency_key=idempotency_key
+        functools.partial(
+            client.send,
+            name,
+            data,
+            key=key,
+            at=at,
+            idempotency_key=idempotency_key,
+            annotations=annotations,
+        )
     )
 
 
@@ -547,6 +589,7 @@ def parcel(
     key: str | None = None,
     in_reply_to: str | None = None,
     wait_for: str | None = None,
+    annotations: Mapping[str, str] | None = None,
 ) -> str:
     """Sends a Parcel to a depot of one deployment as :meth:`Client.parcel`, from a task.
 
@@ -557,11 +600,21 @@ def parcel(
         key: Its key, your own.
         in_reply_to: A Parcel it refers to, by its ID.
         wait_for: ``"read"`` to repeat it until read; ``"delivered"`` by default.
+        annotations: Texts by name for the programs carrying it on a bus, never given to
+            the receiving deployment: 32 at most, 1,024 bytes each.
 
     Returns:
         Its ID, once it is queued.
     """
-    return Client().parcel(to, depot, data, key=key, in_reply_to=in_reply_to, wait_for=wait_for)
+    return Client().parcel(
+        to,
+        depot,
+        data,
+        key=key,
+        in_reply_to=in_reply_to,
+        wait_for=wait_for,
+        annotations=annotations,
+    )
 
 
 async def aparcel(
@@ -572,6 +625,7 @@ async def aparcel(
     key: str | None = None,
     in_reply_to: str | None = None,
     wait_for: str | None = None,
+    annotations: Mapping[str, str] | None = None,
 ) -> str:
     """:func:`parcel` from a coroutine: run in a thread, the loop goes on meanwhile.
 
@@ -582,6 +636,8 @@ async def aparcel(
         key: Its key, your own.
         in_reply_to: A Parcel it refers to, by its ID.
         wait_for: ``"read"`` to repeat it until read; ``"delivered"`` by default.
+        annotations: Texts by name for the programs carrying it on a bus, never given to
+            the receiving deployment: 32 at most, 1,024 bytes each.
 
     Returns:
         Its ID, once it is queued.
@@ -589,7 +645,14 @@ async def aparcel(
     client = Client()
     return await asyncio.to_thread(
         functools.partial(
-            client.parcel, to, depot, data, key=key, in_reply_to=in_reply_to, wait_for=wait_for
+            client.parcel,
+            to,
+            depot,
+            data,
+            key=key,
+            in_reply_to=in_reply_to,
+            wait_for=wait_for,
+            annotations=annotations,
         )
     )
 

@@ -52,7 +52,10 @@ run in eu: Parcel(to="acme-us/prod-us", depot="orders", ...)
    `<prefix>.post.<federation>` on Kafka (on RabbitMQ the routing key `.post.<federation>`),
    and publishes a Parcel on the addressed federation's. Within its own federation it delivers
    directly. What travels says what it is (`parcel`, `reply`, `probe`, `receipt`) in a signed
-   header.
+   header. A postman ignores a field it doesn't know (1.6.0 and later) and drops an item of a
+   kind it doesn't know, counted in `schedr_postman_bus_dropped{bus,why}`. A Parcel's
+   [annotations](../02-dags/26-parcels.md#annotations) go with it on the bus and stop at the
+   receiving postman.
 4. **Receiving.** The addressed deployment's depot stores the Parcel once per sender and ID,
    with a copy for each DAG whose reader accepts the sender. A repeat, a probe or a late copy
    of one it has is answered with the Parcel's current state, never stored again.

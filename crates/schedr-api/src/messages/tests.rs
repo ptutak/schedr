@@ -852,3 +852,26 @@ async fn a_postman_reads_back_its_copies_reports() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// Decision 556: annotations are checked as they are sent, given to the postman with the message,
+/// and no event's.
+#[tokio::test]
+async fn a_messages_annotations_are_checked_and_given_to_the_postman() {
+    let state = state(Some("prod-eu"), 10).await;
+    let (api, post) = (router(state.clone()), mailbox(state));
+    let message = json!({"name": "orders.paid", "key": "o-1", "annotations": {"trace.id": "ab"}});
+    let (status, sent) = send(&api, &message, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{sent}");
+    assert_eq!(sent["annotations"], json!({"trace.id": "ab"}));
+    let (_, batch) = call(&post, (Method::GET, FETCH), None, None).await;
+    assert_eq!(
+        batch["messages"][0]["annotations"],
+        json!({"trace.id": "ab"})
+    );
+    let bad = json!({"name": "a", "key": "k", "annotations": {"a b": "x"}});
+    let (status, body) = send(&api, &bad, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("annotation `a b`"), "{body}");
+    let (status, body) = call(&api, (Method::POST, "/api/v1/events"), Some(&message), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "an event has none: {body}");
+}

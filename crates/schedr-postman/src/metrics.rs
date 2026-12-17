@@ -27,6 +27,13 @@ pub struct BusLabel {
     pub bus: String,
 }
 
+/// A bus, and why what was read on it was dropped.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, EncodeLabelSet)]
+struct DroppedLabel {
+    bus: String,
+    why: String,
+}
+
 /// A bus's label with why a message read on it is unverified (decision note 75).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, EncodeLabelSet)]
 pub struct UnverifiedLabel {
@@ -49,10 +56,34 @@ pub struct Metrics {
     published: Family<BusLabel, Counter>,
     read: Family<BusLabel, Counter>,
     unverified: Family<UnverifiedLabel, Counter>,
-    dropped: Family<BusLabel, Counter>,
+    dropped: Family<DroppedLabel, Counter>,
     bus_failed: Family<BusLabel, Counter>,
     bus_waiting: Family<BusLabel, Gauge>,
     unrouted: Family<BusLabel, Counter>,
+}
+
+/// Why what was read on a bus was dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dropped {
+    /// Not a message's or a Parcel's JSON.
+    Unreadable,
+    /// Of a kind this version doesn't know (decision note 131).
+    UnknownKind,
+    /// A Parcel's, unverified.
+    Unverified,
+    /// On a topic it isn't for: a reserved one, or another federation's.
+    Misplaced,
+}
+
+impl Dropped {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::UnknownKind => "unknown_kind",
+            Self::Unverified => "unverified",
+            Self::Misplaced => "misplaced",
+        }
+    }
 }
 
 impl Metrics {
@@ -113,7 +144,7 @@ impl Metrics {
         );
         postman.register(
             "bus_dropped",
-            "What was read on a bus and isn't a message, or is on a reserved topic: dropped (decision note 73)",
+            "What was read on a bus and dropped, by why: unreadable (not a message or a Parcel), unknown_kind (of a newer version), unverified (a Parcel), misplaced (on a topic it isn't for) (decision notes 73 and 131)",
             metrics.dropped.clone(),
         );
         postman.register(
@@ -163,12 +194,26 @@ impl Metrics {
             .inc();
     }
 
-    pub(crate) fn dropped(&self, bus: &str) {
-        self.dropped.get_or_create(&bus_label(bus)).inc();
+    pub(crate) fn dropped(&self, bus: &str, why: Dropped) {
+        let label = DroppedLabel {
+            bus: bus.to_owned(),
+            why: why.label().to_owned(),
+        };
+        self.dropped.get_or_create(&label).inc();
     }
 
     pub(crate) fn unrouted(&self, bus: &str) {
         self.unrouted.get_or_create(&bus_label(bus)).inc();
+    }
+
+    /// How many messages and Parcels read on `bus` were dropped for `why`.
+    #[cfg(test)]
+    pub(crate) fn dropped_count(&self, bus: &str, why: Dropped) -> u64 {
+        let label = DroppedLabel {
+            bus: bus.to_owned(),
+            why: why.label().to_owned(),
+        };
+        self.dropped.get_or_create(&label).get()
     }
 
     /// How many messages published on `bus` no reader took.

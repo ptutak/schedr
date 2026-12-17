@@ -1,0 +1,16 @@
+title = "Annotations are part of a Parcel's content: its ID and the same key sent again"
+date = 2026-12-17
+by = "user"  # user, claude
+on = "D556"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+A Parcel's annotations are part of its content: a send without a `key=` with other annotations is
+another Parcel, and the same key (or `Idempotency-Key`) with other annotations is refused (409, or
+422). The ID of a Parcel without annotations is as before.
+'''
+history = "JOURNAL.md#DN134"
+changes = ["parcels/addressing/id"]
+diff = [
+  "-- `parcels/addressing/id` [built] (D549, DN118): A Parcel's ID is computed from the sending run, node and map index; a task's send from its task and map index, whether its cleanup sent it, and its `key=` when given, else its content (address, depot, `reply_to`, `in_reply_to`, data, `wait_for`) and which identical send of the attempt it is: a retry sends the same IDs whatever it refused, skipped or reordered, and the inbox drops the repeat; the same key with other content is refused (409).",
+  "+- `parcels/addressing/id` [decided R1.5.2n] (D549, DN118, DN134): A Parcel's ID is computed from the sending run, node and map index; a task's send from its task and map index, whether its cleanup sent it, and its `key=` when given, else its content (address, depot, `reply_to`, `in_reply_to`, data, annotations, `wait_for`) and which identical send of the attempt it is: a retry sends the same IDs whatever it refused, skipped or reordered, and the inbox drops the repeat; the same key with other content is refused (409).",
+]

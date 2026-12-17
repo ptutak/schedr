@@ -377,15 +377,17 @@ pub async fn run_messages<T: Transport>(
         name,
         key,
         data,
+        annotations,
         at,
     } = command;
     let data = given_event_data(data.as_deref())
         .map_err(|why| AppError::BadArgument(why.replace("--event-data", "--data")))?;
-    let request = PostEventRequest {
+    let request = schedr_api::views::SendMessageRequest {
         name: name.clone(),
         key: key.clone(),
         data: data.unwrap_or_default(),
         at: for_time(at.as_deref(), err)?,
+        annotations: annotated(annotations)?,
     };
     // One key for every try: a send whose answer was lost is queued once.
     let sent = client
@@ -403,6 +405,13 @@ pub async fn run_messages<T: Transport>(
         one_line(&sent.key)
     )?;
     Ok(())
+}
+
+/// The `--annotation`s given (decision 556).
+fn annotated(pairs: &[String]) -> Result<std::collections::BTreeMap<String, String>, AppError> {
+    schedr_model::annotations::Annotations::from_pairs(pairs)
+        .map(Into::into)
+        .map_err(|why| AppError::BadArgument(format!("--annotation: {why}")))
 }
 
 /// `schedr parcels ...` (decision 549, DN115).
@@ -423,6 +432,7 @@ pub async fn run_parcels<T: Transport>(
             depot,
             reply_to,
             data,
+            annotations,
             key,
             in_reply_to,
             wait_for,
@@ -436,6 +446,7 @@ pub async fn run_parcels<T: Transport>(
                 in_reply_to: in_reply_to.clone(),
                 key: key.clone(),
                 data: data.unwrap_or_default(),
+                annotations: annotated(annotations)?,
                 wait_for: wait_for.clone(),
             };
             // One key for every try: a send whose answer was lost is queued once.
@@ -468,6 +479,9 @@ pub async fn run_parcels<T: Transport>(
     }
     if let Some(answered) = &parcel.in_reply_to {
         writeln!(out, "  in reply to  {answered}")?;
+    }
+    for (key, value) in &parcel.annotations {
+        writeln!(out, "  annotation   {key}={}", one_line(value))?;
     }
     writeln!(out, "  state        {}", parcel.state)?;
     writeln!(out, "  sent         {}", parcel.sent_at)?;

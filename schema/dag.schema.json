@@ -1804,6 +1804,13 @@
               "$ref": "#/$defs/ParcelAddress",
               "description": "Where it goes."
             },
+            "annotations": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Value"
+              },
+              "description": "Its annotations, for programs carrying it on a bus (decision 556): each a text, a\nliteral or from upstream.",
+              "type": "object"
+            },
             "data": {
               "$ref": "#/$defs/Value",
               "description": "Its data: a literal or from upstream."

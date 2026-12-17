@@ -14,7 +14,7 @@ Parcel needs the receiving postman on 1.6.0. The release is 1.6.0.
 '''
 history = "JOURNAL.md#D556"  # <a id="D556"></a> starts its JOURNAL.md entry
 step = "R1.5.2n"  # the plan step that builds it; "later"; "n/a" for a rule
-code = []
+code = ["crates/schedr-model/src/annotations.rs", "crates/schedr-postman/src/bus.rs::BusMessage", "crates/schedr-master/src/dispatch/parcels.rs::resolve_annotations", "python/schedr/_annotations.py"]
 also = ["parcels"]
 changes = ["messages/bus/wire", "messages/sending/annotations", "parcels/addressing/annotations"]
 diff = [
@@ -23,3 +23,4 @@ diff = [
   "+- `messages/sending/annotations` [decided R1.5.2n] (D556): A message may carry annotations, given as `annotations=` where it is sent: at most 32, each a key of ASCII letters, digits, `-`, `_` and `.` (at most 64 bytes) to a text value (at most 1 KiB). They are kept in the outbox with it and travel in its signed JSON, for programs carrying it on a bus. The receiving postman terminates them: it verifies the envelope with them and delivers without them, so they decide no routing or trigger in a deployment and are neither stored nor shown there.",
   "+- `parcels/addressing/annotations` [decided R1.5.2n] (D556): A Parcel or a reply may carry annotations, as a message may (`messages/sending/annotations`): given as `annotations=` where it is sent, kept in the outbox, sent in its signed JSON for programs carrying it on a bus, and terminated by the receiving postman, never stored, shown or used by the receiving deployment. An annotated Parcel needs the receiving postman on 1.6.0 or later.",
 ]
+checked = 2026-12-17

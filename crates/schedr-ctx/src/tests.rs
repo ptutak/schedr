@@ -904,6 +904,7 @@ fn a_message_is_sent_with_an_events_arguments() {
     assert!(parsed.is_ok(), "{parsed:?}");
     // Outside a task it says so, past its arguments; data that isn't JSON before that.
     let send = |data: &str| TaskMessagesCommand::Send {
+        annotations: Vec::new(),
         name: "orders.paid".to_owned(),
         key: "o-1".to_owned(),
         data: Some(data.to_owned()),
@@ -961,6 +962,7 @@ fn a_parcel_is_sent_to_a_depot_or_as_a_reply() {
         assert!(Small::try_parse_from(&line).is_err(), "{line:?}");
     }
     let send = |data: &str| TaskParcelsCommand::Send {
+        annotations: Vec::new(),
         to: Some("acme/eu".to_owned()),
         depot: Some("inbox".to_owned()),
         reply_to: None,
@@ -986,6 +988,16 @@ fn a_parcel_is_sent_to_a_depot_or_as_a_reply() {
     );
     let bad = run(send("{not json"));
     assert!(bad.contains("--data"), "{bad}");
+    // Decision 556: an annotation is `key=value`, its key an event name's.
+    let mut annotated = send("{}");
+    if let TaskParcelsCommand::Send { annotations, .. } = &mut annotated {
+        annotations.push("trace".to_owned());
+    }
+    let bad = run(annotated);
+    assert!(
+        bad.contains("--annotation: annotation `trace`: give `key=value`"),
+        "{bad}"
+    );
 }
 
 /// `parcels/depots/uses`: a script reads the Parcels its reader took, as one line of JSON; a
@@ -1080,4 +1092,30 @@ fn a_lost_connection_says_how_whatever_its_kind() {
         lost(&io::Error::other("refused")),
         "talking to the task's agent: refused"
     );
+}
+
+/// Decision 556: `--annotation key=value`, repeated, goes into the request of a Parcel and of a
+/// message; none given, the request says nothing of them.
+#[test]
+fn annotations_given_go_into_the_request() {
+    let mut body = serde_json::json!({});
+    super::annotate(&mut body, &[]).unwrap();
+    assert_eq!(body, serde_json::json!({}));
+    let pairs = ["trace.id=ab".to_owned(), "by=x=y".to_owned()];
+    super::annotate(&mut body, &pairs).unwrap();
+    let given = serde_json::json!({"annotations": {"trace.id": "ab", "by": "x=y"}});
+    assert_eq!(body, given);
+    for line in [
+        &["parcels", "send", "--to", "acme/eu", "--depot", "d"][..],
+        &["messages", "send", "a", "--key", "k"][..],
+    ] {
+        let mut args = vec!["schedr-ctx"];
+        args.extend_from_slice(line);
+        args.extend_from_slice(&["--annotation", "a=1", "--annotation", "b=2"]);
+        let parsed = format!(
+            "{:?}",
+            <Small as clap::Parser>::try_parse_from(&args).unwrap()
+        );
+        assert!(parsed.contains(r#"["a=1", "b=2"]"#), "{parsed}");
+    }
 }

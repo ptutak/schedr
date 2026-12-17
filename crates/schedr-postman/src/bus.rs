@@ -7,6 +7,7 @@
 //! the sender, the payload's exact bytes and the topic or routing key, each prefixed by its
 //! length, so nothing can be moved between them nor the message replayed under another name.
 
+use schedr_model::annotations::Annotations;
 use std::collections::BTreeSet;
 use std::future::Future;
 
@@ -45,6 +46,10 @@ pub struct BusMessage {
     pub data: serde_json::Value,
     /// When its event happened.
     pub at: jiff::Timestamp,
+    /// Its annotations, for programs carrying it on a bus (decision 556). Written, never read: a
+    /// receiving postman verifies the bytes with them and drops them, whatever they hold.
+    #[serde(skip_deserializing, skip_serializing_if = "Annotations::is_empty")]
+    pub annotations: Annotations,
 }
 
 /// What a bus carries: the payload's bytes and the headers.
@@ -196,9 +201,10 @@ pub fn seal(
 
 /// What a Parcel topic carries (decision 549), its kind its tag: the same kind is its envelope's
 /// signed `schedr-kind`. Who sent it, or said a receipt, is its envelope's verified federation and
-/// sender, never written here.
+/// sender, never written here. A field this version doesn't know is ignored, signed as it is with
+/// the rest (decision note 131): the wire grows by fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ParcelWire {
     /// A Parcel to a depot.
     Parcel {
@@ -220,6 +226,9 @@ pub enum ParcelWire {
         data: serde_json::Value,
         /// When its sender stops repeating it.
         deadline: jiff::Timestamp,
+        /// Its annotations ([`BusMessage::annotations`]): written, never read.
+        #[serde(skip_deserializing, skip_serializing_if = "Annotations::is_empty")]
+        annotations: Annotations,
     },
     /// A reply, to the Parcel `in_reply_to`.
     Reply {
@@ -238,6 +247,9 @@ pub enum ParcelWire {
         data: serde_json::Value,
         /// When its sender stops repeating it.
         deadline: jiff::Timestamp,
+        /// Its annotations ([`BusMessage::annotations`]): written, never read.
+        #[serde(skip_deserializing, skip_serializing_if = "Annotations::is_empty")]
+        annotations: Annotations,
     },
     /// A probe: a Parcel's ID only, asking its state.
     Probe {
@@ -273,6 +285,9 @@ pub enum ParcelWire {
 }
 
 impl ParcelWire {
+    /// The kinds this version knows.
+    pub const KINDS: [&'static str; 4] = ["parcel", "reply", "probe", "receipt"];
+
     /// Its kind, as its envelope's `schedr-kind` says it.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
@@ -355,6 +370,8 @@ pub enum OpenedParcel {
     Unverified(Unverified),
     /// Not a Parcel topic's item: dropped, with why.
     Bad(String),
+    /// Verified, of a kind this version doesn't know (decision note 131): dropped, the kind.
+    UnknownKind(String),
     /// Verified: what it is, and the federation and sender its signature proves.
     Verified(Box<ParcelWire>, String, String),
 }
@@ -371,6 +388,11 @@ pub fn open_parcel(envelope: &Envelope, topic: &str, reader: &Reader<'_>) -> Ope
         && envelope.postman.as_deref() == Some(reader.id)
     {
         return OpenedParcel::Own;
+    }
+    if let Some(kind) = &envelope.kind
+        && !ParcelWire::KINDS.contains(&kind.as_str())
+    {
+        return OpenedParcel::UnknownKind(kind.clone());
     }
     let wire: ParcelWire = match serde_json::from_slice(&envelope.payload) {
         Ok(wire) => wire,
@@ -710,4 +732,4 @@ impl Bus for NoBus {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

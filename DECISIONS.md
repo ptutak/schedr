@@ -33,6 +33,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN134 | 2026-12-17 | user | adds to D556 | Annotations are part of a Parcel's content: its ID and the same key sent again |
 | DN133 | 2026-12-17 | user | corrects D443 | A replaced incarnation's hold counts from when it was last heard |
 | DN132 | 2026-12-16 | user | corrects D556 | Annotation keys named as event names are |
 | DN131 | 2026-12-16 | user | adds to D554 | Every Parcel topic item accepts fields it doesn't know; an unknown kind dropped and counted; test vectors for both |
@@ -175,7 +176,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 | D559 | 2026-12-16 | user | built R1.5.2f2 | wait-steps | What a wait was handed is stored with its kind |
 | D558 | 2026-12-16 | user | built R1.5.2f | state | Typed IDs, checked where they are read |
 | D557 | 2026-12-15 | user | planned (R1.5.2o) | parcels | Parcels and receipts: refused, a reading run's explicit refusal of its copy |
-| D556 | 2026-12-15 | user | planned (R1.5.2n) | messages | Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them |
+| D556 | 2026-12-15 | user | built R1.5.2n | messages | Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them |
 | D555 | 2026-12-15 | user | dropped | parcels | Depot names may hold # and : ; the release becomes 1.6.0 |
 | D554 | 2026-12-14 | user | planned (R1.5.2m) | messages | Messages and Parcels on a bus are a contract: JSON with signed headers, no version field, changed only additively |
 | D553 | 2026-12-14 | user | built R1.5.2b | messages | The postman binary ends with _exit, the one unsafe block of schedr-exit (B359) |

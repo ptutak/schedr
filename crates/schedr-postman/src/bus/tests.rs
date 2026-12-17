@@ -5,6 +5,7 @@ use super::*;
 
 fn message(id: &str) -> BusMessage {
     BusMessage {
+        annotations: schedr_model::annotations::Annotations::default(),
         id: id.to_owned(),
         name: "orders.paid".to_owned(),
         key: "o-1".to_owned(),
@@ -462,4 +463,102 @@ fn a_peers_key_signs_only_as_its_own_federation() {
         open_parcel(&as_acme, &topic, &reader("reader", None, &shared)),
         OpenedParcel::Verified(..)
     ));
+}
+
+/// What a Parcel topic carried, signed by `peer` as `kind` with `payload` as it is.
+pub(crate) fn signed_as(
+    peer: &Keys,
+    kind: &str,
+    payload: &serde_json::Value,
+    topic: &str,
+) -> Envelope {
+    let payload = serde_json::to_vec(payload).unwrap();
+    let signature = peer.sign(&signed_bytes(&Signed {
+        federation: "other",
+        sender: "x",
+        postman: "pp",
+        payload: &payload,
+        topic,
+        kind: Some(kind),
+    }));
+    Envelope {
+        payload,
+        federation: Some("other".to_owned()),
+        sender: Some("x".to_owned()),
+        postman: Some("pp".to_owned()),
+        key_id: key_id(&peer.public()),
+        signature: Some(base64::engine::general_purpose::STANDARD.encode(signature)),
+        kind: Some(kind.to_owned()),
+    }
+}
+
+/// Decision note 131: every kind accepts a field it doesn't know, annotations of any shape among
+/// them; a kind it doesn't know is told apart from what isn't a Parcel's.
+#[test]
+fn a_parcel_item_accepts_fields_it_doesnt_know_and_names_an_unknown_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = keys(&dir, "peer");
+    let peers = [Peer::new("other", &[peer.public()])];
+    let topic = parcel_topic("schedr-", "acme");
+    let open = |kind: &str, payload: &serde_json::Value| {
+        let envelope = signed_as(&peer, kind, payload, &topic);
+        open_parcel(&envelope, &topic, &reader("acme", None, &peers))
+    };
+    let to = serde_json::json!({"id": "p1", "to_federation": "acme", "to_sender": "us",
+        "deadline": "2026-12-17T10:00:00Z", "depot": "orders", "in_reply_to": "p0", "data": 1,
+        "parcel_id": "p1", "said": "read", "at": "2026-12-17T10:00:00Z"});
+    for kind in ParcelWire::KINDS {
+        let mut payload = to.clone();
+        payload["kind"] = kind.into();
+        payload["newer"] = serde_json::json!({"any": ["thing"]});
+        payload["annotations"] = serde_json::json!({"of any": 3});
+        let opened = open(kind, &payload);
+        assert!(
+            matches!(&opened, OpenedParcel::Verified(wire, ..) if wire.kind() == kind),
+            "{kind}: {opened:?}"
+        );
+    }
+    let mut payload = to;
+    payload["kind"] = "recall".into();
+    assert_eq!(
+        open("recall", &payload),
+        OpenedParcel::UnknownKind("recall".to_owned())
+    );
+}
+
+/// Decision 556: annotations travel in the signed JSON, one without them as before; a reader
+/// verifies the bytes with them and reads none, whatever their shape.
+#[test]
+fn a_messages_annotations_are_signed_and_never_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = keys(&dir, "peer");
+    let peers = [Peer::new("other", &[peer.public()])];
+    let annotated = BusMessage {
+        annotations: Annotations::from_pairs(&["trace.id=ab".to_owned()]).unwrap(),
+        ..message("m1")
+    };
+    let topic = kafka_topic("schedr-", "orders.paid");
+    let mut envelope = seal(&peer, ("other", "x", "pp"), &annotated, &topic).unwrap();
+    let json = String::from_utf8(envelope.payload.clone()).unwrap();
+    assert!(
+        json.ends_with(r#""annotations":{"trace.id":"ab"}}"#),
+        "{json}"
+    );
+    let bare = serde_json::to_string(&message("m1")).unwrap();
+    assert!(!bare.contains("annotations"), "{bare}");
+    let of = |envelope: &Envelope| open(envelope, &topic, &reader("acme", None, &peers));
+    // What an inbox is given has no field for them.
+    assert!(
+        matches!(of(&envelope), Opened::Message(m, None) if m.id == "m1"),
+        "{envelope:?}"
+    );
+    // Changed on the way: no longer what was signed.
+    envelope.payload = json.replace("ab", "cd").into_bytes();
+    assert!(
+        matches!(
+            of(&envelope),
+            Opened::Message(_, Some(Unverified::BadSignature))
+        ),
+        "{envelope:?}"
+    );
 }

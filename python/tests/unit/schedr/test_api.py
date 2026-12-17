@@ -201,8 +201,11 @@ def test_a_parcel_and_a_reply_are_sent_from_a_task() -> None:
         received_at=datetime(2026, 12, 8, tzinfo=UTC),
     )
     with task_context() as values:
-        sent = schedr.parcel("acme-eu/prod-eu", "orders", {"n": 2}, key="o-2")
-        reply = received.reply({"ok": True})
+        sent = schedr.parcel(
+            "acme-eu/prod-eu", "orders", {"n": 2}, key="o-2", annotations={"hop": "1"}
+        )
+        reply = received.reply({"ok": True}, annotations={"hop": "2"})
+        schedr.send("orders.paid", key="o-2", annotations={"hop": "3"})
         with pytest.raises(api.ApiError, match="400"):
             api.Client().parcel(None, "orders", 1)
     assert [p["id"] for p in values.sent_parcels] == [sent, reply]
@@ -210,6 +213,9 @@ def test_a_parcel_and_a_reply_are_sent_from_a_task() -> None:
     assert values.sent_parcels[0]["key"] == "o-2"
     assert values.sent_parcels[1]["reply_to"] == received.id
     assert values.sent_parcels[1]["data"] == {"ok": True}
+    # Decision 556: annotations, from a Parcel, a reply and a message.
+    assert [p["annotations"] for p in values.sent_parcels] == [{"hop": "1"}, {"hop": "2"}]
+    assert values.sent_messages[0]["annotations"] == {"hop": "3"}
 
 
 def test_a_parcel_goes_to_the_agent_as_the_api_takes_it() -> None:
@@ -224,3 +230,30 @@ def test_a_parcel_goes_to_the_agent_as_the_api_takes_it() -> None:
         "in_reply_to": "x",
         "wait_for": "read",
     }
+
+
+def test_a_task_context_checks_annotations_as_the_api_does() -> None:
+    """agy's review of R1.5.2n: a test passed what the API refuses."""
+    with task_context():
+        sent = schedr.send("orders.paid", key="o-1", annotations={"hop": "1"})
+        assert sent.annotations == {"hop": "1"}
+        with pytest.raises(TypeError, match="annotation `a b`"):
+            schedr.send("orders.paid", key="o-1", annotations={"a b": "1"})
+        with pytest.raises(TypeError, match="33 annotations, over the 32"):
+            schedr.parcel("a/b", "d", 1, annotations={f"k{i}": "" for i in range(33)})
+        # agy's second review: never made into annotations, nor left out.
+        odd: list[Any] = [["ab"], [], {1: "x"}]
+        for given in odd:
+            with pytest.raises(TypeError, match="annotation"):
+                schedr.send("orders.paid", key="o-1", annotations=given)
+        client = schedr.api.Client()
+        parcel = {"to": "a/b", "depot": "d", "data": 1, "annotations": {"hop": "1"}}
+        first = client.request("POST", "/api/v1/parcels", json=parcel, idempotency_key="k")
+        again = client.request("POST", "/api/v1/parcels", json=parcel, idempotency_key="k")
+        assert first == again
+        other = parcel | {"annotations": {"hop": "2"}}
+        with pytest.raises(api.ApiError, match="another Parcel"):
+            client.request("POST", "/api/v1/parcels", json=other, idempotency_key="k")
+        bad = parcel | {"annotations": {"a b": ""}}
+        with pytest.raises(api.ApiError, match="annotation `a b`"):
+            client.request("POST", "/api/v1/parcels", json=bad)

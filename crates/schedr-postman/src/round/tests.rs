@@ -331,6 +331,7 @@ fn listener(listened: &str, forms: &[&str]) -> ListenerView {
 fn message(id: &str, name: &str, key: &str) -> SentMessageView {
     let at = jiff::Timestamp::UNIX_EPOCH;
     SentMessageView {
+        annotations: schedr_model::annotations::Annotations::default(),
         id: id.to_owned(),
         name: name.to_owned(),
         key: key.to_owned(),

@@ -644,6 +644,19 @@ fn event_body(
     Ok(body)
 }
 
+/// Puts `pairs`, the `--annotation`s given, in `body` (decision 556).
+fn annotate(body: &mut Value, pairs: &[String]) -> Result<(), String> {
+    let annotations = schedr_model::annotations::Annotations::from_pairs(pairs)
+        .map_err(|why| format!("--annotation: {why}"))?;
+    if !annotations.is_empty() {
+        body["annotations"] = annotations
+            .iter()
+            .map(|(k, v)| (k, Value::from(v)))
+            .collect();
+    }
+    Ok(())
+}
+
 /// `schedr task-ctx messages send`: the message sent through the task's agent (decision note
 /// 69), the API's answer printed, as one line of JSON.
 ///
@@ -660,18 +673,16 @@ pub fn run_task_ctx_messages(
         name,
         key,
         data,
+        annotations,
         at,
         idempotency_key,
     } = command;
+    let mut body = event_body((name, key), data.as_deref(), at.as_deref(), err)?;
+    annotate(&mut body, annotations)?;
     let request = CtxRequest::ApiCall {
         method: "POST".to_owned(),
         path: "/api/v1/messages".to_owned(),
-        body: Some(event_body(
-            (name, key),
-            data.as_deref(),
-            at.as_deref(),
-            err,
-        )?),
+        body: Some(body),
         idempotency_key: idempotency_key.clone(),
     };
     let answer = api_call(env, version, &request, err)?;
@@ -692,56 +703,61 @@ pub fn run_task_ctx_parcels(
     version: &str,
     (out, err): (&mut impl Write, &mut impl Write),
 ) -> Result<(), String> {
-    let (to, depot, reply_to, data, key, in_reply_to, wait_for, idempotency_key) = match command {
-        TaskParcelsCommand::List => {
-            let mut stream = connect(env, Ctx::Task)?;
-            // In pages, each within one message, printed as one list.
-            let mut parcels = Vec::new();
-            loop {
-                let from = parcels.len();
-                let answer = call(&mut stream, version, &CtxRequest::ParcelsGet { from })?;
-                let more = matches!(answer, CtxAnswer::Parcels { more: true, .. });
-                match values(answer)? {
-                    Value::Array(page) if !page.is_empty() || !more => parcels.extend(page),
-                    // One Parcel (a reader without `all=True`): printed as it came.
-                    one @ Value::Object(_) if from == 0 && !more => {
-                        return out
-                            .write_all(format!("{one}\n").as_bytes())
-                            .map_err(|e| format!("can't write output: {e}"));
+    let (to, depot, reply_to, data, annotations, key, in_reply_to, wait_for, idempotency_key) =
+        match command {
+            TaskParcelsCommand::List => {
+                let mut stream = connect(env, Ctx::Task)?;
+                // In pages, each within one message, printed as one list.
+                let mut parcels = Vec::new();
+                loop {
+                    let from = parcels.len();
+                    let answer = call(&mut stream, version, &CtxRequest::ParcelsGet { from })?;
+                    let more = matches!(answer, CtxAnswer::Parcels { more: true, .. });
+                    match values(answer)? {
+                        Value::Array(page) if !page.is_empty() || !more => parcels.extend(page),
+                        // One Parcel (a reader without `all=True`): printed as it came.
+                        one @ Value::Object(_) if from == 0 && !more => {
+                            return out
+                                .write_all(format!("{one}\n").as_bytes())
+                                .map_err(|e| format!("can't write output: {e}"));
+                        }
+                        _ => {
+                            return Err(
+                                "the agent answered an empty page with more to come".to_owned()
+                            );
+                        }
                     }
-                    _ => {
-                        return Err("the agent answered an empty page with more to come".to_owned());
+                    if !more {
+                        break;
                     }
                 }
-                if !more {
-                    break;
-                }
+                let parcels = Value::Array(parcels);
+                return out
+                    .write_all(format!("{parcels}\n").as_bytes())
+                    .map_err(|e| format!("can't write output: {e}"));
             }
-            let parcels = Value::Array(parcels);
-            return out
-                .write_all(format!("{parcels}\n").as_bytes())
-                .map_err(|e| format!("can't write output: {e}"));
-        }
-        TaskParcelsCommand::Send {
-            to,
-            depot,
-            reply_to,
-            data,
-            key,
-            in_reply_to,
-            wait_for,
-            idempotency_key,
-        } => (
-            to,
-            depot,
-            reply_to,
-            data,
-            key,
-            in_reply_to,
-            wait_for,
-            idempotency_key,
-        ),
-    };
+            TaskParcelsCommand::Send {
+                to,
+                depot,
+                reply_to,
+                data,
+                annotations,
+                key,
+                in_reply_to,
+                wait_for,
+                idempotency_key,
+            } => (
+                to,
+                depot,
+                reply_to,
+                data,
+                annotations,
+                key,
+                in_reply_to,
+                wait_for,
+                idempotency_key,
+            ),
+        };
     let data =
         given_event_data(data.as_deref()).map_err(|why| why.replace("--event-data", "--data"))?;
     let mut body = serde_json::json!({"data": data.unwrap_or_default()});
@@ -757,6 +773,7 @@ pub fn run_task_ctx_parcels(
             body[name] = Value::String(value.clone());
         }
     }
+    annotate(&mut body, annotations)?;
     let request = CtxRequest::ApiCall {
         method: "POST".to_owned(),
         path: "/api/v1/parcels".to_owned(),

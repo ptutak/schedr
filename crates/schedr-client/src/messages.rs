@@ -34,7 +34,7 @@ impl<T: Transport> Client<T> {
     /// [`ClientError`] if the request fails or the answer doesn't read.
     pub async fn send_message(
         &self,
-        message: &PostEventRequest,
+        message: &schedr_api::views::SendMessageRequest,
     ) -> Result<schedr_api::views::SentMessageView, ClientError> {
         self.call(
             Method::Post,

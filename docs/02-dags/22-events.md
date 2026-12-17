@@ -129,7 +129,9 @@ schedr task-ctx messages send orders.paid --key order-123 --idempotency-key paid
 A message is an event: its name, key and data follow the same rules, and the same
 `Idempotency-Key` makes a retried send one message. Give it a stable key, such as an order's
 ID: a DAG listening for its name starts one run per key, wherever the message arrives.
-`schedr.asend` sends from a coroutine. In `task_context()` what a block sends is kept in
+`schedr.asend` sends from a coroutine. `annotations={"trace.id": ...}` (`--annotation KEY=VALUE`)
+adds short texts for the programs carrying the message on a bus, which no receiving deployment is
+given ([Annotations](26-parcels.md#annotations)). In `task_context()` what a block sends is kept in
 `values.sent_messages`.
 
 A deployment sends only under a name of its own, `[messages] sender` (ASCII letters, digits,
@@ -407,7 +409,8 @@ them: `group.id`, `enable.auto.commit`, `enable.auto.offset.store`, `acks` and
   recreated while others still flow isn't noticed: restart the postmen after recreating a topic.
 
 Each bus counts what it published (`schedr_postman_published{bus}`), read
-(`schedr_postman_read{bus}`), dropped (`schedr_postman_bus_dropped{bus}`), and failed calls
+(`schedr_postman_read{bus}`), dropped (`schedr_postman_bus_dropped{bus,why}`: `unreadable`, `unknown_kind` from a newer
+postman, an `unverified` Parcel, or `misplaced` on a topic it isn't for), and failed calls
 (`schedr_postman_bus_failed{bus}`, a warning at most once a minute).
 
 ## Starting a run

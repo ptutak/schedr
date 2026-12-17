@@ -21,6 +21,7 @@ from schedr import (
     ReceivedParcel,
     TimedOut,
     dag_ctx,
+    secrets,
     sensor,
     task,
     trigger,
@@ -451,3 +452,44 @@ def test_a_bad_literal_key_is_refused_at_definition() -> None:
         wait_for(orders.parcels("*/*", key="a\x01b"))
     with pytest.raises(TypeError, match="1 to 1024 bytes"), Dag("bad_node_key"):
         Parcel(to="acme/eu", depot="inbox", data=1, key="x" * 1025)
+
+
+def test_a_parcels_annotations_are_texts_or_references(validate: Any) -> None:
+    """Decision 556: for programs on the bus; each a literal string or from upstream."""
+    with Dag("send") as dag:
+        sent = Parcel(to="a/b", depot="d", data=1)
+        got = wait_for(sent.replies()).on(ReceivedParcel)
+        Parcel(reply_to=got, data=2, annotations={"trace.id": got.id, "by": "etl"}, task_id="back")
+    json = model(dag)
+    validate("Dag", json)
+    back = next(t for t in json["tasks"] if t["id"] == "back")
+    assert back["annotations"]["by"] == {"literal": "etl"}
+    assert "ref" in back["annotations"]["trace.id"]
+    assert any(e["to"] == "back" for e in json["edges"])
+
+
+@pytest.mark.parametrize(
+    ("annotations", "message"),
+    [
+        ({f"k{i}": "" for i in range(33)}, "33 annotations, over the 32 allowed"),
+        ({"a b": ""}, "annotation `a b`: event name"),
+        ({"a": 3}, "annotation `a` is a string or a reference, got 3"),
+        ({"a": "x" * 1025}, "annotation `a`: its value is 1025 bytes, over the 1024"),
+        ({"a": "x\0"}, "a string containing NUL"),
+        # agy's review of R1.5.2n: what the master refuses, refused where it is written.
+        ({3: "x"}, "annotation `3`: its name is a string"),
+        (["a=b"], "annotations are a mapping"),
+        ([], "annotations are a mapping"),
+    ],
+)
+def test_a_parcels_annotation_over_a_limit_is_refused(annotations: Any, message: str) -> None:
+    with Dag("bad"), pytest.raises(TypeError, match=message):
+        Parcel(to="a/b", depot="d", data=1, annotations=annotations)
+
+
+def test_a_parcels_annotation_is_no_secret_or_list() -> None:
+    """agy's review of R1.5.2n: the master refuses them; here they are refused as written."""
+    with Dag("bad"):
+        for given in ([dag_ctx.run.id], {"x": dag_ctx.run.id}, secrets["db"]["pw"]):
+            with pytest.raises(TypeError, match="annotation `a` is a string or a reference to one"):
+                Parcel(to="a/b", depot="d", data=1, annotations={"a": given})

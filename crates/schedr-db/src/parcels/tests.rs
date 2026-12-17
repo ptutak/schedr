@@ -111,6 +111,7 @@ static RUN_ID: std::sync::LazyLock<RunId> = std::sync::LazyLock::new(|| RunId::n
 
 fn parcel<'a>(id: &'a str, data: &'a serde_json::Value, awaits: Awaits) -> NewParcel<'a> {
     NewParcel {
+        annotations: &schedr_model::annotations::NONE,
         id,
         to_federation: "acme-eu",
         to_sender: "prod-eu",
@@ -3260,4 +3261,31 @@ async fn a_parcel_is_stored_with_the_rule_the_page_shows() {
         .unwrap();
     let shown = db.depots(10).await.unwrap()[0].read_by;
     assert_eq!((stored.as_str(), shown), ("all", ReadBy::All));
+}
+
+/// Decision 556: a Parcel's annotations are kept with it and given with it whole; another Parcel
+/// of its ID with others is another content (`parcels/addressing/id`).
+#[tokio::test]
+async fn a_parcels_annotations_are_part_of_its_content() {
+    let db = db().await;
+    let data = json!(1);
+    let annotations =
+        schedr_model::annotations::Annotations::from_pairs(&["hop=1".to_owned()]).unwrap();
+    let annotated = NewParcel {
+        annotations: &annotations,
+        ..parcel(ID, &data, Awaits::Delivered)
+    };
+    let now = ts("2026-12-07T10:00:00Z");
+    let sent = db.send_parcel(&annotated, "anna", None, now, 9).await;
+    assert!(matches!(sent.unwrap(), SentParcel::New(p) if p.annotations == annotations));
+    let again = db.send_parcel(&annotated, "anna", None, now, 9).await;
+    assert!(matches!(again.unwrap(), SentParcel::Again(_)));
+    let bare = parcel(ID, &data, Awaits::Delivered);
+    let bare = db.send_parcel(&bare, "anna", None, now, 9).await;
+    assert_eq!(bare.unwrap(), SentParcel::KeyTaken);
+    let due = db.parcels_due(9, now, REPEAT).await.unwrap();
+    let [Due::Whole(given)] = &due[..] else {
+        panic!("{due:?}")
+    };
+    assert_eq!(given.annotations, annotations);
 }

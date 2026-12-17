@@ -843,6 +843,7 @@ mod parcels {
 
     fn parcel<'a>(id: &'a str, data: &'a serde_json::Value, awaits: Awaits) -> NewParcel<'a> {
         NewParcel {
+            annotations: &schedr_model::annotations::NONE,
             id,
             to_federation: "acme-us",
             to_sender: "prod-us",

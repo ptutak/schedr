@@ -1339,6 +1339,7 @@ async fn a_round_closes_a_box_once_its_run_ended() {
         key: None,
         in_reply_to: None,
         data: &data,
+        annotations: &schedr_model::annotations::NONE,
         deadline: later(3600),
         run_id: Some(&RunId::new(run_id.as_str())),
         awaits: Awaits::Delivered,
@@ -1552,4 +1553,36 @@ async fn a_queued_instance_that_may_not_run_takes_nothing_and_waits_for_nothing(
                 .unwrap();
         assert_eq!(since, None, "{stopping}: no wait started");
     }
+}
+
+/// Decision 556: a node's annotations are literals or from upstream, read for the run and sent
+/// with its Parcel; one that isn't a text refuses it, saying which.
+#[tokio::test]
+async fn a_parcel_nodes_annotations_are_read_for_the_run() {
+    let run = json!({"ref": {"kind": "dag_ctx", "field": "run_id"}});
+    // agy's review of R1.5.2n: a time is read as the text it is shown as, as a key is.
+    let at = json!({"ref": {"kind": "dag_ctx", "field": "planned_for"}});
+    let annotated =
+        json!({"key": at, "annotations": {"at": at, "by": {"literal": "etl"}, "run.id": run}});
+    let (mut dispatcher, db, run_id) = sending(sending_dag(&annotated, 0)).await;
+    step(&mut dispatcher, ts(NOW)).await;
+    let id = parcel_ids(&db).await.remove(0);
+    let sent = db.sent_parcel(&id).await.unwrap().expect("queued");
+    let pairs: Vec<_> = sent.annotations.iter().collect();
+    let at = sent.key.as_deref().unwrap();
+    assert!(at.starts_with("2026-"), "{at}");
+    assert_eq!(
+        pairs,
+        [("at", at), ("by", "etl"), ("run.id", run_id.as_str())]
+    );
+
+    let number = json!({"annotations": {"n": {"literal": 3}}});
+    let (mut dispatcher, db, run_id) = sending(sending_dag(&number, 0)).await;
+    step(&mut dispatcher, ts(NOW)).await;
+    let attempts = db.task_attempts(&run_id, &id_of("start")).await.unwrap();
+    assert_eq!(attempts[0].error_kind.as_deref(), Some(PARCEL_REFUSED));
+}
+
+fn id_of(task: &str) -> schedr_model::TaskId {
+    id(task)
 }

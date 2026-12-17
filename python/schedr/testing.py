@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import parse_qsl
 
 from schedr import run_of
+from schedr._annotations import annotations_problem
 from schedr._model import (
     CommandKind,
     IdError,
@@ -261,8 +262,14 @@ def _fake_api(values: TestRunValues, caller: str) -> ApiCaller:
         addressed = body.get("to") is not None and body.get("depot") is not None
         if addressed == (body.get("reply_to") is not None):
             return 400, {"error": "a Parcel goes `to` a `depot`, or is a reply (`reply_to`)"}
+        if (problem := annotations_problem(body.get("annotations", {}))) is not None:
+            return 400, {"error": problem}
         if key is not None and ("parcel", key) in keys:
-            return 200, keys["parcel", key]
+            # As the API: the same key with another Parcel is refused.
+            first = keys["parcel", key]
+            if {"id": first["id"], **body, "state": first["state"]} != first:
+                return 422, {"error": "this `Idempotency-Key` was sent before with another Parcel"}
+            return 200, first
         stored: dict[str, object] = {"id": str(uuid.uuid7()), **body, "state": "sending"}
         values.sent_parcels.append(stored)
         if key is not None:
@@ -278,24 +285,17 @@ def _fake_api(values: TestRunValues, caller: str) -> ApiCaller:
             or not isinstance(body.get("key"), str)
         ):
             return 400, {"error": f"the {kind}: a name and a key"}
-        try:
-            validate_event_name(body["name"])
-        except IdError as error:
-            return 400, {"error": f"name: {error}"}
-        event_key = body["key"]
-        if not event_key or len(event_key.encode()) > MAX_KEY_BYTES or acts_on_display(event_key):
-            return 400, {
-                "error": f"key: an event's key has 1 to {MAX_KEY_BYTES} bytes and no control, "
-                "line-separator or bidirectional characters, got "
-                f"{len(event_key.encode())} bytes"
-            }
+        if (problem := _unsendable(body, kind)) is not None:
+            return 400, {"error": problem}
+        annotations = body.get("annotations", {})
         if key is not None and (kind, key) in keys:
             first = keys[kind, key]
             # As the API: the same key with another event (message) is refused.
-            same = (first["name"], first["key"], first["data"]) == (
+            same = (first["name"], first["key"], first["data"], first.get("annotations", {})) == (
                 body["name"],
                 body["key"],
                 body.get("data"),
+                annotations,
             ) and (body.get("at") is None or body.get("at") == first["at"])
             if not same:
                 return 422, {"error": f"this `Idempotency-Key` was sent before with another {kind}"}
@@ -313,12 +313,31 @@ def _fake_api(values: TestRunValues, caller: str) -> ApiCaller:
             values.posted_events.append(stored)
         else:
             stored["sent_at"] = now
+            if annotations:
+                stored["annotations"] = annotations
             values.sent_messages.append(stored)
         if key is not None:
             keys[kind, key] = stored
         return 201, stored
 
     return call
+
+
+def _unsendable(body: Mapping[str, Any], kind: str) -> str | None:
+    """Why the API refuses an event or a message: its name, its key or its annotations."""
+    try:
+        validate_event_name(body["name"])
+    except IdError as error:
+        return f"name: {error}"
+    key = body["key"]
+    if not key or len(key.encode()) > MAX_KEY_BYTES or acts_on_display(key):
+        return (
+            f"key: an event's key has 1 to {MAX_KEY_BYTES} bytes and no control, "
+            f"line-separator or bidirectional characters, got {len(key.encode())} bytes"
+        )
+    if kind == "event" and "annotations" in body:
+        return "an event has no annotations; a message has"
+    return annotations_problem(body.get("annotations", {}))
 
 
 def _notified(values: TestRunValues, body: object) -> tuple[int, object]:

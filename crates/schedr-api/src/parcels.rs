@@ -19,6 +19,8 @@ use schedr_db::parcels::{
 use serde::{Deserialize, Serialize};
 
 use schedr_model::RunId;
+use schedr_model::annotations::Annotations;
+use std::collections::BTreeMap;
 
 use crate::auth::User;
 use crate::error::ApiError;
@@ -58,6 +60,10 @@ pub struct SendParcelRequest {
     /// Its data.
     #[serde(default)]
     pub data: serde_json::Value,
+    /// Texts by name for the programs carrying it on a bus, which the receiving deployment isn't
+    /// given: at most 32, a key named as an event is, a value of at most 1,024 bytes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub annotations: BTreeMap<String, String>,
     /// The receipt that stops its repeats: `delivered` (the default) or `read`.
     #[serde(default)]
     pub wait_for: Option<String>,
@@ -112,6 +118,9 @@ pub struct SentParcelView {
     pub in_reply_to: Option<String>,
     /// Its data.
     pub data: serde_json::Value,
+    /// Its annotations, for programs carrying it on a bus.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub annotations: BTreeMap<String, String>,
     /// When it was sent.
     pub sent_at: jiff::Timestamp,
     /// When its sender stops repeating it.
@@ -139,6 +148,15 @@ const fn state_text(state: OutState) -> &'static str {
 fn view(parcel: OutParcel, receipts: Vec<ReceiptView>) -> SentParcelView {
     let mut data = parcel.data;
     schedr_config::masked::mask_data(&mut data);
+    // An annotation is hidden whole where its name says it is a secret, as a field of the data is.
+    let annotation = |(key, value): (&str, &str)| {
+        let shown = if !value.is_empty() && schedr_config::masked::names_secret_in_words(key) {
+            schedr_config::masked::MASK.to_owned()
+        } else {
+            schedr_config::masked::mask_text(value)
+        };
+        (key.to_owned(), shown)
+    };
     SentParcelView {
         id: parcel.id,
         to: format!("{}/{}", parcel.to_federation, parcel.to_sender),
@@ -146,6 +164,7 @@ fn view(parcel: OutParcel, receipts: Vec<ReceiptView>) -> SentParcelView {
         key: parcel.key.as_deref().map(schedr_config::masked::mask_text),
         in_reply_to: parcel.in_reply_to,
         data,
+        annotations: parcel.annotations.iter().map(annotation).collect(),
         sent_at: parcel.sent_at,
         deadline: parcel.deadline,
         state: state_text(parcel.state).to_owned(),
@@ -271,6 +290,7 @@ pub async fn send_parcel(
                 .to_owned(),
         ));
     }
+    let annotations = crate::messages::checked_annotations(request.annotations.clone())?;
     if let Some(refused) = data_refusal(&state, &request.data) {
         return Err(refused);
     }
@@ -303,6 +323,7 @@ pub async fn send_parcel(
         key: request.key.as_deref(),
         in_reply_to: in_reply_to.as_deref(),
         data: &request.data,
+        annotations: &annotations,
         deadline: now
             .checked_add(state.messages.outbox_max_age)
             .unwrap_or(jiff::Timestamp::MAX),
@@ -522,6 +543,9 @@ pub struct OutItem {
     /// Its data; none for a probe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<serde_json::Value>,
+    /// Its annotations, for programs carrying it on a bus (decision 556); none for a probe.
+    #[serde(default, skip_serializing_if = "Annotations::is_empty")]
+    pub annotations: Annotations,
     /// When its sender stops repeating it.
     pub deadline: jiff::Timestamp,
 }
@@ -552,6 +576,7 @@ fn out_item(due: Due) -> OutItem {
             key: parcel.key,
             in_reply_to: parcel.in_reply_to,
             data: Some(parcel.data),
+            annotations: parcel.annotations,
             deadline: parcel.deadline,
         },
         Due::Probe {
@@ -568,6 +593,7 @@ fn out_item(due: Due) -> OutItem {
             key: None,
             in_reply_to: None,
             data: None,
+            annotations: Annotations::default(),
             deadline,
         },
     }

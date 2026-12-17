@@ -10,6 +10,7 @@
 //! (decision note 101), so a late repeat is never stored again.
 
 use jiff::{SignedDuration, Timestamp};
+use schedr_model::annotations::Annotations;
 use schedr_model::{RunId, TaskId};
 
 use crate::database::{Database, DbError};
@@ -231,6 +232,8 @@ pub struct NewParcel<'a> {
     pub in_reply_to: Option<&'a str>,
     /// Its data.
     pub data: &'a serde_json::Value,
+    /// Its annotations, for programs carrying it on a bus (decision 556).
+    pub annotations: &'a Annotations,
     /// When its sender stops repeating it (decision note 101).
     pub deadline: Timestamp,
     /// The run whose reply box it opens, if a run sent it.
@@ -256,6 +259,8 @@ pub struct OutParcel {
     pub in_reply_to: Option<String>,
     /// Its data.
     pub data: serde_json::Value,
+    /// Its annotations, for programs carrying it on a bus (decision 556).
+    pub annotations: Annotations,
     /// When it was sent.
     pub sent_at: Timestamp,
     /// When its sender stops repeating it.
@@ -545,10 +550,24 @@ pub(crate) type OutRow = (
     String,
     String,
     String,
+    String,
 );
 
 pub(crate) fn out_parcel(
-    (id, to_federation, to_sender, depot, key, in_reply_to, data, sent_at, deadline, state, awaits): OutRow,
+    (
+        id,
+        to_federation,
+        to_sender,
+        depot,
+        key,
+        in_reply_to,
+        data,
+        annotations,
+        sent_at,
+        deadline,
+        state,
+        awaits,
+    ): OutRow,
 ) -> Result<OutParcel, DbError> {
     Ok(OutParcel {
         id,
@@ -558,6 +577,7 @@ pub(crate) fn out_parcel(
         key,
         in_reply_to,
         data: from_json("parcels_out.data", &data)?,
+        annotations: from_json("parcels_out.annotations", &annotations)?,
         sent_at: parse_time("parcels_out.sent_at", &sent_at)?,
         deadline: parse_time("parcels_out.deadline", &deadline)?,
         state: OutState::parse(&state)?,
@@ -567,10 +587,10 @@ pub(crate) fn out_parcel(
 
 // `send_parcel`'s statements.
 pub(crate) const SEND_BY_ID: &str = "SELECT id{text}, to_federation, to_sender, depot, key, \
-    in_reply_to{text}, data{text}, {ts<}sent_at{>ts}, {ts<}deadline{>ts}, state, awaits \
+    in_reply_to{text}, data{text}, annotations{text}, {ts<}sent_at{>ts}, {ts<}deadline{>ts}, state, awaits \
     FROM parcels_out WHERE id = $1{uuid}";
 const SEND_BY_KEY: &str = "SELECT id{text}, to_federation, to_sender, depot, key, \
-    in_reply_to{text}, data{text}, {ts<}sent_at{>ts}, {ts<}deadline{>ts}, state, awaits \
+    in_reply_to{text}, data{text}, annotations{text}, {ts<}sent_at{>ts}, {ts<}deadline{>ts}, state, awaits \
     FROM parcels_out WHERE sent_by = $1 AND request_key = $2";
 /// The Parcels still repeating at `$1`, none past its deadline: what `[parcels] outbox_max`
 /// counts (decision note 105; messages keep their own limit).
@@ -594,8 +614,8 @@ macro_rules! mark_sender {
 }
 const SEND_INSERT: &str = "INSERT INTO parcels_out (id, to_federation, to_sender, depot, key, \
     in_reply_to, data, sent_at, deadline, sent_by, run_id, awaits, state, tries, \
-    next_try_at, request_key) VALUES ($1{uuid}, $2, $3, $4, $5, $6{uuid}, $7{json}, \
-    $8{ts}, $9{ts}, $10, $11{uuid}, $12, 'sending', 0, $8{ts}, $13) ON CONFLICT DO NOTHING";
+    next_try_at, request_key, annotations) VALUES ($1{uuid}, $2, $3, $4, $5, $6{uuid}, \
+    $7{json}, $8{ts}, $9{ts}, $10, $11{uuid}, $12, 'sending', 0, $8{ts}, $13, $14{json}) ON CONFLICT DO NOTHING";
 
 impl Database {
     /// Queues `parcel` for `sent_by` at `now` (decision 549), once per ID and per `request_key`
@@ -622,9 +642,11 @@ impl Database {
                 && stored.key.as_deref() == parcel.key
                 && stored.in_reply_to.as_deref() == parcel.in_reply_to
                 && &stored.data == parcel.data
+                && &stored.annotations == parcel.annotations
                 && stored.awaits == parcel.awaits
         };
         let data = to_json(parcel.data);
+        let annotations = to_json(parcel.annotations);
         let found: Result<SentParcel, DbError> = in_tx!(self, |tx, backend| {
             let earlier = |row: Option<OutRow>| -> Result<Option<SentParcel>, DbError> {
                 row.map(|row| {
@@ -675,6 +697,7 @@ impl Database {
                         .bind(parcel.run_id)
                         .bind(parcel.awaits.as_str())
                         .bind(request_key)
+                        .bind(&annotations)
                         .execute(&mut *tx)
                         .await?
                         .rows_affected();
@@ -729,7 +752,7 @@ impl Database {
         const STOP: &str = "UPDATE parcels_out SET next_try_at = NULL \
             WHERE next_try_at IS NOT NULL AND deadline <= $1{ts}";
         const DUE: &str = "SELECT id{text}, to_federation, to_sender, depot, key, \
-            in_reply_to{text}, data{text}, {ts<}sent_at{>ts}, {ts<}deadline{>ts}, state, awaits, \
+            in_reply_to{text}, data{text}, annotations{text}, {ts<}sent_at{>ts}, {ts<}deadline{>ts}, state, awaits, \
             tries, carried FROM parcels_out WHERE next_try_at <= $1{ts} ORDER BY next_try_at, id \
             LIMIT $2";
         const TRIED: &str = "UPDATE parcels_out SET tries = $1, \
@@ -742,6 +765,7 @@ impl Database {
             Option<String>,
             Option<String>,
             Option<String>,
+            String,
             String,
             String,
             String,
@@ -767,7 +791,7 @@ impl Database {
             let mut by_tries: std::collections::BTreeMap<i32, Vec<&str>> =
                 std::collections::BTreeMap::new();
             for row in &rows {
-                by_tries.entry(row.11).or_default().push(row.0.as_str());
+                by_tries.entry(row.12).or_default().push(row.0.as_str());
             }
             for (tries, ids) in by_tries {
                 let tries = tries.saturating_add(1);
@@ -786,9 +810,10 @@ impl Database {
             .map(|row| {
                 let parcel = out_parcel((
                     row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9, row.10,
+                    row.11,
                 ))?;
                 // Whole until delivered, and until every bus of its postman took it (B340).
-                Ok(if parcel.state == OutState::Sending || !row.12 {
+                Ok(if parcel.state == OutState::Sending || !row.13 {
                     Due::Whole(parcel)
                 } else {
                     Due::Probe {

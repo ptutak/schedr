@@ -9,6 +9,7 @@ use crate::bus::{self, OpenedParcel, ParcelWire, Peer};
 
 fn out(kind: &str, id: &str, to: (&str, &str), depot: Option<&str>) -> OutItem {
     OutItem {
+        annotations: schedr_model::annotations::Annotations::default(),
         kind: kind.to_owned(),
         id: id.to_owned(),
         to_federation: to.0.to_owned(),
@@ -153,11 +154,19 @@ async fn a_parcel_is_published_signed_on_the_addressed_federations_topic() {
             ],
         );
     });
+    // Annotated (decision 556): its annotations go on the bus with it.
+    let annotated = schedr_model::annotations::Annotations::from_pairs(&["hop=1".to_owned()]);
+    fake.with(|b| b.parcels_out.get_mut("eu").unwrap()[0].annotations = annotated.unwrap());
     let own = keys(&dir, "own");
     let public = own.public();
     let kafka = FakeBus::default();
     let mut postman = bus_postman(&fake, &[("kafka", &kafka)], own, Vec::new(), 100);
     postman.round(Instant::now()).await;
+    let payload = kafka.with(|w| String::from_utf8(w.published[0].2.payload.clone()).unwrap());
+    assert!(
+        payload.contains(r#""annotations":{"hop":"1"}"#),
+        "{payload}"
+    );
     assert_eq!(
         kafka.with(|w| w.parcel_topic.clone()),
         Some("schedr-.post.acme".to_owned())
@@ -208,6 +217,7 @@ async fn a_peers_parcel_is_delivered_answered_and_done_with() {
     );
     let topic = bus::parcel_topic("schedr-", "acme");
     let wire = ParcelWire::Parcel {
+        annotations: schedr_model::annotations::Annotations::default(),
         id: "p1".to_owned(),
         to_federation: "acme".to_owned(),
         to_sender: "prod-us".to_owned(),
@@ -353,6 +363,39 @@ async fn an_unverified_parcel_is_dropped() {
     postman.round(Instant::now()).await;
     assert_eq!(fake.0.lock().unwrap().parcels_in, vec![]);
     assert_eq!(kafka.with(|w| w.done.clone()), [5]);
+    let dropped = |why| postman.metrics.dropped_count("kafka", why);
+    assert_eq!(dropped(crate::metrics::Dropped::Unverified), 1);
+    assert_eq!(dropped(crate::metrics::Dropped::UnknownKind), 0);
+}
+
+/// Decision note 130: an item of a kind this version doesn't know is dropped, counted as such,
+/// the bus done with it; one it can't read at all as unreadable.
+#[tokio::test]
+async fn an_item_of_an_unknown_kind_is_dropped_and_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    fake.with(|b| {
+        b.sender.insert("us".to_owned(), "prod-us".to_owned());
+    });
+    let kafka = FakeBus::default();
+    let peer = keys(&dir, "peer");
+    let peers = vec![Peer::new("other", &[peer.public()])];
+    let own = keys(&dir, "own");
+    let mut postman = bus_postman(&fake, &[("kafka", &kafka)], own, peers, 100);
+    let topic = bus::parcel_topic("schedr-", "acme");
+    // Both verified: the second's payload is another kind's.
+    for (handle, kind, payload) in [(5, "recall", "recall"), (6, "parcel", "probe")] {
+        let payload = serde_json::json!({"kind": payload, "id": "p1", "to_federation": "acme",
+            "to_sender": "prod-us", "deadline": "2026-12-17T10:00:00Z"});
+        let odd = crate::bus::tests::signed_as(&peer, kind, &payload, &topic);
+        kafka.incoming(handle, &topic, odd);
+    }
+    postman.round(Instant::now()).await;
+    assert_eq!(fake.0.lock().unwrap().parcels_in, vec![]);
+    assert_eq!(kafka.with(|w| w.done.clone()), [5, 6]);
+    let dropped = |why| postman.metrics.dropped_count("kafka", why);
+    assert_eq!(dropped(crate::metrics::Dropped::UnknownKind), 1);
+    assert_eq!(dropped(crate::metrics::Dropped::Unreadable), 1);
 }
 
 /// A Parcel's data is any JSON, `null` too: its outbox writes it `"data": null`, which reads
@@ -523,6 +566,7 @@ async fn a_deployment_put_off_gets_no_parcels_meanwhile() {
         .unwrap();
     postman.known[at].calls_until = Some(now + Duration::from_secs(60));
     let wire = ParcelWire::Parcel {
+        annotations: schedr_model::annotations::Annotations::default(),
         id: "p1".to_owned(),
         to_federation: "acme".to_owned(),
         to_sender: "prod-us".to_owned(),
@@ -634,6 +678,7 @@ async fn a_deployment_silent_this_round_gets_no_parcels() {
         b.down.insert("us".to_owned());
     });
     let wire = ParcelWire::Parcel {
+        annotations: schedr_model::annotations::Annotations::default(),
         id: "p1".to_owned(),
         to_federation: "acme".to_owned(),
         to_sender: "prod-us".to_owned(),
@@ -683,6 +728,7 @@ async fn a_deployment_refusing_messages_still_gets_parcels() {
         .unwrap();
     postman.known[at].out_until = Some(now + Duration::from_secs(600));
     let wire = ParcelWire::Parcel {
+        annotations: schedr_model::annotations::Annotations::default(),
         id: "p1".to_owned(),
         to_federation: "acme".to_owned(),
         to_sender: "prod-us".to_owned(),

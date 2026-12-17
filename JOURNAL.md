@@ -5554,3 +5554,21 @@ Kubernetes; on 2026-12-16 they chose AppRole and a token file (option A) as a st
 Not chosen: AppRole alone (every other method left out); client certificates (no one asked); the
 secret ID or the token as a configuration value, from the environment too (read once, it can't be
 rotated).
+
+### <a id="DN134"></a>2026-12-17: Annotations are part of a Parcel's content: its ID and the same key sent again (decision note 134; adds to D556)
+
+Building R1.5.2n, the question was what a repeat with other annotations is. The user took option A of
+Claude's three: annotations are part of a Parcel's content, as its data is. The same key with others
+is refused (409), and a send without a key has another ID. A Parcel without annotations keeps the ID
+it had, so nothing sent before the upgrade is sent twice. A message's `Idempotency-Key` sent again
+with others is refused (422) as with another event.
+
+Not chosen: annotations left out of the content (a retry that changed them would be taken for the
+same Parcel, the new ones silently dropped); only the first ones kept, with a warning (the same loss,
+said).
+
+Small decisions while building it, the user may overrule: an annotation whose name says it is a
+secret is shown masked whole on a Parcel's pages; a message's answer repeats them to its sender as
+they were given, as it does its data; a 1.5 postman beside a 1.6 server sends a message without them
+and can't read a batch holding an annotated Parcel, so the guide says to upgrade the postmen first
+(nobody runs schedr yet).

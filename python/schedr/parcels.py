@@ -13,13 +13,14 @@ from __future__ import annotations
 import enum
 import sys
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Final, Protocol, Self, overload
 
 from schedr import _build
 from schedr import outcomes as _outcomes
+from schedr._annotations import annotations_problem
 from schedr._model import (
     DagDepot,
     DagReplies,
@@ -34,7 +35,7 @@ from schedr._model import (
 )
 from schedr._model.parcels import READER_MOST
 from schedr._model.registry import location_for
-from schedr._model.values import LiteralValue, Value
+from schedr._model.values import LiteralValue, RefValue, SecretRef, Value
 from schedr._serialization.describe import describe
 from schedr.event_triggers import key_problem
 from schedr.outcomes import Data, TimedOut
@@ -424,7 +425,12 @@ class ReceivedParcel[T = Json]:
     received_at: datetime
 
     def reply(
-        self, data: object = None, *, key: str | None = None, wait_for: str | None = None
+        self,
+        data: object = None,
+        *,
+        key: str | None = None,
+        wait_for: str | None = None,
+        annotations: Mapping[str, str] | None = None,
     ) -> str:
         """Answers it from a task: a new Parcel to its sender, ``in_reply_to`` its ID.
 
@@ -435,16 +441,30 @@ class ReceivedParcel[T = Json]:
             data: The reply's data, JSON.
             key: Its key, your own.
             wait_for: ``"read"`` to repeat it until read; ``"delivered"`` by default.
+            annotations: Texts by name for the programs carrying it on a bus.
 
         Returns:
             The reply's ID, once it is queued.
         """
         from schedr.api import Client  # noqa: PLC0415 (the API only when a task replies)
 
-        return Client().parcel(None, None, data, key=key, reply_to=self.id, wait_for=wait_for)
+        return Client().parcel(
+            None,
+            None,
+            data,
+            key=key,
+            reply_to=self.id,
+            wait_for=wait_for,
+            annotations=annotations,
+        )
 
     async def areply(
-        self, data: object = None, *, key: str | None = None, wait_for: str | None = None
+        self,
+        data: object = None,
+        *,
+        key: str | None = None,
+        wait_for: str | None = None,
+        annotations: Mapping[str, str] | None = None,
     ) -> str:
         """:meth:`reply` from a coroutine: run in a thread, the loop goes on meanwhile.
 
@@ -452,13 +472,16 @@ class ReceivedParcel[T = Json]:
             data: The reply's data, JSON.
             key: Its key, your own.
             wait_for: ``"read"`` to repeat it until read; ``"delivered"`` by default.
+            annotations: Texts by name for the programs carrying it on a bus.
 
         Returns:
             The reply's ID, once it is queued.
         """
         import asyncio  # noqa: PLC0415 (only a coroutine replying needs it)
 
-        return await asyncio.to_thread(self.reply, data, key=key, wait_for=wait_for)
+        return await asyncio.to_thread(
+            self.reply, data, key=key, wait_for=wait_for, annotations=annotations
+        )
 
 
 class Delivered(Data, frozen=True):
@@ -670,6 +693,7 @@ def Parcel(  # noqa: N802 (a node, named as one; the documented arguments)
     reply_to: object = None,
     key: object = None,
     in_reply_to: object = None,
+    annotations: Mapping[str, object] | None = None,
     wait_for: type[Delivered] | type[Read] = Delivered,
     max_wait: timedelta | None = None,
     task_id: str | None = None,
@@ -690,6 +714,9 @@ def Parcel(  # noqa: N802 (a node, named as one; the documented arguments)
         reply_to: For a reply: the received Parcel it answers, upstream.
         key: Its key, the author's own: a string or a reference.
         in_reply_to: The Parcel it refers to: an ID or a reference.
+        annotations: Texts by name for the programs carrying it on a bus, never given to the
+            receiving deployment: 32 at most, a name as an event's, each a string (1,024 bytes
+            at most) or a reference to one.
         wait_for: ``Delivered`` (the default) or ``Read``.
         max_wait: How long it waits; the master's ``[sensors] default_max_wait`` if not given.
         task_id: Its ID; ``parcel_<depot>`` (``reply`` for a reply), numbered from the second
@@ -728,6 +755,7 @@ def Parcel(  # noqa: N802 (a node, named as one; the documented arguments)
         ):
             raise TypeError(f"Parcel: {problem}")
         common[name] = value
+    annotated = _annotations({} if annotations is None else annotations, upstream)
     node = builder.qualified(task_id) if task_id is not None else _free_id(builder, base)
     members: tuple[type, ...] = (
         (Delivered, TimedOut) if wait_for is Delivered else (Read, PartlyRead, TimedOut)
@@ -742,6 +770,7 @@ def Parcel(  # noqa: N802 (a node, named as one; the documented arguments)
         node,
         ParcelKind(
             data=_build.to_value(data, "Parcel data", upstream),
+            annotations=annotated,
             wait_for="read" if wait_for is Read else "delivered",
             **common,  # type: ignore[arg-type]
         ),
@@ -753,6 +782,34 @@ def Parcel(  # noqa: N802 (a node, named as one; the documented arguments)
     for up, on in dict.fromkeys(upstream):
         builder.add_edge(up, node, EdgeKind.DATA, on)
     return SentParcel(node, dag=builder)  # type: ignore[return-value]
+
+
+def _annotations(given: Mapping[str, object], upstream: list[_build.Upstream]) -> dict[str, Value]:
+    """A node's annotations (decision 556), refused where they are given, as its key is.
+
+    Raises:
+        TypeError: For one over a limit, a name that isn't an event name's, or a value that is
+            neither a string nor a reference.
+    """
+    if not isinstance(given, Mapping):
+        raise TypeError(f"Parcel: annotations are a mapping of names to texts, got {given!r}")
+    values: dict[str, Value] = {}
+    texts: dict[object, object] = {}
+    for name, what in given.items():
+        value = _build.to_value(what, f"Parcel annotations[{name!r}]", upstream)
+        if isinstance(value, LiteralValue):
+            texts[name] = value.value
+        elif isinstance(value, RefValue) and not isinstance(value.reference, SecretRef):
+            texts[name] = ""  # read for the run, and checked then
+        else:
+            raise TypeError(
+                f"Parcel: annotation `{name}` is a string or a reference to one, never a secret "
+                f"or a t-string, got {what!r}"
+            )
+        values[name] = value
+    if (problem := annotations_problem(texts)) is not None:
+        raise TypeError(f"Parcel: {problem}")
+    return values
 
 
 def _parcel_id(text: str, where: str) -> str:

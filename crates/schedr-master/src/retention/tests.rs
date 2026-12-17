@@ -186,6 +186,7 @@ async fn a_pass_ages_parcels_with_the_inbox_and_forgets_what_no_one_may_ask_of()
         key: None,
         in_reply_to: None,
         data: &data,
+        annotations: &schedr_model::annotations::NONE,
         deadline: "2026-11-02T00:00:00Z".parse().unwrap(),
         run_id: None,
         awaits: schedr_db::parcels::Awaits::Delivered,

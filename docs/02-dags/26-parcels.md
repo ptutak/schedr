@@ -33,6 +33,7 @@ sent = Parcel(to="acme-eu/prod-eu", depot="orders", data=order, key="order-1")
 | `data` | JSON, or a reference to an upstream output; at most `[events] max_size` (1 MiB) and 100 levels deep. |
 | `key` | Your own key: a string or a reference. Readers can select by it. |
 | `in_reply_to` | A Parcel ID this one refers to. |
+| `annotations` | Texts by name for the programs carrying it on a bus ([Annotations](#annotations)). |
 | `wait_for` | `Delivered` (the default) or `Read`: the receipt it waits for. |
 | `max_wait` | How long it waits; `[sensors] default_max_wait` if not given. |
 | `reply_to` | For a reply: the received Parcel it answers, upstream. Not with `to` or `depot`. |
@@ -71,7 +72,7 @@ and answers a Parcel it was handed with `parcel.reply(data)`. Both return the Pa
 it is in the outbox, and wait for nothing; the Parcel is repeated until its receipt as a node's
 is. A retried task sends the same Parcels under the same IDs, so the receiving deployment
 stores each once. A Parcel's ID comes from the task and its `key=` when it has one, else from
-its content (where it goes and its data) and which identical send of the attempt it is, so a
+its content (where it goes, its data and its annotations) and which identical send of the attempt it is, so a
 retry may refuse, skip or reorder sends and still match. A Parcel is one Parcel however often it
 is sent only with a key, or with content a retry rebuilds the same:
 
@@ -92,6 +93,33 @@ A script sends with `schedr-ctx parcels send --to acme-eu/prod-eu --depot orders
 '{"sku":"A-1"}'` (or `--reply-to <id>` for a reply), which prints the Parcel's ID. A person, or
 a system outside schedr, sends with `schedr parcels send` (the same options, through
 `POST /api/v1/parcels`) and follows one with `schedr parcels show <id>`.
+
+### Annotations
+
+A Parcel, a reply or a message may carry **annotations**: short texts by name, for the programs
+that carry it between federations (a bridge, a proxy, a monitor reading the bus), as headers are
+for an HTTP proxy.
+
+```python
+Parcel(to="acme-eu/prod-eu", depot="orders", data=order, annotations={"trace.id": trace})
+schedr.parcel("acme-eu/prod-eu", "orders", order, annotations={"priority": "high"})
+parcel.reply({"ok": True}, annotations={"trace.id": trace})
+```
+
+From a command line: `--annotation trace.id=ab12`, repeated for more. In a node, a value is a
+string or a reference to one.
+
+- At most 32, each named as an event is (ASCII letters, digits, `-`, `_` and `.` between
+  non-empty parts, at most 200 characters), each value at most 1,024 bytes.
+- They travel in the signed JSON, so a program on the bus can read them and can't change them
+  unnoticed. Don't put a secret there.
+- **The receiving deployment never sees them:** its postman checks the signature with them and
+  delivers without them. What the receiving DAG needs goes in `data`.
+- They are part of what a Parcel is: the same key with other annotations is refused, as with
+  other data.
+
+An annotated Parcel needs the postmen on both sides on 1.6.0 or later: an older one can't read
+it, and its sender times out. Upgrade the postmen before you use annotations.
 
 ## Receiving: depots and readers
 

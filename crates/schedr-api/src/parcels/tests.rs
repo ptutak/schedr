@@ -694,3 +694,40 @@ async fn a_parcel_told_carried_stops_going_out_whole() {
     assert_eq!(status, StatusCode::OK);
     assert!(carried(&sending.db).await);
 }
+
+/// Decision 556: a Parcel's annotations are given to the postman with it; shown masked; a probe
+/// has none.
+#[tokio::test]
+async fn a_parcels_annotations_are_checked_and_given_to_the_postman() {
+    let state = state(Some("prod-us"), 10).await;
+    let (api, post) = (router(state.clone()), mailbox(state));
+    let mut parcel = json!({"to": "acme-eu/prod-eu", "depot": "orders",
+        "annotations": {"trace.id": "ab", "note": "password=hunter22", "api_key": "sk-1"}});
+    let (status, sent) = send(&api, &parcel, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{sent}");
+    assert_eq!(sent["annotations"]["trace.id"], "ab");
+    assert!(!sent.to_string().contains("hunter22"), "{sent}");
+    assert!(!sent.to_string().contains("sk-1"), "{sent}");
+    let (_, batch) = call(&post, (Method::GET, OUT), None, None).await;
+    assert_eq!(batch["items"][0]["annotations"], parcel["annotations"]);
+    parcel["annotations"] = json!({"a": "x".repeat(1025)});
+    let (status, body) = send(&api, &parcel, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("over the 1024 allowed"), "{body}");
+    // agy's review of R1.5.2n: the most there may be, each byte of a value escaped.
+    let most: serde_json::Map<String, serde_json::Value> = (0..32)
+        .map(|n| (format!("{n:a>200}"), json!("\u{1}".repeat(1024))))
+        .collect();
+    parcel["annotations"] = serde_json::Value::Object(most.clone());
+    let (status, body) = send(&api, &parcel, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let message = json!({"name": "a", "key": "k", "annotations": most});
+    let (status, body) = call(
+        &api,
+        (Method::POST, "/api/v1/messages"),
+        Some(&message),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}

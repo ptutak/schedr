@@ -729,7 +729,7 @@ impl Database {
     /// [`DbError`] if the statement fails or a row doesn't read.
     pub async fn run_parcels(&self, run_id: &RunId, most: u32) -> Result<Vec<OutParcel>, DbError> {
         const OF_RUN: &str = "SELECT id{text}, to_federation, to_sender, depot, key, \
-            in_reply_to{text}, data{text}, {ts<}sent_at{>ts}, {ts<}deadline{>ts}, state, awaits \
+            in_reply_to{text}, data{text}, annotations{text}, {ts<}sent_at{>ts}, {ts<}deadline{>ts}, state, awaits \
             FROM parcels_out WHERE run_id = $1{uuid} ORDER BY sent_at, id LIMIT $2";
         let rows: Vec<OutRow> = on_pool!(self, |pool, backend| {
             crate::query::query_as(sql(backend, OF_RUN))

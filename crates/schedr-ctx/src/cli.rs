@@ -232,6 +232,14 @@ pub enum TaskMessagesCommand {
         /// Its data: JSON, or `@file.json`.
         #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
         data: Option<String>,
+        /// A text by name for the programs carrying it on a bus, never given to the receiving
+        /// deployment; repeat it for more.
+        #[arg(
+            long = "annotation",
+            value_name = "KEY=VALUE",
+            allow_hyphen_values = true
+        )]
+        annotations: Vec<String>,
         /// When it happened (UTC without an offset); now otherwise.
         #[arg(long, value_name = "TIME")]
         at: Option<String>,
@@ -243,6 +251,10 @@ pub enum TaskMessagesCommand {
 }
 
 /// `schedr task-ctx parcels ...`: as `schedr parcels send`, made as the task.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "parsed once; a subcommand's arguments aren't boxed"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum TaskParcelsCommand {
     /// Send a Parcel: to a depot of one deployment (`--to`, `--depot`), or a reply to one
@@ -267,6 +279,14 @@ pub enum TaskParcelsCommand {
         /// A Parcel this one refers to, by its ID.
         #[arg(long)]
         in_reply_to: Option<String>,
+        /// A text by name for the programs carrying it on a bus, never given to the receiving
+        /// deployment; repeat it for more.
+        #[arg(
+            long = "annotation",
+            value_name = "KEY=VALUE",
+            allow_hyphen_values = true
+        )]
+        annotations: Vec<String>,
         /// The receipt that stops its repeats: `delivered` (the default) or `read`.
         #[arg(long, value_parser = ["delivered", "read"])]
         wait_for: Option<String>,

@@ -52,7 +52,8 @@ pub use deployment::{
     WorkerNodeView, WorkerUsageView, WorkerView,
 };
 pub use events::{
-    EventList, EventView, NamedEventList, NamedEventView, PostEventRequest, SentMessageView,
+    EventList, EventView, NamedEventList, NamedEventView, PostEventRequest, SendMessageRequest,
+    SentMessageView,
 };
 pub use metrics::{
     AttemptMemoryList, AttemptMemoryView, CoverageView, DagMemoryList, MemoryPointView,

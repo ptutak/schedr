@@ -1320,3 +1320,26 @@ async fn a_large_delivery_is_stored_as_one_by_one_whatever_it_repeats() {
     let o700 = stored.iter().find(|e| e.key == "o700").unwrap();
     assert_eq!(o700.data, first, "the first copy kept");
 }
+
+/// Decision 556: a message's annotations are kept with it until it leaves, and are part of what
+/// an `Idempotency-Key` names.
+#[tokio::test]
+async fn a_messages_annotations_are_kept_in_the_outbox() {
+    let db = db().await;
+    let data = json!(1);
+    let event = event("o1", &data);
+    let annotations = Annotations::from_pairs(&["trace.id=ab".to_owned()]).unwrap();
+    let annotated = NewMessage {
+        event: &event,
+        annotations: &annotations,
+    };
+    let at = ts("2026-12-02T10:00:00Z");
+    let sent = db.send_message(annotated, "anna", Some("k"), at, 9).await;
+    assert!(matches!(sent.unwrap(), Sent::New(m) if m.annotations == annotations));
+    let again = db.send_message(annotated, "anna", Some("k"), at, 9).await;
+    assert!(matches!(again.unwrap(), Sent::Again(m) if m.annotations == annotations));
+    let bare = db.send_message(&event, "anna", Some("k"), at, 9).await;
+    assert_eq!(bare.unwrap(), Sent::KeyTaken);
+    let due = db.outbox_due(9, at, RETRY).await.unwrap();
+    assert_eq!(due[0].annotations, annotations);
+}

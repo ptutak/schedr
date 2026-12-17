@@ -208,6 +208,7 @@ fn sealed(keys: &Keys, federation: &str, sender: &str, id: &str, name: &str) -> 
 fn sealed_by(keys: &Keys, origin: (&str, &str, &str), id: &str, name: &str) -> (String, Envelope) {
     let topic = bus::kafka_topic("schedr-", name);
     let message = BusMessage {
+        annotations: schedr_model::annotations::Annotations::default(),
         id: id.to_owned(),
         name: name.to_owned(),
         key: "k".to_owned(),
@@ -462,6 +463,7 @@ async fn an_unverified_message_reaches_only_dags_taking_anyone() {
     };
     let mut unsigned_too = unsigned.clone();
     unsigned_too.payload = serde_json::to_vec(&BusMessage {
+        annotations: schedr_model::annotations::Annotations::default(),
         id: "m2".to_owned(),
         name: "orders.paid".to_owned(),
         key: "k2".to_owned(),
@@ -621,6 +623,7 @@ async fn a_message_larger_than_an_inbox_takes_is_dropped() {
     });
     let main = FakeBus::default();
     let big = BusMessage {
+        annotations: schedr_model::annotations::Annotations::default(),
         id: "m1".to_owned(),
         name: "orders.paid".to_owned(),
         key: "k".to_owned(),
@@ -708,6 +711,7 @@ async fn a_bus_message_under_an_outbox_messages_id_doesnt_ack_it() {
     });
     let main = FakeBus::default();
     let unsigned = BusMessage {
+        annotations: schedr_model::annotations::Annotations::default(),
         id: "env-1".to_owned(),
         name: "orders.paid".to_owned(),
         key: "evil".to_owned(),
@@ -735,6 +739,7 @@ async fn a_bus_message_under_an_outbox_messages_id_doesnt_ack_it() {
 /// An unsigned message of `name` with `data`, as anyone could publish it on `topic`.
 fn unsigned(id: &str, name: &str, data: serde_json::Value) -> Envelope {
     let message = BusMessage {
+        annotations: schedr_model::annotations::Annotations::default(),
         id: id.to_owned(),
         name: name.to_owned(),
         key: "k".to_owned(),

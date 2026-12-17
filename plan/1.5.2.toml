@@ -393,7 +393,17 @@ done_when = '''
 annotations are sent from every place a message, Parcel or reply is sent, travel signed on Kafka
 and RabbitMQ, and stop at the receiving postman; the release is 1.6.0 in the plan and the notes.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-17
+spec_changes = ["messages/sending/annotations", "parcels/addressing/annotations", "parcels/addressing/id"]
+spec_diff = [
+  "-- `messages/sending/annotations` [decided R1.5.2n] (D556, DN132): A message may carry annotations, given as `annotations=` where it is sent: at most 32, each a key named as an event name is (ASCII letters, digits, `-`, `_` and `.` between non-empty parts, at most 200 characters, the convention depots follow) to a text value (at most 1 KiB). They are kept in the outbox with it and travel in its signed JSON, for programs carrying it on a bus. The receiving postman terminates them: it verifies the envelope with them and delivers without them, so they decide no routing or trigger in a deployment and are neither stored nor shown there.",
+  "+- `messages/sending/annotations` [built] (D556, DN132): A message may carry annotations, given as `annotations=` where it is sent: at most 32, each a key named as an event name is (ASCII letters, digits, `-`, `_` and `.` between non-empty parts, at most 200 characters, the convention depots follow) to a text value (at most 1 KiB). They are kept in the outbox with it and travel in its signed JSON, for programs carrying it on a bus. The receiving postman terminates them: it verifies the envelope with them and delivers without them, so they decide no routing or trigger in a deployment and are neither stored nor shown there.",
+  "-- `parcels/addressing/annotations` [decided R1.5.2n] (D556): A Parcel or a reply may carry annotations, as a message may (`messages/sending/annotations`): given as `annotations=` where it is sent, kept in the outbox, sent in its signed JSON for programs carrying it on a bus, and terminated by the receiving postman, never stored, shown or used by the receiving deployment. An annotated Parcel needs the receiving postman on 1.6.0 or later.",
+  "+- `parcels/addressing/annotations` [built] (D556): A Parcel or a reply may carry annotations, as a message may (`messages/sending/annotations`): given as `annotations=` where it is sent, kept in the outbox, sent in its signed JSON for programs carrying it on a bus, and terminated by the receiving postman, never stored, shown or used by the receiving deployment. An annotated Parcel needs the receiving postman on 1.6.0 or later.",
+  "-- `parcels/addressing/id` [built] (D549, DN118): A Parcel's ID is computed from the sending run, node and map index; a task's send from its task and map index, whether its cleanup sent it, and its `key=` when given, else its content (address, depot, `reply_to`, `in_reply_to`, data, `wait_for`) and which identical send of the attempt it is: a retry sends the same IDs whatever it refused, skipped or reordered, and the inbox drops the repeat; the same key with other content is refused (409).",
+  "+- `parcels/addressing/id` [built] (D549, DN118, DN134): A Parcel's ID is computed from the sending run, node and map index; a task's send from its task and map index, whether its cleanup sent it, and its `key=` when given, else its content (address, depot, `reply_to`, `in_reply_to`, data, annotations, `wait_for`) and which identical send of the attempt it is: a retry sends the same IDs whatever it refused, skipped or reordered, and the inbox drops the repeat; the same key with other content is refused (409).",
+]
 
 [[steps]]
 id = "R1.5.2o"

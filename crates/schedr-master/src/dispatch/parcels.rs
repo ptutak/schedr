@@ -14,6 +14,7 @@ use schedr_db::parcels::holds::TakenParcel;
 use schedr_db::parcels::nodes::ParcelAttempt;
 use schedr_db::parcels::{Awaits, NewParcel, OutState, SentParcel};
 use schedr_model::AttemptStatus;
+use schedr_model::annotations::Annotations;
 use schedr_model::parcels::{Address, ParcelAddress, ParcelAwaits, ParcelTo};
 use schedr_model::task::TaskKind;
 use schedr_model::value::Value;
@@ -68,6 +69,7 @@ struct Node<'a> {
     data: &'a Value,
     key: Option<&'a Value>,
     in_reply_to: Option<&'a Value>,
+    annotations: &'a BTreeMap<String, Value>,
     wait_for: ParcelAwaits,
     max_wait_ms: Option<u64>,
 }
@@ -80,6 +82,7 @@ struct Resolved {
     data: Json,
     key: Option<String>,
     in_reply_to: Option<String>,
+    annotations: Annotations,
 }
 
 impl Dispatcher {
@@ -134,6 +137,7 @@ impl Dispatcher {
             data,
             key,
             in_reply_to,
+            annotations,
             wait_for,
             max_wait_ms,
         }) = kind
@@ -152,6 +156,7 @@ impl Dispatcher {
             data,
             key: key.as_ref(),
             in_reply_to: in_reply_to.as_ref(),
+            annotations,
             wait_for: *wait_for,
             max_wait_ms: *max_wait_ms,
         };
@@ -228,6 +233,7 @@ impl Dispatcher {
             key: resolved.key.as_deref(),
             in_reply_to: resolved.in_reply_to.as_deref(),
             data: &resolved.data,
+            annotations: &resolved.annotations,
             deadline,
             run_id: Some(&attempt.run_id),
             awaits: match node.wait_for {
@@ -310,17 +316,10 @@ impl Dispatcher {
                     Ok(answered) => answered,
                     Err(why) => return Ok(Err(why)),
                 };
-                let field = |name: &str| answered.get(name).and_then(Json::as_str);
-                let (Some(id), Some(sender)) = (field("id"), field("sender")) else {
-                    return Ok(Err(
-                        "`reply_to` isn't a received Parcel (it has no `id` and `sender`)".into(),
-                    ));
-                };
-                let address = match Address::new(sender) {
-                    Ok(address) => address,
-                    Err(why) => return Ok(Err(format!("`reply_to`'s sender: {why}"))),
-                };
-                (address, None, Some(id.to_owned()))
+                match sender_of(&answered) {
+                    Ok((address, id)) => (address, None, Some(id)),
+                    Err(why) => return Ok(Err(why)),
+                }
             }
         };
         let data = match read(node.data, "data").await? {
@@ -345,6 +344,13 @@ impl Dispatcher {
             Ok(id) => id,
             Err(why) => return Ok(Err(format!("`in_reply_to`: {why}"))),
         };
+        let annotations = match self
+            .resolve_annotations(attempt, &context, node.annotations)
+            .await?
+        {
+            Ok(annotations) => annotations,
+            Err(why) => return Ok(Err(why)),
+        };
         let (federation, sender) = address.parts();
         Ok(Ok(Resolved {
             federation: federation.to_owned(),
@@ -353,7 +359,47 @@ impl Dispatcher {
             data,
             key,
             in_reply_to,
+            annotations,
         }))
+    }
+}
+
+/// The sender and the ID of `answered`, the received Parcel a reply goes back for.
+fn sender_of(answered: &Json) -> Result<(Address, String), String> {
+    let field = |name: &str| answered.get(name).and_then(Json::as_str);
+    let (Some(id), Some(sender)) = (field("id"), field("sender")) else {
+        return Err("`reply_to` isn't a received Parcel (it has no `id` and `sender`)".to_owned());
+    };
+    let address = Address::new(sender).map_err(|why| format!("`reply_to`'s sender: {why}"))?;
+    Ok((address, id.to_owned()))
+}
+
+impl Dispatcher {
+    /// A node's annotations, read for the run (decision 556); `Err` with why one can't be.
+    async fn resolve_annotations(
+        &self,
+        attempt: &ChainedAttempt,
+        context: &Context,
+        given: &BTreeMap<String, Value>,
+    ) -> Result<Result<Annotations, String>, DispatchError> {
+        let mut read = BTreeMap::new();
+        for (name, value) in given {
+            let shown = self
+                .resolve_here(attempt, context, value)
+                .await?
+                .map(|json| schedr_model::params::shown(&json));
+            match shown {
+                Ok(Json::String(text)) => read.insert(name.clone(), text),
+                Ok(other) => {
+                    return Ok(Err(format!(
+                        "annotation `{name}` is {}, not a string",
+                        crate::mapping::kind_of(&other)
+                    )));
+                }
+                Err(why) => return Ok(Err(format!("annotation `{name}`: {why}"))),
+            };
+        }
+        Ok(Annotations::new(read))
     }
 }
 

@@ -267,6 +267,8 @@ pub fn router(state: ApiState) -> Router {
     let event_body = state
         .max_event_size
         .saturating_add(named_events::EVENT_BODY_ROOM);
+    // A message or a Parcel carries annotations beside it (decision 556).
+    let annotated_body = event_body.saturating_add(schedr_model::annotations::JSON_MOST);
     Router::new()
         .route("/api/v1/dags", get(routes::list_dags))
         .route("/api/v1/dags/{dag_id}", get(routes::get_dag))
@@ -286,11 +288,12 @@ pub fn router(state: ApiState) -> Router {
         )
         .route(
             "/api/v1/messages",
-            post(messages::send_message).layer(axum::extract::DefaultBodyLimit::max(event_body)),
+            post(messages::send_message)
+                .layer(axum::extract::DefaultBodyLimit::max(annotated_body)),
         )
         .route(
             "/api/v1/parcels",
-            post(parcels::send_parcel).layer(axum::extract::DefaultBodyLimit::max(event_body)),
+            post(parcels::send_parcel).layer(axum::extract::DefaultBodyLimit::max(annotated_body)),
         )
         .route("/api/v1/parcels/{id}", get(parcels::get_parcel))
         .route("/api/v1/depots", get(parcels::list_depots))

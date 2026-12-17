@@ -8,7 +8,7 @@ sensor's ``wait_for=`` name a reader by its depot or by its ``Parcel`` node.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from schedr._model.values import Reference, Value
@@ -273,6 +273,7 @@ class ParcelKind:
         reply_to: For a reply: the received Parcel it answers, from upstream.
         key: Its key.
         in_reply_to: The Parcel it refers to.
+        annotations: Texts by name for programs carrying it on a bus (decision 556).
         wait_for: ``"delivered"`` or ``"read"``.
         max_wait_ms: How long it waits; ``None``: the master's ``[sensors] default_max_wait``.
     """
@@ -285,16 +286,24 @@ class ParcelKind:
     reply_to: Value | None = None
     key: Value | None = None
     in_reply_to: Value | None = None
+    annotations: dict[str, Value] = field(default_factory=dict)
     wait_for: str = "delivered"
     max_wait_ms: int | None = None
 
     def references(self) -> list[Reference]:
-        """The references of its data, key, ``in_reply_to`` and address.
+        """The references of its data, key, ``in_reply_to``, annotations and address.
 
         Returns:
             Those of each that is set.
         """
-        values = (self.data, self.key, self.in_reply_to, self.to_value, self.reply_to)
+        values = (
+            self.data,
+            self.key,
+            self.in_reply_to,
+            *self.annotations.values(),
+            self.to_value,
+            self.reply_to,
+        )
         return [ref for value in values if value is not None for ref in value.references()]
 
     def _address_json(self) -> dict[str, Any]:
@@ -327,6 +336,8 @@ class ParcelKind:
             result["key"] = self.key.to_json()
         if self.in_reply_to is not None:
             result["in_reply_to"] = self.in_reply_to.to_json()
+        if self.annotations:
+            result["annotations"] = {k: v.to_json() for k, v in self.annotations.items()}
         if self.wait_for != "delivered":
             result["wait_for"] = self.wait_for
         if self.max_wait_ms is not None:

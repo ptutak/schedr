@@ -1,6 +1,8 @@
 //! Events and messages: posted, named, sent and listed.
 
 use super::{Deserialize, Serialize, Timestamp, ToSchema};
+use schedr_model::annotations::Annotations;
+use std::collections::BTreeMap;
 
 /// An event a trigger found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -70,6 +72,41 @@ pub struct NamedEventView {
     pub sender: Option<String>,
 }
 
+/// A message to send (`POST /api/v1/messages`, decision 543): an event, and its annotations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SendMessageRequest {
+    /// Its name: ASCII letters, digits, `_`, `-` and `.` (between non-empty segments), at most
+    /// 200 bytes.
+    pub name: String,
+    /// Its key: a trigger starts one run per key, a waiting step matches its own key.
+    pub key: String,
+    /// Its data, JSON of any kind; `null` if not given.
+    #[serde(default)]
+    pub data: serde_json::Value,
+    /// When it happened; now if not given. A run it starts is planned for it.
+    #[serde(default)]
+    pub at: Option<Timestamp>,
+    /// Texts by name for the programs carrying it on a bus, which no deployment is given: at
+    /// most 32, a key named as an event is, a value of at most 1,024 bytes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub annotations: BTreeMap<String, String>,
+}
+
+impl SendMessageRequest {
+    /// Its event, as one posted, and its annotations, unchecked.
+    #[must_use]
+    pub fn into_parts(self) -> (PostEventRequest, BTreeMap<String, String>) {
+        let event = PostEventRequest {
+            name: self.name,
+            key: self.key,
+            data: self.data,
+            at: self.at,
+        };
+        (event, self.annotations)
+    }
+}
+
 /// A message sent to other deployments, as the outbox holds it (decision 543).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SentMessageView {
@@ -81,6 +118,10 @@ pub struct SentMessageView {
     pub key: String,
     /// Its event's data.
     pub data: serde_json::Value,
+    /// Its annotations, for programs carrying it on a bus.
+    #[serde(default, skip_serializing_if = "Annotations::is_empty")]
+    #[schema(value_type = BTreeMap<String, String>)]
+    pub annotations: Annotations,
     /// When its event happened.
     pub at: Timestamp,
     /// When it was sent.

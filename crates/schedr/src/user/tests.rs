@@ -1475,6 +1475,7 @@ async fn parcels_are_sent_and_shown_from_the_cli() {
     })
     .await;
     let send = ParcelsCommand::Send {
+        annotations: vec!["trace.id=ab".to_owned()],
         to: Some("acme-eu/prod-eu".to_owned()),
         depot: Some("orders".to_owned()),
         reply_to: None,
@@ -1510,6 +1511,7 @@ async fn parcels_are_sent_and_shown_from_the_cli() {
     );
     assert!(shown.contains("state        sending"), "{shown}");
     assert!(shown.contains("key          o-1"), "{shown}");
+    assert!(shown.contains("annotation   trace.id=ab"), "{shown}");
     let unnamed = world_configured(false, None, cron, &[], |state| state).await;
     let refused = run_parcels(&send, &unnamed, &text(), &mut Vec::new())
         .await

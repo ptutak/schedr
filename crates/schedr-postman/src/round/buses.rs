@@ -220,7 +220,8 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         let name = &self.buses[at].name;
         let prefix_reserved = bus::reserved(self.buses[at].bus.prefix(), &topic);
         if prefix_reserved {
-            self.metrics.dropped(name);
+            self.metrics
+                .dropped(name, crate::metrics::Dropped::Misplaced);
             tracing::debug!(bus = %name, %topic, "read on a reserved topic: dropped");
             return Some(handle);
         }
@@ -239,7 +240,8 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         match bus::open(&envelope, &topic, &reader) {
             Opened::Own => Some(handle),
             Opened::Bad(why) => {
-                self.metrics.dropped(name);
+                self.metrics
+                    .dropped(name, crate::metrics::Dropped::Unreadable);
                 tracing::debug!(bus = %name, %topic, %why, "read something that isn't a message: dropped");
                 Some(handle)
             }
@@ -247,7 +249,8 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                 // Published where its name goes, as every postman publishes it: one put on
                 // another topic would pass that topic's ACLs (agy's review of M5.4e).
                 if self.buses[at].bus.topic(&message.name) != topic {
-                    self.metrics.dropped(name);
+                    self.metrics
+                        .dropped(name, crate::metrics::Dropped::Misplaced);
                     tracing::debug!(bus = %name, %topic, name = %message.name,
                         "read on a topic that isn't its name's: dropped");
                     return Some(handle);
@@ -280,6 +283,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
             key: message.key.clone(),
             data: message.data.clone(),
             at: message.at,
+            annotations: message.annotations.clone(),
         };
         for at in 0..self.buses.len() {
             if self.buses[at].published.contains(&message.id, now) {

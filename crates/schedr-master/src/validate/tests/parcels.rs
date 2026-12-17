@@ -346,3 +346,38 @@ fn a_readers_references_are_checked_as_a_steps() {
         );
     }
 }
+
+/// Decision 556: a node's annotations over a limit, not texts, or what the master doesn't read
+/// are refused at parse.
+#[test]
+fn a_parcel_nodes_annotations_are_checked_at_parse() {
+    let mut send = task("send", &json!({}));
+    let fields = send.as_object_mut().unwrap();
+    fields.remove("arguments");
+    fields.insert("kind".to_owned(), json!("parcel"));
+    fields.insert(
+        "address".to_owned(),
+        json!({"to": {"to": {"address": "acme/eu"}, "depot": "orders"}}),
+    );
+    fields.insert("data".to_owned(), json!({"literal": 1}));
+    let mut annotations = serde_json::Map::new();
+    for i in 0..30 {
+        annotations.insert(format!("k{i}"), json!({"literal": ""}));
+    }
+    annotations.insert("a b".to_owned(), json!({"literal": ""}));
+    annotations.insert("long".to_owned(), json!({"literal": "x".repeat(1025)}));
+    annotations.insert("n".to_owned(), json!({"literal": 3}));
+    fields.insert("annotations".to_owned(), Json::Object(annotations));
+    let found = problems(&json!({"tasks": [send], "edges": []}));
+    for expected in [
+        "task `send`: 33 annotations, over the 32 allowed",
+        "task `send`: annotation `a b`: event name `a b` contains",
+        "task `send`: annotation `long`: its value is 1025 bytes",
+        "task `send`: annotation `n`: a string or a reference to one",
+    ] {
+        assert!(
+            found.iter().any(|p| p.contains(expected)),
+            "{expected}: {found:#?}"
+        );
+    }
+}

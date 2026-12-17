@@ -12,16 +12,18 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router, body::Bytes};
-use schedr_db::messages::{InboxMessage, OutboxMessage, Sender, Sent};
+use schedr_db::messages::{InboxMessage, NewMessage, OutboxMessage, Sender, Sent};
 use schedr_db::named_events::NewNamedEvent;
+use schedr_model::annotations::Annotations;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::auth::{ProvenPostman, User};
 use crate::error::ApiError;
 use crate::named_events::{checked_event, event_refusal};
 use crate::routes::RequestKey;
 use crate::state::ApiState;
-use crate::views::{PostEventRequest, SentMessageView};
+use crate::views::{SendMessageRequest, SentMessageView};
 
 #[cfg(test)]
 mod tests;
@@ -41,6 +43,15 @@ pub const REPORTS_PATH: &str = "/outbox/reports";
 /// A postman's view on its read-only view port, for the federated postman UI (decision note 97).
 pub const VIEW_PATH: &str = "/view";
 
+/// `given`, a message's or a Parcel's annotations, checked (decision 556): here and not as they
+/// are read, so the answer says which is wrong and its limit.
+pub(crate) fn checked_annotations(
+    given: BTreeMap<String, String>,
+) -> Result<Annotations, ApiError> {
+    Annotations::new(given)
+        .map_err(|why| ApiError::BadRequest(schedr_config::masked::mask_text(&why)))
+}
+
 impl From<&OutboxMessage> for SentMessageView {
     fn from(message: &OutboxMessage) -> Self {
         Self {
@@ -48,6 +59,7 @@ impl From<&OutboxMessage> for SentMessageView {
             name: message.name.clone(),
             key: message.key.clone(),
             data: message.data.clone(),
+            annotations: message.annotations.clone(),
             at: message.at,
             sent_at: message.sent_at,
         }
@@ -59,7 +71,7 @@ impl From<&OutboxMessage> for SentMessageView {
 /// Sent again with the same `Idempotency-Key`, it is the message queued the first time.
 #[utoipa::path(post, path = "/api/v1/messages", tag = "events",
     params(("Idempotency-Key" = Option<String>, Header, description = "A key of the client's for this request: sent again with it, it is the message queued the first time")),
-    request_body = PostEventRequest,
+    request_body = SendMessageRequest,
     responses((status = 201, body = SentMessageView), (status = 200, body = SentMessageView,
         description = "Sent again with its key: the message queued then"),
         (status = 400, body = crate::views::ErrorBody), (status = 413, body = crate::views::ErrorBody),
@@ -71,8 +83,10 @@ pub async fn send_message(
     key: RequestKey,
     body: Bytes,
 ) -> Result<(StatusCode, Json<SentMessageView>), ApiError> {
-    let request: PostEventRequest = crate::routes::read_body(&body)
+    let request: SendMessageRequest = crate::routes::read_body(&body)
         .map_err(|why| ApiError::BadRequest(format!("the message: {why}")))?;
+    let (request, annotations) = request.into_parts();
+    let annotations = checked_annotations(annotations)?;
     if state.messages.sender.is_none() {
         return Err(ApiError::Unprocessable(
             "this deployment sends no messages: set `[messages] sender` to the name it sends \
@@ -85,7 +99,10 @@ pub async fn send_message(
     let sent = state
         .db
         .send_message(
-            &event,
+            NewMessage {
+                event: &event,
+                annotations: &annotations,
+            },
             &user.0,
             key.0.as_deref(),
             now,

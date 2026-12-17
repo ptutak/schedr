@@ -9,6 +9,7 @@
 
 use jiff::{SignedDuration, Timestamp};
 use schedr_model::RunId;
+use schedr_model::annotations::Annotations;
 use uuid::Uuid;
 
 use crate::database::{Database, DbError};
@@ -42,10 +43,31 @@ pub struct OutboxMessage {
     pub key: String,
     /// Its event's data.
     pub data: serde_json::Value,
+    /// What it is annotated with, for programs carrying it on a bus (decision 556).
+    pub annotations: Annotations,
     /// When its event happened.
     pub at: Timestamp,
     /// When it was sent.
     pub sent_at: Timestamp,
+}
+
+/// A message to send: an event with its annotations (decision 556).
+#[derive(Debug, Clone, Copy)]
+pub struct NewMessage<'a> {
+    /// The event.
+    pub event: &'a NewNamedEvent<'a>,
+    /// Its annotations.
+    pub annotations: &'a Annotations,
+}
+
+impl<'a> From<&'a NewNamedEvent<'a>> for NewMessage<'a> {
+    /// The event with no annotations.
+    fn from(event: &'a NewNamedEvent<'a>) -> Self {
+        Self {
+            event,
+            annotations: &schedr_model::annotations::NONE,
+        }
+    }
 }
 
 /// How long a message given out waits before it is given out again (decision note 67): `first`
@@ -73,15 +95,18 @@ impl Retry {
     }
 }
 
-/// An outbox row as read: ID, name, key, data, at, sent at.
-type OutboxRow = (String, String, String, String, String, String);
+/// An outbox row as read: ID, name, key, data, annotations, at, sent at.
+type OutboxRow = (String, String, String, String, String, String, String);
 
-fn outbox_message((id, name, key, data, at, sent_at): OutboxRow) -> Result<OutboxMessage, DbError> {
+fn outbox_message(
+    (id, name, key, data, annotations, at, sent_at): OutboxRow,
+) -> Result<OutboxMessage, DbError> {
     Ok(OutboxMessage {
         id,
         name,
         key,
         data: from_json("outbox.data", &data)?,
+        annotations: from_json("outbox.annotations", &annotations)?,
         at: parse_time("outbox.at", &at)?,
         sent_at: parse_time("outbox.sent_at", &sent_at)?,
     })
@@ -389,27 +414,34 @@ impl Database {
     /// twice while it sent (nothing queued: send it again).
     pub async fn send_message(
         &self,
-        message: &NewNamedEvent<'_>,
+        message: impl Into<NewMessage<'_>>,
         sent_by: &str,
         request_key: Option<&str>,
         now: Timestamp,
         most: u64,
     ) -> Result<Sent, DbError> {
-        const BY_KEY: &str = "SELECT id{text}, name, key, data{text}, {ts<}at{>ts}, \
+        const BY_KEY: &str = "SELECT id{text}, name, key, data{text}, annotations{text}, {ts<}at{>ts}, \
             {ts<}sent_at{>ts} FROM outbox WHERE sent_by = $1 AND request_key = $2";
         const COUNT: &str = "SELECT COUNT(*) FROM outbox";
         const INSERT: &str = "INSERT INTO outbox \
-            (id, name, key, data, at, sent_at, sent_by, request_key, tries, next_try_at) \
-            VALUES ($1{uuid}, $2, $3, $4{json}, $5{ts}, $6{ts}, $7, $8, 0, $6{ts}) \
+            (id, name, key, data, at, sent_at, sent_by, request_key, tries, next_try_at, \
+            annotations) \
+            VALUES ($1{uuid}, $2, $3, $4{json}, $5{ts}, $6{ts}, $7, $8, 0, $6{ts}, $9{json}) \
             ON CONFLICT (sent_by, request_key) WHERE request_key IS NOT NULL DO NOTHING";
+        let NewMessage {
+            event: message,
+            annotations,
+        } = message.into();
         let id = Uuid::now_v7().to_string();
         let data = to_json(message.data);
+        let annotated = to_json(annotations);
         // As stored: to the microsecond.
         let queued = OutboxMessage {
             id: id.clone(),
             name: message.name.to_owned(),
             key: message.key.to_owned(),
             data: message.data.clone(),
+            annotations: annotations.clone(),
             at: crate::stored_time(message.at),
             sent_at: crate::stored_time(now),
         };
@@ -419,6 +451,7 @@ impl Database {
                 if stored.name == message.name
                     && stored.key == message.key
                     && &stored.data == message.data
+                    && &stored.annotations == annotations
                 {
                     Sent::Again(stored)
                 } else {
@@ -461,6 +494,7 @@ impl Database {
                             .bind(db_time(now))
                             .bind(sent_by)
                             .bind(request_key)
+                            .bind(&annotated)
                             .execute(&mut *tx)
                             .await?
                             .rows_affected();
@@ -501,12 +535,12 @@ impl Database {
         now: Timestamp,
         retry: Retry,
     ) -> Result<Vec<OutboxMessage>, DbError> {
-        const DUE: &str = "SELECT id{text}, name, key, data{text}, {ts<}at{>ts}, \
-            {ts<}sent_at{>ts}, tries FROM outbox WHERE next_try_at <= $1{ts} \
+        const DUE: &str = "SELECT id{text}, name, key, data{text}, annotations{text}, \
+            {ts<}at{>ts}, {ts<}sent_at{>ts}, tries FROM outbox WHERE next_try_at <= $1{ts} \
             ORDER BY sent_at, id LIMIT $2";
         const TRIED: &str = "UPDATE outbox SET tries = $1, next_try_at = $2{ts} \
             WHERE id IN (SELECT value{uuid} FROM {json_each}($3{json}))";
-        type Row = (String, String, String, String, String, String, i32);
+        type Row = (String, String, String, String, String, String, String, i32);
         let rows: Vec<Row> = in_tx!(self, |tx, backend| {
             let due = match backend {
                 crate::backend::Backend::Postgres => format!("{DUE} FOR UPDATE SKIP LOCKED"),
@@ -521,7 +555,7 @@ impl Database {
             let mut by_tries: std::collections::BTreeMap<i32, Vec<&str>> =
                 std::collections::BTreeMap::new();
             for row in &rows {
-                by_tries.entry(row.6).or_default().push(row.0.as_str());
+                by_tries.entry(row.7).or_default().push(row.0.as_str());
             }
             for (tries, ids) in by_tries {
                 let tries = tries.saturating_add(1);
@@ -537,15 +571,8 @@ impl Database {
             rows
         });
         rows.into_iter()
-            .map(|(id, name, key, data, at, sent_at, _)| {
-                Ok(OutboxMessage {
-                    id,
-                    name,
-                    key,
-                    data: from_json("outbox.data", &data)?,
-                    at: parse_time("outbox.at", &at)?,
-                    sent_at: parse_time("outbox.sent_at", &sent_at)?,
-                })
+            .map(|(id, name, key, data, annotations, at, sent_at, _)| {
+                outbox_message((id, name, key, data, annotations, at, sent_at))
             })
             .collect()
     }

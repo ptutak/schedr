@@ -15,6 +15,7 @@ use schedr_api::parcels::{InAnswer, InDelivery, InItem, OutItem, ReceiptItem, Re
 
 use super::{Mailbox, Postman};
 use crate::bus::{self, Bus, Envelope, OpenedParcel, ParcelWire};
+use crate::metrics::Dropped;
 
 /// One verified item read on the federation's Parcel topic: the bus it came on, what it is, and
 /// who sent it (federation, sender, postman), as its signature proves.
@@ -106,6 +107,7 @@ fn wire_of(item: &OutItem) -> Option<ParcelWire> {
             // Any JSON, `null` too, which an absent `data` reads as.
             data: item.data.clone().unwrap_or_default(),
             deadline: item.deadline,
+            annotations: item.annotations.clone(),
         }),
         "reply" => Some(ParcelWire::Reply {
             id: item.id.clone(),
@@ -115,6 +117,7 @@ fn wire_of(item: &OutItem) -> Option<ParcelWire> {
             key: item.key.clone(),
             data: item.data.clone().unwrap_or_default(),
             deadline: item.deadline,
+            annotations: item.annotations.clone(),
         }),
         "probe" => Some(ParcelWire::Probe {
             id: item.id.clone(),
@@ -207,14 +210,19 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
         match bus::open_parcel(envelope, topic, &reader) {
             OpenedParcel::Own => {}
             OpenedParcel::Unverified(why) => {
-                self.metrics.dropped(&name);
+                self.metrics.dropped(&name, Dropped::Unverified);
                 self.metrics.unverified(&name, why.label());
                 tracing::debug!(bus = %name, why = why.label(),
                     "read an unverified Parcel topic item: dropped (Parcels are verified only)");
             }
             OpenedParcel::Bad(why) => {
-                self.metrics.dropped(&name);
+                self.metrics.dropped(&name, Dropped::Unreadable);
                 tracing::debug!(bus = %name, %why, "read something that isn't a Parcel: dropped");
+            }
+            OpenedParcel::UnknownKind(kind) => {
+                self.metrics.dropped(&name, Dropped::UnknownKind);
+                tracing::debug!(bus = %name, ?kind,
+                    "read a Parcel topic item of a kind this version doesn't know: dropped");
             }
             OpenedParcel::Verified(wire, federation, sender) => {
                 // On its own federation's topic only, as every postman publishes it.
@@ -227,7 +235,7 @@ impl<M: Mailbox, B: Bus> Postman<M, B> {
                         postman: envelope.postman.clone().unwrap_or_default(),
                     });
                 } else {
-                    self.metrics.dropped(&name);
+                    self.metrics.dropped(&name, Dropped::Misplaced);
                 }
             }
         }

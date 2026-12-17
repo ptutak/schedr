@@ -23,3 +23,8 @@ ALTER TABLE trigger_progress ADD COLUMN run_of_handed_kind TEXT
 ALTER TABLE trigger_runs ADD COLUMN handed_kind TEXT
     CHECK (handed_kind IN ('run', 'event', 'parcel'))
     CHECK ((handed_kind IS NULL) = (handed_run IS NULL));
+
+-- What a message or a Parcel is annotated with for the programs carrying it on a bus (decision
+-- 556), JSON: kept with it until it leaves the outbox.
+ALTER TABLE outbox ADD COLUMN annotations JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE parcels_out ADD COLUMN annotations JSONB NOT NULL DEFAULT '{}';

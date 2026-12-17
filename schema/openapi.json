@@ -3083,10 +3083,60 @@
         ],
         "type": "object"
       },
+      "SendMessageRequest": {
+        "additionalProperties": false,
+        "description": "A message to send (`POST /api/v1/messages`, decision 543): an event, and its annotations.",
+        "properties": {
+          "annotations": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Texts by name for the programs carrying it on a bus, which no deployment is given: at\nmost 32, a key named as an event is, a value of at most 1,024 bytes.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "at": {
+            "description": "When it happened; now if not given. A run it starts is planned for it.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "data": {
+            "description": "Its data, JSON of any kind; `null` if not given."
+          },
+          "key": {
+            "description": "Its key: a trigger starts one run per key, a waiting step matches its own key.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Its name: ASCII letters, digits, `_`, `-` and `.` (between non-empty segments), at most\n200 bytes.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "key"
+        ],
+        "type": "object"
+      },
       "SendParcelRequest": {
         "additionalProperties": false,
         "description": "A Parcel to send: to a depot (`to`, `depot`), or a reply to one received here (`reply_to`).",
         "properties": {
+          "annotations": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Texts by name for the programs carrying it on a bus, which the receiving deployment isn't\ngiven: at most 32, a key named as an event is, a value of at most 1,024 bytes.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "data": {
             "description": "Its data."
           },
@@ -3184,6 +3234,16 @@
       "SentMessageView": {
         "description": "A message sent to other deployments, as the outbox holds it (decision 543).",
         "properties": {
+          "annotations": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Its annotations, for programs carrying it on a bus.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "at": {
             "description": "When its event happened.",
             "format": "date-time",
@@ -3223,6 +3283,16 @@
       "SentParcelView": {
         "description": "A sent Parcel.",
         "properties": {
+          "annotations": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Its annotations, for programs carrying it on a bus.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "data": {
             "description": "Its data."
           },
@@ -6221,7 +6291,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PostEventRequest"
+                "$ref": "#/components/schemas/SendMessageRequest"
               }
             }
           },
