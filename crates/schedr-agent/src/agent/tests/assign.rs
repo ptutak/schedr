@@ -621,17 +621,20 @@ async fn a_queued_task_given_back_releases_its_hold() {
             matches!(&m.message, Some(worker_message::Message::Rejected(r)) if r.attempt_id == "a2")
         })
     };
+    let heartbeat_after = |sent: &[pb::WorkerMessage], at: usize| {
+        sent[at + 1..]
+            .iter()
+            .find(|m| matches!(m.message, Some(worker_message::Message::Heartbeat(_))))
+            .and_then(|m| m.clock.clone())
+    };
+    // a1 holds its own assignment until its `Started`, whose record may be long on its way to a
+    // loaded disk: all is settled only after both.
+    let both = |sent: &[pb::WorkerMessage]| Some(rejected(sent)?.max(started_at(sent, "a1")?));
     let (seen, _) = against_master(
         1,
         Start::With(vec![]),
         master,
-        |sent| {
-            rejected(sent).is_some_and(|at| {
-                sent[at + 1..]
-                    .iter()
-                    .any(|m| matches!(m.message, Some(worker_message::Message::Heartbeat(_))))
-            })
-        },
+        |sent| both(sent).is_some_and(|at| heartbeat_after(sent, at).is_some()),
         |agent| agent.settings.queue_depth = 1,
     )
     .await;
@@ -641,13 +644,10 @@ async fn a_queued_task_given_back_releases_its_hold() {
         let settled = message.clock.as_ref().map_or(0, schedr_proto::settled);
         assert!(settled < 3, "settled {settled} while a2 was queued");
     }
-    let after = seen[at + 1..]
-        .iter()
-        .find(|m| matches!(m.message, Some(worker_message::Message::Heartbeat(_))))
-        .and_then(|m| m.clock.as_ref())
-        .unwrap();
+    let after = heartbeat_after(&seen, at).unwrap();
     assert!(!after.held_sequences.contains(&3), "{after:?}");
-    assert!(schedr_proto::settled(after) >= 4, "{after:?}");
+    let settled = heartbeat_after(&seen, both(&seen).unwrap()).unwrap();
+    assert!(schedr_proto::settled(&settled) >= 4, "{settled:?}");
 }
 
 /// Decision 509: a queue whose head waited longer than the master's slow-equals gives back
