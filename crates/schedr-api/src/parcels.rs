@@ -71,7 +71,7 @@ pub struct TaskParcel {
     /// The Parcel's ID.
     pub id: String,
     /// The sending attempt's run: its end closes the Parcel's reply box.
-    pub run_id: String,
+    pub run_id: RunId,
 }
 
 /// A receipt or hint kept for a sent Parcel.
@@ -181,16 +181,12 @@ fn uuid_of(what: &str, text: &str) -> Result<String, ApiError> {
 async fn destination(
     state: &ApiState,
     request: &SendParcelRequest,
-    run: Option<&str>,
+    run: Option<&RunId>,
 ) -> Result<((String, String), Option<String>, Option<String>), ApiError> {
     Ok(match (&request.reply_to, &request.to, &request.depot) {
         (Some(reply_to), None, None) => {
             let answered = uuid_of("reply_to", reply_to)?;
-            let run = run.map(RunId::new);
-            let senders = state
-                .db
-                .received_parcel_senders(&answered, run.as_ref())
-                .await?;
+            let senders = state.db.received_parcel_senders(&answered, run).await?;
             let (federation, sender) = match <[(String, String); 1]>::try_from(senders) {
                 Ok([one]) => one,
                 Err(senders) if senders.is_empty() => {
@@ -292,11 +288,10 @@ pub async fn send_parcel(
             )));
         }
     };
-    let run = given.as_ref().map(|task| task.run_id.as_str());
+    let given = given.map(|Extension(task)| task);
+    let run = given.as_ref().map(|task| &task.run_id);
     let (to, depot, in_reply_to) = destination(&state, &request, run).await?;
     let now = (state.clock)();
-    let given = given.map(|Extension(task)| task);
-    let given_run = given.as_ref().map(|task| RunId::new(task.run_id.as_str()));
     let id = given
         .as_ref()
         .map_or_else(|| uuid::Uuid::now_v7().to_string(), |task| task.id.clone());
@@ -311,7 +306,7 @@ pub async fn send_parcel(
         deadline: now
             .checked_add(state.messages.outbox_max_age)
             .unwrap_or(jiff::Timestamp::MAX),
-        run_id: given_run.as_ref(),
+        run_id: run,
         awaits,
     };
     let sent = state
@@ -460,7 +455,8 @@ pub struct HeldCopyView {
     pub sender: String,
     /// The run holding it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub run: Option<RunId>,
 }
 
 /// The most held copies the depots' view lists for each DAG of each depot.
@@ -492,7 +488,7 @@ pub async fn list_depots(State(state): State<ApiState>) -> Result<Json<Vec<Depot
                             .map(|h| HeldCopyView {
                                 parcel: h.parcel_id,
                                 sender: h.sender,
-                                run: h.run_id.map(String::from),
+                                run: h.run_id,
                             })
                             .collect(),
                     })

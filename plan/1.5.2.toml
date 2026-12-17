@@ -255,7 +255,8 @@ type's parse with its own noun, the error text the same. Not the API's `Path` ex
 done_when = '''
 as R1.5.2f; the API's error texts the same.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-17
 
 [[steps]]
 id = "R1.5.2h"

@@ -79,6 +79,41 @@ fn a_dag_shows_its_current_version_or_its_conflict() {
     assert_eq!(view.conflict.unwrap()[0].path, "b.py");
 }
 
+/// agy's review of R1.5.2g: the UI and the CLI read these views from servers of other versions,
+/// whose rules for a DAG's or a task's ID may differ; one such ID in a list must not make the
+/// whole answer unreadable.
+#[test]
+fn a_view_with_an_id_this_version_would_refuse_still_reads() {
+    let (dag, step) = ("etl@eu", "step:1");
+    assert!(DagId::new(dag).is_err() && TaskId::new(step).is_err());
+    let run = json!({
+        "run_id": "r", "dag_id": dag, "kind": "manual", "state": "success",
+        "planned_for": "2026-10-21T08:00:00Z", "since": "2026-10-20T08:00:00Z",
+        "triggered_at": "2026-10-21T08:00:01Z", "triggered_by": "anna",
+        "started_at": null, "ended_at": null
+    });
+    assert_eq!(serde_json::from_value::<RunView>(run).unwrap().dag_id, dag);
+    let task = json!({
+        "task_id": step, "map_index": -1, "state": "success", "outcome": null,
+        "try_number": 1, "reason": null, "updated_at": "2026-10-21T08:00:00Z"
+    });
+    assert_eq!(
+        serde_json::from_value::<TaskView>(task).unwrap().task_id,
+        step
+    );
+    let listed = json!({
+        "dag_id": dag, "trigger_state": null, "location": null, "conflict": null,
+        "trigger": null, "description": null, "tags": [], "held": null
+    });
+    assert_eq!(
+        serde_json::from_value::<DagView>(listed).unwrap().dag_id,
+        dag
+    );
+    let limit = json!({"limit": "max_active", "task_id": step, "value": 1, "running": 0});
+    let limit = serde_json::from_value::<LimitView>(limit).unwrap();
+    assert_eq!(limit.task_id.as_deref(), Some(step));
+}
+
 #[test]
 fn runs_tasks_attempts_and_commands_use_model_names() {
     let run = RunRecord {

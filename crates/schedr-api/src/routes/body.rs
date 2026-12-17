@@ -1,5 +1,7 @@
 //! Request bodies, forms and IDs read, and their errors said plainly.
 
+use schedr_model::RunId;
+
 use super::ApiError;
 
 /// Run and command IDs are UUIDs, `8-4-4-4-12` hex digits; anything else can't exist (and
@@ -19,6 +21,11 @@ pub(super) fn parse_uuid(text: &str, what: &str) -> Result<String, ApiError> {
     } else {
         Err(ApiError::BadRequest(format!("`{text}` isn't a {what} ID")))
     }
+}
+
+/// A run's ID, as [`parse_uuid`] reads it.
+pub(super) fn parse_run_id(text: &str) -> Result<RunId, ApiError> {
+    parse_uuid(text, "run").map(RunId::new)
 }
 
 /// A JSON body that may be left out (then the request's defaults apply).

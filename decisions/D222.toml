@@ -13,4 +13,4 @@ step = "M4.8a"
 unverified = ["the log warning when handles are masked"]
 also = ["secrets", "serialization"]
 code = ["crates/schedr-agent/src/handles.rs::add"]
-checked = 2026-11-09
+checked = 2026-12-17

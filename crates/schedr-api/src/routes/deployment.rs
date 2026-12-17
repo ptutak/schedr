@@ -88,7 +88,7 @@ pub async fn get_deployment(
                     .and_then(|n| n.usage.clone())
                     .map(WorkerUsageView::from),
                 config: node.and_then(|n| n.config),
-                worker_id: String::from(worker.id),
+                worker_id: worker.id,
             }
         })
         .collect();

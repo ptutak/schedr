@@ -5,6 +5,7 @@ use super::{
     Method, OutputView, ResourceList, RunDetail, RunList, Streamed, TimelineList, Timestamp,
     Transport, TriggerRequest, path, to_body,
 };
+use schedr_model::RunId;
 
 /// What `schedr tasks` asks of a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,12 +31,15 @@ impl<T: Transport> Client<T> {
     /// [`ClientError`] if the request fails or the answer doesn't read.
     pub async fn run_timeline(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         limit: u32,
     ) -> Result<TimelineList, ClientError> {
         self.call(
             Method::Get,
-            format!("/api/v1/runs/{}/timeline?limit={limit}", path(run_id)),
+            format!(
+                "/api/v1/runs/{}/timeline?limit={limit}",
+                path(run_id.as_str())
+            ),
             None,
         )
         .await
@@ -49,11 +53,11 @@ impl<T: Transport> Client<T> {
     /// [`ClientError`] if the request fails or the answer doesn't read.
     pub async fn run_parcels(
         &self,
-        run_id: &str,
+        run_id: &RunId,
     ) -> Result<Vec<schedr_api::parcels::SentParcelView>, ClientError> {
         self.call(
             Method::Get,
-            format!("/api/v1/runs/{}/parcels", path(run_id)),
+            format!("/api/v1/runs/{}/parcels", path(run_id.as_str())),
             None,
         )
         .await
@@ -64,10 +68,10 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// [`ClientError`] if the request fails or the answer doesn't read.
-    pub async fn run_resources(&self, run: &str) -> Result<ResourceList, ClientError> {
+    pub async fn run_resources(&self, run: &RunId) -> Result<ResourceList, ClientError> {
         self.call(
             Method::Get,
-            format!("/api/v1/runs/{}/resources", path(run)),
+            format!("/api/v1/runs/{}/resources", path(run.as_str())),
             None,
         )
         .await
@@ -144,7 +148,7 @@ impl<T: Transport> Client<T> {
             params.push(format!("before={}", path(&before.to_string())));
         }
         if let Some(run_id) = &query.before_run {
-            params.push(format!("before_run={}", path(run_id)));
+            params.push(format!("before_run={}", path(run_id.as_str())));
         }
         if let Some(limit) = query.limit {
             params.push(format!("limit={limit}"));
@@ -158,7 +162,7 @@ impl<T: Transport> Client<T> {
             params.push(format!("after={}", path(&after.to_string())));
         }
         if let Some(run_id) = &query.after_run {
-            params.push(format!("after_run={}", path(run_id)));
+            params.push(format!("after_run={}", path(run_id.as_str())));
         }
         // Past the first only: a webserver older than paging (1.2) refuses it, and its first
         // page is the same without (M5.2j).
@@ -179,10 +183,10 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// [`ClientError`] if the request fails or the answer doesn't read.
-    pub async fn run_dag(&self, run_id: &str) -> Result<serde_json::Value, ClientError> {
+    pub async fn run_dag(&self, run_id: &RunId) -> Result<serde_json::Value, ClientError> {
         self.call(
             Method::Get,
-            format!("/api/v1/runs/{}/dag", path(run_id)),
+            format!("/api/v1/runs/{}/dag", path(run_id.as_str())),
             None,
         )
         .await
@@ -193,10 +197,10 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// [`ClientError`] if the request fails or the answer doesn't read.
-    pub async fn run_commands(&self, run_id: &str) -> Result<CommandList, ClientError> {
+    pub async fn run_commands(&self, run_id: &RunId) -> Result<CommandList, ClientError> {
         self.call(
             Method::Get,
-            format!("/api/v1/runs/{}/commands", path(run_id)),
+            format!("/api/v1/runs/{}/commands", path(run_id.as_str())),
             None,
         )
         .await
@@ -208,7 +212,7 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// [`ClientError`] if the request fails or the answer doesn't read.
-    pub async fn output(&self, run_id: &str, task_id: &str) -> Result<OutputView, ClientError> {
+    pub async fn output(&self, run_id: &RunId, task_id: &str) -> Result<OutputView, ClientError> {
         self.instance_output(run_id, task_id, None).await
     }
 
@@ -220,7 +224,7 @@ impl<T: Transport> Client<T> {
     /// As [`Self::output`].
     pub async fn instance_output(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &str,
         map_index: Option<u32>,
     ) -> Result<OutputView, ClientError> {
@@ -228,7 +232,7 @@ impl<T: Transport> Client<T> {
             Method::Get,
             format!(
                 "/api/v1/runs/{}/tasks/{}/output{}",
-                path(run_id),
+                path(run_id.as_str()),
                 path(task_id),
                 instance(map_index, '?')
             ),
@@ -256,9 +260,13 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// [`ClientError`] if the request fails or the answer doesn't read.
-    pub async fn run(&self, run_id: &str) -> Result<RunDetail, ClientError> {
-        self.call(Method::Get, format!("/api/v1/runs/{}", path(run_id)), None)
-            .await
+    pub async fn run(&self, run_id: &RunId) -> Result<RunDetail, ClientError> {
+        self.call(
+            Method::Get,
+            format!("/api/v1/runs/{}", path(run_id.as_str())),
+            None,
+        )
+        .await
     }
 
     /// `GET /api/v1/runs/{run}/tasks/{task}/attempts`.
@@ -266,7 +274,11 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// [`ClientError`] if the request fails or the answer doesn't read.
-    pub async fn attempts(&self, run_id: &str, task_id: &str) -> Result<AttemptList, ClientError> {
+    pub async fn attempts(
+        &self,
+        run_id: &RunId,
+        task_id: &str,
+    ) -> Result<AttemptList, ClientError> {
         self.instance_attempts(run_id, task_id, None).await
     }
 
@@ -277,7 +289,7 @@ impl<T: Transport> Client<T> {
     /// As [`Self::attempts`].
     pub async fn instance_attempts(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &str,
         map_index: Option<u32>,
     ) -> Result<AttemptList, ClientError> {
@@ -285,7 +297,7 @@ impl<T: Transport> Client<T> {
             Method::Get,
             format!(
                 "/api/v1/runs/{}/tasks/{}/attempts{}",
-                path(run_id),
+                path(run_id.as_str()),
                 path(task_id),
                 instance(map_index, '?')
             ),
@@ -302,7 +314,7 @@ impl<T: Transport> Client<T> {
     /// answer doesn't read.
     pub async fn log(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &str,
         try_number: u32,
         from: u64,
@@ -311,7 +323,7 @@ impl<T: Transport> Client<T> {
             Method::Get,
             format!(
                 "/api/v1/runs/{}/tasks/{}/attempts/{try_number}/log?from={from}",
-                path(run_id),
+                path(run_id.as_str()),
                 path(task_id)
             ),
             None,
@@ -326,7 +338,7 @@ impl<T: Transport> Client<T> {
     /// As [`Self::log`].
     pub async fn log_part(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         task_id: &str,
         try_number: u32,
         from: u64,
@@ -343,7 +355,7 @@ impl<T: Transport> Client<T> {
     /// As [`Self::log`].
     pub async fn instance_log_part(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         (task_id, map_index): (&str, Option<u32>),
         try_number: u32,
         from: u64,
@@ -353,7 +365,7 @@ impl<T: Transport> Client<T> {
             Method::Get,
             format!(
                 "/api/v1/runs/{}/tasks/{}/attempts/{try_number}/log?from={from}&limit={limit}{}",
-                path(run_id),
+                path(run_id.as_str()),
                 path(task_id),
                 instance(map_index, '&')
             ),
@@ -370,7 +382,7 @@ impl<T: Transport> Client<T> {
     /// [`ClientError`] if the request fails or the transport can't stream.
     pub async fn instance_log_file(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         (task_id, map_index): (&str, Option<u32>),
         try_number: u32,
     ) -> Result<Chunks, ClientError> {
@@ -378,7 +390,7 @@ impl<T: Transport> Client<T> {
             .open(
                 format!(
                     "/api/v1/runs/{}/tasks/{}/attempts/{try_number}/log.txt{}",
-                    path(run_id),
+                    path(run_id.as_str()),
                     path(task_id),
                     instance(map_index, '?')
                 ),
@@ -434,10 +446,10 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// [`ClientError`] if the request fails or the answer doesn't read.
-    pub async fn cancel(&self, run_id: &str) -> Result<CommandView, ClientError> {
+    pub async fn cancel(&self, run_id: &RunId) -> Result<CommandView, ClientError> {
         self.call(
             Method::Post,
-            format!("/api/v1/runs/{}/cancel", path(run_id)),
+            format!("/api/v1/runs/{}/cancel", path(run_id.as_str())),
             None,
         )
         .await
@@ -450,7 +462,7 @@ impl<T: Transport> Client<T> {
     /// [`ClientError`] if the request fails or the answer doesn't read.
     pub async fn task_action(
         &self,
-        run_id: &str,
+        run_id: &RunId,
         (task_id, map_index): (&str, Option<u32>),
         action: TaskAction,
     ) -> Result<CommandView, ClientError> {
@@ -462,7 +474,7 @@ impl<T: Transport> Client<T> {
             Method::Post,
             format!(
                 "/api/v1/runs/{}/tasks/{}/{action}{}",
-                path(run_id),
+                path(run_id.as_str()),
                 path(task_id),
                 instance(map_index, '?')
             ),

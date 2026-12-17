@@ -6,6 +6,7 @@
 //! the `Finished` message (see archive/PROJECT.md, Task assignment). Starting processes is
 //! [`crate::launch`]'s job.
 
+use schedr_model::WorkId;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -121,7 +122,7 @@ pub const PROCESS_STATUS_UNKNOWN: &str = "process_status_unknown";
 #[derive(Debug, Clone, PartialEq)]
 pub struct AttemptSpec {
     /// The attempt's ID.
-    pub attempt_id: String,
+    pub attempt_id: WorkId,
     /// The task.
     pub task: Task,
     /// The DAG root and file the task is defined in.
@@ -227,7 +228,7 @@ impl AttemptSpec {
             serde_json::from_slice(inputs_json).map_err(|e| invalid("inputs", &e))?
         };
         Ok(Self {
-            attempt_id: assign.attempt_id.clone(),
+            attempt_id: WorkId::new(assign.attempt_id.as_str()),
             task,
             dag_root: dag_file.root.clone(),
             dag_path: dag_file.path.clone(),
@@ -565,7 +566,7 @@ pub struct WorkerSetup {
 impl WorkerSetup {
     /// The log file of an attempt.
     #[must_use]
-    pub fn log_file(&self, attempt_id: &str) -> PathBuf {
+    pub fn log_file(&self, attempt_id: &WorkId) -> PathBuf {
         self.log_dir.join(format!("{attempt_id}.log"))
     }
 
@@ -1211,7 +1212,7 @@ pub struct StartTimes {
 /// code of one of its outcomes (`SUCCESS` for 0 unless it declares others), which becomes its
 /// outcome; any other code is a failure.
 #[must_use]
-pub fn finished(attempt_id: &str, task: &Task, ran: &Ran) -> pb::Finished {
+pub fn finished(attempt_id: &WorkId, task: &Task, ran: &Ran) -> pb::Finished {
     let termination = ran.supervised.termination;
     let success_codes: Vec<i32> = if ran.output.is_some() {
         task.outcomes.iter().filter_map(|o| o.exit_code).collect()
@@ -1221,7 +1222,7 @@ pub fn finished(attempt_id: &str, task: &Task, ran: &Ran) -> pb::Finished {
     let status = attempt_status(termination, ran.supervised.stopped, &success_codes);
     let mut message = pb::Finished {
         code_hash: ran.moved_to.clone().unwrap_or_default(),
-        attempt_id: attempt_id.to_owned(),
+        attempt_id: attempt_id.as_str().to_owned(),
         status: attempt_status_to_proto(status).into(),
         duration_ms: Some(u64::try_from(ran.duration.as_millis()).unwrap_or(u64::MAX)),
         usage: ran.ended.usage.map(|u| pb::ProcessUsage {
@@ -1323,9 +1324,9 @@ pub fn with_resource_value(message: &mut pb::Finished, outcome: Result<serde_jso
 
 /// The `Finished` message for an attempt that failed before starting.
 #[must_use]
-pub fn failed_before_start(attempt_id: &str, kind: &str, message: &str) -> pb::Finished {
+pub fn failed_before_start(attempt_id: &WorkId, kind: &str, message: &str) -> pb::Finished {
     pb::Finished {
-        attempt_id: attempt_id.to_owned(),
+        attempt_id: attempt_id.as_str().to_owned(),
         status: pb::AttemptStatus::Failed.into(),
         error_kind: kind.to_owned(),
         error_summary_json: summary("TaskNotStarted", message),

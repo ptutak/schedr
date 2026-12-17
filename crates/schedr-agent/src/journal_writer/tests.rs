@@ -1,3 +1,4 @@
+use schedr_model::WorkId;
 use std::sync::Mutex;
 
 use pretty_assertions::assert_eq;
@@ -13,7 +14,7 @@ fn finished(attempt_id: &str) -> JournalRecord {
 }
 
 /// What the writer reported, in order: (attempt, tag, on disk).
-type Reported = Arc<Mutex<Vec<(String, &'static str, bool)>>>;
+type Reported = Arc<Mutex<Vec<(WorkId, &'static str, bool)>>>;
 
 /// A writer over a fresh journal, and what it reported.
 fn writer(stall: Duration) -> (tempfile::TempDir, Journal, Writer<&'static str>, Reported) {
@@ -38,7 +39,7 @@ fn ids(journal: &Journal) -> Vec<String> {
         .records()
         .unwrap()
         .into_iter()
-        .map(|(id, _)| id)
+        .map(|(id, _)| id.into_string())
         .collect();
     ids.sort();
     ids
@@ -47,8 +48,16 @@ fn ids(journal: &Journal) -> Vec<String> {
 #[tokio::test]
 async fn each_request_is_on_disk_when_it_is_reported() {
     let (_dir, journal, writer, reported) = writer(Duration::ZERO);
-    writer.submit("a1", Op::Write(Box::new(finished("a1"))), "a1 written");
-    writer.submit("a2", Op::Write(Box::new(finished("a2"))), "a2 written");
+    writer.submit(
+        &WorkId::new("a1"),
+        Op::Write(Box::new(finished("a1"))),
+        "a1 written",
+    );
+    writer.submit(
+        &WorkId::new("a2"),
+        Op::Write(Box::new(finished("a2"))),
+        "a2 written",
+    );
     writer.flush().await;
     assert_eq!(ids(&journal), ["a1", "a2"]);
     let mut seen = reported.lock().unwrap().clone();
@@ -56,8 +65,8 @@ async fn each_request_is_on_disk_when_it_is_reported() {
     assert_eq!(
         seen,
         [
-            ("a1".to_owned(), "a1 written", true),
-            ("a2".to_owned(), "a2 written", true),
+            (WorkId::new("a1"), "a1 written", true),
+            (WorkId::new("a2"), "a2 written", true),
         ]
     );
 }
@@ -69,18 +78,30 @@ async fn an_attempts_requests_keep_their_order() {
     // the removal could come before them).
     let (_dir, journal, writer, reported) = writer(Duration::from_millis(20));
     writer.submit(
-        "a1",
+        &WorkId::new("a1"),
         Op::Write(Box::new(JournalRecord::Running(None))),
         "running",
     );
-    writer.submit("a1", Op::Write(Box::new(finished("a1"))), "finished");
-    writer.submit("a2", Op::Write(Box::new(finished("a2"))), "other");
+    writer.submit(
+        &WorkId::new("a1"),
+        Op::Write(Box::new(finished("a1"))),
+        "finished",
+    );
+    writer.submit(
+        &WorkId::new("a2"),
+        Op::Write(Box::new(finished("a2"))),
+        "other",
+    );
     writer.flush().await;
     let records = journal.records().unwrap();
     let a1 = records.iter().find(|(id, _)| id == "a1").map(|(_, r)| r);
     assert_eq!(a1, Some(&finished("a1")), "the later write last");
-    writer.submit("a1", Op::Remove, "removed");
-    writer.submit("a1", Op::Write(Box::new(finished("a1"))), "written again");
+    writer.submit(&WorkId::new("a1"), Op::Remove, "removed");
+    writer.submit(
+        &WorkId::new("a1"),
+        Op::Write(Box::new(finished("a1"))),
+        "written again",
+    );
     writer.flush().await;
     let order: Vec<&str> = reported
         .lock()
@@ -114,10 +135,14 @@ async fn requests_pending_together_are_written_as_one_group() {
         },
         stall,
     );
-    writer.submit("a0", Op::Write(Box::new(finished("a0"))), "first");
+    writer.submit(
+        &WorkId::new("a0"),
+        Op::Write(Box::new(finished("a0"))),
+        "first",
+    );
     tokio::time::sleep(Duration::from_millis(20)).await;
     for id in ["a1", "a2", "a3", "a4", "a5"] {
-        writer.submit(id, Op::Write(Box::new(finished(id))), "later");
+        writer.submit(&WorkId::new(id), Op::Write(Box::new(finished(id))), "later");
     }
     writer.flush().await;
     assert_eq!(ids(&journal).len(), 6);
@@ -130,7 +155,11 @@ async fn requests_pending_together_are_written_as_one_group() {
 #[tokio::test]
 async fn flush_waits_for_what_is_still_being_written() {
     let (_dir, journal, writer, _reported) = writer(Duration::from_millis(100));
-    writer.submit("a1", Op::Write(Box::new(finished("a1"))), "written");
+    writer.submit(
+        &WorkId::new("a1"),
+        Op::Write(Box::new(finished("a1"))),
+        "written",
+    );
     writer.flush().await;
     assert_eq!(ids(&journal), ["a1"]);
 }
@@ -138,11 +167,11 @@ async fn flush_waits_for_what_is_still_being_written() {
 #[tokio::test]
 async fn a_removal_of_files_never_written_is_no_error() {
     let (_dir, _journal, writer, reported) = writer(Duration::ZERO);
-    writer.submit("gone", Op::Remove, "removed");
+    writer.submit(&WorkId::new("gone"), Op::Remove, "removed");
     writer.flush().await;
     assert_eq!(
         reported.lock().unwrap().clone(),
-        [("gone".to_owned(), "removed", true)]
+        [(WorkId::new("gone"), "removed", true)]
     );
 }
 
@@ -160,13 +189,23 @@ async fn another_attempts_request_doesnt_wait_for_a_group_in_flight() {
     let writer = Writer::start(
         journal.clone(),
         move |w: Written<&'static str>| {
-            seen.lock().unwrap().push((w.attempt_id, Instant::now()));
+            seen.lock()
+                .unwrap()
+                .push((String::from(w.attempt_id), Instant::now()));
         },
         stall,
     );
-    writer.submit("a1", Op::Write(Box::new(finished("a1"))), "first");
+    writer.submit(
+        &WorkId::new("a1"),
+        Op::Write(Box::new(finished("a1"))),
+        "first",
+    );
     tokio::time::sleep(Duration::from_millis(30)).await;
-    writer.submit("a2", Op::Write(Box::new(finished("a2"))), "second");
+    writer.submit(
+        &WorkId::new("a2"),
+        Op::Write(Box::new(finished("a2"))),
+        "second",
+    );
     writer.flush().await;
     assert_eq!(ids(&journal), ["a1", "a2"]);
     let when = when.lock().unwrap().clone();

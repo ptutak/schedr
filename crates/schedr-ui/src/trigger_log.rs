@@ -6,6 +6,7 @@
 //! newest run by default, the others linked), `.../trigger/tail?run=&from=` follows it while
 //! the trigger runs, as a task's log is followed.
 
+use schedr_model::TriggerInstanceId;
 use std::sync::Arc;
 
 use askama::Template;
@@ -28,7 +29,7 @@ use crate::{Ui, ansi};
 pub struct LogQuery {
     /// The run (its instance); the newest by default.
     #[serde(default)]
-    pub run: Option<String>,
+    pub run: Option<TriggerInstanceId>,
 }
 
 /// A trigger run, as the log's run links list it.
@@ -104,7 +105,7 @@ pub async fn log<T: Transport + Send + Sync + 'static>(
     let runs: Vec<RunLink> = listed
         .iter()
         .map(|run| RunLink {
-            href: format!("{base}/log?run={}", path_segment(&run.instance_id)),
+            href: format!("{base}/log?run={}", path_segment(run.instance_id.as_str())),
             started: page.time(&run.started_at),
             error: run.error.clone().unwrap_or_default(),
             running: run.ended_at.is_none(),
@@ -142,7 +143,7 @@ pub async fn log<T: Transport + Send + Sync + 'static>(
         tail_reader(
             &format!(
                 "{base}/tail?run={}&from={}{style}",
-                path_segment(&shown),
+                path_segment(shown.as_str()),
                 part.next
             ),
             false,
@@ -157,7 +158,7 @@ pub async fn log<T: Transport + Send + Sync + 'static>(
             cut: part.from > 0 || trimmed,
             size: bytes(part.size),
             running: part.running,
-            worker: part.worker_id,
+            worker: part.worker_id.into_string(),
             tail,
         },
         StatusCode::OK,
@@ -169,7 +170,7 @@ pub async fn log<T: Transport + Send + Sync + 'static>(
 #[serde(deny_unknown_fields)]
 pub struct TailQuery {
     /// The run (its instance).
-    pub run: String,
+    pub run: TriggerInstanceId,
     /// The first byte not shown yet.
     pub from: u64,
     /// The colours in force where the log continues.
@@ -209,7 +210,7 @@ pub async fn tail<T: Transport + Send + Sync + 'static>(
         "{}{}?run={}",
         prefix(&headers),
         uri.path(),
-        path_segment(&query.run)
+        path_segment(query.run.as_str())
     );
     tail_answer(
         &ui.timings,

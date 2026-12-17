@@ -25,6 +25,7 @@
 //!
 //! Its operations block (fsync); the agent runs them off its event loop.
 
+use schedr_model::WorkId;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -172,7 +173,7 @@ impl Journal {
     ///
     /// An I/O error if the directory or file can't be written, or `InvalidInput` for an
     /// attempt ID that isn't a safe file name.
-    pub fn write(&self, attempt_id: &str, record: &JournalRecord) -> io::Result<()> {
+    pub fn write(&self, attempt_id: &WorkId, record: &JournalRecord) -> io::Result<()> {
         let path = self.path(attempt_id)?;
         let json = encoded(attempt_id, record)?;
         self.replace(attempt_id, &path, &json)
@@ -187,7 +188,7 @@ impl Journal {
     ///
     /// The first I/O error, or `InvalidInput` for an attempt ID that isn't a safe file name
     /// (then nothing is written).
-    pub fn write_many(&self, records: &[(&str, &JournalRecord)]) -> io::Result<()> {
+    pub fn write_many(&self, records: &[(&WorkId, &JournalRecord)]) -> io::Result<()> {
         let files = records
             .iter()
             .map(|(attempt_id, record)| {
@@ -228,19 +229,19 @@ impl Journal {
 }
 
 /// A record as its file holds it.
-fn encoded(attempt_id: &str, record: &JournalRecord) -> io::Result<Vec<u8>> {
+fn encoded(attempt_id: &WorkId, record: &JournalRecord) -> io::Result<Vec<u8>> {
     {
         let stored = match record {
             JournalRecord::Running(process) => Stored::Running {
-                attempt_id: attempt_id.to_owned(),
+                attempt_id: attempt_id.to_string(),
                 process: *process,
             },
             JournalRecord::Finished(finished) => Stored::Finished {
-                attempt_id: attempt_id.to_owned(),
+                attempt_id: attempt_id.to_string(),
                 finished: to_hex(&finished.encode_to_vec()),
             },
             JournalRecord::Cleaning(finished, process) => Stored::Cleaning {
-                attempt_id: attempt_id.to_owned(),
+                attempt_id: attempt_id.to_string(),
                 finished: to_hex(&finished.encode_to_vec()),
                 process: *process,
             },
@@ -251,7 +252,7 @@ fn encoded(attempt_id: &str, record: &JournalRecord) -> io::Result<Vec<u8>> {
 
 impl Journal {
     /// Replaces `path` with `content`, atomically; on disk when this returns.
-    fn replace(&self, attempt_id: &str, path: &Path, content: &[u8]) -> io::Result<()> {
+    fn replace(&self, attempt_id: &WorkId, path: &Path, content: &[u8]) -> io::Result<()> {
         fs::create_dir_all(&self.dir)?;
         let temp = self.dir.join(format!("{TEMP_PREFIX}{attempt_id}"));
         let mut file = private_file().truncate(true).open(&temp)?;
@@ -269,7 +270,7 @@ impl Journal {
     ///
     /// An I/O error if it can't be written, or `InvalidInput` for an attempt ID that isn't a
     /// safe file name.
-    pub fn keep(&self, attempt_id: &str, kept: &KeptAttempt) -> io::Result<()> {
+    pub fn keep(&self, attempt_id: &WorkId, kept: &KeptAttempt) -> io::Result<()> {
         let path = self.path(attempt_id)?.with_extension(KEPT_EXTENSION);
         let stored = StoredAttempt {
             assign: to_hex(&kept.assign.encode_to_vec()),
@@ -288,7 +289,7 @@ impl Journal {
     ///
     /// An I/O error if it can't be read, `InvalidData` if it doesn't read as what was written,
     /// or `InvalidInput` for an attempt ID that isn't a safe file name.
-    pub fn kept(&self, attempt_id: &str) -> io::Result<Option<KeptAttempt>> {
+    pub fn kept(&self, attempt_id: &WorkId) -> io::Result<Option<KeptAttempt>> {
         let path = self.path(attempt_id)?.with_extension(KEPT_EXTENSION);
         let Some(bytes) = read_if_there(&path)? else {
             return Ok(None);
@@ -313,7 +314,7 @@ impl Journal {
     ///
     /// An I/O error if it can't be written, or `InvalidInput` for an attempt ID that isn't a
     /// safe file name.
-    pub fn add_handle(&self, attempt_id: &str, handle: &CleanupHandle) -> io::Result<()> {
+    pub fn add_handle(&self, attempt_id: &WorkId, handle: &CleanupHandle) -> io::Result<()> {
         let path = self.path(attempt_id)?.with_extension(HANDLES_EXTENSION);
         let mut line = serde_json::to_vec(handle).map_err(io::Error::other)?;
         line.push(b'\n');
@@ -335,7 +336,7 @@ impl Journal {
     ///
     /// An I/O error if they can't be read, `InvalidData` if a complete line doesn't read, or
     /// `InvalidInput` for an attempt ID that isn't a safe file name.
-    pub fn handles(&self, attempt_id: &str) -> io::Result<Vec<CleanupHandle>> {
+    pub fn handles(&self, attempt_id: &WorkId) -> io::Result<Vec<CleanupHandle>> {
         let path = self.path(attempt_id)?.with_extension(HANDLES_EXTENSION);
         let bytes = read_if_there(&path)?.unwrap_or_default();
         let complete = bytes
@@ -360,7 +361,7 @@ impl Journal {
     /// # Errors
     ///
     /// The first I/O error, or `InvalidInput` for an attempt ID that isn't a safe file name.
-    pub fn remove_many(&self, attempt_ids: &[&str]) -> io::Result<()> {
+    pub fn remove_many(&self, attempt_ids: &[&WorkId]) -> io::Result<()> {
         let mut removed = false;
         for attempt_id in attempt_ids {
             let path = self.path(attempt_id)?;
@@ -385,7 +386,7 @@ impl Journal {
     ///
     /// An I/O error if the file can't be removed, or `InvalidInput` for an attempt ID that
     /// isn't a safe file name.
-    pub fn remove(&self, attempt_id: &str) -> io::Result<()> {
+    pub fn remove(&self, attempt_id: &WorkId) -> io::Result<()> {
         let path = self.path(attempt_id)?;
         // The record last: what is left of a crash here is removed on the next start.
         for extension in [KEPT_EXTENSION, HANDLES_EXTENSION] {
@@ -408,7 +409,7 @@ impl Journal {
     /// # Errors
     ///
     /// An I/O error if the directory can't be read or created.
-    pub fn recover(&self) -> io::Result<Vec<(String, JournalRecord)>> {
+    pub fn recover(&self) -> io::Result<Vec<(WorkId, JournalRecord)>> {
         fs::create_dir_all(&self.dir)?;
         self.scan(true)
     }
@@ -419,7 +420,7 @@ impl Journal {
     /// # Errors
     ///
     /// An I/O error if the directory can't be read.
-    pub fn records(&self) -> io::Result<Vec<(String, JournalRecord)>> {
+    pub fn records(&self) -> io::Result<Vec<(WorkId, JournalRecord)>> {
         self.scan(false)
     }
 
@@ -429,11 +430,11 @@ impl Journal {
     /// # Errors
     ///
     /// `InvalidInput` for an attempt ID that isn't a safe file name.
-    pub fn record(&self, attempt_id: &str) -> io::Result<Option<JournalRecord>> {
+    pub fn record(&self, attempt_id: &WorkId) -> io::Result<Option<JournalRecord>> {
         Ok(read(&self.path(attempt_id)?, attempt_id).ok())
     }
 
-    fn scan(&self, clean: bool) -> io::Result<Vec<(String, JournalRecord)>> {
+    fn scan(&self, clean: bool) -> io::Result<Vec<(WorkId, JournalRecord)>> {
         let mut records = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
             let path = entry?.path();
@@ -447,11 +448,11 @@ impl Journal {
                 }
                 continue;
             }
-            let Some(attempt_id) = name.strip_suffix(".json") else {
+            let Some(attempt_id) = name.strip_suffix(".json").map(WorkId::new) else {
                 continue;
             };
-            match read(&path, attempt_id) {
-                Ok(record) => records.push((attempt_id.to_owned(), record)),
+            match read(&path, &attempt_id) {
+                Ok(record) => records.push((attempt_id, record)),
                 Err(error) if clean => {
                     tracing::warn!(path = %path.display(), %error, "unreadable journal file");
                     remove_logged(&path, "unreadable journal file");
@@ -467,7 +468,7 @@ impl Journal {
     }
 
     /// Removes the kept files of attempts with no record (a crash between the two).
-    fn remove_strays(&self, records: &[(String, JournalRecord)]) -> io::Result<()> {
+    fn remove_strays(&self, records: &[(WorkId, JournalRecord)]) -> io::Result<()> {
         for entry in fs::read_dir(&self.dir)? {
             let path = entry?.path();
             let extension = path.extension().and_then(|e| e.to_str());
@@ -481,9 +482,10 @@ impl Journal {
         Ok(())
     }
 
-    fn path(&self, attempt_id: &str) -> io::Result<PathBuf> {
+    fn path(&self, attempt_id: &WorkId) -> io::Result<PathBuf> {
         let safe = !attempt_id.is_empty()
             && attempt_id
+                .as_str()
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
         if safe {
@@ -525,7 +527,7 @@ fn remove_logged(path: &Path, what: &str) {
     }
 }
 
-fn read(path: &Path, attempt_id: &str) -> io::Result<JournalRecord> {
+fn read(path: &Path, attempt_id: &WorkId) -> io::Result<JournalRecord> {
     let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
     let stored: Stored =
         serde_json::from_slice(&fs::read(path)?).map_err(|e| invalid(e.to_string()))?;
@@ -554,7 +556,7 @@ fn read(path: &Path, attempt_id: &str) -> io::Result<JournalRecord> {
             (attempt_id, JournalRecord::Cleaning(finished, process))
         }
     };
-    if id == attempt_id {
+    if id == *attempt_id {
         Ok(record)
     } else {
         Err(invalid(format!("it is for attempt `{id}`")))

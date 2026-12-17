@@ -7,6 +7,7 @@ use super::{
     ToMaster, fit_result, forked_started, moved_handles, pb, remove_connection_files, stop_orphan,
     task_ended_message, worker_message, wrap,
 };
+use schedr_model::WorkId;
 
 /// An attempt an earlier agent left, its cleanup still to run.
 #[derive(Debug)]
@@ -22,7 +23,7 @@ pub(super) struct WaitingCleanup {
 
 /// Removes the connection files the previous agent's attempts left (decision 190): all
 /// but those of the processes it couldn't stop.
-pub(super) async fn sweep_connection_files(dir: &Path, alive: &std::collections::BTreeSet<String>) {
+pub(super) async fn sweep_connection_files(dir: &Path, alive: &std::collections::BTreeSet<WorkId>) {
     let mut entries = match tokio::fs::read_dir(dir).await {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
@@ -33,7 +34,7 @@ pub(super) async fn sweep_connection_files(dir: &Path, alive: &std::collections:
     };
     while let Ok(Some(entry)) = entries.next_entry().await {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !alive.contains(&name) {
+        if !alive.contains(name.as_str()) {
             remove_connection_files(&entry.path()).await;
         }
     }
@@ -41,10 +42,10 @@ pub(super) async fn sweep_connection_files(dir: &Path, alive: &std::collections:
 
 /// The result of a task the agent's restart stopped: `lost`, as the master would end it, and
 /// using a retry (the crash may have been its own).
-pub(super) fn restarted(attempt_id: &str) -> pb::Finished {
+pub(super) fn restarted(attempt_id: &WorkId) -> pb::Finished {
     let message = "the worker's agent restarted while the attempt ran (possibly out of memory)";
     pb::Finished {
-        attempt_id: attempt_id.to_owned(),
+        attempt_id: attempt_id.to_string(),
         status: pb::AttemptStatus::Lost.into(),
         error_summary_json: ErrorSummary::json("WorkerRestarted", message).into_bytes(),
         ..pb::Finished::default()
@@ -91,7 +92,7 @@ impl<E: Executor> Agent<E> {
                 match stop_orphan(identity, timeouts.orphan_grace, timeouts.orphan).await {
                     Ok(Orphan::Gone) => {}
                     Ok(how) => tracing::warn!(
-                        attempt_id,
+                        %attempt_id,
                         pgid = identity.pgid,
                         ?how,
                         "stopped a task process left by the previous agent"
@@ -99,7 +100,7 @@ impl<E: Executor> Agent<E> {
                     Err(error) => {
                         // Kept in the journal: the next start tries again.
                         tracing::error!(
-                            attempt_id,
+                            %attempt_id,
                             pgid = identity.pgid,
                             %error,
                             "can't stop a task process left by the previous agent"
@@ -132,7 +133,7 @@ impl<E: Executor> Agent<E> {
     /// it needs: it runs on the master's `Continue` (decision 248). Returns whether it did.
     pub(super) async fn wait_for_cleanup(
         &mut self,
-        attempt_id: &str,
+        attempt_id: &WorkId,
         ended: Option<pb::Finished>,
     ) -> bool {
         let journal = self.journal.clone();
@@ -147,11 +148,11 @@ impl<E: Executor> Agent<E> {
             // Run without what it needs, it could report success and leave them behind: the
             // master ends its cleanup as not run, which fails the run.
             Ok(Err(error)) => {
-                tracing::error!(attempt_id, %error, "can't read a kept attempt; no cleanup here");
+                tracing::error!(%attempt_id, %error, "can't read a kept attempt; no cleanup here");
                 return false;
             }
             Err(error) => {
-                tracing::error!(attempt_id, %error, "reading a kept attempt failed");
+                tracing::error!(%attempt_id, %error, "reading a kept attempt failed");
                 return false;
             }
         };
@@ -160,7 +161,7 @@ impl<E: Executor> Agent<E> {
             None => journaled,
             Some(Ok(handles)) => handles,
             Some(Err(error)) => {
-                tracing::error!(attempt_id, %error, "a moved cleanup's handles don't read");
+                tracing::error!(%attempt_id, %error, "a moved cleanup's handles don't read");
                 return false;
             }
         };
@@ -168,7 +169,7 @@ impl<E: Executor> Agent<E> {
             Ok(spec) if spec.task.cleanup.is_some() => spec,
             Ok(_) => return false,
             Err(error) => {
-                tracing::warn!(attempt_id, %error, "can't read a kept attempt; its cleanup is lost");
+                tracing::warn!(%attempt_id, %error, "can't read a kept attempt; its cleanup is lost");
                 return false;
             }
         };
@@ -201,7 +202,7 @@ impl<E: Executor> Agent<E> {
     /// reported first (`lost`, if it hadn't ended).
     pub(super) async fn start_waiting(
         &mut self,
-        attempt_id: &str,
+        attempt_id: &WorkId,
         waiting: WaitingCleanup,
         to_master: &ToMaster,
     ) {
@@ -236,15 +237,15 @@ impl<E: Executor> Agent<E> {
         // A moved poke says itself which code it ended on (decision 335).
         if let (true, Some(hash)) = (
             finished.code_hash.is_empty(),
-            self.code_hashes.get(&finished.attempt_id),
+            self.code_hashes.get(finished.attempt_id.as_str()),
         ) {
             finished.code_hash.clone_from(hash);
         }
-        let id = finished.attempt_id.clone();
+        let id = WorkId::new(finished.attempt_id.as_str());
         self.cleanup_room.remove(&id);
         let record = JournalRecord::Cleaning(finished.clone(), None);
         if let Err(error) = self.record(&id, record).await {
-            tracing::warn!(attempt_id = id, %error, "can't record the task's end");
+            tracing::warn!(attempt_id = %id, %error, "can't record the task's end");
         }
         self.cleaning.insert(id, finished.clone());
         if let Some(to_master) = to_master {
@@ -255,7 +256,7 @@ impl<E: Executor> Agent<E> {
     /// Records `record` for an attempt in the journal.
     pub(super) async fn record(
         &self,
-        attempt_id: &str,
+        attempt_id: &WorkId,
         record: JournalRecord,
     ) -> std::io::Result<()> {
         // What the writer holds first: a write of it queued there mustn't land after this.
@@ -268,7 +269,7 @@ impl<E: Executor> Agent<E> {
     }
 
     /// A result the master has: no longer kept, the journal's gauge down by it.
-    pub(super) fn acknowledged(&mut self, attempt_id: &str) {
+    pub(super) fn acknowledged(&mut self, attempt_id: &WorkId) {
         if self.unacked.remove(attempt_id).is_some() {
             // Its files removed beside the loop (M5.2d): nothing waits on it.
             self.writer().submit(
@@ -314,7 +315,7 @@ impl<E: Executor> Agent<E> {
         }
     }
 
-    pub(super) async fn forget(&self, attempt_id: &str) {
+    pub(super) async fn forget(&self, attempt_id: &WorkId) {
         // What the writer holds first: a write of it queued there mustn't land after this.
         self.flush_journal().await;
         let journal = self.journal.clone();
@@ -324,7 +325,7 @@ impl<E: Executor> Agent<E> {
             .map_err(std::io::Error::other)
             .and_then(|removed| removed);
         if let Err(error) = removed {
-            tracing::warn!(attempt_id, %error, "can't remove the attempt from the journal");
+            tracing::warn!(%attempt_id, %error, "can't remove the attempt from the journal");
         }
     }
 
@@ -346,7 +347,7 @@ impl<E: Executor> Agent<E> {
                 match result {
                     Ok(()) => self.journal_metric("results", group, took),
                     Err(error) => tracing::warn!(
-                        attempt_id,
+                        %attempt_id,
                         %error,
                         "can't record the result; it is lost if the agent restarts before the \
                          master acknowledges it"
@@ -356,7 +357,7 @@ impl<E: Executor> Agent<E> {
             }
             Journaled::Acknowledged => {
                 if let Err(error) = result {
-                    tracing::warn!(attempt_id, %error, "can't remove the attempt from the journal");
+                    tracing::warn!(%attempt_id, %error, "can't remove the attempt from the journal");
                 }
             }
             Journaled::Start(pending) => {
@@ -369,7 +370,7 @@ impl<E: Executor> Agent<E> {
                 match result {
                     Ok(()) => self.journal_metric("process", group, took),
                     Err(error) => {
-                        tracing::warn!(attempt_id, %error, "can't record the task's process");
+                        tracing::warn!(%attempt_id, %error, "can't record the task's process");
                     }
                 }
                 if repeat && let Some(to_master) = to_master {
@@ -447,11 +448,11 @@ impl<E: Executor> Agent<E> {
     /// How many cleanup handles attempt `id` has journaled: the master compares it with what
     /// it has (B169). Read from the journal, which has a handle before the loop hears of it
     /// (Codex's review of B169: a `Register` built in between said one fewer).
-    pub(super) fn handle_count(&self, id: &str) -> u32 {
+    pub(super) fn handle_count(&self, id: &WorkId) -> u32 {
         let waiting = self.waiting.get(id).map_or(0, |w| w.handles.len());
         let journaled = self.journal.handles(id).map_or_else(
             |error| {
-                tracing::warn!(attempt_id = id, %error, "can't read the journaled handles");
+                tracing::warn!(attempt_id = %id, %error, "can't read the journaled handles");
                 0
             },
             |handles| handles.len(),
@@ -461,12 +462,12 @@ impl<E: Executor> Agent<E> {
 
     pub(super) fn journal_entries(&self) -> Vec<pb::JournalEntry> {
         let running = self.running.keys().map(|id| pb::JournalEntry {
-            attempt_id: id.clone(),
+            attempt_id: id.to_string(),
             state: pb::JournalState::Running.into(),
             handles: self.handle_count(id),
         });
         let finished = self.unacked.keys().map(|id| pb::JournalEntry {
-            attempt_id: id.clone(),
+            attempt_id: id.to_string(),
             state: pb::JournalState::Finished.into(),
             handles: self.handle_count(id),
         });

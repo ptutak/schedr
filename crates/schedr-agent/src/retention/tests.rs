@@ -1,3 +1,4 @@
+use schedr_model::WorkId;
 use std::fs::File;
 
 use pretty_assertions::assert_eq;
@@ -47,7 +48,7 @@ fn logs_past_their_age_go_unless_the_journal_has_their_attempt() {
         ("notes.txt", 10, 40),
     ]);
     journal
-        .write("running", &JournalRecord::Running(None))
+        .write(&WorkId::new("running"), &JournalRecord::Running(None))
         .unwrap();
     let retention = LogRetention {
         max_age: DAY * 30,
@@ -79,7 +80,9 @@ fn over_the_size_limit_the_oldest_go_first() {
         ("c.log", 100, 3),
         ("d.log", 100, 2),
     ]);
-    journal.write("a", &JournalRecord::Running(None)).unwrap();
+    journal
+        .write(&WorkId::new("a"), &JournalRecord::Running(None))
+        .unwrap();
     let retention = LogRetention {
         max_age: DAY * 30,
         max_size: Some(250),

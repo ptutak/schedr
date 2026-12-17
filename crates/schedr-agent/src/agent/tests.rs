@@ -1,3 +1,4 @@
+use schedr_model::{WorkId, WorkerId};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -101,7 +102,7 @@ impl Executor for Fake {
         if spec.task.id.as_str() == "cleaning" {
             spawned(NO_PROCESS, false);
             ended(pb::Finished {
-                attempt_id: spec.attempt_id.clone(),
+                attempt_id: String::from(spec.attempt_id.clone()),
                 status: pb::AttemptStatus::Success.into(),
                 output_json: b"7".to_vec(),
                 ..pb::Finished::default()
@@ -126,7 +127,7 @@ impl Executor for Fake {
             };
             (sink.poked)(Some("ValueError: not now".to_owned()));
             return pb::Finished {
-                attempt_id: spec.attempt_id,
+                attempt_id: String::from(spec.attempt_id),
                 status: status.into(),
                 error_kind: kind.to_owned(),
                 error_summary_json: if kind.is_empty() {
@@ -150,7 +151,7 @@ impl Executor for Fake {
             pb::AttemptStatus::Success
         };
         pb::Finished {
-            attempt_id: spec.attempt_id,
+            attempt_id: String::from(spec.attempt_id),
             status: status.into(),
             output_json: b"null".to_vec(),
             ..pb::Finished::default()
@@ -303,7 +304,7 @@ async fn world_timed(
     let settings = AgentSettings {
         discovered: Vec::new(),
         watcher_slots: 2,
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1"),
         queues: vec![],
         slots: 2,
         queue_depth: 0,
@@ -769,14 +770,18 @@ fn seed(journal: &Journal, start: Start) {
     match start {
         Start::With(records) => {
             for (attempt_id, record) in records {
-                journal.write(attempt_id, &record).unwrap();
+                journal.write(&WorkId::new(attempt_id), &record).unwrap();
             }
         }
         Start::Kept(records) => {
             for (attempt_id, record) in records {
-                journal.write(attempt_id, &record).unwrap();
-                journal.keep(attempt_id, &kept(attempt_id)).unwrap();
-                journal.add_handle(attempt_id, &one_handle()).unwrap();
+                journal.write(&WorkId::new(attempt_id), &record).unwrap();
+                journal
+                    .keep(&WorkId::new(attempt_id), &kept(attempt_id))
+                    .unwrap();
+                journal
+                    .add_handle(&WorkId::new(attempt_id), &one_handle())
+                    .unwrap();
             }
         }
         Start::KeptAnywhere(records) => {
@@ -786,9 +791,11 @@ fn seed(journal: &Journal, start: Start) {
                     serde_json::from_slice(&anywhere.assign.task_json).unwrap();
                 task["cleanup"]["anywhere"] = json!(true);
                 anywhere.assign.task_json = serde_json::to_vec(&task).unwrap();
-                journal.write(attempt_id, &record).unwrap();
-                journal.keep(attempt_id, &anywhere).unwrap();
-                journal.add_handle(attempt_id, &one_handle()).unwrap();
+                journal.write(&WorkId::new(attempt_id), &record).unwrap();
+                journal.keep(&WorkId::new(attempt_id), &anywhere).unwrap();
+                journal
+                    .add_handle(&WorkId::new(attempt_id), &one_handle())
+                    .unwrap();
             }
         }
         Start::Moved(attempt_id) => {
@@ -797,9 +804,9 @@ fn seed(journal: &Journal, start: Start) {
                 handle_json: vec![serde_json::to_vec(&one_handle()).unwrap()],
             });
             journal
-                .write(attempt_id, &JournalRecord::Running(None))
+                .write(&WorkId::new(attempt_id), &JournalRecord::Running(None))
                 .unwrap();
-            journal.keep(attempt_id, &left).unwrap();
+            journal.keep(&WorkId::new(attempt_id), &left).unwrap();
         }
         Start::Unwritable => std::fs::write(journal.dir(), "a file").unwrap(),
     }
@@ -847,7 +854,7 @@ async fn against_master(
     let settings = AgentSettings {
         discovered: Vec::new(),
         watcher_slots: 2,
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1"),
         queues: vec![],
         slots,
         queue_depth: 0,
@@ -902,7 +909,12 @@ async fn against_master(
             let _ = session.await;
             let left = journal.records().map_or_else(
                 |_| Vec::new(),
-                |records| records.into_iter().map(|(id, _)| id).collect(),
+                |records| {
+                    records
+                        .into_iter()
+                        .map(|(id, _)| id.into_string())
+                        .collect()
+                },
             );
             return (seen, left);
         }
@@ -1365,7 +1377,7 @@ async fn command_with_connection(
 fn offline_agent(dir: &Path) -> Agent<Fake> {
     let settings = AgentSettings {
         discovered: Vec::new(),
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1"),
         queues: vec![],
         slots: 1,
         queue_depth: 0,

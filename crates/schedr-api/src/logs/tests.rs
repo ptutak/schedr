@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::WorkId;
 
 use super::*;
 
@@ -25,7 +26,7 @@ fn text_of_keeps_a_cut_character_for_the_next_part() {
 async fn a_tls_mode_mismatch_is_refused_before_connecting() {
     let plain = HttpLogSource::new(None);
     let error = plain
-        .fetch("https://w1:8081", "a1", 0, 10)
+        .fetch("https://w1:8081", &WorkId::new("a1"), 0, 10)
         .await
         .unwrap_err();
     assert_eq!(
@@ -43,7 +44,7 @@ async fn an_unreachable_worker_is_reported_with_the_reason() {
     let plain = HttpLogSource::new(None);
     // Port 9 (discard) on loopback: refused at once.
     let LogFetchError::Unreachable(reason) = plain
-        .fetch("http://127.0.0.1:9", "a1", 0, 10)
+        .fetch("http://127.0.0.1:9", &WorkId::new("a1"), 0, 10)
         .await
         .unwrap_err()
     else {
@@ -81,7 +82,9 @@ async fn a_worker_redirecting_isnt_followed() {
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, worker).await.unwrap() });
     let plain = HttpLogSource::new(None);
-    let fetched = plain.fetch(&format!("http://{address}"), "a1", 0, 10).await;
+    let fetched = plain
+        .fetch(&format!("http://{address}"), &WorkId::new("a1"), 0, 10)
+        .await;
     assert!(fetched.is_err(), "{fetched:?}");
     assert!(!reached.load(std::sync::atomic::Ordering::SeqCst));
 }

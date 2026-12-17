@@ -1,16 +1,19 @@
 //! Attempts, their cleanups and usage, and their logs.
 
 use super::{AttemptRecord, Deserialize, IntoParams, Serialize, Timestamp, ToSchema, mask_text};
+use schedr_model::{AttemptId, RunId, WorkerId};
 
 /// An attempt of a task.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AttemptView {
     /// Its ID.
-    pub attempt_id: String,
+    #[schema(value_type = String)]
+    pub attempt_id: AttemptId,
     /// Its try number.
     pub try_number: u32,
     /// The worker it ran on.
-    pub worker_id: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub worker_id: Option<WorkerId>,
     /// How it ended (`success`, `failed`, `timed_out`, ...); none while it runs.
     pub status: Option<String>,
     /// The process's exit code.
@@ -47,7 +50,8 @@ pub struct AttemptView {
     pub cleanup: Option<CleanupView>,
     /// The run a `TriggerDagOperator`'s attempt started (no worker runs it).
     #[serde(default)]
-    pub chained_run_id: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub chained_run_id: Option<RunId>,
     /// The statuses it reported, oldest first (an extension task's phases; decision 513):
     /// at most 100, the first and the latest kept.
     #[serde(default)]
@@ -124,9 +128,9 @@ pub struct UsageView {
 impl From<&AttemptRecord> for AttemptView {
     fn from(attempt: &AttemptRecord) -> Self {
         Self {
-            attempt_id: attempt.id.as_str().to_owned(),
+            attempt_id: attempt.id.clone(),
             try_number: attempt.try_number,
-            worker_id: attempt.worker_id.clone().map(String::from),
+            worker_id: attempt.worker_id.clone(),
             status: attempt.status.map(|s| s.to_string()),
             exit_code: attempt.exit_code,
             error_kind: attempt.error_kind.clone(),
@@ -175,7 +179,7 @@ impl From<&AttemptRecord> for AttemptView {
                     .map(|h| shown_handle(h))
                     .collect(),
             }),
-            chained_run_id: attempt.chained_run_id.clone().map(String::from),
+            chained_run_id: attempt.chained_run_id.clone(),
             statuses: attempt
                 .statuses
                 .iter()
@@ -236,11 +240,13 @@ pub struct LogQuery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct LogChunk {
     /// The attempt.
-    pub attempt_id: String,
+    #[schema(value_type = String)]
+    pub attempt_id: AttemptId,
     /// Its try number.
     pub try_number: u32,
     /// The worker it ran on (and that answered).
-    pub worker_id: String,
+    #[schema(value_type = String)]
+    pub worker_id: WorkerId,
     /// The first byte of `content`: the one asked for, or past it, at the start of the next
     /// line, when that one is inside a line.
     pub from: u64,

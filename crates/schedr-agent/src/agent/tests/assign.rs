@@ -1,6 +1,7 @@
 //! Tests of assignments: queued, refused, taken and started.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{WorkId, WorkerId};
 
 use super::*;
 
@@ -235,7 +236,7 @@ async fn a_cancelled_attempt_keeps_its_slot_until_its_process_has_ended() {
     let dir = TempDir::new().unwrap();
     let settings = AgentSettings {
         discovered: Vec::new(),
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1"),
         queues: vec![],
         slots: 1,
         queue_depth: 0,
@@ -270,7 +271,7 @@ async fn a_cancelled_attempt_keeps_its_slot_until_its_process_has_ended() {
     };
     let mut agent = Agent::new(settings, Fake::default(), "i1".to_owned());
     let (stop, mut stopped) = Stops::new();
-    agent.running.insert("a1".to_owned(), stop);
+    agent.running.insert(WorkId::new("a1"), stop);
     let (sender, _outbound) = mpsc::unbounded_channel();
     let to_master = ToMaster::new(sender, SharedOutbox::default());
     let kill = pb::JournalDecision {

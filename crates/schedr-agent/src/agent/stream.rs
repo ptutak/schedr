@@ -5,15 +5,16 @@ use super::{
     SessionEnd, StopReason, ToMaster, fit_result, forked_started, heartbeat_timer, master_message,
     pb, task_ended_message, worker_message, wrap,
 };
+use schedr_model::WorkId;
 
 /// Handles for the master, from place `first` on.
 pub(super) fn handles_message(
-    attempt_id: String,
+    attempt_id: WorkId,
     first: u32,
     handles: &[CleanupHandle],
 ) -> pb::WorkerMessage {
     wrap(worker_message::Message::HandlesAdded(pb::HandlesAdded {
-        attempt_id,
+        attempt_id: attempt_id.into_string(),
         first,
         handle_json: handles
             .iter()
@@ -24,7 +25,7 @@ pub(super) fn handles_message(
 
 /// An attempt's report, as the master hears of it (decision 513).
 pub(super) fn report_message(
-    attempt_id: String,
+    attempt_id: WorkId,
     (extension, extension_version): (String, String),
     report: &crate::reports::Report,
 ) -> pb::WorkerMessage {
@@ -44,7 +45,7 @@ pub(super) fn report_message(
     };
     wrap(worker_message::Message::AttemptReported(
         pb::AttemptReported {
-            attempt_id,
+            attempt_id: attempt_id.into_string(),
             report: Some(report),
             extension,
             extension_version,
@@ -129,7 +130,7 @@ impl<E: Executor> Agent<E> {
         to_master: &ToMaster,
     ) {
         for (id, &sequence) in ids.iter().zip(sequences) {
-            match self.starting.get_mut(id) {
+            match self.starting.get_mut(id.as_str()) {
                 Some(starting) if starting.sequence.is_none() => starting.sequence = Some(sequence),
                 // Queued (decision 509): held until it starts or goes back.
                 _ => match self
@@ -234,7 +235,7 @@ impl<E: Executor> Agent<E> {
             master_message::Message::ConnectionJob(job) => self.connection_job(job),
             master_message::Message::AssignTrigger(assign) => self.take_trigger(assign, to_master),
             master_message::Message::CancelTrigger(cancel) => {
-                if let Some(trigger) = self.triggers.get(&cancel.instance_id) {
+                if let Some(trigger) = self.triggers.get(cancel.instance_id.as_str()) {
                     let _ = trigger.stop.send(StopReason::Cancelled);
                 }
             }
@@ -244,12 +245,12 @@ impl<E: Executor> Agent<E> {
                 }
             }
             master_message::Message::CleanupGo(go) => {
-                if let Some(to) = self.cleanup_asks.remove(&go.attempt_id) {
+                if let Some(to) = self.cleanup_asks.remove(go.attempt_id.as_str()) {
                     let _ = to.send(go.go);
                 }
             }
             master_message::Message::TriggerEventAck(ack) => {
-                if let Some(trigger) = self.triggers.get_mut(&ack.instance_id)
+                if let Some(trigger) = self.triggers.get_mut(ack.instance_id.as_str())
                     && let Some((_, stored)) = trigger.unstored.remove(&ack.seq)
                 {
                     let _ = stored.send(());
@@ -257,8 +258,9 @@ impl<E: Executor> Agent<E> {
             }
             master_message::Message::CancelAttempt(cancel) => self.cancel(&cancel, to_master),
             master_message::Message::FinishedAck(ack) => {
-                self.forked.remove(&ack.attempt_id);
-                self.acknowledged(&ack.attempt_id);
+                let id = WorkId::new(ack.attempt_id);
+                self.forked.remove(&id);
+                self.acknowledged(&id);
             }
         }
     }
@@ -272,9 +274,9 @@ impl<E: Executor> Agent<E> {
         } else {
             StopReason::Cancelled
         };
-        if let Some(stop) = self.running.get(&cancel.attempt_id) {
+        if let Some(stop) = self.running.get(cancel.attempt_id.as_str()) {
             let _ = stop.send(reason);
-        } else if let Some(starting) = self.starting.get_mut(&cancel.attempt_id) {
+        } else if let Some(starting) = self.starting.get_mut(cancel.attempt_id.as_str()) {
             // Its record still being written (M5.2d): not launched once it is.
             starting.stop = Some(reason);
         } else if let Some(at) = self.queue.iter().position(|q| {
@@ -292,7 +294,7 @@ impl<E: Executor> Agent<E> {
     }
 
     pub(super) async fn decide(&mut self, decision: &pb::JournalDecision, to_master: &ToMaster) {
-        let id = &decision.attempt_id;
+        let id = &WorkId::new(decision.attempt_id.as_str());
         match pb::AttemptDecision::try_from(decision.decision) {
             Ok(pb::AttemptDecision::Ack) => {
                 self.forked.remove(id);
@@ -326,7 +328,7 @@ impl<E: Executor> Agent<E> {
                     // The master ended it, or it moved: its cleanup isn't run here.
                     self.running.remove(id);
                     self.set_slot_gauges();
-                    self.release_code(id);
+                    self.release_code(id.as_str());
                     self.forget(id).await;
                     self.collect_code();
                 }
@@ -364,7 +366,7 @@ impl<E: Executor> Agent<E> {
 
     /// Sends an attempt's handles again: some may have gone with the old stream, or never
     /// left (decision 242). The master keeps what it has.
-    pub(super) async fn send_handles(&self, attempt_id: &str, to_master: &ToMaster) {
+    pub(super) async fn send_handles(&self, attempt_id: &WorkId, to_master: &ToMaster) {
         let journal = self.journal.clone();
         let id = attempt_id.to_owned();
         let read = tokio::task::spawn_blocking(move || journal.handles(&id)).await;
@@ -374,16 +376,16 @@ impl<E: Executor> Agent<E> {
             }
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {
-                tracing::warn!(attempt_id, %error, "can't read the handles to send them again");
+                tracing::warn!(%attempt_id, %error, "can't read the handles to send them again");
             }
-            Err(error) => tracing::warn!(attempt_id, %error, "reading the handles failed"),
+            Err(error) => tracing::warn!(%attempt_id, %error, "reading the handles failed"),
         }
     }
 
     /// Sends unacknowledged result `id` again, fitted to the master's limit now: it was
     /// journalled under the limit of its time, which a master since may have lowered (B47).
     /// The journal keeps it whole, for a master accepting it.
-    pub(super) fn send_again(&self, id: &str, to_master: &ToMaster) {
+    pub(super) fn send_again(&self, id: &WorkId, to_master: &ToMaster) {
         if let Some(finished) = self.unacked.get(id) {
             let mut finished = finished.clone();
             fit_result(&mut finished, self.master_limit);
@@ -498,7 +500,7 @@ impl<E: Executor> Agent<E> {
                     && !answer.is_closed()
                 {
                     let start = pb::CleanupStart {
-                        attempt_id: attempt_id.clone(),
+                        attempt_id: attempt_id.to_string(),
                         rest,
                     };
                     let _ = to_master.send(wrap(worker_message::Message::CleanupStart(start)));

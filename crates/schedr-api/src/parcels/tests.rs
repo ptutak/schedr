@@ -5,6 +5,7 @@ use http_body_util::BodyExt;
 use pretty_assertions::assert_eq;
 use schedr_db::Database;
 use schedr_model::DagId;
+use schedr_model::RunId;
 use serde_json::{Value as Json, json};
 use tower::ServiceExt;
 
@@ -524,7 +525,7 @@ async fn a_tasks_parcel_is_stored_under_the_masters_id_with_its_run() {
         move |mut request: axum::extract::Request| async move {
             request.extensions_mut().insert(crate::parcels::TaskParcel {
                 id: id.to_owned(),
-                run_id: run.to_owned(),
+                run_id: RunId::new(run.to_owned()),
             });
             request
         },
@@ -600,7 +601,7 @@ async fn a_runs_parcels_are_listed_with_their_receipts() {
         move |mut request: axum::extract::Request| async move {
             request.extensions_mut().insert(crate::parcels::TaskParcel {
                 id: id.to_owned(),
-                run_id: run.to_owned(),
+                run_id: RunId::new(run.to_owned()),
             });
             request
         },

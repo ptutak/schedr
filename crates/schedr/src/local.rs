@@ -656,7 +656,7 @@ pub(crate) fn compare_active_workers(
     for worker in workers {
         if worker.state == active_name {
             compared.push(ComparedWorker {
-                worker_id: worker.worker_id.clone(),
+                worker_id: worker.worker_id.to_string(),
                 schedr_version: worker.schedr_version.clone(),
             });
         }
@@ -1368,8 +1368,8 @@ async fn drive(
         .result
         .as_ref()
         .and_then(|r| r["run_id"].as_str())
-        .unwrap_or_default()
-        .to_owned();
+        .unwrap_or_default();
+    let run_id = schedr_model::RunId::new(run_id);
     let started = Instant::now();
     let mut shown: BTreeMap<String, String> = BTreeMap::new();
     let detail = loop {
@@ -1428,7 +1428,7 @@ async fn unpause_chained(client: &Client<HttpTransport>) -> Result<(), AppError>
             client
                 .wait(
                     client
-                        .send_command(|| client.set_paused(&found.dag_id, false, false))
+                        .send_command(|| client.set_paused(found.dag_id.as_str(), false, false))
                         .await?,
                 )
                 .await?;
@@ -1486,7 +1486,7 @@ async fn report(
             }
         } else {
             client
-                .instance_attempts(run_id, &task.task_id, instance)
+                .instance_attempts(run_id, task.task_id.as_str(), instance)
                 .await?
         };
         let mut log = String::new();
@@ -1496,29 +1496,25 @@ async fn report(
         }
         // Read from its files, not the API: masked as the API masks a log (B207).
         let log = schedr_config::masked::mask_text(&log);
-        let output = if task.instances.is_some() {
-            client
-                .instance_output(run_id, &task.task_id, None)
-                .await
-                .ok()
-                .map(|o| o.value)
-        } else {
-            match schedr_model::TaskId::new(task.task_id.clone()) {
-                // From the database, not the API: masked as the API masks an output (B207).
-                Ok(id) => db
-                    .instance_output(
-                        &schedr_model::RunId::new(run_id.as_str()),
-                        &id,
-                        task.map_index,
-                    )
-                    .await?
-                    .map(|(_, mut value)| {
-                        schedr_config::masked::mask_data(&mut value);
-                        value
-                    }),
-                Err(_) => None,
-            }
-        };
+        let output =
+            if task.instances.is_some() {
+                client
+                    .instance_output(run_id, task.task_id.as_str(), None)
+                    .await
+                    .ok()
+                    .map(|o| o.value)
+            } else {
+                match schedr_model::TaskId::new(task.task_id.clone()) {
+                    // From the database, not the API: masked as the API masks an output (B207).
+                    Ok(id) => db.instance_output(run_id, &id, task.map_index).await?.map(
+                        |(_, mut value)| {
+                            schedr_config::masked::mask_data(&mut value);
+                            value
+                        },
+                    ),
+                    Err(_) => None,
+                }
+            };
         tasks.push(json!({
             "task_id": task.task_id,
             "map_index": task.map_index,

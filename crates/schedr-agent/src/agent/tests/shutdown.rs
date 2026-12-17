@@ -1,6 +1,7 @@
 //! Tests of a shutdown: draining, interrupting and deregistering.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{WorkId, WorkerId};
 
 use super::*;
 
@@ -51,7 +52,7 @@ async fn a_draining_agent_rejects_assignments_and_says_so_again_after_a_reconnec
                 },
             ));
             // Something still runs: the drain isn't over.
-            agent.running.insert("other".to_owned(), Stops::new().0);
+            agent.running.insert(WorkId::new("other"), Stops::new().0);
         },
     )
     .await;
@@ -68,7 +69,7 @@ fn a_second_shutdown_request_interrupts_at_once() {
     let settings_dir = TempDir::new().unwrap();
     let settings = AgentSettings {
         discovered: Vec::new(),
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1"),
         queues: vec![],
         slots: 1,
         queue_depth: 0,
@@ -104,7 +105,7 @@ fn a_second_shutdown_request_interrupts_at_once() {
     let mut agent = Agent::new(settings, Fake::default(), "i1".to_owned());
     assert!(!agent.on_shutdown(0));
     let (stop, mut stopped) = Stops::new();
-    agent.running.insert("a1".to_owned(), stop);
+    agent.running.insert(WorkId::new("a1"), stop);
     assert!(agent.on_shutdown(1));
     assert_eq!(agent.drain_step(true), DrainStep::Wait, "600 s of grace");
     assert!(!agent.on_shutdown(2));
@@ -125,7 +126,7 @@ async fn a_forced_drain_interrupts_a_start_still_being_journaled() {
     let dir = tempfile::tempdir().unwrap();
     let mut agent = offline_agent(dir.path());
     agent.starting.insert(
-        "a1".to_owned(),
+        WorkId::new("a1"),
         Starting {
             sequence: None,
             wait_step: false,
@@ -171,12 +172,12 @@ async fn a_drain_doesnt_wait_for_a_held_cleanup_but_does_for_its_task() {
     let done = |_: &[pb::WorkerMessage]| true;
     against_script_with(2, Start::With(vec![]), vec![], done, |agent| {
         let (stop, _) = Stops::new();
-        agent.running.insert("a1".to_owned(), stop);
+        agent.running.insert(WorkId::new("a1"), stop);
         let (gate, _passes) = watch::channel(Gate::Held);
-        agent.gates.insert("a1".to_owned(), gate);
+        agent.gates.insert(WorkId::new("a1"), gate);
         assert_eq!(agent.drain_running(), 1, "its task is still being stopped");
         let ended = pb::Finished::default();
-        agent.cleaning.insert("a1".to_owned(), ended);
+        agent.cleaning.insert(WorkId::new("a1"), ended);
         assert_eq!(agent.drain_running(), 0);
     })
     .await;
@@ -239,7 +240,7 @@ async fn a_stop_while_connecting_waits_for_an_unacknowledged_result() {
     let JournalRecord::Finished(finished) = success("a1") else {
         unreachable!()
     };
-    agent.unacked.insert("a1".to_owned(), finished);
+    agent.unacked.insert(WorkId::new("a1"), finished);
     let (requests, shutdown) = watch::channel(0);
     agent.shutdown = Some(shutdown);
     let channel = Channel::from_shared(format!("http://{address}"))
@@ -301,7 +302,7 @@ async fn a_drain_with_a_result_to_send_waits_for_the_connection() {
     let JournalRecord::Finished(finished) = success("a1") else {
         unreachable!()
     };
-    agent.unacked.insert("a1".to_owned(), finished);
+    agent.unacked.insert(WorkId::new("a1"), finished);
     let (requests, shutdown) = watch::channel(0);
     requests.send(1).unwrap();
     let connected = Arc::new(std::sync::atomic::AtomicBool::new(false));

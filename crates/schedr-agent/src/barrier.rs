@@ -11,6 +11,7 @@
 //! `g` (go) or closes it (no); the process writes back `p` (passed: it runs now, the cleanup
 //! started) or `l` (too late: its wait was over) and exits.
 
+use schedr_model::WorkId;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,7 +32,7 @@ pub const UNTOLD_WAIT: Duration = Duration::from_secs(30);
 /// Asks the master, through the agent, whether the attempt's cleanup (only the rest of its
 /// handles, if said) may run here; the answer comes on the receiver, dropped when none can come
 /// (no stream, a new one).
-pub type Ask = Arc<dyn Fn(String, bool) -> oneshot::Receiver<bool> + Send + Sync>;
+pub type Ask = Arc<dyn Fn(WorkId, bool) -> oneshot::Receiver<bool> + Send + Sync>;
 
 /// What a `cleanup_anywhere` cleanup's barrier asks with (B255, decision 504).
 #[derive(Clone)]
@@ -105,7 +106,7 @@ impl BarrierWord {
 ///
 /// [`NotRun`] if the socket can't be made or the program's path isn't text.
 pub fn put(
-    (attempt_id, rest): (&str, bool),
+    (attempt_id, rest): (&WorkId, bool),
     ask: &CleanupAsk,
     exec: &Path,
     plan: Plan,

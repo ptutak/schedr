@@ -3,6 +3,7 @@
 //! schedr's chart kinds and its 20 colours. It reads `GET /api/v1/extensions`,
 //! `/extensions/{name}` and `/extensions/{name}/metrics?range=`.
 
+use schedr_model::WorkerId;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -155,7 +156,7 @@ pub struct ExtensionQuery {
     /// `1h`, `24h` (the default), `7d` or `30d`.
     pub range: Option<String>,
     /// One worker's figures (DN21): 1h or 24h only, its own kept a day.
-    pub worker: Option<String>,
+    pub worker: Option<WorkerId>,
     /// The version shown; the highest when absent or unknown.
     pub version: Option<String>,
     /// The deployment shown, among those running the version; the first of them when absent.
@@ -229,7 +230,7 @@ pub async fn page<T: Transport + Send + Sync + 'static>(
         name: &name,
         version: &chosen.version,
         deployment: &chosen.deployment,
-        worker: worker.as_deref(),
+        worker: worker.as_ref().map(WorkerId::as_str),
         range,
     };
     let (tabs, versions, deployment_tabs) = choices(&names, &chosen, here, asked);
@@ -247,7 +248,9 @@ pub async fn page<T: Transport + Send + Sync + 'static>(
         versions,
         deployment_tabs,
         worker_tabs: Vec::new(),
-        worker: worker.clone().unwrap_or_default(),
+        worker: worker
+            .as_ref()
+            .map_or_else(String::new, ToString::to_string),
         ranges,
         rows: Vec::new(),
         folded: Vec::new(),
@@ -270,10 +273,10 @@ pub async fn page<T: Transport + Send + Sync + 'static>(
     };
     let version = (!chosen.version.is_empty()).then_some(chosen.version.as_str());
     let read = tokio::join!(
-        found.client.extension(&name, worker.as_deref(), version),
+        found.client.extension(&name, worker.as_ref(), version),
         found
             .client
-            .extension_metrics(&name, range.name(), worker.as_deref(), version)
+            .extension_metrics(&name, range.name(), worker.as_ref(), version)
     );
     let (extension, metrics) = match read {
         (Ok(extension), Ok(metrics)) => (extension, metrics),
@@ -484,7 +487,7 @@ fn workers_table(extension: &ExtensionView, zone: &TimeZone) -> Vec<(String, Str
         .iter()
         .map(|w| {
             (
-                w.worker_id.clone(),
+                w.worker_id.to_string(),
                 w.version.clone(),
                 w.seen_at
                     .to_zoned(zone.clone())
@@ -1103,7 +1106,7 @@ fn events(extension: &ExtensionView, runs_href: &str, zone: &TimeZone) -> String
         match row {
             Row::Event(event) => {
                 let place = if event.version.is_empty() {
-                    event.worker_id.clone()
+                    event.worker_id.to_string()
                 } else {
                     format!("{} · {}", event.worker_id, event.version)
                 };
@@ -1119,8 +1122,8 @@ fn events(extension: &ExtensionView, runs_href: &str, zone: &TimeZone) -> String
             Row::Attempt(attempt) => {
                 let mut href = format!(
                     "{runs_href}/{}?task={}&tab=attempts&try={}",
-                    schedr_client::path_segment(&attempt.run_id),
-                    schedr_client::path_segment(&attempt.task_id),
+                    schedr_client::path_segment(attempt.run_id.as_str()),
+                    schedr_client::path_segment(attempt.task_id.as_str()),
                     attempt.try_number
                 );
                 if let Some(index) = attempt.map_index {
@@ -1148,8 +1151,8 @@ fn events(extension: &ExtensionView, runs_href: &str, zone: &TimeZone) -> String
                      <td><a href=\"{}\">{} · {} · try {}</a></td><td>{}</td></tr>",
                     html_escape(&attempt.phase),
                     html_escape(&href),
-                    html_escape(&attempt.dag_id),
-                    html_escape(&attempt.task_id),
+                    html_escape(attempt.dag_id.as_str()),
+                    html_escape(attempt.task_id.as_str()),
                     attempt.try_number,
                     html_escape(&about),
                 );

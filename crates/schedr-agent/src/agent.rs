@@ -24,6 +24,9 @@
 //! The work itself goes through an [`Executor`]: processes in production
 //! ([`ProcessExecutor`]), something simpler in tests.
 
+use schedr_model::TriggerInstanceId;
+use schedr_model::WorkId;
+use schedr_model::WorkerId;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,7 +131,7 @@ pub struct AgentSettings {
     /// first heartbeat.
     pub discovered: Vec<schedr_model::extension::ExtensionEvent>,
     /// The worker's ID (stable across restarts).
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// The queues it serves (none: `default`).
     pub queues: Vec<String>,
     /// Its task slots.
@@ -214,12 +217,13 @@ struct Prepared {
 struct Held {
     tasks: u32,
     wait_steps: u32,
-    ids: std::collections::HashSet<String>,
+    ids: std::collections::HashSet<WorkId>,
 }
 
 impl Held {
     fn add(&mut self, prepared: &Prepared) {
-        self.ids.insert(prepared.assign.attempt_id.clone());
+        self.ids
+            .insert(WorkId::new(prepared.assign.attempt_id.as_str()));
         if matches!(prepared.planned, Err(NotRun::Rejected { .. })) {
             return;
         }
@@ -233,7 +237,7 @@ impl Held {
 
 enum Done {
     Spawned {
-        attempt_id: String,
+        attempt_id: WorkId,
         identity: ProcessIdentity,
         forked: bool,
     },
@@ -241,13 +245,13 @@ enum Done {
     TaskEnded(pb::Finished),
     /// A handle was journaled: on to the master.
     Handle {
-        attempt_id: String,
+        attempt_id: WorkId,
         position: u32,
         handle: CleanupHandle,
     },
     /// A status or link an attempt reported: on to the master (decision 513).
     Report {
-        attempt_id: String,
+        attempt_id: WorkId,
         /// Its extension and version.
         of: (String, String),
         report: crate::reports::Report,
@@ -261,7 +265,7 @@ enum Done {
     },
     /// A cleanup waiting at its barrier: whether it may run here, asked of the master (B255).
     CleanupAsk {
-        attempt_id: String,
+        attempt_id: WorkId,
         rest: bool,
         answer: oneshot::Sender<bool>,
     },
@@ -279,7 +283,7 @@ enum Done {
         /// The hash whose copy of the code it held.
         hash: Option<String>,
         /// A test's attempt, recorded in the journal while its process ran.
-        attempt_id: Option<String>,
+        attempt_id: Option<WorkId>,
         reports: Vec<schedr_model::commands::ConnectionReport>,
     },
     /// A journal write the writer handled (M5.2d): what follows it now.
@@ -335,34 +339,34 @@ pub struct Agent<E> {
     watchers: BTreeMap<String, RootWatcher>,
     /// The triggers running here, on watcher slots: never attempts, so never journaled, and gone
     /// with the agent.
-    triggers: BTreeMap<String, RunningTrigger>,
+    triggers: BTreeMap<TriggerInstanceId, RunningTrigger>,
     /// The last trigger whose poke report a heartbeat took: the next starts after it, so a
     /// heartbeat's budget doesn't always go to the same ones (Codex's review).
-    poke_cursor: Option<String>,
+    poke_cursor: Option<TriggerInstanceId>,
     /// How triggers ended while the master was away: told on the next stream, on which they are
     /// still reported as running, or the master would take them as simply gone.
-    triggers_ended: BTreeMap<String, pb::TriggerStopped>,
+    triggers_ended: BTreeMap<TriggerInstanceId, pb::TriggerStopped>,
     /// The attempts running, with the way to stop each (taken once it is asked to stop).
-    running: BTreeMap<String, StopSender>,
+    running: BTreeMap<WorkId, StopSender>,
     /// The attempts a fork server forked, until their result is acknowledged: each new session
     /// is told so again, before a result sent again, as that `Started` may not have reached
     /// the master (sent while disconnected, B24).
-    forked: BTreeSet<String>,
+    forked: BTreeSet<WorkId>,
     /// Those of them that are wait steps, on watcher slots: whether each is a poke.
-    wait_steps: BTreeMap<String, bool>,
+    wait_steps: BTreeMap<WorkId, bool>,
     /// The attempts in their cleanup, with the task's result (sent again on a reconnect).
-    cleaning: BTreeMap<String, pb::Finished>,
+    cleaning: BTreeMap<WorkId, pb::Finished>,
     /// Attempts an earlier agent left, whose cleanups wait for the master's `Continue`
     /// (decision 248); in `running` too, for their slots.
-    waiting: BTreeMap<String, WaitingCleanup>,
+    waiting: BTreeMap<WorkId, WaitingCleanup>,
     /// What each running task's cleanup needs of a drain (one try's timeout).
-    cleanup_room: BTreeMap<String, Duration>,
+    cleanup_room: BTreeMap<WorkId, Duration>,
     /// The attempts a drain has stopped.
-    stopped: std::collections::BTreeSet<String>,
+    stopped: std::collections::BTreeSet<WorkId>,
     /// The gate of each running attempt with `cleanup_anywhere`.
-    gates: BTreeMap<String, watch::Sender<Gate>>,
+    gates: BTreeMap<WorkId, watch::Sender<Gate>>,
     /// The attempts whose cleanup runs on the handles the master didn't have (B169).
-    rest_cleaning: BTreeSet<String>,
+    rest_cleaning: BTreeSet<WorkId>,
     /// When the master was last heard from.
     heard: tokio::time::Instant,
     /// `heard` plus the lease, for the cleanup gates (see [`Self::publish_deadline`]).
@@ -373,7 +377,7 @@ pub struct Agent<E> {
     cut_off: bool,
     /// The tasks warned of a `cleanup_timeout` that doesn't fit the grace period (decision 250).
     warned_room: std::collections::BTreeSet<(String, String)>,
-    unacked: BTreeMap<String, pb::Finished>,
+    unacked: BTreeMap<WorkId, pb::Finished>,
     /// Connections jobs' answers made while no master listened, sent once one does (the
     /// newest [`UNSENT_ANSWERS`]; the master calls an unanswered job lost in time anyway).
     unsent_answers: std::collections::VecDeque<pb::ConnectionJobDone>,
@@ -382,16 +386,16 @@ pub struct Agent<E> {
     /// Cleanups waiting at their barriers for the master's word, by attempt (B255). Not sent
     /// again on a new stream: their processes' waits are short, and a try not answered is made
     /// again.
-    cleanup_asks: BTreeMap<String, oneshot::Sender<bool>>,
+    cleanup_asks: BTreeMap<WorkId, oneshot::Sender<bool>>,
     /// How long a barrier's process waits: half the lease the master told.
     barrier_wait: watch::Sender<Duration>,
     /// The last API call's request ID.
     api_call_id: u64,
     /// The content hash of each started attempt's root when it started (sent in `Finished`).
-    code_hashes: BTreeMap<String, String>,
+    code_hashes: BTreeMap<WorkId, String>,
     /// The content hashes of the other roots' copies a task runs from (its script root, the
     /// other DAG roots on its `sys.path`), while it runs (kept meanwhile).
-    other_copies: BTreeMap<String, Vec<String>>,
+    other_copies: BTreeMap<WorkId, Vec<String>>,
     /// The script roots each DAG root uses, as the master last said (decision 304).
     uses: BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Each root's hash as last reported to the master (decisions 301, 303; B167); a root
@@ -416,7 +420,7 @@ pub struct Agent<E> {
     /// Each of the writer's groups delayed this long (tests: a slow disk).
     writer_stall: Duration,
     /// Assignments being started: their `running` records with the writer (M5.2d).
-    starting: BTreeMap<String, Starting>,
+    starting: BTreeMap<WorkId, Starting>,
     /// Assignments taken past the slots, oldest first, each started as a slot frees (its
     /// waiting queue, decision 509): nothing of them is in the journal yet.
     queue: VecDeque<Queued>,
@@ -605,7 +609,7 @@ impl<E: Executor> Agent<E> {
 
     /// The attempts running now.
     #[must_use]
-    pub fn running(&self) -> Vec<String> {
+    pub fn running(&self) -> Vec<WorkId> {
         self.running.keys().cloned().collect()
     }
 
@@ -631,9 +635,9 @@ fn has_cleanup(prepared: &Prepared) -> bool {
 
 /// The `Started` saying a fork server forked `attempt_id` (the master keeps the first start
 /// time and takes the method).
-fn forked_started(attempt_id: &str) -> pb::WorkerMessage {
+fn forked_started(attempt_id: &WorkId) -> pb::WorkerMessage {
     wrap(worker_message::Message::Started(pb::Started {
-        attempt_id: attempt_id.to_owned(),
+        attempt_id: attempt_id.to_string(),
         start_method: pb::StartMethod::Fork.into(),
         // The first `Started`'s time is kept: this one says only the method.
         ..pb::Started::default()

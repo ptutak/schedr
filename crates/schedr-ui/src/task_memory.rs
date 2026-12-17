@@ -57,7 +57,7 @@ pub fn memory_chart(
             value: attempt.peak_memory_bytes.map(|b| b as f64),
             class: class_of(&attempt.status),
             marked: attempt.status == "oom_killed",
-            href: attempt_href(attempt, &list.task_id, &run_href),
+            href: attempt_href(attempt, list.task_id.as_str(), &run_href),
             title: bar_title(attempt, zone),
         })
         .collect();
@@ -99,7 +99,7 @@ fn attempt_href(
         .map_or_else(String::new, |i| format!("&map_index={i}"));
     format!(
         "{}?task={}&tab=attempts{instance}",
-        run_href(&attempt.run_id),
+        run_href(attempt.run_id.as_str()),
         path_segment(task_id)
     )
 }

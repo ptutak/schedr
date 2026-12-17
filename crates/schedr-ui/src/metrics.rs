@@ -663,7 +663,7 @@ fn panel(
                 (
                     task,
                     show(t.bytes),
-                    format!("{runs}{}", path_segment(&t.run_id)),
+                    format!("{runs}{}", path_segment(t.run_id.as_str())),
                 )
             })
             .collect();

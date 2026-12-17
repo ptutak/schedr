@@ -1,3 +1,4 @@
+use schedr_model::WorkId;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -128,14 +129,14 @@ fn job() -> ConnectionJob {
         registry: registry(),
         test: None,
         cancel_grace: CANCEL_GRACE,
-        attempt_id: "t0".to_owned(),
+        attempt_id: WorkId::new("t0"),
         deadline: tokio::time::Instant::now() + Duration::from_secs(60),
     }
 }
 
 #[test]
 fn a_test_runs_the_connections_file_as_a_one_off_attempt() {
-    let spec = test_spec(&job(), "db", Duration::from_secs(5), "t1".to_owned()).unwrap();
+    let spec = test_spec(&job(), "db", Duration::from_secs(5), WorkId::new("t1")).unwrap();
     assert_eq!(
         (
             spec.attempt_id.as_str(),
@@ -154,7 +155,7 @@ fn a_test_runs_the_connections_file_as_a_one_off_attempt() {
             Some(5_000)
         )
     );
-    let refused = test_spec(&job(), "twice", Duration::from_secs(5), "t2".to_owned());
+    let refused = test_spec(&job(), "twice", Duration::from_secs(5), WorkId::new("t2"));
     assert_eq!(refused.err().as_deref(), Some("defined in a.py and b.py"));
     let mut outside = job();
     let mut registry = (*outside.registry).clone();
@@ -162,12 +163,12 @@ fn a_test_runs_the_connections_file_as_a_one_off_attempt() {
         .files
         .insert("db".to_owned(), "/tmp/evil.py".to_owned());
     outside.registry = Arc::new(registry);
-    let escaped = test_spec(&outside, "db", Duration::from_secs(5), "t4".to_owned());
+    let escaped = test_spec(&outside, "db", Duration::from_secs(5), WorkId::new("t4"));
     assert_eq!(
         escaped.err().as_deref(),
         Some("connection `db`: `/tmp/evil.py` isn't a path inside root `etl`")
     );
-    let no_file = test_spec(&job(), "api", Duration::from_secs(5), "t3".to_owned());
+    let no_file = test_spec(&job(), "api", Duration::from_secs(5), WorkId::new("t3"));
     assert_eq!(
         no_file.err().as_deref(),
         Some("connection `api`: no file of root `etl` defines it")

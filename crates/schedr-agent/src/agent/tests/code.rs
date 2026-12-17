@@ -1,6 +1,7 @@
 //! Tests of code: hashes, roots and parses.
 
 use pretty_assertions::assert_eq;
+use schedr_model::WorkId;
 
 use super::*;
 
@@ -271,7 +272,7 @@ async fn a_cleanup_whose_code_copy_is_gone_fails() {
     let (executor, mut spec, _plan, dir) = attempt;
     spec.code_dir = Some(dir.path().join("gone"));
     let ended = pb::Finished {
-        attempt_id: spec.attempt_id.clone(),
+        attempt_id: String::from(spec.attempt_id.clone()),
         status: pb::AttemptStatus::Success.into(),
         ..pb::Finished::default()
     };
@@ -431,12 +432,12 @@ async fn a_recovered_cleanup_imports_the_other_roots_from_the_copies_its_task_us
             "libs".to_owned(),
             RootWatcher::new(libs.path(), store, Duration::ZERO),
         );
-        let mut kept = agent.journal.kept("old-1").unwrap().unwrap();
+        let mut kept = agent.journal.kept(&WorkId::new("old-1")).unwrap().unwrap();
         kept.root_copies = [("libs".to_owned(), then.clone())].into();
         // Its script root's copy comes back too, or its cleanup would run newer code.
         kept.script_dir = Some(then.join("scripts"));
         std::fs::create_dir_all(then.join("scripts")).unwrap();
-        agent.journal.keep("old-1", &kept).unwrap();
+        agent.journal.keep(&WorkId::new("old-1"), &kept).unwrap();
         *old_dir.lock().unwrap() = then;
     })
     .await;

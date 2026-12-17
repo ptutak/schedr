@@ -191,11 +191,11 @@ fn row<T>(page: &Page, deployment: &Deployment<T>, error: &ImportErrorView) -> I
         traceback: schedr_config::masked::mask_text(&error.traceback),
         hash: short.chars().take(12).collect(),
         parsed_at: page.time(&error.parsed_at),
-        worker_id: error.worker_id.clone(),
+        worker_id: error.worker_id.to_string(),
         worker_href: format!(
             "{}/deployments#{}",
             page.base,
-            crate::deployments::worker_anchor(&deployment.name, &error.worker_id)
+            crate::deployments::worker_anchor(&deployment.name, error.worker_id.as_str())
         ),
         master: error
             .master_id

@@ -1,6 +1,7 @@
 //! Tests of triggers: started, told, poked and ended.
 
 use pretty_assertions::assert_eq;
+use schedr_model::TriggerInstanceId;
 
 use super::*;
 
@@ -118,7 +119,8 @@ fn only_a_trigger_call_that_returned_is_done_with_its_run() {
             status: status as i32,
             ..pb::Finished::default()
         };
-        let stopped = super::trigger_stopped("sync".to_owned(), "i1".to_owned(), &finished);
+        let stopped =
+            super::trigger_stopped("sync".to_owned(), TriggerInstanceId::new("i1"), &finished);
         assert_eq!(stopped.error_kind, "", "{status:?}: no error");
         assert_eq!(stopped.done, done, "{status:?}");
     }
@@ -168,7 +170,9 @@ fn a_trigger_stopped_for_the_cutoff_is_told_stopped_not_failed() {
         let (stop, _stops) = Stops::new();
         let mut trigger = RunningTrigger::new("sync".to_owned(), stop, 0);
         trigger.cut_off = cut_off;
-        agent.triggers.insert(instance.to_owned(), trigger);
+        agent
+            .triggers
+            .insert(TriggerInstanceId::new(instance), trigger);
         let finished = pb::Finished {
             attempt_id: instance.to_owned(),
             status: pb::AttemptStatus::Lost as i32,
@@ -179,7 +183,11 @@ fn a_trigger_stopped_for_the_cutoff_is_told_stopped_not_failed() {
             },
             ..pb::Finished::default()
         };
-        agent.trigger_ended(instance, &finished, Some(&to_master));
+        agent.trigger_ended(
+            &TriggerInstanceId::new(instance),
+            &finished,
+            Some(&to_master),
+        );
     }
     let kinds: Vec<(String, String)> = std::iter::from_fn(|| from_agent.try_recv().ok())
         .filter_map(|m| match m.message {
@@ -213,7 +221,7 @@ fn a_running_trigger_wakes_the_agent_at_the_masters_deadline_once() {
     );
     let (stop, _stops) = Stops::new();
     agent.triggers.insert(
-        "t1".to_owned(),
+        TriggerInstanceId::new("t1"),
         RunningTrigger::new("sync".to_owned(), stop, 0),
     );
     let due = agent.triggers_cut_off_at().expect("due while it runs");

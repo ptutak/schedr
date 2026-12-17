@@ -10,6 +10,7 @@
 //! journal's rules hold as before: `finished` on disk before `Finished`, the files removed
 //! after the acknowledgement.
 
+use schedr_model::WorkId;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::sync::Arc;
@@ -44,7 +45,7 @@ pub enum Op {
 /// group took.
 pub struct Written<T> {
     /// The attempt.
-    pub attempt_id: String,
+    pub attempt_id: WorkId,
     /// What the loop does now.
     pub then: T,
     /// On disk, or why not.
@@ -57,7 +58,7 @@ pub struct Written<T> {
 
 /// The writer's handle: requests in, and a wait for all of them to be on disk.
 pub struct Writer<T> {
-    requests: mpsc::UnboundedSender<(String, Op, T)>,
+    requests: mpsc::UnboundedSender<(WorkId, Op, T)>,
     pending: Arc<(AtomicUsize, Notify)>,
 }
 
@@ -77,17 +78,17 @@ impl<T: Send + 'static> Writer<T> {
         report: impl Fn(Written<T>) + Send + 'static,
         stall: Duration,
     ) -> Self {
-        let (requests, mut incoming) = mpsc::unbounded_channel::<(String, Op, T)>();
+        let (requests, mut incoming) = mpsc::unbounded_channel::<(WorkId, Op, T)>();
         let pending = Arc::new((AtomicUsize::new(0), Notify::new()));
         let left = Arc::clone(&pending);
         tokio::spawn(async move {
             // Requests not yet in a group: the next ones of an attempt with a write in flight
             // wait here for it.
-            let mut later: VecDeque<(String, Op, T)> = VecDeque::new();
-            let mut in_flight: BTreeSet<String> = BTreeSet::new();
+            let mut later: VecDeque<(WorkId, Op, T)> = VecDeque::new();
+            let mut in_flight: BTreeSet<WorkId> = BTreeSet::new();
             let mut running: JoinSet<Vec<Written<T>>> = JoinSet::new();
             // Each group in flight: its attempts, so even one that failed to finish frees them.
-            let mut groups: BTreeMap<tokio::task::Id, Vec<String>> = BTreeMap::new();
+            let mut groups: BTreeMap<tokio::task::Id, Vec<WorkId>> = BTreeMap::new();
             let mut number = 0;
             let mut open = true;
             loop {
@@ -113,7 +114,7 @@ impl<T: Send + 'static> Writer<T> {
                         break;
                     }
                     number += 1;
-                    let ids: Vec<String> = group.iter().map(|(id, _, _)| id.clone()).collect();
+                    let ids: Vec<WorkId> = group.iter().map(|(id, _, _)| id.clone()).collect();
                     in_flight.extend(ids.iter().cloned());
                     let task = running.spawn(write_group(journal.clone(), group, stall, number));
                     groups.insert(task.id(), ids);
@@ -153,7 +154,7 @@ impl<T: Send + 'static> Writer<T> {
     }
 
     /// Hands `op` on `attempt_id` to the writer; `then` comes back with its outcome.
-    pub fn submit(&self, attempt_id: &str, op: Op, then: T) {
+    pub fn submit(&self, attempt_id: &WorkId, op: Op, then: T) {
         self.pending.0.fetch_add(1, Ordering::SeqCst);
         if self
             .requests
@@ -197,11 +198,11 @@ async fn flushed(pending: Arc<(AtomicUsize, Notify)>) {
 /// together; a group write that fails is redone record by record, so each gets its own outcome.
 async fn write_group<T: Send + 'static>(
     journal: Journal,
-    group: Vec<(String, Op, T)>,
+    group: Vec<(WorkId, Op, T)>,
     stall: Duration,
     number: u64,
 ) -> Vec<Written<T>> {
-    let ops: Vec<(String, Op)> = group
+    let ops: Vec<(WorkId, Op)> = group
         .iter()
         .map(|(id, op, _)| (id.clone(), op.clone()))
         .collect();
@@ -235,18 +236,18 @@ async fn write_group<T: Send + 'static>(
 }
 
 /// Each op's outcome, in order.
-fn write_ops(journal: &Journal, ops: &[(String, Op)]) -> Vec<io::Result<()>> {
-    let writes: Vec<(&str, &JournalRecord)> = ops
+fn write_ops(journal: &Journal, ops: &[(WorkId, Op)]) -> Vec<io::Result<()>> {
+    let writes: Vec<(&WorkId, &JournalRecord)> = ops
         .iter()
         .filter_map(|(id, op)| match op {
-            Op::Write(record) => Some((id.as_str(), &**record)),
+            Op::Write(record) => Some((id, &**record)),
             Op::Remove => None,
         })
         .collect();
-    let removes: Vec<&str> = ops
+    let removes: Vec<&WorkId> = ops
         .iter()
         .filter(|(_, op)| matches!(op, Op::Remove))
-        .map(|(id, _)| id.as_str())
+        .map(|(id, _)| id)
         .collect();
     let written_together = writes.is_empty() || journal.write_many(&writes).is_ok();
     let removed_together = removes.is_empty() || journal.remove_many(&removes).is_ok();

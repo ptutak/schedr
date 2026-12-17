@@ -1,5 +1,6 @@
 use super::*;
 use schedr_extension::protocol::ServiceCaller;
+use schedr_model::WorkId;
 
 #[test]
 fn restarts_wait_longer_each_time_up_to_the_most() {
@@ -365,7 +366,11 @@ async fn an_attempt_connects_the_drain_is_told_and_the_stop_waits_for_it() {
         name: "fake".to_owned(),
         version: "1.0".to_owned(),
     };
-    let link = fake.services.connect("a-1", task.clone()).await.unwrap();
+    let link = fake
+        .services
+        .connect(&WorkId::new("a-1"), task.clone())
+        .await
+        .unwrap();
     assert_eq!(link.run(), 1);
     // Its built-in metrics (M5.2i12): its accept time, timed by the worker, and its memory,
     // measured each memory check, beside its extension's own.
@@ -388,7 +393,12 @@ async fn an_attempt_connects_the_drain_is_told_and_the_stop_waits_for_it() {
         version: "9.9".to_owned(),
         ..task
     };
-    assert!(fake.services.connect("a-2", unserved).await.is_err());
+    assert!(
+        fake.services
+            .connect(&WorkId::new("a-2"), unserved)
+            .await
+            .is_err()
+    );
     fake.services.maintenance_drained(true);
     let mut seen = Vec::new();
     fake.until("drained told", |f| {
@@ -478,7 +488,11 @@ async fn a_caller_is_connected_at_its_newest_version_served_and_its_calls_answer
     let versions = ["1.0".to_owned(), "2.0".to_owned(), "3.0".to_owned()];
     let mut client = fake
         .services
-        .connect_caller((ServiceCaller::Task, "a-1"), "fake", &versions)
+        .connect_caller(
+            (ServiceCaller::Task, &WorkId::new("a-1")),
+            "fake",
+            &versions,
+        )
         .await
         .unwrap();
     let answer = client
@@ -500,7 +514,11 @@ async fn a_caller_is_connected_at_its_newest_version_served_and_its_calls_answer
     );
     let none = fake
         .services
-        .connect_caller((ServiceCaller::Task, "a-2"), "fake", &["9.9".to_owned()])
+        .connect_caller(
+            (ServiceCaller::Task, &WorkId::new("a-2")),
+            "fake",
+            &["9.9".to_owned()],
+        )
         .await
         .unwrap_err();
     assert!(none.contains("serves 1.0, 2.0, the caller 9.9"), "{none}");
@@ -515,7 +533,11 @@ async fn a_service_offering_no_methods_is_refused_to_other_callers() {
         .await;
     let refused = fake
         .services
-        .connect_caller((ServiceCaller::Sensor, "s-1"), "fake", &["1.0".to_owned()])
+        .connect_caller(
+            (ServiceCaller::Sensor, &WorkId::new("s-1")),
+            "fake",
+            &["1.0".to_owned()],
+        )
         .await
         .unwrap_err();
     assert!(refused.contains("offers no methods"), "{refused}");
@@ -531,7 +553,7 @@ async fn a_caller_reaches_only_the_services_it_uses() {
         .await;
     let callers = Callers::new(
         fake.services.clone(),
-        (ServiceCaller::Trigger, "t-1"),
+        (ServiceCaller::Trigger, &WorkId::new("t-1")),
         BTreeMap::from([("fake".to_owned(), vec!["1.0".to_owned()])]),
     );
     let versions = ["1.0".to_owned()];
@@ -576,7 +598,7 @@ async fn a_service_call_is_answered_or_failed_saying_why() {
     let versions = vec!["1.0".to_owned()];
     let callers = Callers::new(
         fake.services.clone(),
-        (ServiceCaller::Task, "a-9"),
+        (ServiceCaller::Task, &WorkId::new("a-9")),
         BTreeMap::from([("fake".to_owned(), vec!["1.0".to_owned()])]),
     );
     let answer = crate::launch::service_answer(
@@ -616,7 +638,7 @@ async fn a_callers_connection_keeps_to_its_dags_versions_and_is_dropped_only_whe
     let v = |versions: &[&str]| versions.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
     let callers = Callers::new(
         fake.services.clone(),
-        (ServiceCaller::Task, "a-7"),
+        (ServiceCaller::Task, &WorkId::new("a-7")),
         BTreeMap::from([("fake".to_owned(), v(&["1.0"]))]),
     );
     let call = |method: &'static str, versions: Vec<String>| {
@@ -671,7 +693,11 @@ async fn a_call_written_for_another_signature_is_refused() {
         .await;
     let mut client = fake
         .services
-        .connect_caller((ServiceCaller::Task, "a-3"), "fake", &["1.0".to_owned()])
+        .connect_caller(
+            (ServiceCaller::Task, &WorkId::new("a-3")),
+            "fake",
+            &["1.0".to_owned()],
+        )
         .await
         .unwrap();
     let same = client
@@ -710,7 +736,11 @@ async fn a_method_listed_twice_keeps_its_fingerprint() {
         .await;
     let mut client = fake
         .services
-        .connect_caller((ServiceCaller::Task, "a-3"), "fake", &["1.0".to_owned()])
+        .connect_caller(
+            (ServiceCaller::Task, &WorkId::new("a-3")),
+            "fake",
+            &["1.0".to_owned()],
+        )
         .await
         .unwrap();
     let refused = client
@@ -735,7 +765,10 @@ async fn a_cleanups_connection_waits_for_a_service_turned_off_to_come_back() {
         name: "fake".to_owned(),
         version: "1.0".to_owned(),
     };
-    let refused = fake.services.connect("a-1", task.clone()).await;
+    let refused = fake
+        .services
+        .connect(&WorkId::new("a-1"), task.clone())
+        .await;
     assert!(refused.is_err(), "a connection doesn't wait");
     // A cleanup's wait (`ready_try`), asked while it is turned off (agy's review: asked once it
     // was back, it proved nothing).
@@ -757,7 +790,11 @@ async fn a_cleanups_connection_waits_for_a_service_turned_off_to_come_back() {
         .await
         .expect("back once its settle passed")
         .unwrap();
-    let link = fake.services.connect("a-1", task).await.unwrap();
+    let link = fake
+        .services
+        .connect(&WorkId::new("a-1"), task)
+        .await
+        .unwrap();
     assert_eq!(link.run(), 2);
     // None here is no wait.
     tokio::time::timeout(Duration::from_secs(1), fake.services.back("spark"))

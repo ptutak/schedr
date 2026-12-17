@@ -1,6 +1,7 @@
 //! The run pages: the merged runs list, a run with its graph, and a task's panel.
 
 use pretty_assertions::assert_eq;
+use schedr_model::RunId;
 
 use super::*;
 use crate::runs::OUTPUT_TAIL;
@@ -1273,7 +1274,8 @@ async fn a_runs_branches_are_read_together() {
         ),
         proof: "none",
     };
-    let chosen = crate::runs::chosen_by_branches(&deployment, "r2", &dag, &tasks).await;
+    let chosen =
+        crate::runs::chosen_by_branches(&deployment, &RunId::new("r2"), &dag, &tasks).await;
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), ids);
     assert_eq!(chosen["b3"], ["b3-target"]);
     let most = deployment

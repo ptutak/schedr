@@ -1,5 +1,5 @@
 use schedr_model::{
-    AttemptId, RunId, RunKind, RunState, TaskInstanceState, TriggerInstanceId, WorkerId,
+    AttemptId, RunId, RunKind, RunState, TaskInstanceState, TriggerInstanceId, WorkId, WorkerId,
 };
 use std::sync::Arc;
 
@@ -1066,14 +1066,14 @@ impl crate::logs::LogSource for FakeLogs {
     fn fetch<'a>(
         &'a self,
         endpoint: &'a str,
-        attempt_id: &'a str,
+        attempt_id: &'a WorkId,
         from: u64,
         limit: u64,
     ) -> crate::logs::LogFuture<'a> {
         self.asked
             .lock()
             .unwrap()
-            .push((endpoint.to_owned(), attempt_id.to_owned(), from, limit));
+            .push((endpoint.to_owned(), attempt_id.to_string(), from, limit));
         if let Some(whole) = self.whole.lock().unwrap().as_ref() {
             let start = usize::try_from(from).unwrap().min(whole.len());
             let most = limit.min(schedr_model::logs::MAX_READ);
@@ -1119,7 +1119,7 @@ async fn with_log(endpoint: &str) -> (axum::Router, Database, String, String, Ar
 
 fn log(worker: &str, size: u64, running: bool, bytes: &[u8]) -> crate::logs::WorkerLog {
     crate::logs::WorkerLog {
-        worker_id: Some(worker.to_owned()),
+        worker_id: Some(WorkerId::new(worker.to_owned())),
         size,
         running,
         bytes: bytes.to_vec(),
@@ -1303,7 +1303,7 @@ async fn a_log_the_worker_lost_or_cant_serve_says_why() {
     let uri = format!("/api/v1/runs/{run_id}/tasks/extract/attempts/1/log");
 
     fake.answer(Err(LogFetchError::Missing {
-        worker_id: Some("w1".to_owned()),
+        worker_id: Some(WorkerId::new("w1".to_owned())),
     }));
     assert_eq!(
         get(&app, &uri).await,
@@ -1313,7 +1313,7 @@ async fn a_log_the_worker_lost_or_cant_serve_says_why() {
         )
     );
     fake.answer(Err(LogFetchError::Missing {
-        worker_id: Some("w2".to_owned()),
+        worker_id: Some(WorkerId::new("w2".to_owned())),
     }));
     let stale = json!({"error": "reached worker `w2` instead of `w1` at http://w1:8081: its \
         address is stale; try again shortly"});

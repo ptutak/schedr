@@ -311,7 +311,7 @@ pub(super) async fn ask<T: Transport + Send + Sync + 'static>(
                 out.listed
                     .extend(list.runs.into_iter().map(|view| ListedRun {
                         deployment: index,
-                        run_id: view.run_id.clone(),
+                        run_id: view.run_id.to_string(),
                         triggered_at: view.triggered_at,
                         view,
                     }));
@@ -498,22 +498,22 @@ pub fn run_row<T>(page: &Page, deployment: &Deployment<T>, run: &RunView) -> Run
     let at = format!("{}/d/{}", page.base, path_segment(&deployment.name));
     RunRow {
         deployment: deployment.name.clone(),
-        href: format!("{at}/runs/{}", path_segment(&run.run_id)),
-        dag_href: format!("{at}/dags/{}", path_segment(&run.dag_id)),
-        run_id: run.run_id.clone(),
+        href: format!("{at}/runs/{}", path_segment(run.run_id.as_str())),
+        dag_href: format!("{at}/dags/{}", path_segment(run.dag_id.as_str())),
+        run_id: run.run_id.to_string(),
         dag_id: run.dag_id.clone(),
         kind: run.kind_label(),
         state: run.state.clone(),
         planned_for: page.column_time(&run.planned_for),
         triggered_at: page.column_time(&run.triggered_at),
-        triggered_by: run.parent_run_id.as_deref().map_or_else(
+        triggered_by: run.parent_run_id.as_ref().map_or_else(
             || run.triggered_by.clone(),
-            |parent| format!("run …{}", crate::deployments::short(parent)),
+            |parent| format!("run …{}", crate::deployments::short(parent.as_str())),
         ),
         parent: run.parent_run_id.as_ref().map(|parent| {
             (
-                format!("{at}/runs/{}", path_segment(parent)),
-                parent.clone(),
+                format!("{at}/runs/{}", path_segment(parent.as_str())),
+                parent.to_string(),
             )
         }),
         ended_at: run

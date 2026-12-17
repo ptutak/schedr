@@ -1,12 +1,14 @@
 //! The deployment: its nodes, masters, workers, postmen, warnings and problems.
 
 use super::{Deserialize, Serialize, Timestamp, ToSchema, WorkerRecord, mask_text};
+use schedr_model::{RunId, WorkId, WorkerId};
 
 /// A worker in the registry (kept after it is gone, so its logs can be found).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WorkerView {
     /// Its ID.
-    pub worker_id: String,
+    #[schema(value_type = String)]
+    pub worker_id: WorkerId,
     /// `active`, `draining`, `disconnected`, `offline` or `lost`.
     pub state: String,
     /// The incarnation of its agent process it last registered with.
@@ -119,7 +121,7 @@ pub struct WarningView {
 impl From<&WorkerRecord> for WorkerView {
     fn from(worker: &WorkerRecord) -> Self {
         Self {
-            worker_id: worker.id.as_str().to_owned(),
+            worker_id: worker.id.clone(),
             state: worker.state.to_string(),
             incarnation_id: worker.incarnation.clone(),
             queues: worker.queues.clone(),
@@ -287,11 +289,13 @@ pub struct WorkerUsageView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TaskMemoryView {
     /// The attempt.
-    pub attempt_id: String,
+    #[schema(value_type = String)]
+    pub attempt_id: WorkId,
     /// Its DAG.
     pub dag_id: String,
     /// Its run.
-    pub run_id: String,
+    #[schema(value_type = String)]
+    pub run_id: RunId,
     /// Its task.
     pub task_id: String,
     /// Its map index; none for an unmapped task.
@@ -321,9 +325,9 @@ impl From<schedr_model::usage::WorkerUsage> for WorkerUsageView {
 impl From<schedr_model::usage::TaskMemory> for TaskMemoryView {
     fn from(t: schedr_model::usage::TaskMemory) -> Self {
         Self {
-            attempt_id: t.attempt_id,
+            attempt_id: WorkId::new(t.attempt_id),
             dag_id: t.dag_id,
-            run_id: t.run_id,
+            run_id: RunId::new(t.run_id),
             task_id: t.task_id,
             map_index: t.map_index,
             bytes: t.bytes,
@@ -374,7 +378,8 @@ pub struct MasterView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct WorkerNodeView {
     /// Its ID.
-    pub worker_id: String,
+    #[schema(value_type = String)]
+    pub worker_id: WorkerId,
     /// `active`, `draining`, `disconnected`, `offline` or `lost`.
     pub state: String,
     /// Its schedr version.

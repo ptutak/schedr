@@ -2,6 +2,8 @@
 //! agent's stream, which runs them as the task; resent on a new stream until answered, for at
 //! most [`API_CALL_LIMIT`].
 
+use schedr_model::TriggerInstanceId;
+use schedr_model::WorkId;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,11 +17,20 @@ pub use schedr_model::ctx::API_CALL_LIMIT;
 /// Sends a call on to the master (through the agent's loop); the answer comes on the receiver.
 pub type ApiSend = Arc<dyn Fn(pb::ApiCall) -> oneshot::Receiver<pb::ApiAnswer> + Send + Sync>;
 
+/// Who calls the API: an attempt, or a trigger of a DAG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Caller {
+    Attempt(WorkId),
+    Trigger {
+        instance: TriggerInstanceId,
+        dag_id: String,
+    },
+}
+
 /// What an attempt or a trigger calls the API with.
 #[derive(Clone)]
 pub struct ApiCaller {
-    attempt_id: String,
-    trigger_dag_id: String,
+    caller: Caller,
     send: ApiSend,
     /// The attempt's Parcels sent so far, by its call's key: each one's content (its request's
     /// JSON) and which send of that same content it is, so a retried task's are the same
@@ -109,15 +120,14 @@ impl Sent {
 impl std::fmt::Debug for ApiCaller {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ApiCaller")
-            .field("attempt_id", &self.attempt_id)
-            .field("trigger_dag_id", &self.trigger_dag_id)
+            .field("caller", &self.caller)
             .finish_non_exhaustive()
     }
 }
 
 impl PartialEq for ApiCaller {
     fn eq(&self, other: &Self) -> bool {
-        self.attempt_id == other.attempt_id && self.trigger_dag_id == other.trigger_dag_id
+        self.caller == other.caller
     }
 }
 
@@ -171,10 +181,9 @@ impl ApiRequest {
 impl ApiCaller {
     /// The caller of attempt `attempt_id`.
     #[must_use]
-    pub fn of_attempt(attempt_id: &str, send: ApiSend) -> Self {
+    pub fn of_attempt(attempt_id: &WorkId, send: ApiSend) -> Self {
         Self {
-            attempt_id: attempt_id.to_owned(),
-            trigger_dag_id: String::new(),
+            caller: Caller::Attempt(attempt_id.to_owned()),
             send,
             parcels_sent: Arc::default(),
             cleanup: false,
@@ -194,10 +203,12 @@ impl ApiCaller {
 
     /// The caller of trigger instance `instance_id` of DAG `dag_id`.
     #[must_use]
-    pub fn of_trigger(instance_id: &str, dag_id: &str, send: ApiSend) -> Self {
+    pub fn of_trigger(instance_id: &TriggerInstanceId, dag_id: &str, send: ApiSend) -> Self {
         Self {
-            attempt_id: instance_id.to_owned(),
-            trigger_dag_id: dag_id.to_owned(),
+            caller: Caller::Trigger {
+                instance: instance_id.to_owned(),
+                dag_id: dag_id.to_owned(),
+            },
             send,
             parcels_sent: Arc::default(),
             cleanup: false,
@@ -218,7 +229,7 @@ impl ApiCaller {
         let mut numbered = false;
         // An attempt's Parcel counted among its sends of the same content (a trigger's isn't:
         // the master refuses those): the master computes its ID from it.
-        if self.trigger_dag_id.is_empty()
+        if matches!(self.caller, Caller::Attempt(_))
             && request.method.eq_ignore_ascii_case("POST")
             && request
                 .path
@@ -238,10 +249,15 @@ impl ApiCaller {
             }
             numbered = true;
         }
+        // On the wire one ID, an attempt's when no trigger's DAG is named.
+        let (attempt_id, trigger_dag_id) = match &self.caller {
+            Caller::Attempt(id) => (id.to_string(), String::new()),
+            Caller::Trigger { instance, dag_id } => (instance.to_string(), dag_id.clone()),
+        };
         let call = pb::ApiCall {
             request_id: 0,
-            attempt_id: self.attempt_id.clone(),
-            trigger_dag_id: self.trigger_dag_id.clone(),
+            attempt_id,
+            trigger_dag_id,
             method: request.method,
             path: request.path,
             body_json: body
@@ -353,7 +369,7 @@ mod tests {
         let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
         ApiCaller::of_attempt(
-            "a1",
+            &WorkId::new("a1"),
             Arc::new(move |call| {
                 sent.lock().unwrap().push(call);
                 let (tx, rx) = oneshot::channel();
@@ -446,12 +462,12 @@ mod tests {
             idempotency_key: Some(key.to_owned()),
             masked: false,
         };
-        let attempt = ApiCaller::of_attempt("a1", Arc::clone(&relay));
+        let attempt = ApiCaller::of_attempt(&WorkId::new("a1"), Arc::clone(&relay));
         for key in ["k1", "k2", "k1"] {
             attempt.call(parcel(key)).await;
         }
         attempt.call(post()).await;
-        let trigger = ApiCaller::of_trigger("i1", "sync", relay);
+        let trigger = ApiCaller::of_trigger(&TriggerInstanceId::new("i1"), "sync", relay);
         trigger.call(parcel("k3")).await;
         let numbers: Vec<Option<u64>> = sent
             .lock()
@@ -496,7 +512,7 @@ mod tests {
             idempotency_key: Some(key.to_owned()),
             masked: false,
         };
-        let attempt = ApiCaller::of_attempt("a1", relay);
+        let attempt = ApiCaller::of_attempt(&WorkId::new("a1"), relay);
         attempt.call(parcel("k1", 1)).await;
         attempt.call(parcel("k2", 1)).await;
         attempt.call(parcel("k3", 2)).await;
@@ -562,7 +578,7 @@ mod tests {
             idempotency_key: Some(key.to_owned()),
             masked: false,
         };
-        let attempt = ApiCaller::of_attempt("a1", relay);
+        let attempt = ApiCaller::of_attempt(&WorkId::new("a1"), relay);
         attempt.call(parcel("k1")).await;
         refuse.store(true, std::sync::atomic::Ordering::SeqCst);
         attempt.call(parcel("k1")).await;

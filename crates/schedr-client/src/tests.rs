@@ -1,3 +1,5 @@
+use schedr_model::RunId;
+use schedr_model::WorkerId;
 use std::sync::Mutex;
 
 use pretty_assertions::assert_eq;
@@ -93,7 +95,7 @@ async fn requests_go_to_the_api_paths_with_their_bodies() {
     api.set_paused("sync", true, true).await.unwrap();
     api.set_paused("sync", false, false).await.unwrap();
     api.trigger("sync", None, None).await.unwrap();
-    api.cancel("r1").await.unwrap();
+    api.cancel(&RunId::new("r1")).await.unwrap();
     assert_eq!(
         api.transport().seen(),
         [
@@ -155,9 +157,12 @@ async fn the_run_pages_reads_go_to_their_paths() {
     })
     .await
     .unwrap();
-    assert_eq!(api.run_dag("r1").await.unwrap(), json!({"id": "sync"}));
-    api.run_commands("r1").await.unwrap();
-    let output = api.output("r1", "a b").await.unwrap();
+    assert_eq!(
+        api.run_dag(&RunId::new("r1")).await.unwrap(),
+        json!({"id": "sync"})
+    );
+    api.run_commands(&RunId::new("r1")).await.unwrap();
+    let output = api.output(&RunId::new("r1"), "a b").await.unwrap();
     assert_eq!(
         output,
         OutputView {
@@ -165,7 +170,10 @@ async fn the_run_pages_reads_go_to_their_paths() {
             value: json!(3)
         }
     );
-    let part = api.log_part("r1", "a b", 2, 5, 4).await.unwrap();
+    let part = api
+        .log_part(&RunId::new("r1"), "a b", 2, 5, 4)
+        .await
+        .unwrap();
     assert_eq!((part.from, part.content.as_str()), (5, "done"));
     assert_eq!(
         api.transport().seen(),
@@ -669,13 +677,13 @@ async fn an_extensions_reads_carry_their_version_and_worker() {
         (200, metrics),
     ]);
     api.extension("d x", None, None).await.unwrap();
-    api.extension("d x", Some("w 1"), Some("1.0&b"))
+    api.extension("d x", Some(&WorkerId::new("w 1")), Some("1.0&b"))
         .await
         .unwrap();
     api.extension_metrics("d x", "1h", None, None)
         .await
         .unwrap();
-    api.extension_metrics("d x", "1h", Some("w 1"), Some("1.0"))
+    api.extension_metrics("d x", "1h", Some(&WorkerId::new("w 1")), Some("1.0"))
         .await
         .unwrap();
     let paths: Vec<String> = api

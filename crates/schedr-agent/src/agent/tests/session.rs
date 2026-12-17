@@ -1,6 +1,7 @@
 //! Tests of a session with the master: registering, heartbeats, the master's clock and the deadlines.
 
 use pretty_assertions::assert_eq;
+use schedr_model::WorkId;
 
 use super::*;
 
@@ -262,11 +263,11 @@ async fn a_result_past_the_masters_limit_is_sent_as_output_too_large() {
 #[test]
 fn an_unacknowledged_result_is_sent_again_ever_less_often() {
     let mut resends = Resends::default();
-    let (a, b) = ("a".to_owned(), "b".to_owned());
+    let (a, b) = (WorkId::new("a"), WorkId::new("b"));
     let mut sent_at = Vec::new();
     for beat in 1..=150_u64 {
         // `b` is acknowledged at the 5th heartbeat.
-        let unacked: Vec<&String> = if beat < 5 { vec![&a, &b] } else { vec![&a] };
+        let unacked: Vec<&WorkId> = if beat < 5 { vec![&a, &b] } else { vec![&a] };
         let due = resends.due(unacked.into_iter()).unwrap();
         if beat == 4 {
             assert_eq!(due, ["a", "b"]);
@@ -299,7 +300,7 @@ async fn heartbeats_missed_while_the_loop_was_stuck_are_not_caught_up() {
 #[test]
 fn a_result_sent_again_too_often_gives_the_session_up() {
     let mut resends = Resends::default();
-    let a = "a".to_owned();
+    let a = WorkId::new("a");
     let mut sends = 0;
     let mut beat = 0;
     while let Some(due) = resends.due([&a].into_iter()) {
@@ -329,7 +330,7 @@ async fn a_task_end_sent_again_fits_the_limit_the_master_has_now() {
     }
     let done = |m: &[pb::WorkerMessage]| kinds(m).contains(&"task ended");
     let (seen, _) = against_script_with(2, Start::With(vec![]), vec![registered], done, |agent| {
-        agent.cleaning.insert("a1".to_owned(), big);
+        agent.cleaning.insert(WorkId::new("a1"), big);
     })
     .await;
     let sent = seen

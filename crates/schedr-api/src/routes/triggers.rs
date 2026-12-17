@@ -41,7 +41,7 @@ pub(super) fn trigger_view(
         dag_id: active.dag.id.to_string(),
         trigger: task.id.to_string(),
         state: state.to_owned(),
-        worker: record.worker_id.clone().map(String::from),
+        worker: record.worker_id.clone(),
         // Masked when read, as an output is: what a run reads is the stored one.
         bookmark: record
             .bookmark
@@ -60,7 +60,7 @@ pub(super) fn trigger_view(
         last_restart_at: record.last_restart_at,
         stuck,
         called_for: None,
-        instance_id: record.instance_id.clone().map(String::from),
+        instance_id: record.instance_id.clone(),
         // Masked, as `last_error` is; only while it waits to be placed again.
         not_placed: record
             .not_placed
@@ -389,8 +389,8 @@ pub(super) const TRIGGER_RUNS_LISTED: usize = 100;
 
 pub(super) fn trigger_run_view(run: schedr_db::triggers::TriggerRun) -> TriggerRunView {
     TriggerRunView {
-        instance_id: String::from(run.instance_id),
-        worker_id: String::from(run.worker_id),
+        instance_id: run.instance_id,
+        worker_id: run.worker_id,
         started_at: run.started_at,
         ended_at: run.ended_at,
         // Masked when read, as the trigger's last error is.
@@ -430,16 +430,16 @@ pub async fn trigger_run_log(
             ))
         })?;
     let what = format!("the log of trigger run `{instance_id}`");
-    let endpoint = worker_logs(&state, run.worker_id.as_str(), &what).await?;
+    let endpoint = worker_logs(&state, &run.worker_id, &what).await?;
     let place = LogPlace {
-        attempt_id: String::from(run.instance_id),
-        worker_id: String::from(run.worker_id),
+        attempt_id: schedr_model::WorkId::from(&run.instance_id),
+        worker_id: run.worker_id,
         endpoint,
     };
     let part = read_log_part(&state, &place, query.from, query.limit).await?;
     Ok(Json(TriggerLogChunk {
-        dag_id,
-        instance_id: place.attempt_id,
+        dag_id: String::from(id),
+        instance_id: run.instance_id,
         worker_id: place.worker_id,
         from: part.from,
         next: part.next,

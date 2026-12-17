@@ -13,6 +13,7 @@
 //!   the log's next part (HTML, colours converted) and the element reading the one after it,
 //!   polled about once a second while the attempt runs (no connection held).
 
+use schedr_model::RunId;
 use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -428,7 +429,7 @@ pub struct TailQuery {
 /// shown): gone, or out of reach for [`TAIL_GIVE_UP`].
 pub async fn tail<T: Transport + Send + Sync + 'static>(
     State(ui): State<Arc<Ui<T>>>,
-    Path((deployment, run_id, task_id)): Path<(String, String, String)>,
+    Path((deployment, run_id, task_id)): Path<(String, RunId, String)>,
     query: Result<Query<TailQuery>, QueryRejection>,
     uri: OriginalUri,
     headers: HeaderMap,

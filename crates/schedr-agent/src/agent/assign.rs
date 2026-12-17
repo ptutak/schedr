@@ -9,6 +9,7 @@ use super::{
     failed_before_start, fit_result, has_cleanup, moved_handles, oneshot, pb, plan, plan_at,
     refusal_detail, stopped_before_start, use_cleanup_script, watch, worker_message, wrap,
 };
+use schedr_model::WorkId;
 
 /// The code an attempt started on, unless it says itself which it ended on: a moved poke
 /// (decision 335).
@@ -85,7 +86,7 @@ impl<E: Executor> Agent<E> {
     /// Whether `assign` waits in the queue: a task or a moved cleanup (not a wait step) finding
     /// no free slot (`held`'s taken too), with room in the queue, while not draining.
     pub(super) fn queues(&self, assign: &pb::AssignTask, held: &Held) -> bool {
-        let id = &assign.attempt_id;
+        let id = assign.attempt_id.as_str();
         // One already here (running, starting, its result owed, in this group) isn't queued
         // beside itself: `prepare` ignores it (Codex's review of M5.2e: it ran twice).
         let here = self.running.contains_key(id)
@@ -139,7 +140,7 @@ impl<E: Executor> Agent<E> {
             ))
             .await;
             if let Some(sequence) = queued.sequence {
-                match self.starting.get_mut(&id) {
+                match self.starting.get_mut(id.as_str()) {
                     Some(starting) if starting.sequence.is_none() => {
                         starting.sequence = Some(sequence);
                     }
@@ -225,7 +226,7 @@ impl<E: Executor> Agent<E> {
             return Some(None);
         }
         match self
-            .fetch_with_timers(client, &assign.attempt_id, to_master, timers)
+            .fetch_with_timers(client, assign.attempt_id.clone(), to_master, timers)
             .await?
         {
             Ok(bytes) => Some(Some(bytes)),
@@ -489,8 +490,8 @@ impl<E: Executor> Agent<E> {
     }
 
     /// A start that won't happen: the code noted for it is released (and collected if unused).
-    pub(super) fn drop_code(&mut self, attempt_id: &str) {
-        if self.release_code(attempt_id).is_some() {
+    pub(super) fn drop_code(&mut self, attempt_id: &WorkId) {
+        if self.release_code(attempt_id.as_str()).is_some() {
             self.collect_code();
         }
     }
@@ -568,10 +569,11 @@ impl<E: Executor> Agent<E> {
             let _ = to_master.send(reject(pb::RejectReason::NoFreeSlot, detail));
             return None;
         }
-        if self.running.contains_key(&assign.attempt_id)
-            || self.unacked.contains_key(&assign.attempt_id)
-            || self.starting.contains_key(&assign.attempt_id)
-            || held.ids.contains(&assign.attempt_id)
+        let id = assign.attempt_id.as_str();
+        if self.running.contains_key(id)
+            || self.unacked.contains_key(id)
+            || self.starting.contains_key(id)
+            || held.ids.contains(id)
             || self
                 .queue
                 .iter()
@@ -688,7 +690,7 @@ impl<E: Executor> Agent<E> {
                 }
                 // Run without them, it could report success and leave them behind.
                 Err(error) => {
-                    self.release_code(&spec.attempt_id);
+                    self.release_code(spec.attempt_id.as_str());
                     self.forget(&spec.attempt_id).await;
                     let detail = format!("a handle that doesn't read: {error}");
                     let _ = to_master.send(reject(pb::RejectReason::InvalidSpecification, detail));
@@ -701,10 +703,10 @@ impl<E: Executor> Agent<E> {
 
     /// A `Started` for `attempt_id` started now by `method`, with the start in master time as
     /// this session estimates it (M5.1m).
-    pub(super) fn started(&self, attempt_id: &str, method: pb::StartMethod) -> pb::Started {
+    pub(super) fn started(&self, attempt_id: &WorkId, method: pb::StartMethod) -> pb::Started {
         let estimate = self.master_time.estimate(Local::now());
         pb::Started {
-            attempt_id: attempt_id.to_owned(),
+            attempt_id: attempt_id.as_str().to_owned(),
             start_method: method.into(),
             started_master_ms: estimate.map(|(_, ms)| ms),
             started_timeline: estimate.map_or(0, |(timeline, _)| timeline),
@@ -725,9 +727,9 @@ impl<E: Executor> Agent<E> {
         ));
         match planned {
             Err(NotRun::Rejected { reason, detail }) => {
-                self.release_code(&spec.attempt_id);
+                self.release_code(spec.attempt_id.as_str());
                 let _ = to_master.send(wrap(worker_message::Message::Rejected(pb::Rejected {
-                    attempt_id: spec.attempt_id.clone(),
+                    attempt_id: spec.attempt_id.to_string(),
                     reason: reason.into(),
                     detail,
                     service_readies: 0,
@@ -773,13 +775,13 @@ impl<E: Executor> Agent<E> {
 
     /// A result in the journal: the attempt is done here, and the result goes to the master.
     pub(super) fn result_recorded(&mut self, finished: pb::Finished, to_master: Option<&ToMaster>) {
-        self.ended_running(&finished.attempt_id);
-        self.cleaning.remove(&finished.attempt_id);
-        self.cleanup_room.remove(&finished.attempt_id);
-        self.stopped.remove(&finished.attempt_id);
-        self.gates.remove(&finished.attempt_id);
-        self.unacked
-            .insert(finished.attempt_id.clone(), finished.clone());
+        let id = WorkId::new(finished.attempt_id.as_str());
+        self.ended_running(&id);
+        self.cleaning.remove(&id);
+        self.cleanup_room.remove(&id);
+        self.stopped.remove(&id);
+        self.gates.remove(&id);
+        self.unacked.insert(id, finished.clone());
         // Now in `unacked`: the journal's gauge counts it again.
         self.set_slot_gauges();
         if let Some(to_master) = to_master {
@@ -792,7 +794,7 @@ impl<E: Executor> Agent<E> {
     /// time).
     pub(super) fn spawned_record(
         &mut self,
-        attempt_id: &str,
+        attempt_id: &WorkId,
         identity: ProcessIdentity,
         forked: bool,
     ) -> (JournalRecord, bool) {
@@ -814,7 +816,7 @@ impl<E: Executor> Agent<E> {
     /// journal as one group (M5.1b); the first other news after them is handled next.
     pub(super) async fn spawned_group(
         &mut self,
-        first: (String, JournalRecord, bool),
+        first: (WorkId, JournalRecord, bool),
         link: Option<(&ToMaster, &mut MasterClient<Channel>)>,
     ) {
         let mut records = vec![first];
@@ -845,7 +847,7 @@ impl<E: Executor> Agent<E> {
     /// Started processes' identities handed to the journal writer (M5.2d; written together,
     /// M5.1b); a forked one's `Started` is repeated with its method once its identity is on
     /// disk ([`Self::journaled`]).
-    pub(super) fn keep_processes(&mut self, records: Vec<(String, JournalRecord, bool)>) {
+    pub(super) fn keep_processes(&mut self, records: Vec<(WorkId, JournalRecord, bool)>) {
         for (attempt_id, record, repeat) in records {
             self.writer().submit(
                 &attempt_id,
@@ -859,7 +861,7 @@ impl<E: Executor> Agent<E> {
     /// ([`Self::journaled`]), as before, but the loop doesn't wait for the disk meanwhile.
     pub(super) fn record_result(&mut self, finished: pb::Finished) {
         let record = JournalRecord::Finished(finished.clone());
-        let id = finished.attempt_id.clone();
+        let id = WorkId::new(finished.attempt_id.as_str());
         self.writer().submit(
             &id,
             crate::journal_writer::Op::Write(Box::new(record)),
@@ -942,7 +944,7 @@ impl<E: Executor> Agent<E> {
     /// Where an attempt's reports go: the loop, then the master (decision 513).
     pub(super) fn report_sink(
         &self,
-        attempt_id: &str,
+        attempt_id: &WorkId,
         task: &schedr_model::Task,
     ) -> crate::reports::ReportSink {
         let done = self.done_tx.clone();
@@ -1143,7 +1145,7 @@ impl<E: Executor> Agent<E> {
         }
     }
 
-    pub(super) fn ended_running(&mut self, attempt_id: &str) {
+    pub(super) fn ended_running(&mut self, attempt_id: &WorkId) {
         self.running.remove(attempt_id);
         self.wait_steps.remove(attempt_id);
         self.set_slot_gauges();

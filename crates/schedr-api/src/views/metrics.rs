@@ -1,6 +1,7 @@
 //! Samples and memory: series, coverage, parts, peaks and flows.
 
 use super::{BTreeMap, Deserialize, Serialize, TaskMemoryView, Timestamp, ToSchema};
+use schedr_model::{AttemptId, RunId};
 
 /// Samples of each process over a range (decisions 464, 465), in buckets: the Metrics page's
 /// charts.
@@ -165,9 +166,11 @@ pub struct AttemptMemoryList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct AttemptMemoryView {
     /// The attempt.
-    pub attempt_id: String,
+    #[schema(value_type = String)]
+    pub attempt_id: AttemptId,
     /// Its run.
-    pub run_id: String,
+    #[schema(value_type = String)]
+    pub run_id: RunId,
     /// Its instance of a mapped task; none for a task that isn't mapped.
     pub map_index: Option<u32>,
     /// Its try.

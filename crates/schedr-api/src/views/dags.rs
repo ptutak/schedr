@@ -4,6 +4,7 @@ use super::{
     Ahead, Deserialize, HashMap, Held, IntoParams, LocationView, ParamFieldView, Serialize,
     StoredDag, Timestamp, ToSchema, TriggerState, mask_text,
 };
+use schedr_model::WorkerId;
 
 /// A DAG.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -316,7 +317,8 @@ pub struct ImportErrorView {
     /// When it was parsed.
     pub parsed_at: Timestamp,
     /// The worker that parsed it.
-    pub worker_id: String,
+    #[schema(value_type = String)]
+    pub worker_id: WorkerId,
     /// The master that stored the parse; none when not known (stored before it was kept).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub master_id: Option<String>,
@@ -338,7 +340,7 @@ impl From<&schedr_db::dags::ImportErrorRecord> for ImportErrorView {
             path: record.path.clone(),
             content_hash: record.content_hash.clone(),
             parsed_at: record.parsed_at,
-            worker_id: record.worker_id.as_str().to_owned(),
+            worker_id: record.worker_id.clone(),
             master_id: record.master_id.clone(),
             schedr_version: record.schedr_version.clone(),
             exception: record.error.exception.clone(),

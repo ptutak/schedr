@@ -1,6 +1,7 @@
 //! Tests of the journal: what is recorded before it is sent, and recovery after a restart.
 
 use pretty_assertions::assert_eq;
+use schedr_model::{WorkId, WorkerId};
 
 use super::*;
 
@@ -105,7 +106,7 @@ async fn what_ends_while_the_master_is_away_is_journalled() {
     let dir = TempDir::new().unwrap();
     let settings = AgentSettings {
         discovered: Vec::new(),
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1"),
         queues: vec![],
         slots: 1,
         queue_depth: 0,
@@ -142,13 +143,13 @@ async fn what_ends_while_the_master_is_away_is_journalled() {
     let mut agent = Agent::new(settings, Fake::default(), "i1".to_owned());
     let done = agent.done_tx.clone();
     done.send(Done::Spawned {
-        attempt_id: "a1".to_owned(),
+        attempt_id: WorkId::new("a1"),
         identity: NO_PROCESS,
         forked: false,
     })
     .unwrap();
     done.send(Done::Spawned {
-        attempt_id: "a2".to_owned(),
+        attempt_id: WorkId::new("a2"),
         identity: NO_PROCESS,
         forked: true,
     })
@@ -170,8 +171,8 @@ async fn what_ends_while_the_master_is_away_is_journalled() {
     .unwrap();
     done.send(Done::Attempt(finished)).unwrap();
     let expected = [
-        ("a1".to_owned(), JournalRecord::Running(Some(NO_PROCESS))),
-        ("a2".to_owned(), success("a2")),
+        (WorkId::new("a1"), JournalRecord::Running(Some(NO_PROCESS))),
+        (WorkId::new("a2"), success("a2")),
     ];
     let recorded = async {
         for _ in 0..500 {
@@ -196,13 +197,11 @@ async fn what_ends_while_the_master_is_away_is_journalled() {
         "reported in the next `Register`"
     );
     // B169 (Codex's review): a handle journaled before the loop hears of it is counted.
-    agent.running.insert("a3".to_owned(), Stops::new().0);
-    journal.add_handle("a3", &one_handle()).unwrap();
-    let a3 = agent
-        .journal_entries()
-        .into_iter()
-        .find(|e| e.attempt_id == "a3")
-        .unwrap();
+    let a3 = WorkId::new("a3");
+    journal.add_handle(&a3, &one_handle()).unwrap();
+    agent.running.insert(a3, Stops::new().0);
+    let entries = agent.journal_entries();
+    let a3 = entries.iter().find(|e| e.attempt_id == "a3").unwrap();
     assert_eq!(a3.handles, 1);
 }
 
@@ -556,13 +555,13 @@ async fn a_connection_tests_process_is_journalled_and_its_answer_kept_while_offl
     let mut agent = offline_agent(dir.path());
     let done = agent.done_tx.clone();
     done.send(Done::Spawned {
-        attempt_id: "connection-test-1".to_owned(),
+        attempt_id: WorkId::new("connection-test-1"),
         identity: NO_PROCESS,
         forked: false,
     })
     .unwrap();
     let record = [(
-        "connection-test-1".to_owned(),
+        WorkId::new("connection-test-1"),
         JournalRecord::Running(Some(NO_PROCESS)),
     )];
     offline_until(&mut agent, |_| {
@@ -572,7 +571,7 @@ async fn a_connection_tests_process_is_journalled_and_its_answer_kept_while_offl
     done.send(Done::Connections {
         job_id: "c1/etl".to_owned(),
         hash: None,
-        attempt_id: Some("connection-test-1".to_owned()),
+        attempt_id: Some(WorkId::new("connection-test-1")),
         reports: vec![crate::connection_jobs::failed("db", "no".to_owned())],
     })
     .unwrap();
@@ -702,9 +701,9 @@ async fn a_task_in_its_cleanup_is_journaled_with_its_result_and_the_cleanups_pro
         let journal = journal.lock().unwrap();
         let journal: &Journal = journal.as_ref().unwrap();
         kinds(m).contains(&"task ended")
-            && journal.kept("a1").unwrap().is_some()
+            && journal.kept(&WorkId::new("a1")).unwrap().is_some()
             && matches!(
-                journal.record("a1").unwrap(),
+                journal.record(&WorkId::new("a1")).unwrap(),
                 Some(JournalRecord::Cleaning(ended, Some(_))) if ended.output_json == b"7"
             )
     };
@@ -720,7 +719,7 @@ async fn a_cleanup_after_a_restart_runs_with_its_handles_and_fetches_its_secrets
     let attempt = attempt_with_cleanup("exit 0", "echo cleanup >> $OUT", 0);
     let (executor, spec, _plan, dir) = attempt;
     let ended = pb::Finished {
-        attempt_id: spec.attempt_id.clone(),
+        attempt_id: String::from(spec.attempt_id.clone()),
         status: pb::AttemptStatus::Success.into(),
         ..pb::Finished::default()
     };
@@ -746,7 +745,7 @@ async fn the_journal_gauge_follows_finishes_and_acknowledgements() {
     let mut agent = offline_agent(dir.path());
     for id in ["a1", "a2"] {
         let (stop, _) = Stops::new();
-        agent.running.insert(id.to_owned(), stop);
+        agent.running.insert(WorkId::new(id), stop);
     }
     agent.set_slot_gauges();
     assert_eq!(agent.metrics.journal_records.get(), 2);
@@ -763,9 +762,9 @@ async fn the_journal_gauge_follows_finishes_and_acknowledgements() {
         "kept until acknowledged"
     );
     assert_eq!(agent.metrics.slots_used.get(), 0);
-    agent.acknowledged("a1");
+    agent.acknowledged(&WorkId::new("a1"));
     assert_eq!(agent.metrics.journal_records.get(), 1);
-    agent.acknowledged("a2");
+    agent.acknowledged(&WorkId::new("a2"));
     assert_eq!(agent.metrics.journal_records.get(), 0);
 }
 
@@ -821,7 +820,7 @@ async fn a_wait_for_the_journal_given_up_at_the_lease_handles_nothing_more() {
     agent.writer_stall = stall;
     agent.lease = Some(Duration::from_millis(50));
     agent.writer().submit(
-        "a1",
+        &WorkId::new("a1"),
         crate::journal_writer::Op::Write(Box::new(JournalRecord::Running(None))),
         Journaled::Acknowledged,
     );
@@ -906,7 +905,7 @@ fn an_attempt_journaled_past_the_cutoff_is_marked_expired() {
     let dir = TempDir::new().unwrap();
     let mut agent = stamped_long_ago(dir.path(), Duration::from_secs(61));
     agent.starting.insert(
-        "a1".to_owned(),
+        WorkId::new("a1"),
         Starting {
             sequence: None,
             wait_step: false,
@@ -929,7 +928,7 @@ fn an_attempt_journaled_past_the_cutoff_is_marked_expired() {
     // Not past it: left as it is.
     let mut fresh = stamped_long_ago(dir.path(), Duration::from_secs(1));
     fresh.starting.insert(
-        "a2".to_owned(),
+        WorkId::new("a2"),
         Starting {
             sequence: None,
             wait_step: false,
@@ -948,11 +947,11 @@ async fn a_fork_while_disconnected_is_told_to_the_next_session() {
     let dir = tempfile::tempdir().unwrap();
     let mut agent = offline_agent(dir.path());
     let (stop, _stopped) = mpsc::unbounded_channel();
-    agent.running.insert("a1".to_owned(), stop);
+    agent.running.insert(WorkId::new("a1"), stop);
     agent
         .on_done(
             Done::Spawned {
-                attempt_id: "a1".to_owned(),
+                attempt_id: WorkId::new("a1"),
                 identity: NO_PROCESS,
                 forked: true,
             },
@@ -985,11 +984,11 @@ async fn a_fork_that_finished_while_disconnected_is_told_before_its_result() {
     let dir = tempfile::tempdir().unwrap();
     let mut agent = offline_agent(dir.path());
     let (stop, _stopped) = mpsc::unbounded_channel();
-    agent.running.insert("a1".to_owned(), stop);
+    agent.running.insert(WorkId::new("a1"), stop);
     agent
         .on_done(
             Done::Spawned {
-                attempt_id: "a1".to_owned(),
+                attempt_id: WorkId::new("a1"),
                 identity: NO_PROCESS,
                 forked: true,
             },

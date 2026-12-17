@@ -4,6 +4,7 @@
 //! runner and runs its check, as a one-off attempt beside the tasks (no slot), stopped after
 //! its timeout. One job at a time per worker.
 
+use schedr_model::WorkId;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,7 +38,7 @@ pub struct ConnectionJob {
     /// How long a test's process gets from SIGTERM to SIGKILL.
     pub cancel_grace: Duration,
     /// A test's attempt ID (its folders, its journal record).
-    pub attempt_id: String,
+    pub attempt_id: WorkId,
     /// When its time is up: an answer comes by then (a test's process stopped).
     pub deadline: tokio::time::Instant,
 }
@@ -105,7 +106,7 @@ pub fn test_spec(
     job: &ConnectionJob,
     name: &str,
     timeout: Duration,
-    attempt_id: String,
+    attempt_id: WorkId,
 ) -> Result<AttemptSpec, String> {
     if let Some(why) = job.registry.refused.get(name) {
         return Err(why.clone());

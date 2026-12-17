@@ -21,7 +21,7 @@ use schedr_db::reads::RunFilter;
 use schedr_db::runs::Held;
 use schedr_model::commands::{AskedEvent, Command};
 use schedr_model::logs::{MASK_CONTEXT, MAX_CHUNK, MIN_CHUNK};
-use schedr_model::{DagId, ResourceState, RunId, TaskId, TaskInstanceState, WorkerState};
+use schedr_model::{DagId, ResourceState, TaskId, TaskInstanceState, WorkerState};
 
 use crate::auth::User;
 use crate::error::ApiError;
@@ -55,7 +55,7 @@ pub use backfills::{
     cancel_backfill, create_backfill, get_backfill, list_dag_backfills,
 };
 pub(crate) use body::read_body;
-use body::{optional_body, parse_uuid, refuse_nul};
+use body::{optional_body, parse_run_id, parse_uuid, refuse_nul};
 use commands::submit;
 pub use commands::{__path_get_command, MAX_REQUEST_KEY, RequestKey, get_command};
 pub use connections::{
@@ -138,7 +138,7 @@ pub(crate) async fn known_run(
     state: &ApiState,
     run_id: &str,
 ) -> Result<schedr_db::reads::RunRecord, ApiError> {
-    let run_id = RunId::new(parse_uuid(run_id, "run")?);
+    let run_id = parse_run_id(run_id)?;
     state
         .db
         .run_record(&run_id)

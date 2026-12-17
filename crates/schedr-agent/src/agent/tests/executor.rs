@@ -1,6 +1,7 @@
 //! Tests of how an attempt runs: its process, cleanup, secrets, connections and result.
 
 use pretty_assertions::assert_eq;
+use schedr_model::WorkId;
 use schedr_model::WorkerId;
 
 use super::*;
@@ -103,7 +104,7 @@ async fn a_moved_cleanup_given_while_cleaning_its_rest_is_refused() {
         script,
         |m| kinds(m).len() >= 2,
         |agent| {
-            agent.rest_cleaning.insert("a1".to_owned());
+            agent.rest_cleaning.insert(WorkId::new("a1"));
         },
     )
     .await;
@@ -486,7 +487,11 @@ async fn a_start_sweeps_connection_files_but_those_of_attempts_still_running() {
         std::fs::create_dir_all(dir.path().join(attempt).join("DB")).unwrap();
         std::fs::write(dir.path().join(attempt).join("DB/pgpass"), "pw").unwrap();
     }
-    super::sweep_connection_files(dir.path(), &BTreeSet::from(["alive".to_owned()])).await;
+    super::sweep_connection_files(
+        dir.path(),
+        &BTreeSet::from([schedr_model::WorkId::new("alive")]),
+    )
+    .await;
     assert!(!dir.path().join("gone").exists());
     assert!(dir.path().join("alive/DB/pgpass").exists());
     // No folder yet: nothing to sweep, nothing failing.

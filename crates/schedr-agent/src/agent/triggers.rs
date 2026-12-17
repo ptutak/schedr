@@ -5,23 +5,24 @@ use super::{
     Stops, TRIGGER_NOT_PLACED, TRIGGER_TASK_UNREADABLE, Timestamp, ToMaster, pb, worker_message,
     wrap,
 };
+use schedr_model::TriggerInstanceId;
 
 /// What a trigger did.
 pub(super) enum TriggerDone {
     /// It found something: on to the master, `stored` told once it has it.
     Found {
-        instance_id: String,
+        instance_id: TriggerInstanceId,
         event: crate::watchers::FoundEvent,
         stored: tokio::sync::oneshot::Sender<()>,
     },
     /// A poke's call ended; why it failed, if it did.
     Poked {
-        instance_id: String,
+        instance_id: TriggerInstanceId,
         error: Option<String>,
     },
     /// It ended.
     Ended {
-        instance_id: String,
+        instance_id: TriggerInstanceId,
         finished: Box<pb::Finished>,
     },
 }
@@ -101,10 +102,13 @@ pub(super) fn within_budget(sizes: &[usize], budget: usize) -> Vec<bool> {
         .collect()
 }
 
-pub(super) fn poke_report(instance_id: &str, trigger: &RunningTrigger) -> pb::TriggerPoked {
+pub(super) fn poke_report(
+    instance_id: &TriggerInstanceId,
+    trigger: &RunningTrigger,
+) -> pb::TriggerPoked {
     pb::TriggerPoked {
         dag_id: trigger.dag_id.clone(),
-        instance_id: instance_id.to_owned(),
+        instance_id: instance_id.to_string(),
         at: trigger.poke.at.map(proto_time),
         error: trigger.poke.error.clone().unwrap_or_default(),
         failures: trigger.poke.failures,
@@ -122,7 +126,7 @@ pub(super) fn proto_time(time: Timestamp) -> prost_types::Timestamp {
 /// called for (`@trigger(wait_for=...)`, decision 353), it is no error.
 pub(super) fn trigger_stopped(
     dag_id: String,
-    instance_id: String,
+    instance_id: TriggerInstanceId,
     finished: &pb::Finished,
 ) -> pb::TriggerStopped {
     let asked = finished.status == pb::AttemptStatus::Cancelled as i32
@@ -145,7 +149,7 @@ pub(super) fn trigger_stopped(
     };
     pb::TriggerStopped {
         dag_id,
-        instance_id,
+        instance_id: instance_id.into_string(),
         error_kind,
         message,
         struck: finished.struck,
@@ -206,9 +210,10 @@ impl<E: Executor> Agent<E> {
             let _ = to_master.send(stopped(TRIGGER_NOT_PLACED, detail.to_owned()));
             return;
         }
-        if self.triggers.contains_key(&assign.instance_id) {
+        if self.triggers.contains_key(assign.instance_id.as_str()) {
             return;
         }
+        let instance_id = TriggerInstanceId::new(assign.instance_id.as_str());
         let now = proto_time(Timestamp::now());
         let task_assign = pb::AssignTask {
             attempt_id: assign.instance_id.clone(),
@@ -248,18 +253,13 @@ impl<E: Executor> Agent<E> {
             let _ = to_master.send(stopped(TRIGGER_NOT_PLACED, detail));
             return;
         }
-        let instance_id = assign.instance_id.clone();
         let sink = self.trigger_sink(&instance_id, batches(&spec.task));
         let start = schedr_model::runner::TriggerStart {
             after: assign.after.clone(),
         };
         spec.trigger = Some((start, sink));
         let send = self.api_send();
-        spec.api = Some(ApiCaller::of_trigger(
-            &assign.instance_id,
-            &assign.dag_id,
-            send,
-        ));
+        spec.api = Some(ApiCaller::of_trigger(&instance_id, &assign.dag_id, send));
         spec.stand_in_secrets();
         let plan = match self.plan(&mut spec, &task_assign) {
             Ok(plan) => plan,
@@ -293,7 +293,7 @@ impl<E: Executor> Agent<E> {
     /// Where a trigger's words go: to [`Self::trigger_done`].
     pub(super) fn trigger_sink(
         &self,
-        instance_id: &str,
+        instance_id: &TriggerInstanceId,
         batched: bool,
     ) -> crate::watchers::EventSink {
         let done = self.done_tx.clone();
@@ -342,7 +342,7 @@ impl<E: Executor> Agent<E> {
     /// on a new stream.
     pub(super) fn trigger_found(
         &mut self,
-        instance_id: String,
+        instance_id: TriggerInstanceId,
         event: crate::watchers::FoundEvent,
         stored: tokio::sync::oneshot::Sender<()>,
         to_master: Option<&ToMaster>,
@@ -353,7 +353,7 @@ impl<E: Executor> Agent<E> {
         trigger.next_seq += 1;
         let message = pb::TriggerEvent {
             dag_id: trigger.dag_id.clone(),
-            instance_id,
+            instance_id: instance_id.into_string(),
             seq: trigger.next_seq,
             key: event.key,
             data_json: serde_json::to_vec(&event.data).unwrap_or_default(),
@@ -370,7 +370,7 @@ impl<E: Executor> Agent<E> {
     /// A poke's call ended: told at once when that changes things, with a heartbeat otherwise.
     pub(super) fn trigger_poked(
         &mut self,
-        instance_id: &str,
+        instance_id: &TriggerInstanceId,
         error: Option<String>,
         to_master: Option<&ToMaster>,
     ) {
@@ -398,13 +398,13 @@ impl<E: Executor> Agent<E> {
     pub(super) fn poke_reports(&mut self, budget: usize) -> Vec<pb::TriggerPoked> {
         // From the one after the last taken, round to it again.
         let cursor = self.poke_cursor.take();
-        let mut unsent: Vec<(&String, &mut RunningTrigger)> = self
+        let mut unsent: Vec<(&TriggerInstanceId, &mut RunningTrigger)> = self
             .triggers
             .iter_mut()
             .filter(|(_, t)| t.poke.unsent)
             .collect();
         let ids: Vec<&str> = unsent.iter().map(|(id, _)| id.as_str()).collect();
-        let after = start_after(&ids, cursor.as_deref());
+        let after = start_after(&ids, cursor.as_ref().map(TriggerInstanceId::as_str));
         unsent.rotate_left(after);
         let reports: Vec<pb::TriggerPoked> = unsent
             .iter()
@@ -417,7 +417,9 @@ impl<E: Executor> Agent<E> {
             .collect();
         let taken = within_budget(&sizes, budget);
         let order: Vec<&str> = unsent.iter().map(|(id, _)| id.as_str()).collect();
-        let next = cursor_after(&order, &taken).or(cursor);
+        let next = cursor_after(&order, &taken)
+            .map(TriggerInstanceId::new)
+            .or(cursor);
         let mut sent = Vec::new();
         for (((_, trigger), report), take) in unsent.into_iter().zip(reports).zip(taken) {
             if take {
@@ -431,8 +433,12 @@ impl<E: Executor> Agent<E> {
 
     /// A trigger started here: kept while it runs, its log written though no journal record
     /// names it (B272).
-    pub(super) fn track_trigger(&mut self, instance_id: String, trigger: RunningTrigger) {
-        self.settings.setup.live_logs.add(&instance_id);
+    pub(super) fn track_trigger(
+        &mut self,
+        instance_id: TriggerInstanceId,
+        trigger: RunningTrigger,
+    ) {
+        self.settings.setup.live_logs.add(instance_id.as_str());
         self.triggers.insert(instance_id, trigger);
     }
 
@@ -440,16 +446,16 @@ impl<E: Executor> Agent<E> {
     /// from the next registration, which no longer lists it.
     pub(super) fn trigger_ended(
         &mut self,
-        instance_id: &str,
+        instance_id: &TriggerInstanceId,
         finished: &pb::Finished,
         to_master: Option<&ToMaster>,
     ) {
-        let code = self.release_code(instance_id);
+        let code = self.release_code(instance_id.as_str());
         self.collect_code();
         let Some(trigger) = self.triggers.remove(instance_id) else {
             return;
         };
-        self.settings.setup.live_logs.remove(instance_id);
+        self.settings.setup.live_logs.remove(instance_id.as_str());
         let mut stopped = trigger_stopped(trigger.dag_id, instance_id.to_owned(), finished);
         if trigger.cut_off && finished.error_kind.is_empty() {
             // Stopped for the master's silence, not failing (Grok's review of M5.2k): a master

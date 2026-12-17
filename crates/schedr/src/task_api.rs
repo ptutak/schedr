@@ -91,7 +91,7 @@ impl TaskApi for RouterTaskApi {
                 http.extensions_mut()
                     .insert(schedr_api::parcels::TaskParcel {
                         id: parcel.id,
-                        run_id: String::from(parcel.run_id),
+                        run_id: parcel.run_id,
                     });
             }
             let response = match self.router.clone().oneshot(http).await {

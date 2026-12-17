@@ -5,6 +5,7 @@
 //! JSON (UTC only). Actions wait for the master's decision and print the result, or fail with
 //! the master's reason (see archive/PROJECT.md, Web UI and CLI).
 
+use schedr_model::{RunId, TriggerInstanceId};
 use std::io::Write;
 
 use jiff::tz::TimeZone;
@@ -238,7 +239,7 @@ pub async fn run_triggers<T: Transport>(
         }
         TriggersCommand::Runs { dag } => print_trigger_runs(client, dag, output, out).await?,
         TriggersCommand::Logs { dag, run, follow } => {
-            print_trigger_log(client, (dag, run.as_deref()), *follow, output, out).await?;
+            print_trigger_log(client, (dag, run.as_ref()), *follow, output, out).await?;
         }
         TriggersCommand::Events { dag, limit } => {
             let list = client.trigger_events(dag, *limit).await?;
@@ -349,7 +350,10 @@ fn trigger_row(trigger: &TriggerView) -> Vec<String> {
         } else {
             trigger.state.clone()
         },
-        shown(&trigger.worker),
+        trigger
+            .worker
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |worker| one_line(worker.as_str())),
         shown(&trigger.bookmark),
         trigger.failures.to_string(),
         shown(&trigger.last_error),
@@ -802,7 +806,7 @@ fn write_connections(out: &mut impl Write, result: &ConnectionsResult) -> Result
 
 fn worker_row(worker: &WorkerView, local: &TimeZone) -> Vec<String> {
     vec![
-        worker.worker_id.clone(),
+        worker.worker_id.to_string(),
         if worker.drained {
             format!("{} (drained)", worker.state)
         } else {
@@ -872,8 +876,8 @@ pub async fn run_runs<T: Transport>(
                 .result
                 .as_ref()
                 .and_then(|r| r["run_id"].as_str())
-                .unwrap_or_default()
-                .to_owned();
+                .unwrap_or_default();
+            let run_id = RunId::new(run_id);
             if output.json {
                 return print_json(out, &command);
             }
@@ -912,7 +916,7 @@ pub async fn run_runs<T: Transport>(
             print_run(&detail, &output.local, out)?;
         }
         RunsCommand::Cancel { run_id, backfill } => {
-            let Some(run_id) = run_id.as_deref().filter(|_| backfill.is_none()) else {
+            let Some(run_id) = run_id.as_ref().filter(|_| backfill.is_none()) else {
                 let backfill = backfill.as_deref().unwrap_or_default();
                 return cancel_backfill(client, output, backfill, out).await;
             };
@@ -1103,7 +1107,7 @@ pub async fn run_tasks<T: Transport>(
 /// it did: followed, its log would never come.
 async fn ended_untried<T: Transport>(
     client: &Client<T>,
-    run_id: &str,
+    run_id: &RunId,
     task_id: &str,
     map_index: Option<u32>,
 ) -> Result<Option<String>, AppError> {
@@ -1137,7 +1141,7 @@ async fn print_log<T: Transport>(
     out: &mut impl Write,
 ) -> Result<(), AppError> {
     let target = &args.target;
-    let (run_id, task_id) = (target.run_id.as_str(), target.task_id.as_str());
+    let (run_id, task_id) = (&target.run_id, target.task_id.as_str());
     let map_index = target.map_index;
     let try_number = loop {
         let attempts = client
@@ -1217,8 +1221,8 @@ async fn print_trigger_runs<T: Transport>(
         .iter()
         .map(|run| {
             vec![
-                run.instance_id.clone(),
-                run.worker_id.clone(),
+                run.instance_id.to_string(),
+                run.worker_id.to_string(),
                 run.started_at.to_string(),
                 run.ended_at
                     .map_or_else(|| "running".to_owned(), |at| at.to_string()),
@@ -1234,7 +1238,7 @@ async fn print_trigger_runs<T: Transport>(
 /// runs with `follow` (B272).
 async fn print_trigger_log<T: Transport>(
     client: &Client<T>,
-    (dag, run): (&str, Option<&str>),
+    (dag, run): (&str, Option<&TriggerInstanceId>),
     follow: bool,
     output: &Output,
     out: &mut impl Write,
@@ -1316,7 +1320,7 @@ fn print_run(detail: &RunDetail, local: &TimeZone, out: &mut impl Write) -> Resu
 fn task_row(task: &TaskView) -> Vec<String> {
     let index = u32::try_from(task.map_index).ok();
     vec![
-        shown_task(&task.task_id, index),
+        shown_task(task.task_id.as_str(), index),
         task.state.clone(),
         task.outcome.clone().unwrap_or_default(),
         task.try_number.to_string(),
@@ -1338,7 +1342,10 @@ fn attempt_row(attempt: &AttemptView, local: &TimeZone) -> Vec<String> {
     vec![
         attempt.try_number.to_string(),
         status,
-        attempt.worker_id.clone().unwrap_or_default(),
+        attempt
+            .worker_id
+            .as_ref()
+            .map_or_else(String::new, ToString::to_string),
         time(attempt.started_at),
         time(attempt.ended_at),
         // Measured by the worker; the timestamps are the master's.
@@ -1523,7 +1530,7 @@ fn run_state(run: &RunView) -> String {
 
 fn run_row(run: &RunView, local: &TimeZone) -> Vec<String> {
     vec![
-        run.run_id.clone(),
+        run.run_id.to_string(),
         run.kind_label(),
         run_state(run),
         show(run.planned_for, local),

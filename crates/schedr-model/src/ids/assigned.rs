@@ -156,3 +156,22 @@ assigned_id!(
     /// A named event's ID (a UUID).
     EventId
 );
+assigned_id!(
+    /// What a worker runs, as it names it: an attempt's hold (its wire form,
+    /// [`HoldId`](crate::hold::HoldId)), a trigger instance, or a connection's test. Its log, its
+    /// journal record and its folders go by it; which of the three it is, the worker doesn't
+    /// read from it.
+    WorkId
+);
+
+impl From<&crate::hold::HoldId> for WorkId {
+    fn from(hold: &crate::hold::HoldId) -> Self {
+        Self(hold.to_string())
+    }
+}
+
+impl From<&TriggerInstanceId> for WorkId {
+    fn from(instance: &TriggerInstanceId) -> Self {
+        Self(instance.0.clone())
+    }
+}

@@ -1,4 +1,5 @@
 use super::*;
+use schedr_model::WorkId;
 use schedr_model::task::{CleanupRun, TaskCleanup};
 use serde_json::json;
 
@@ -133,7 +134,7 @@ async fn handles_keep_one_order_in_memory_and_in_the_journal() {
     // Registered at once from several connections: a restart must not change the order.
     let dir = tempfile::TempDir::new().unwrap();
     let journal = Journal::new(dir.path().to_path_buf());
-    let handles = Arc::new(handles(&[]).journaled(journal.clone(), "a1".to_owned()));
+    let handles = Arc::new(handles(&[]).journaled(journal.clone(), WorkId::new("a1")));
     let mut adding = tokio::task::JoinSet::new();
     for n in 0..32 {
         let handles = Arc::clone(&handles);
@@ -142,7 +143,7 @@ async fn handles_keep_one_order_in_memory_and_in_the_journal() {
     while let Some(added) = adding.join_next().await {
         added.unwrap().unwrap();
     }
-    assert_eq!(journal.handles("a1").unwrap(), handles.list());
+    assert_eq!(journal.handles(&WorkId::new("a1")).unwrap(), handles.list());
 }
 
 #[tokio::test]

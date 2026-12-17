@@ -10,7 +10,7 @@ approach) are in `plan/notes.md`. A step's decisions are those whose `step` name
 To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `done` with its
 `done` date and `commits` when it is committed), then `make records`.
 
-**Next:** R1.5.2g, Typed IDs: the agent, the API, the UI, the client, the postman.
+**Next:** R1.5.2h, Enums for unclear bool parameters.
 
 ## M0: Foundations
 
@@ -343,8 +343,8 @@ there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
 | R1.5.2e | Settings handed over as parts, not copied field by field | done 2026-12-16 |  |
 | R1.5.2f | Typed IDs: the types, the database and the master | done 2026-12-16 | D558 |
 | R1.5.2f2 | What a wait was handed: a union, its kind stored | done 2026-12-16 | D559 |
-| R1.5.2g | Typed IDs: the agent, the API, the UI, the client, the postman | **next** |  |
-| R1.5.2h | Enums for unclear bool parameters | planned |  |
+| R1.5.2g | Typed IDs: the agent, the API, the UI, the client, the postman | done 2026-12-17 |  |
+| R1.5.2h | Enums for unclear bool parameters | **next** |  |
 | R1.5.2i | Messages by where they are handled: a turn can't be given a result | planned |  |
 | R1.5.2j | The core's trigger handling as a component of its own | planned |  |
 | R1.5.2k | One copy of small things written several times | planned |  |

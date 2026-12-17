@@ -1,6 +1,7 @@
 //! Connections: listed by root, checked and tested.
 
 use super::{Deserialize, Serialize, StoredDag, ToSchema};
+use schedr_model::WorkerId;
 
 /// Connections to check on a worker (`schedr connections check`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -14,7 +15,8 @@ pub struct CheckConnectionsRequest {
     pub name: Option<String>,
     /// The worker to run it on; one the master picks if not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub worker: Option<WorkerId>,
 }
 
 /// A connection to test on a worker (`schedr connections test`).
@@ -26,7 +28,8 @@ pub struct TestConnectionRequest {
     pub root: Option<String>,
     /// The worker to run it on; one the master picks if not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub worker: Option<WorkerId>,
     /// How long it may take, in milliseconds: `[webserver] connection_test_timeout` if not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,

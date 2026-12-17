@@ -2,6 +2,7 @@
 //! attempt (see archive/PROJECT.md, Per-task cleanup). Masked as outputs are (decision 222), at
 //! most [`MAX_HANDLES_SIZE`] in all (decision 228).
 
+use schedr_model::WorkId;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use schedr_model::ctx::MAX_CTX_MESSAGE_SIZE;
@@ -103,7 +104,7 @@ pub struct AttemptHandles {
     taken: Taken,
     mask: Arc<MaskSet>,
     /// Where each is on disk before the task hears it is registered, and under which attempt.
-    journal: Option<(Journal, String)>,
+    journal: Option<(Journal, WorkId)>,
     /// Told each handle, after the journal.
     sink: Option<HandleSink>,
     /// Held from a handle's place in the list to its line in the journal: one order in both.
@@ -134,7 +135,7 @@ impl AttemptHandles {
 
     /// These handles journaled, as `attempt_id`'s.
     #[must_use]
-    pub fn journaled(mut self, journal: Journal, attempt_id: String) -> Self {
+    pub fn journaled(mut self, journal: Journal, attempt_id: WorkId) -> Self {
         self.journal = Some((journal, attempt_id));
         self
     }

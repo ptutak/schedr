@@ -1,6 +1,7 @@
 //! The command-line interface: the server roles, `db`, the user CLI and the in-task CLI
 //! (see archive/PROJECT.md, Web UI and CLI; In-task CLI).
 
+use schedr_model::{RunId, TriggerInstanceId, WorkerId};
 use std::path::{Component, Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand};
@@ -435,13 +436,13 @@ pub enum RunsCommand {
     /// Show a run and its tasks (a mapped task's instances as `fetch[0]`, `fetch[1]`, ...).
     Show {
         /// The run's ID.
-        run_id: String,
+        run_id: RunId,
     },
     /// Cancel a run, or what's left of a backfill.
     #[command(group(clap::ArgGroup::new("target").required(true).args(["run_id", "backfill"])))]
     Cancel {
         /// The run's ID.
-        run_id: Option<String>,
+        run_id: Option<RunId>,
         /// Cancel the remaining runs of this backfill instead.
         #[arg(long, value_name = "BACKFILL_ID")]
         backfill: Option<String>,
@@ -475,7 +476,7 @@ pub enum RunsCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct TaskTarget {
     /// The run's ID.
-    pub run_id: String,
+    pub run_id: RunId,
     /// The task's ID.
     pub task_id: String,
     /// The instance of a mapped task.
@@ -526,7 +527,7 @@ pub enum ConnectionsCommand {
         name: Option<String>,
         /// The worker to run it on; one having the root's current code otherwise.
         #[arg(long)]
-        worker: Option<String>,
+        worker: Option<WorkerId>,
     },
     /// Open a connection on a worker and run its check (or open and close it, without one).
     /// Fails when it doesn't work.
@@ -538,7 +539,7 @@ pub enum ConnectionsCommand {
         root: Option<String>,
         /// The worker to run it on; one having the root's current code otherwise.
         #[arg(long)]
-        worker: Option<String>,
+        worker: Option<WorkerId>,
         /// How long it may take (`30s`, `2m`); `[webserver] connection_test_timeout` if not
         /// given.
         #[arg(long, value_parser = test_timeout)]
@@ -584,7 +585,7 @@ pub enum TriggersCommand {
         dag: String,
         /// The run (its instance, as `schedr triggers runs` lists it).
         #[arg(long)]
-        run: Option<String>,
+        run: Option<TriggerInstanceId>,
         /// Keep printing while the trigger runs.
         #[arg(short, long)]
         follow: bool,
@@ -715,7 +716,7 @@ pub enum ResourcesCommand {
     /// List a run's resources.
     List {
         /// The run.
-        run: String,
+        run: RunId,
     },
 }
 
@@ -727,12 +728,12 @@ pub enum WorkersCommand {
     /// Drain a worker for maintenance: it finishes its tasks and stays idle.
     Drain {
         /// The worker's ID.
-        worker: String,
+        worker: WorkerId,
     },
     /// Let a drained worker take tasks again.
     Resume {
         /// The worker's ID.
-        worker: String,
+        worker: WorkerId,
     },
 }
 

@@ -1,15 +1,16 @@
 //! Runs, their tasks, instances, resources and sensors; how runs are asked for and listed.
 
 use super::{
-    DagId, Deserialize, InstanceRecord, IntoParams, RunRecord, RunState, Serialize, Timestamp,
-    ToSchema,
+    Deserialize, InstanceRecord, IntoParams, RunRecord, RunState, Serialize, Timestamp, ToSchema,
 };
+use schedr_model::{DagId, RunId};
 
 /// A run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RunView {
     /// Its ID (a UUIDv7).
-    pub run_id: String,
+    #[schema(value_type = String)]
+    pub run_id: RunId,
     /// The DAG.
     pub dag_id: String,
     /// `scheduled`, `manual`, `backfill`, `chained` or `event`.
@@ -34,7 +35,8 @@ pub struct RunView {
     /// The run whose `TriggerDagOperator` started it, for a `chained` run, or whose success
     /// started it, for a run of a `RunOf` trigger.
     #[serde(default)]
-    pub parent_run_id: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub parent_run_id: Option<RunId>,
     /// Its backfill and its place in it, for a `backfill` run (`backfill 3/31`).
     #[serde(default)]
     pub backfill: Option<RunBackfillView>,
@@ -66,7 +68,7 @@ impl RunView {
 impl From<&RunRecord> for RunView {
     fn from(run: &RunRecord) -> Self {
         Self {
-            run_id: run.id.as_str().to_owned(),
+            run_id: run.id.clone(),
             dag_id: run.dag_id.to_string(),
             kind: run.kind.to_string(),
             state: run.state.to_string(),
@@ -77,7 +79,7 @@ impl From<&RunRecord> for RunView {
             started_at: run.started_at,
             ended_at: run.ended_at,
             late_failure: run.late_failure.clone(),
-            parent_run_id: run.parent_run_id.clone().map(String::from),
+            parent_run_id: run.parent_run_id.clone(),
             backfill: run.backfill.as_ref().map(|b| RunBackfillView {
                 backfill_id: b.id.clone(),
                 index: b.index,

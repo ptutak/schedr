@@ -473,7 +473,7 @@ pub fn agent_settings(
             process_id: crate::node::process_id().to_owned(),
             config_json: masked(config).to_string(),
         },
-        worker_id,
+        worker_id: schedr_model::WorkerId::new(worker_id),
         // Made by the role, which knows whether it has a database (`SecretPlan::stores`).
         secrets: std::sync::Arc::new(schedr_agent::secrets::SecretStores::none()),
     })

@@ -28,6 +28,7 @@
 //! Its output goes to the worker's log, a line at a time, tagged with the extension, its
 //! secrets masked.
 
+use schedr_model::WorkId;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, IoSlice};
 use std::mem::MaybeUninit;
@@ -273,7 +274,7 @@ impl Drop for Connected {
 }
 
 struct Connect {
-    attempt_id: String,
+    attempt_id: WorkId,
     task: ServiceTask,
     /// Who calls on it, when not a plugin (decision 536).
     caller: Option<ServiceCaller>,
@@ -505,7 +506,7 @@ impl Services {
     ///
     /// Why not: no service, not ready (or turned off, or stopped), or it couldn't be handed the
     /// connection.
-    pub async fn connect(&self, attempt_id: &str, task: ServiceTask) -> Result<Link, String> {
+    pub async fn connect(&self, attempt_id: &WorkId, task: ServiceTask) -> Result<Link, String> {
         let handle = self
             .by_extension
             .get(&task.name)
@@ -541,7 +542,7 @@ impl Services {
     /// `versions`, or the connection not made or not accepted.
     pub async fn connect_caller(
         &self,
-        (caller, id): (ServiceCaller, &str),
+        (caller, id): (ServiceCaller, &WorkId),
         extension: &str,
         versions: &[String],
     ) -> Result<ServiceClient, String> {
@@ -740,7 +741,7 @@ impl ServiceClient {
 pub struct Callers {
     services: Services,
     caller: ServiceCaller,
-    id: String,
+    id: WorkId,
     /// The services it uses, by extension, each at the versions its DAG allows (oldest first).
     uses: BTreeMap<String, Vec<String>>,
     clients: tokio::sync::Mutex<BTreeMap<String, ServiceClient>>,
@@ -752,7 +753,7 @@ impl Callers {
     #[must_use]
     pub fn new(
         services: Services,
-        (caller, id): (ServiceCaller, &str),
+        (caller, id): (ServiceCaller, &WorkId),
         uses: BTreeMap<String, Vec<String>>,
     ) -> Self {
         Self {
@@ -1159,7 +1160,7 @@ async fn serve_control(
         &mut mpsc::Receiver<Connect>,
         &Arc<Counted>,
         &mut u32,
-        &mut BTreeMap<String, Accepting>,
+        &mut BTreeMap<WorkId, Accepting>,
     ),
     (stopping, child, group, drained): (
         &mut watch::Receiver<bool>,
@@ -1314,7 +1315,7 @@ async fn serve_control(
         tokio::select! {
             said = messages.next::<ServiceMessage>() => match said {
                 Ok(ServiceMessage::AttemptAccepted { attempt_id }) => {
-                    if let Some(accepted) = accepting.remove(&attempt_id) {
+                    if let Some(accepted) = accepting.remove(attempt_id.as_str()) {
                         builtin(spec, deps, &versions, "service_accept_seconds", accepted.since.elapsed().as_secs_f64());
                         // Answered: only the unanswered count starts over (DN32).
                         *unanswered = 0;
@@ -1330,13 +1331,13 @@ async fn serve_control(
             },
             () = sleep_until_or_never(first_due) => {
                 let now = tokio::time::Instant::now();
-                let late: Vec<String> = accepting
+                let late: Vec<WorkId> = accepting
                     .iter()
                     .filter(|(_, a)| a.due <= now)
                     .map(|(id, _)| id.clone())
                     .collect();
                 for attempt_id in late {
-                    if let Some(late) = accepting.remove(&attempt_id) {
+                    if let Some(late) = accepting.remove(attempt_id.as_str()) {
                         let _ = late.reply.send(Err(format!(
                             "its service didn't accept the attempt within its \
                              service_accept_timeout of {}",
@@ -1785,7 +1786,7 @@ async fn connect_attempt(
     let (plugin, service) = std::os::unix::net::UnixStream::pair()
         .map_err(|e| format!("the attempt's connection can't be made: {e}"))?;
     let message = ToService::AttemptConnected {
-        attempt_id: connect.attempt_id.clone(),
+        attempt_id: connect.attempt_id.to_string(),
         task: connect.task.clone(),
         caller: connect.caller.clone(),
     };

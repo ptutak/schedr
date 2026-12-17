@@ -156,7 +156,7 @@ fn row<T>(page: &Page, deployment: &Deployment<T>, root: &str, c: &ConnectionInf
                     "{}/d/{}/dags/{}",
                     page.base,
                     path_segment(&deployment.name),
-                    path_segment(&u.dag_id)
+                    path_segment(u.dag_id.as_str())
                 ),
                 dag_id: u.dag_id.clone(),
                 tasks: u.tasks.join(", "),

@@ -437,7 +437,7 @@ async fn runs_are_listed_and_cancelled() {
     assert!(!second.contains("More follow"), "the last page: {second}");
 
     let cancel = RunsCommand::Cancel {
-        run_id: Some(run_id.clone()),
+        run_id: Some(RunId::new(run_id.clone())),
         backfill: None,
     };
     let (out, _) = runs(&client, cancel, &text()).await;
@@ -618,7 +618,7 @@ async fn bad_arguments_are_errors() {
 #[test]
 fn a_dag_in_conflict_says_so() {
     let dag = DagView {
-        dag_id: "dup".to_owned(),
+        dag_id: String::from(DagId::new("dup".to_owned()).unwrap()),
         trigger_state: None,
         location: None,
         conflict: Some(vec![
@@ -642,7 +642,7 @@ fn a_dag_in_conflict_says_so() {
         parcels: Vec::new(),
     };
     let held = DagView {
-        dag_id: "sync".to_owned(),
+        dag_id: String::from(DagId::new("sync".to_owned()).unwrap()),
         conflict: None,
         location: Some(schedr_api::views::LocationView {
             root: "etl".to_owned(),
@@ -743,7 +743,7 @@ async fn workers_are_listed_as_a_table() {
 async fn a_worker_is_drained_and_resumed() {
     let client = world(false).await;
     let drain = WorkersCommand::Drain {
-        worker: "w1".to_owned(),
+        worker: WorkerId::new("w1"),
     };
     let error = run_workers(&drain, &client, &text(), &mut Vec::new())
         .await
@@ -775,7 +775,7 @@ async fn a_worker_is_drained_and_resumed() {
     let listed = workers(&client, WorkersCommand::List, &text()).await;
     assert!(listed.contains("w1      active (drained)"), "{listed}");
     let resume = WorkersCommand::Resume {
-        worker: "w1".to_owned(),
+        worker: WorkerId::new("w1"),
     };
     assert_eq!(workers(&client, resume, &text()).await, "resumed w1\n");
 }
@@ -788,7 +788,7 @@ async fn tasks(client: &Client<InProcess>, command: TasksCommand) -> Result<Stri
 
 fn target(run_id: &str, map_index: Option<u32>) -> crate::cli::TaskTarget {
     crate::cli::TaskTarget {
-        run_id: run_id.to_owned(),
+        run_id: RunId::new(run_id),
         task_id: "extract".to_owned(),
         map_index,
     }
@@ -852,7 +852,7 @@ impl schedr_api::logs::LogSource for GrowingLog {
     fn fetch<'a>(
         &'a self,
         _endpoint: &'a str,
-        _attempt_id: &'a str,
+        _attempt_id: &'a schedr_model::WorkId,
         from: u64,
         _limit: u64,
     ) -> schedr_api::logs::LogFuture<'a> {
@@ -864,7 +864,7 @@ impl schedr_api::logs::LogSource for GrowingLog {
 
 fn part(size: u64, running: bool, text: &str) -> schedr_api::logs::WorkerLog {
     schedr_api::logs::WorkerLog {
-        worker_id: Some("w1".to_owned()),
+        worker_id: Some(WorkerId::new("w1".to_owned())),
         size,
         running,
         bytes: text.as_bytes().to_vec(),
@@ -1090,7 +1090,7 @@ async fn a_log_in_json_is_one_part_per_line() {
 async fn a_run_its_attempts_and_a_missing_output_are_shown() {
     let (client, run_id, _) = running_task(vec![]).await;
     let show = RunsCommand::Show {
-        run_id: run_id.clone(),
+        run_id: RunId::new(run_id.clone()),
     };
     let (out, _) = runs(&client, show.clone(), &text()).await;
     let lines: Vec<&str> = out.lines().collect();

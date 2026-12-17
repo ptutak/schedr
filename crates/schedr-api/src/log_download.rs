@@ -10,6 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use schedr_model::logs::{MASK_CONTEXT, MAX_CHUNK};
+use schedr_model::{WorkId, WorkerId};
 
 use crate::error::ApiError;
 use crate::logs::{LogFetchError, WorkerLog};
@@ -168,8 +169,8 @@ fn read_on(log: &WorkerLog, from: u64) -> Option<u64> {
 async fn read(
     state: &ApiState,
     endpoint: &str,
-    attempt_id: &str,
-    worker_id: &str,
+    attempt_id: &WorkId,
+    worker_id: &WorkerId,
     from: u64,
 ) -> Result<WorkerLog, ApiError> {
     let log = match state

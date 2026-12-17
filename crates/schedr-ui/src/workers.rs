@@ -218,7 +218,7 @@ fn row<T>(page: &Page, deployment: &Deployment<T>, worker: &WorkerView) -> Worke
         .fold(0_u32, |sum, host| sum.saturating_add(host.wait_steps));
     WorkerRow {
         deployment: deployment.name.clone(),
-        worker_id: worker.worker_id.clone(),
+        worker_id: worker.worker_id.to_string(),
         state: worker.state.clone(),
         drained: worker.drained,
         queues: worker.queues.join(", "),
@@ -258,7 +258,7 @@ fn row<T>(page: &Page, deployment: &Deployment<T>, worker: &WorkerView) -> Worke
             "{}/d/{}/workers/{}/{verb}",
             page.base,
             path_segment(&deployment.name),
-            path_segment(&worker.worker_id)
+            path_segment(worker.worker_id.as_str())
         ),
         actionable: matches!(
             worker.state.as_str(),

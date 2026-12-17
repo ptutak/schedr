@@ -14,6 +14,7 @@
 //! Access is decided by TLS (`tls.mode = "app"`: only clients with a certificate from the
 //! CA) or by the mesh; the endpoint serves logs only, never actions.
 
+use schedr_model::{WorkId, WorkerId};
 use std::collections::BTreeSet;
 use std::io::SeekFrom;
 use std::path::PathBuf;
@@ -41,7 +42,7 @@ mod tests;
 #[derive(Debug, Clone)]
 pub struct LogEndpoint {
     /// This worker's ID, sent with every answer.
-    pub worker_id: String,
+    pub worker_id: WorkerId,
     /// Where task logs are (`<log_dir>/<attempt_id>.log`).
     pub log_dir: PathBuf,
     /// The journal, which knows the attempts running here.
@@ -129,7 +130,7 @@ async fn get_log(
     query: Result<Query<LogQuery>, QueryRejection>,
 ) -> Response {
     let mut headers = HeaderMap::new();
-    if let Ok(id) = HeaderValue::from_str(&endpoint.worker_id) {
+    if let Ok(id) = HeaderValue::from_str(endpoint.worker_id.as_str()) {
         headers.insert(WORKER_ID_HEADER, id);
     }
     let error = |status: StatusCode, error: String| {
@@ -149,7 +150,7 @@ async fn get_log(
     }
     // Before the file: what ran before the attempt was recorded finished is all in the file.
     let journal = endpoint.journal.clone();
-    let id = attempt_id.clone();
+    let id = WorkId::new(attempt_id.as_str());
     let running = tokio::task::spawn_blocking(move || journal.record(&id))
         .await
         .ok()

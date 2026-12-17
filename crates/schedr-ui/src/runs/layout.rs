@@ -1,6 +1,7 @@
 //! The run graph's layout: its boxes, edges, groups, resource rails and caps.
 
 use super::*;
+use schedr_model::RunId;
 
 /// A task node of the graph.
 #[derive(Debug, Clone)]
@@ -134,7 +135,7 @@ pub struct GroupFrame {
 /// The run's graph, with what its branches chose.
 pub(super) async fn run_graph<T: Transport>(
     deployment: &Deployment<T>,
-    run_id: &str,
+    run_id: &RunId,
     dag: &serde_json::Value,
     tasks: &[TaskView],
     run_href: &str,
@@ -159,7 +160,7 @@ pub(super) fn first_of_nodes(dag: &serde_json::Value) -> impl Iterator<Item = &s
 /// left out, its options drawn with no winner.
 pub(super) async fn first_of_winners<T: Transport>(
     deployment: &Deployment<T>,
-    run_id: &str,
+    run_id: &RunId,
     dag: &serde_json::Value,
     tasks: &[TaskView],
 ) -> BTreeMap<String, Vec<String>> {
@@ -264,7 +265,7 @@ pub(super) fn options_boxes(
 /// is left out, its edges drawn as taken.
 pub(crate) async fn chosen_by_branches<T: Transport>(
     deployment: &Deployment<T>,
-    run_id: &str,
+    run_id: &RunId,
     dag: &serde_json::Value,
     tasks: &[TaskView],
 ) -> BTreeMap<String, Vec<String>> {

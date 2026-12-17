@@ -2,6 +2,7 @@ use axum::body::Body;
 use axum::http::Request;
 use http_body_util::BodyExt;
 use pretty_assertions::assert_eq;
+use schedr_model::{WorkId, WorkerId};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -15,7 +16,7 @@ fn endpoint() -> (TempDir, LogEndpoint) {
     let dir = TempDir::new().unwrap();
     std::fs::create_dir_all(dir.path().join("logs")).unwrap();
     let endpoint = LogEndpoint {
-        worker_id: "w1".to_owned(),
+        worker_id: WorkerId::new("w1"),
         log_dir: dir.path().join("logs"),
         journal: Journal::new(dir.path().join("journal")),
         live: LiveLogs::default(),
@@ -99,7 +100,7 @@ async fn a_running_attempt_says_so() {
     std::fs::write(endpoint.log_dir.join(format!("{ATTEMPT}.log")), "working").unwrap();
     endpoint
         .journal
-        .write(ATTEMPT, &JournalRecord::Running(None))
+        .write(&WorkId::new(ATTEMPT), &JournalRecord::Running(None))
         .unwrap();
     let (_, headers, _) = get(&endpoint, &format!("/logs/{ATTEMPT}")).await;
     assert_eq!(headers[2], "true");

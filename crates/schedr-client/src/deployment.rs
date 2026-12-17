@@ -6,6 +6,7 @@ use super::{
     SampleSeriesList, TaskFlowList, TestConnectionRequest, Transport, WorkerList, path,
     path_segment, to_body,
 };
+use schedr_model::WorkerId;
 
 /// What `schedr workers drain` / `resume` asks of a worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,10 +66,16 @@ impl<T: Transport> Client<T> {
     pub async fn extension(
         &self,
         name: &str,
-        worker: Option<&str>,
+        worker: Option<&WorkerId>,
         version: Option<&str>,
     ) -> Result<schedr_api::extensions::ExtensionView, ClientError> {
-        let query = extension_query("", &[("worker", worker), ("version", version)]);
+        let query = extension_query(
+            "",
+            &[
+                ("worker", worker.map(WorkerId::as_str)),
+                ("version", version),
+            ],
+        );
         self.call(
             Method::Get,
             format!("/api/v1/extensions/{}{query}", path_segment(name)),
@@ -88,11 +95,17 @@ impl<T: Transport> Client<T> {
         &self,
         name: &str,
         range: &str,
-        worker: Option<&str>,
+        worker: Option<&WorkerId>,
         version: Option<&str>,
     ) -> Result<schedr_api::extensions::ExtensionMetrics, ClientError> {
         let first = format!("range={}", path_segment(range));
-        let query = extension_query(&first, &[("worker", worker), ("version", version)]);
+        let query = extension_query(
+            &first,
+            &[
+                ("worker", worker.map(WorkerId::as_str)),
+                ("version", version),
+            ],
+        );
         self.call(
             Method::Get,
             format!("/api/v1/extensions/{}/metrics{query}", path_segment(name)),
@@ -281,7 +294,7 @@ impl<T: Transport> Client<T> {
     /// [`ClientError`] if the request fails or the answer doesn't read.
     pub async fn worker_action(
         &self,
-        worker_id: &str,
+        worker_id: &WorkerId,
         action: WorkerAction,
     ) -> Result<CommandView, ClientError> {
         let action = match action {
@@ -290,7 +303,7 @@ impl<T: Transport> Client<T> {
         };
         self.call(
             Method::Post,
-            format!("/api/v1/workers/{}/{action}", path(worker_id)),
+            format!("/api/v1/workers/{}/{action}", path(worker_id.as_str())),
             None,
         )
         .await

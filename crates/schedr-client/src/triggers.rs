@@ -4,6 +4,7 @@ use super::{
     Client, ClientError, CommandView, EventList, Method, SensorList, Transport, TriggerList,
     TriggerLogChunk, TriggerRunList, TriggerView, path,
 };
+use schedr_model::TriggerInstanceId;
 
 impl<T: Transport> Client<T> {
     /// `GET /api/v1/triggers`: every DAG's trigger.
@@ -68,7 +69,7 @@ impl<T: Transport> Client<T> {
     pub async fn trigger_log_part(
         &self,
         dag: &str,
-        instance_id: &str,
+        instance_id: &TriggerInstanceId,
         from: u64,
         limit: u64,
     ) -> Result<TriggerLogChunk, ClientError> {
@@ -77,7 +78,7 @@ impl<T: Transport> Client<T> {
             format!(
                 "/api/v1/dags/{}/trigger/runs/{}/log?from={from}&limit={limit}",
                 path(dag),
-                path(instance_id)
+                path(instance_id.as_str())
             ),
             None,
         )

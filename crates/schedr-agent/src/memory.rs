@@ -19,6 +19,7 @@
 //!   killed at once (SIGKILL: a spike can't wait for a grace period), and the attempt ends
 //!   `oom_killed`. The highest sample is the attempt's peak memory.
 
+use schedr_model::WorkId;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -116,14 +117,14 @@ pub type SharedSeen = Arc<Mutex<MemorySeen>>;
 /// what the heartbeat reports (cheap to clone; clones share it).
 #[derive(Debug, Clone, Default)]
 pub struct RunningMemory(
-    Arc<Mutex<std::collections::BTreeMap<String, (schedr_model::usage::TaskMemory, SharedSeen)>>>,
+    Arc<Mutex<std::collections::BTreeMap<WorkId, (schedr_model::usage::TaskMemory, SharedSeen)>>>,
 );
 
 /// A task in [`RunningMemory`] until it is dropped.
 #[derive(Debug)]
 pub struct Watched {
     memory: RunningMemory,
-    attempt_id: String,
+    attempt_id: WorkId,
 }
 
 impl Drop for Watched {
@@ -137,7 +138,7 @@ impl RunningMemory {
         &self,
     ) -> std::sync::MutexGuard<
         '_,
-        std::collections::BTreeMap<String, (schedr_model::usage::TaskMemory, SharedSeen)>,
+        std::collections::BTreeMap<WorkId, (schedr_model::usage::TaskMemory, SharedSeen)>,
     > {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -146,7 +147,7 @@ impl RunningMemory {
     /// until the returned value is dropped.
     #[must_use]
     pub fn watch(&self, named: schedr_model::usage::TaskMemory, seen: SharedSeen) -> Watched {
-        let attempt_id = named.attempt_id.clone();
+        let attempt_id = WorkId::new(named.attempt_id.as_str());
         self.inner().insert(attempt_id.clone(), (named, seen));
         Watched {
             memory: self.clone(),

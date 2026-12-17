@@ -12,4 +12,4 @@ history = "archive/PROJECT.md#D301"
 step = "M4.9b"
 also = ["code-delivery"]
 code = ["crates/schedr-proto/proto/schedr/protocol/v1/master.proto", "crates/schedr-agent/src/agent/code.rs::fold_hash"]
-checked = 2026-12-15
+checked = 2026-12-17

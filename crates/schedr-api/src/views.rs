@@ -14,7 +14,7 @@ use schedr_db::dags::StoredDag;
 use schedr_db::reads::{AttemptRecord, InstanceRecord, RunRecord};
 use schedr_db::runs::Held;
 use schedr_db::workers::WorkerRecord;
-use schedr_model::{DagId, DagLocation, RunState};
+use schedr_model::{DagLocation, RunState};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 

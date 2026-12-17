@@ -629,7 +629,7 @@ async fn a_connection_test_runs_at_its_code_and_ends_by_its_deadline() {
         registry: Arc::new(registry.clone()),
         test: Some((name.to_owned(), Duration::from_secs(600))),
         cancel_grace: schedr_agent::connection_jobs::CANCEL_GRACE,
-        attempt_id: format!("connection-test-{name}"),
+        attempt_id: schedr_model::WorkId::new(format!("connection-test-{name}")),
         deadline: tokio::time::Instant::now() + allowed,
     };
     let fine = executor

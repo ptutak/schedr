@@ -100,7 +100,7 @@ fn a_result_the_master_didnt_acknowledge_survives_a_worker_restart() {
     let group = rustix::process::Pid::from_raw(process.pgid).unwrap();
     rustix::process::kill_process_group(group, rustix::process::Signal::KILL).unwrap();
     let finished = pb::Finished {
-        attempt_id: attempt_id.clone(),
+        attempt_id: String::from(attempt_id.clone()),
         status: pb::AttemptStatus::Success.into(),
         output_json: br#""done""#.to_vec(),
         ..pb::Finished::default()

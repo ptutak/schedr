@@ -37,7 +37,7 @@ pub use dag::{Dag, DagLocation, Edge, EdgeKind, Group, Params, Resource, Resourc
 pub use handed::{Handed, HandedKind, ParcelIdentity};
 pub use ids::{
     AttemptId, DagId, EventId, EventName, EventPrefix, IdError, RunId, TaskId, TaskInstanceId,
-    TriggerInstanceId, WorkerId,
+    TriggerInstanceId, WorkId, WorkerId,
 };
 pub use notify::{
     Body, ChannelRef, NotifyEntry, NotifyEvent, Part, PathKey, Placeholder, Ref, WebhookChannel,

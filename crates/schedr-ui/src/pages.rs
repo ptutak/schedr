@@ -1,5 +1,6 @@
 //! The pages: the DAGs (every deployment's), one DAG with its recent runs, and the error pages.
 
+use schedr_model::WorkerId;
 use std::sync::Arc;
 
 use askama::Template;
@@ -290,7 +291,7 @@ async fn dag_trigger_panel<T: Transport>(
     if dag.trigger.as_ref()?["kind"] != "event" {
         return None;
     }
-    Some(trigger_panel(page, deployment, &dag.dag_id).await)
+    Some(trigger_panel(page, deployment, dag.dag_id.as_str()).await)
 }
 
 async fn trigger_panel<T: Transport>(
@@ -340,7 +341,9 @@ async fn trigger_panel<T: Transport>(
         unavailable,
         state: trigger.state,
         function: trigger.trigger,
-        worker: trigger.worker.unwrap_or_default(),
+        worker: trigger
+            .worker
+            .map_or_else(String::new, WorkerId::into_string),
         bookmark: trigger.bookmark.unwrap_or_default(),
         failures: trigger.failures,
         stuck: trigger.stuck,
@@ -376,7 +379,7 @@ impl SwitchedOffRow {
             "{}/d/{}/dags/{}",
             page.base,
             path_segment(&deployment.name),
-            path_segment(&sensor.dag_id)
+            path_segment(sensor.dag_id.as_str())
         );
         Self {
             deployment: deployment.name.clone(),
@@ -485,7 +488,7 @@ async fn connections_of<T: Transport>(
     // A webserver without the list (404) has none to show.
     match deployment.client.connections().await {
         Ok(list) => (
-            crate::connections::groups(page, deployment, &list, Some(&dag.dag_id), false)
+            crate::connections::groups(page, deployment, &list, Some(dag.dag_id.as_str()), false)
                 .into_iter()
                 .next(),
             String::new(),
@@ -848,7 +851,7 @@ pub async fn dag<T: Transport>(
     let conflicts = dag.conflict.iter().flatten().map(location).collect();
     let (connections, connections_unavailable) = connections_of(&page, deployment, &dag).await;
     let (switched_off, switched_off_unavailable) =
-        switched_off_in(&page, deployment, &dag.dag_id).await;
+        switched_off_in(&page, deployment, dag.dag_id.as_str()).await;
     let trigger = dag_trigger_panel(&page, deployment, &dag).await;
     let row = dag_row(&page, deployment, &dag);
     let (backfills, backfills_unavailable) = backfill_rows(&page, deployment, &row).await;
@@ -958,7 +961,7 @@ fn dag_row<T>(page: &Page, deployment: &Deployment<T>, dag: &DagView) -> DagRow 
             "{}/d/{}/dags/{}",
             page.base,
             path_segment(&deployment.name),
-            path_segment(&dag.dag_id)
+            path_segment(dag.dag_id.as_str())
         ),
         dag_id: dag.dag_id.clone(),
         paused: dag.trigger_state == Some(TriggerState::Paused),

@@ -7,6 +7,7 @@ use super::{
     UnboundedReceiverStream, at, earliest, heartbeat_timer, master_message, mpsc, pb, watch,
     worker_message, wrap,
 };
+use schedr_model::WorkId;
 
 /// How often [`REGISTER_TIMEOUT`] doubles at most, tries ending silent.
 ///
@@ -65,7 +66,7 @@ pub(super) struct Resends {
     /// Heartbeats so far.
     pub(super) beat: u64,
     /// Per result: the heartbeat it is due at, the gap after that, and the sends so far.
-    pub(super) due: BTreeMap<String, Resend>,
+    pub(super) due: BTreeMap<WorkId, Resend>,
     /// The most sends of one result.
     pub(super) most: u32,
     /// The longest gap, in heartbeats.
@@ -101,8 +102,8 @@ impl Resends {
     /// given up).
     pub(super) fn due<'a>(
         &mut self,
-        unacked: impl Iterator<Item = &'a String>,
-    ) -> Option<Vec<String>> {
+        unacked: impl Iterator<Item = &'a WorkId>,
+    ) -> Option<Vec<WorkId>> {
         self.beat += 1;
         let beat = self.beat;
         let mut due = BTreeMap::new();
@@ -141,14 +142,12 @@ pub(super) enum Fetched {
 /// came past `lease` after the last.
 pub(super) async fn fetch_inputs(
     client: &mut MasterClient<Channel>,
-    attempt_id: &str,
+    attempt_id: String,
     heard: &watch::Sender<tokio::time::Instant>,
     lease: Option<Duration>,
 ) -> Fetched {
     let stream = client
-        .fetch_inputs(pb::FetchInputsRequest {
-            attempt_id: attempt_id.to_owned(),
-        })
+        .fetch_inputs(pb::FetchInputsRequest { attempt_id })
         .await;
     let mut stream = match stream {
         Ok(response) => response.into_inner(),
@@ -305,7 +304,7 @@ impl<E: Executor> Agent<E> {
     pub(super) async fn fetch_with_timers(
         &mut self,
         client: &mut MasterClient<Channel>,
-        attempt_id: &str,
+        attempt_id: String,
         to_master: &ToMaster,
         (heartbeat, opened): (&mut tokio::time::Interval, tokio::time::Instant),
     ) -> Option<Result<Vec<u8>, String>> {
@@ -385,7 +384,7 @@ impl<E: Executor> Agent<E> {
     /// The `Register` opening a session.
     pub(super) fn register_message(&self, roots: Vec<pb::RootHash>) -> pb::Register {
         pb::Register {
-            worker_id: self.settings.worker_id.clone(),
+            worker_id: self.settings.worker_id.to_string(),
             incarnation_id: self.incarnation.clone(),
             protocol: Some(PROTOCOL_VERSION),
             schedr_version: AGENT_VERSION.to_owned(),
@@ -397,7 +396,7 @@ impl<E: Executor> Agent<E> {
                 .triggers
                 .keys()
                 .chain(self.triggers_ended.keys())
-                .cloned()
+                .map(ToString::to_string)
                 .collect(),
             log_endpoint: self.settings.log_endpoint.clone(),
             roots,
@@ -465,7 +464,7 @@ impl<E: Executor> Agent<E> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos())
             ^ u32::try_from(self.connections & 0xFFFF_FFFF).unwrap_or(0);
-        for byte in self.settings.worker_id.bytes() {
+        for byte in self.settings.worker_id.as_str().bytes() {
             seed = (seed ^ u32::from(byte)).wrapping_mul(16_777_619);
         }
         let seed = seed.wrapping_mul(2_654_435_761);
@@ -595,7 +594,7 @@ impl<E: Executor> Agent<E> {
                 && let Some(stop) = self.running.get(id)
             {
                 tracing::warn!(
-                    attempt_id = id,
+                    attempt_id = %id,
                     "no word from the master: stopping the task"
                 );
                 let _ = stop.send(StopReason::CutOff);
@@ -917,8 +916,16 @@ impl<E: Executor> Agent<E> {
         wrap(worker_message::Message::Heartbeat(pb::Heartbeat {
             free_slots: self.free_slots(),
             free_watcher_slots: self.free_watcher_slots(),
-            running_attempt_ids: self.running(),
-            running_triggers: self.triggers.keys().cloned().collect(),
+            running_attempt_ids: self
+                .running
+                .keys()
+                .map(|id| id.as_str().to_owned())
+                .collect(),
+            running_triggers: self
+                .triggers
+                .keys()
+                .map(|id| id.as_str().to_owned())
+                .collect(),
             watcher_hosts,
             usage,
             queue_head_age_ms: self.queue_head_age_ms(),

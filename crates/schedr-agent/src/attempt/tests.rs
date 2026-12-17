@@ -1,4 +1,5 @@
 use pretty_assertions::assert_eq;
+use schedr_model::WorkId;
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -210,7 +211,7 @@ fn a_python_task_runs_the_runner_with_the_request() {
     assert_eq!(process.env["PATH"], "/usr/bin");
     assert!(!process.env.contains_key("SECRET"));
     assert_eq!(process.env["SCHEDR_TRY_NUMBER"], "2");
-    assert_eq!(process.log_file, setup.log_file("a1"));
+    assert_eq!(process.log_file, setup.log_file(&WorkId::new("a1")));
     assert_eq!(process.max_output_size, 1024);
     assert_eq!(request.dag_file.path, "team/sync.py");
     assert_eq!(
@@ -382,7 +383,7 @@ fn a_python_task_reports_the_runners_result() {
         outcome: "SUCCESS".to_owned(),
     };
     let message = finished(
-        "a1",
+        &WorkId::new("a1"),
         &plain_task(),
         &ran(Termination::Exited(0), None, Some(success)),
     );
@@ -407,7 +408,7 @@ fn a_python_task_reports_the_runners_result() {
         kind: Some("input_mismatch".to_owned()),
     };
     let message = finished(
-        "a1",
+        &WorkId::new("a1"),
         &plain_task(),
         &ran(Termination::Exited(1), None, Some(failure)),
     );
@@ -422,21 +423,21 @@ fn a_python_task_reports_the_runners_result() {
 #[test]
 fn a_runner_without_a_result_or_stopped_by_the_agent_says_so() {
     let silent = finished(
-        "a1",
+        &WorkId::new("a1"),
         &plain_task(),
         &ran(Termination::Exited(0), None, None),
     );
     assert_eq!(silent.status, i32::from(pb::AttemptStatus::Failed));
     assert_eq!(silent.error_kind, RUNNER_FAILED);
     let timed_out = finished(
-        "a1",
+        &WorkId::new("a1"),
         &plain_task(),
         &ran(Termination::Signaled(15), Some(StopReason::TimedOut), None),
     );
     assert_eq!(timed_out.status, i32::from(pb::AttemptStatus::TimedOut));
     assert_eq!((timed_out.signal, timed_out.exit_code), (Some(15), None));
     let crashed = finished(
-        "a1",
+        &WorkId::new("a1"),
         &plain_task(),
         &ran(Termination::Signaled(11), None, None),
     );
@@ -450,7 +451,7 @@ fn a_runner_without_a_result_or_stopped_by_the_agent_says_so() {
         kind: None,
     };
     let message = finished(
-        "a1",
+        &WorkId::new("a1"),
         &plain_task(),
         &ran(
             Termination::Exited(1),
@@ -468,7 +469,7 @@ fn a_command_reports_its_process_result() {
     let stderr = TailBuffer::new(100);
     let mut success = ran(Termination::Exited(0), None, None);
     success.output = Some((stdout.clone(), stderr.clone()));
-    let message = finished("a1", &plain_task(), &success);
+    let message = finished(&WorkId::new("a1"), &plain_task(), &success);
     assert_eq!(message.status, i32::from(pb::AttemptStatus::Success));
     let output: serde_json::Value = serde_json::from_slice(&message.output_json).unwrap();
     assert_eq!(
@@ -477,7 +478,7 @@ fn a_command_reports_its_process_result() {
     );
     let mut failure = ran(Termination::Exited(2), None, None);
     failure.output = Some((stdout, stderr));
-    let message = finished("a1", &plain_task(), &failure);
+    let message = finished(&WorkId::new("a1"), &plain_task(), &failure);
     assert_eq!(message.status, i32::from(pb::AttemptStatus::Failed));
     assert_eq!(message.output_json, Vec::<u8>::new());
     let result: serde_json::Value = serde_json::from_slice(&message.error_summary_json).unwrap();
@@ -489,7 +490,7 @@ fn a_resource_setups_output_is_its_value_and_none_reported_fails_it() {
     let output = || (TailBuffer::new(100), TailBuffer::new(100));
     let mut success = ran(Termination::Exited(0), None, None);
     success.output = Some(output());
-    let mut message = finished("a1", &plain_task(), &success);
+    let mut message = finished(&WorkId::new("a1"), &plain_task(), &success);
     with_resource_value(&mut message, Ok(json!({"cluster_id": "c-1"})));
     assert_eq!(message.status, i32::from(pb::AttemptStatus::Success));
     assert_eq!(
@@ -497,7 +498,7 @@ fn a_resource_setups_output_is_its_value_and_none_reported_fails_it() {
         json!({"cluster_id": "c-1"})
     );
 
-    let mut silent = finished("a1", &plain_task(), &success);
+    let mut silent = finished(&WorkId::new("a1"), &plain_task(), &success);
     with_resource_value(&mut silent, Err(()));
     assert_eq!(silent.status, i32::from(pb::AttemptStatus::Failed));
     assert_eq!(silent.error_kind, RESOURCE_NOT_REPORTED);
@@ -511,7 +512,7 @@ fn a_resource_setups_output_is_its_value_and_none_reported_fails_it() {
     // A failure stays the process's own.
     let mut failure = ran(Termination::Exited(3), None, None);
     failure.output = Some(output());
-    let mut failed = finished("a1", &plain_task(), &failure);
+    let mut failed = finished(&WorkId::new("a1"), &plain_task(), &failure);
     let before = failed.clone();
     with_resource_value(&mut failed, Err(()));
     assert_eq!(failed, before);
@@ -519,7 +520,7 @@ fn a_resource_setups_output_is_its_value_and_none_reported_fails_it() {
 
 #[test]
 fn a_failure_before_starting_is_reported_as_failed() {
-    let message = failed_before_start("a1", RENDER_FAILED, "no output of `ghost`");
+    let message = failed_before_start(&WorkId::new("a1"), RENDER_FAILED, "no output of `ghost`");
     assert_eq!(message.status, i32::from(pb::AttemptStatus::Failed));
     assert_eq!(message.error_kind, RENDER_FAILED);
     let summary: ErrorSummary = serde_json::from_slice(&message.error_summary_json).unwrap();
@@ -529,7 +530,11 @@ fn a_failure_before_starting_is_reported_as_failed() {
 
 #[test]
 fn a_forked_task_whose_shim_died_failed_with_an_unknown_status() {
-    let message = finished("a1", &plain_task(), &ran(Termination::Unknown, None, None));
+    let message = finished(
+        &WorkId::new("a1"),
+        &plain_task(),
+        &ran(Termination::Unknown, None, None),
+    );
     assert_eq!(message.status, i32::from(pb::AttemptStatus::Failed));
     assert_eq!((message.exit_code, message.signal), (None, None));
     assert_eq!(message.error_kind, PROCESS_STATUS_UNKNOWN);
@@ -538,13 +543,13 @@ fn a_forked_task_whose_shim_died_failed_with_an_unknown_status() {
     // Stopped by the agent first: its status stays, the unknown end is still explained.
     let mut forked = ran(Termination::Unknown, Some(StopReason::Cancelled), None);
     forked.forked = true;
-    let stopped = finished("a1", &plain_task(), &forked);
+    let stopped = finished(&WorkId::new("a1"), &plain_task(), &forked);
     assert_eq!(stopped.status, i32::from(pb::AttemptStatus::Cancelled));
     assert_eq!(stopped.error_kind, PROCESS_STATUS_UNKNOWN);
     // Stopped before any process started (agy's review: waiting for its service): the stop
     // says why, no shim is told of.
     let never = finished(
-        "a1",
+        &WorkId::new("a1"),
         &plain_task(),
         &ran(Termination::Unknown, Some(StopReason::TimedOut), None),
     );
@@ -569,7 +574,7 @@ fn a_commands_exit_code_names_its_outcome() {
     let with_code = |code| {
         let mut ran = ran(Termination::Exited(code), None, None);
         ran.output = Some((TailBuffer::new(100), TailBuffer::new(100)));
-        finished("a1", &task, &ran)
+        finished(&WorkId::new("a1"), &task, &ran)
     };
     let changed = with_code(0);
     assert_eq!(changed.status, i32::from(pb::AttemptStatus::Success));

@@ -313,7 +313,7 @@ impl Executor for ProcessExecutor {
         spawned: Spawned,
         ended: TaskEnded,
     ) -> pb::Finished {
-        let connection_dir = self.setup.connection_dir.join(&spec.attempt_id);
+        let connection_dir = self.setup.connection_dir.join(spec.attempt_id.as_str());
         let has_cleanup = spec.task.cleanup.is_some();
         // Boxed: the attempt's future is large, and every caller would hold it.
         let mut finished = Box::pin(self.run_attempt(spec, plan, stop, spawned, ended)).await;
@@ -336,7 +336,7 @@ impl Executor for ProcessExecutor {
         handles: Vec<CleanupHandle>,
         spawned: Spawned,
     ) -> pb::Finished {
-        let connection_dir = self.setup.connection_dir.join(&spec.attempt_id);
+        let connection_dir = self.setup.connection_dir.join(spec.attempt_id.as_str());
         ended.cleanup = Box::pin(self.kept_cleanup(&mut spec, handles, &spawned)).await;
         remove_connection_files(&connection_dir).await;
         ended
@@ -679,7 +679,7 @@ impl ProcessExecutor {
         .await
         .map_err(|e| fail(e.kind(), &e.to_string()))?
         .with_connections(Arc::clone(&spec.connections), spec.task.connections.clone())
-        .with_connection_dir(self.setup.connection_dir.join(&spec.attempt_id));
+        .with_connection_dir(self.setup.connection_dir.join(spec.attempt_id.as_str()));
         secrets
             .open_declared()
             .await
@@ -1057,7 +1057,7 @@ impl ProcessExecutor {
         let seen = SharedSeen::default();
         let watched = self.running_memory.watch(
             schedr_model::usage::TaskMemory {
-                attempt_id: spec.attempt_id.clone(),
+                attempt_id: spec.attempt_id.to_string(),
                 dag_id: spec.run.dag_id.clone(),
                 run_id: spec.run.run_id.clone(),
                 task_id: spec.task.id.to_string(),

@@ -98,8 +98,8 @@ fn limits(dag: &StoredDag) -> Vec<(String, Option<u64>)> {
 
 fn view(peak: AttemptPeak) -> AttemptMemoryView {
     AttemptMemoryView {
-        attempt_id: String::from(peak.attempt_id),
-        run_id: String::from(peak.run_id),
+        attempt_id: peak.attempt_id,
+        run_id: peak.run_id,
         map_index: peak.map_index,
         try_number: peak.try_number,
         status: peak.status,

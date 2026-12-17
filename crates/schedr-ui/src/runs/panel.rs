@@ -1,6 +1,7 @@
 //! A task's panel: its tries, cleanups, memory, output and log, and their downloads.
 
 use super::*;
+use schedr_model::RunId;
 
 /// How much of an output the panel shows: its end.
 pub const OUTPUT_TAIL: usize = 64 * 1024;
@@ -287,7 +288,7 @@ pub(super) fn cancel_note(resources: &[ResourceView], task_id: &str) -> String {
 /// asking for it as a page gets the run page with the panel open.
 pub async fn panel<T: Transport>(
     State(ui): State<Arc<Ui<T>>>,
-    Path((deployment, run_id, task_id)): Path<(String, String, String)>,
+    Path((deployment, run_id, task_id)): Path<(String, RunId, String)>,
     query: Result<Query<RunQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
@@ -314,7 +315,7 @@ pub async fn panel<T: Transport>(
         "{}/d/{}/runs/{}",
         page.base,
         path_segment(&deployment.name),
-        path_segment(&run_id)
+        path_segment(run_id.as_str())
     );
     if !from_htmx {
         let mut to = format!("{run_href}?task={}", path_segment(&task_id));
@@ -397,7 +398,7 @@ impl Failure {
 /// How a task's state looks; without its DAG (a webserver that can't say) as any task's does.
 pub(super) async fn looks_in_panel<T: Transport>(
     client: &Client<T>,
-    run_id: &str,
+    run_id: &RunId,
     task: &TaskView,
 ) -> String {
     client
@@ -411,7 +412,7 @@ pub(super) async fn looks_in_panel<T: Transport>(
 pub(super) async fn task_panel<T: Transport>(
     page: &Page,
     deployment: &Deployment<T>,
-    run_id: &str,
+    run_id: &RunId,
     run_href: &str,
     task_id: &str,
     query: &RunQuery,
@@ -448,7 +449,7 @@ pub(super) async fn task_panel<T: Transport>(
     let body = match tab {
         "instances" => TabBody::Instances(instance_rows(&detail.tasks, &at)),
         "output" => output_tab(deployment, run_id, &at).await?,
-        "memory" => memory_tab(page, deployment, &detail.run.dag_id, task_id).await?,
+        "memory" => memory_tab(page, deployment, detail.run.dag_id.as_str(), task_id).await?,
         "logs" => log_tab(deployment, run_id, &at, query, tail_interval).await?,
         "cleanup" => cleanup_tab(deployment, &detail, &at).await?,
         _ => {
@@ -513,7 +514,7 @@ pub(super) async fn task_panel<T: Transport>(
 /// the task is mapped, and the instance's `map_index`.
 pub(super) fn panel_task<'a>(
     tasks: &'a [TaskView],
-    run_id: &str,
+    run_id: &RunId,
     task_id: &str,
     query: &RunQuery,
 ) -> Result<(&'a TaskView, bool, Option<u32>), Failure> {
@@ -611,7 +612,7 @@ pub(super) async fn memory_tab<T: Transport>(
 
 pub(super) async fn output_tab<T: Transport>(
     deployment: &Deployment<T>,
-    run_id: &str,
+    run_id: &RunId,
     at: &Instance<'_>,
 ) -> Result<TabBody, Failure> {
     let (task_id, panel_href) = (at.task_id, at.panel_href);
@@ -643,7 +644,7 @@ pub(super) async fn output_tab<T: Transport>(
 
 pub(super) async fn log_tab<T: Transport>(
     deployment: &Deployment<T>,
-    run_id: &str,
+    run_id: &RunId,
     at: &Instance<'_>,
     query: &RunQuery,
     tail_interval: std::time::Duration,
@@ -756,7 +757,7 @@ pub struct LogDownloadQuery {
 /// readable, `json` gives it as stored.
 pub async fn log_download<T: Transport + Send + Sync + 'static>(
     State(ui): State<Arc<Ui<T>>>,
-    Path((deployment, run_id, task_id)): Path<(String, String, String)>,
+    Path((deployment, run_id, task_id)): Path<(String, RunId, String)>,
     query: Result<Query<LogDownloadQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
@@ -842,7 +843,7 @@ pub(super) fn task_id_file_name(text: &str) -> String {
 /// `GET /d/<deployment>/runs/<run>/tasks/<task>/output.json`: the whole output, to download.
 pub async fn output_download<T: Transport>(
     State(ui): State<Arc<Ui<T>>>,
-    Path((deployment, run_id, task_id)): Path<(String, String, String)>,
+    Path((deployment, run_id, task_id)): Path<(String, RunId, String)>,
     query: Result<Query<RunQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
@@ -912,11 +913,14 @@ pub(super) fn attempt_row(page: &Page, deployment: &str, attempt: &AttemptView) 
             .status
             .clone()
             .unwrap_or_else(|| "running".to_owned()),
-        worker: attempt.worker_id.clone().unwrap_or_default(),
+        worker: attempt
+            .worker_id
+            .as_ref()
+            .map_or_else(String::new, ToString::to_string),
         chained: attempt
             .chained_run_id
             .as_ref()
-            .map(|run| (run.clone(), run_href_of(page, deployment, run))),
+            .map(|run| (run.to_string(), run_href_of(page, deployment, run))),
         start_method: attempt.start_method.clone().unwrap_or_default(),
         duration: attempt.duration_ms.map(duration).unwrap_or_default(),
         memory: attempt.peak_memory_bytes.map(bytes).unwrap_or_default(),

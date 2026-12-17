@@ -4,6 +4,7 @@
 //! on the graph (decisions 262, 272).
 
 use futures_util::StreamExt as _;
+use schedr_model::RunId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -51,8 +52,8 @@ pub(crate) const LONG_LAST_LINE: &str =
     "<span class=\"dim\">… (its last line is longer than 1 MiB: not shown here)</span>";
 
 /// A run page's address.
-fn run_href_of(page: &Page, deployment: &str, run_id: &str) -> String {
-    let (deployment, run_id) = (path_segment(deployment), path_segment(run_id));
+fn run_href_of(page: &Page, deployment: &str, run_id: &RunId) -> String {
+    let (deployment, run_id) = (path_segment(deployment), path_segment((run_id).as_str()));
     format!("{}/d/{deployment}/runs/{run_id}", page.base)
 }
 
@@ -188,8 +189,9 @@ impl WaitSteps {
     /// ran out looks skipped, as nothing broke and what it waited for didn't come; it says
     /// `TimedOut` all the same, as it did run.
     fn look(&self, task: &TaskView) -> String {
-        let wait_step = self.all.contains(&task.task_id);
-        let waits_queued = self.queued_waits.contains(&task.task_id) && task.state == "queued";
+        let wait_step = self.all.contains(task.task_id.as_str());
+        let waits_queued =
+            self.queued_waits.contains(task.task_id.as_str()) && task.state == "queued";
         if (wait_step && task.state == "running") || waits_queued {
             "running waiting".to_owned()
         } else if wait_step && task.state == "success" && task.outcome.as_deref() == Some(TIMED_OUT)

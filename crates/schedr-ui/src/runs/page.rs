@@ -1,6 +1,7 @@
 //! A run's page: its tasks, resources, commands, Parcels and timeline.
 
 use super::*;
+use schedr_model::RunId;
 
 /// A task's row in the run's table.
 #[derive(Debug, Clone)]
@@ -99,7 +100,7 @@ pub(super) fn shown_params(mut params: serde_json::Value) -> Vec<(String, String
 /// its panel open.
 pub async fn run<T: Transport>(
     State(ui): State<Arc<Ui<T>>>,
-    Path((deployment, run_id)): Path<(String, String)>,
+    Path((deployment, run_id)): Path<(String, RunId)>,
     query: Result<Query<RunQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
@@ -157,12 +158,12 @@ pub async fn run<T: Transport>(
         &RunPage {
             deployment: deployment.name.clone(),
             several: ui.deployments.len() > 1,
-            dag_href: format!("{at}/dags/{}", path_segment(&detail.run.dag_id)),
+            dag_href: format!("{at}/dags/{}", path_segment(detail.run.dag_id.as_str())),
             runs_href: format!(
                 "{}/runs?deployment={}&dag={}",
                 page.base,
                 path_segment(&deployment.name),
-                path_segment(&detail.run.dag_id)
+                path_segment(detail.run.dag_id.as_str())
             ),
             planned_for: page.time(&detail.run.planned_for),
             triggered_at: page.time(&detail.run.triggered_at),
@@ -314,8 +315,8 @@ pub(super) fn timeline_note(error: Option<&ClientError>) -> String {
 
 /// A run's page live: it follows the run, and reads its live parts again without the open
 /// panel (they don't depend on it).
-pub(super) fn live_run(page: Page, deployment: &str, run_id: &str) -> Page {
-    let (deployment, run_id) = (path_segment(deployment), path_segment(run_id));
+pub(super) fn live_run(page: Page, deployment: &str, run_id: &RunId) -> Page {
+    let (deployment, run_id) = (path_segment(deployment), path_segment((run_id).as_str()));
     page.live(
         &format!("deployment={deployment}&run={run_id}"),
         &format!("/d/{deployment}/runs/{run_id}"),
@@ -381,7 +382,7 @@ pub(super) fn task_row(
     task: &TaskView,
     wait_steps: &WaitSteps,
 ) -> TaskRow {
-    let id = path_segment(&task.task_id);
+    let id = path_segment(task.task_id.as_str());
     TaskRow {
         label: task.instances.map_or_else(
             || task.task_id.clone(),

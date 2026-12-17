@@ -7,6 +7,7 @@ use super::{
     RootWatcher, Spawned, ToMaster, WorkerSetup, parse_upload_parts, parsed_file_to_proto, pb,
     worker_message, wrap,
 };
+use schedr_model::WorkId;
 
 /// A root's hash as reported, of its kind: a script root or a DAG root.
 /// A reported hash made from a root's content hash: `kind` (`script` or `dag`) and the
@@ -235,15 +236,14 @@ impl<E: Executor> Agent<E> {
             .map(str::to_owned)
     }
 
-    pub(super) fn release_code(&mut self, attempt_id: &str) -> Option<String> {
-        self.other_copies.remove(attempt_id);
-        self.rest_cleaning.remove(attempt_id);
-        self.code_hashes.remove(attempt_id)
+    pub(super) fn release_code(&mut self, id: &str) -> Option<String> {
+        self.other_copies.remove(id);
+        self.rest_cleaning.remove(id);
+        self.code_hashes.remove(id)
     }
 
     /// Notes the hash of the task's root now, for its `Finished`.
     pub(super) fn remember_code(&mut self, assign: &pb::AssignTask, spec: &AttemptSpec) {
-        let attempt_id = spec.attempt_id.as_str();
         self.remember_other_copies(spec);
         if let Some(hash) = assign
             .dag_file
@@ -252,7 +252,7 @@ impl<E: Executor> Agent<E> {
             .and_then(RootWatcher::hash)
         {
             self.code_hashes
-                .insert(attempt_id.to_owned(), hash.to_owned());
+                .insert(spec.attempt_id.clone(), hash.to_owned());
         }
     }
 
@@ -520,7 +520,10 @@ impl<E: Executor> Agent<E> {
         );
         let deadline = tokio::time::Instant::now() + allowed;
         // A name of its own for its folders and its journal record.
-        let attempt_id = format!("connection-test-{}", jiff::Timestamp::now().as_nanosecond());
+        let attempt_id = WorkId::new(format!(
+            "connection-test-{}",
+            jiff::Timestamp::now().as_nanosecond()
+        ));
         let tested = test.is_some().then(|| attempt_id.clone());
         let job = ConnectionJob {
             root: root.root,
@@ -574,7 +577,7 @@ impl<E: Executor> Agent<E> {
         &mut self,
         job_id: String,
         hash: Option<String>,
-        attempt_id: Option<String>,
+        attempt_id: Option<WorkId>,
         reports: &[schedr_model::commands::ConnectionReport],
         to_master: Option<&ToMaster>,
     ) {
@@ -626,7 +629,7 @@ impl<E: Executor> Agent<E> {
                 let limit = self.master_limit;
                 let result = pb::ParseResult {
                     parse_job_id: job_id,
-                    worker_id: self.settings.worker_id.clone(),
+                    worker_id: self.settings.worker_id.to_string(),
                     root: Some(root),
                     schedr_version: AGENT_VERSION.to_owned(),
                     files: files

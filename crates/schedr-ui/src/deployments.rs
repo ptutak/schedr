@@ -1302,7 +1302,7 @@ fn worker_node(
     groups: &mut Groups,
     (panels, links): (&mut Vec<NodePanel>, &mut Vec<Link>),
 ) {
-    let anchor = worker_anchor(name, &worker.worker_id);
+    let anchor = worker_anchor(name, worker.worker_id.as_str());
     let mut graph_node = node(
         anchor.clone(),
         "worker",
@@ -1320,7 +1320,7 @@ fn worker_node(
         process_key(
             worker.process_id.as_deref().unwrap_or_default(),
             "worker",
-            &worker.worker_id,
+            worker.worker_id.as_str(),
         ),
         "",
         3,
@@ -1416,7 +1416,7 @@ fn worker_panel(deployment: &str, view: &DeploymentView, worker: &WorkerNodeView
         ));
     }
     NodePanel {
-        anchor: worker_anchor(deployment, &worker.worker_id),
+        anchor: worker_anchor(deployment, worker.worker_id.as_str()),
         title: format!("Worker {} · {deployment}", worker.worker_id),
         facts,
         problems: masked_problems(&worker.problems),
@@ -1617,7 +1617,7 @@ fn status_row(asked: &Asked, now: jiff::Timestamp) -> StatusRow {
         if !matches!(worker.state.as_str(), "offline" | "lost") {
             *versions.entry(&worker.schedr_version).or_default() += 1;
         }
-        let href = format!("#{}", worker_anchor(name, &worker.worker_id));
+        let href = format!("#{}", worker_anchor(name, worker.worker_id.as_str()));
         row.problems.extend(
             masked_problems(&worker.problems)
                 .into_iter()
@@ -1724,7 +1724,9 @@ fn depot_rows(
                     .map(|held| {
                         let run = held
                             .run
-                            .map(|run| format!("{at}/runs/{}", schedr_client::path_segment(&run)))
+                            .map(|run| {
+                                format!("{at}/runs/{}", schedr_client::path_segment(run.as_str()))
+                            })
                             .unwrap_or_default();
                         (held.parcel, held.sender, run)
                     })

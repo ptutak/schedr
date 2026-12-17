@@ -5,12 +5,13 @@ use super::{
     MASK_CONTEXT, MAX_CHUNK, MIN_CHUNK, Path, Query, QueryRejection, State, TaskId, instance_of,
     known_run, mapped_count, masked_lines,
 };
+use schedr_model::WorkId;
 use schedr_model::WorkerId;
 
 /// Where an attempt's log is: its ID, its worker, and the worker's log endpoint.
 pub(crate) struct LogPlace {
-    pub(crate) attempt_id: String,
-    pub(crate) worker_id: String,
+    pub(crate) attempt_id: WorkId,
+    pub(crate) worker_id: WorkerId,
     pub(crate) endpoint: String,
 }
 
@@ -24,7 +25,7 @@ pub(crate) async fn log_source(
 ) -> Result<LogPlace, ApiError> {
     let task_id = TaskId::new(task_id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let run_id = known_run(state, run_id).await?.id;
-    let mapped = mapped_count(state, run_id.as_str(), &task_id).await?;
+    let mapped = mapped_count(state, &run_id, &task_id).await?;
     let map_index = instance_of(mapped, &task_id, map_index, true)?;
     let attempt = state
         .db
@@ -39,8 +40,7 @@ pub(crate) async fn log_source(
         })?;
     // Its current worker keeps it under its current hold's ID (decision 535): a moved
     // cleanup's under its own.
-    let attempt_id =
-        schedr_model::hold::HoldId::new(attempt.id.as_str(), attempt.cleanup.holder).to_string();
+    let hold = schedr_model::hold::HoldId::new(attempt.id.as_str(), attempt.cleanup.holder);
     let worker_id = match (attempt.worker_id, attempt.started_at, attempt.status) {
         (Some(worker_id), Some(_), _) => worker_id,
         (_, _, None) => {
@@ -54,15 +54,10 @@ pub(crate) async fn log_source(
             )));
         }
     };
-    let endpoint = worker_logs(
-        state,
-        worker_id.as_str(),
-        &format!("the log of try {try_number}"),
-    )
-    .await?;
+    let endpoint = worker_logs(state, &worker_id, &format!("the log of try {try_number}")).await?;
     Ok(LogPlace {
-        attempt_id,
-        worker_id: String::from(worker_id),
+        attempt_id: WorkId::from(&hold),
+        worker_id,
         endpoint,
     })
 }
@@ -71,14 +66,10 @@ pub(crate) async fn log_source(
 /// (`what` names the log in the message).
 pub(super) async fn worker_logs(
     state: &ApiState,
-    worker_id: &str,
+    worker_id: &WorkerId,
     what: &str,
 ) -> Result<String, ApiError> {
-    match state
-        .db
-        .worker_log_endpoint(&WorkerId::new(worker_id))
-        .await?
-    {
+    match state.db.worker_log_endpoint(worker_id).await? {
         Some((worker_state, _)) if worker_state.is_gone() => {
             state.metrics.log_error("worker_gone");
             Err(ApiError::Unavailable(format!(
@@ -122,11 +113,9 @@ pub async fn get_log(
     Ok(Json(LogChunk {
         // The attempt, as its other pages name it; the hold's ID only fetched it (decision 535;
         // agy's fifth review of B304).
-        attempt_id: String::from(
-            schedr_model::hold::HoldId::parse(&place.attempt_id)
-                .attempt()
-                .to_owned(),
-        ),
+        attempt_id: schedr_model::hold::HoldId::parse(place.attempt_id.as_str())
+            .attempt()
+            .to_owned(),
         try_number,
         worker_id: place.worker_id,
         from: part.from,
@@ -162,7 +151,7 @@ pub(super) async fn read_log_part(
     } = place;
     let from = from.unwrap_or(0);
     let limit = limit.unwrap_or(MAX_CHUNK).clamp(MIN_CHUNK, MAX_CHUNK);
-    let answered = |answered: Option<&String>| match answered {
+    let answered = |answered: Option<&WorkerId>| match answered {
         Some(other) if other != worker_id => Err({
             state.metrics.log_error("stale_address");
             ApiError::Unavailable(format!(

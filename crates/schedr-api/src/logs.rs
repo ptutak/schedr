@@ -8,6 +8,7 @@
 //! `tls.mode = "app"` present the webserver's certificate and expect the worker's to name
 //! `[tls] worker_name`.
 
+use schedr_model::{WorkId, WorkerId};
 use std::fmt;
 use std::fmt::Write as _;
 use std::pin::Pin;
@@ -30,7 +31,7 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerLog {
     /// The worker that answered.
-    pub worker_id: Option<String>,
+    pub worker_id: Option<WorkerId>,
     /// The log's size when it was read.
     pub size: u64,
     /// Whether the attempt still runs there.
@@ -45,7 +46,7 @@ pub enum LogFetchError {
     /// The worker has no such log (deleted, or another worker's).
     Missing {
         /// The worker that answered.
-        worker_id: Option<String>,
+        worker_id: Option<WorkerId>,
     },
     /// The worker can't be reached, or failed.
     Unreachable(String),
@@ -62,7 +63,7 @@ pub trait LogSource: Send + Sync + fmt::Debug {
     fn fetch<'a>(
         &'a self,
         endpoint: &'a str,
-        attempt_id: &'a str,
+        attempt_id: &'a WorkId,
         from: u64,
         limit: u64,
     ) -> LogFuture<'a>;
@@ -163,7 +164,7 @@ impl HttpLogSource {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned)
         };
-        let worker_id = header(WORKER_ID_HEADER);
+        let worker_id = header(WORKER_ID_HEADER).map(WorkerId::new);
         let status = response.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Err(LogFetchError::Missing { worker_id });
@@ -197,11 +198,11 @@ impl LogSource for HttpLogSource {
     fn fetch<'a>(
         &'a self,
         endpoint: &'a str,
-        attempt_id: &'a str,
+        attempt_id: &'a WorkId,
         from: u64,
         limit: u64,
     ) -> LogFuture<'a> {
-        Box::pin(self.get(endpoint, attempt_id, from, limit))
+        Box::pin(self.get(endpoint, attempt_id.as_str(), from, limit))
     }
 }
 

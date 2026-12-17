@@ -9,6 +9,7 @@
 //! is the request's (`X-Forwarded-Host` behind a proxy). Anything else is refused (403), so
 //! another site can't make a visitor's browser act.
 
+use schedr_model::{RunId, WorkerId};
 use std::sync::Arc;
 
 use askama::Template;
@@ -293,7 +294,7 @@ pub async fn cancel_backfill<T: Transport>(
 /// `POST /d/<deployment>/runs/<run>/cancel`.
 pub async fn cancel_run<T: Transport>(
     State(ui): State<Arc<Ui<T>>>,
-    Path((deployment, run_id)): Path<(String, String)>,
+    Path((deployment, run_id)): Path<(String, RunId)>,
     headers: HeaderMap,
 ) -> Response {
     act(
@@ -317,7 +318,7 @@ pub struct Instance {
 /// `?map_index=N` for one instance of a mapped task.
 pub async fn task<T: Transport>(
     State(ui): State<Arc<Ui<T>>>,
-    Path((deployment, run_id, task_id, action)): Path<(String, String, String, String)>,
+    Path((deployment, run_id, task_id, action)): Path<(String, RunId, String, String)>,
     Query(instance): Query<Instance>,
     headers: HeaderMap,
 ) -> Response {
@@ -427,7 +428,7 @@ pub async fn switch_on<T: Transport>(
 /// `POST /d/<deployment>/workers/<worker>/drain` or `.../resume`.
 pub async fn worker<T: Transport>(
     State(ui): State<Arc<Ui<T>>>,
-    Path((deployment, worker_id, action)): Path<(String, String, String)>,
+    Path((deployment, worker_id, action)): Path<(String, WorkerId, String)>,
     headers: HeaderMap,
 ) -> Response {
     let (action, verb) = match action.as_str() {
@@ -575,7 +576,7 @@ enum Action<'a> {
         dag_id: &'a str,
     },
     CancelRun {
-        run_id: &'a str,
+        run_id: &'a RunId,
     },
     Backfill {
         dag_id: &'a str,
@@ -585,12 +586,12 @@ enum Action<'a> {
         backfill_id: &'a str,
     },
     Task {
-        run_id: &'a str,
+        run_id: &'a RunId,
         task: (&'a str, Option<u32>),
         action: TaskAction,
     },
     Worker {
-        worker_id: &'a str,
+        worker_id: &'a WorkerId,
         action: WorkerAction,
     },
     SwitchOn {

@@ -5,6 +5,7 @@
     reason = "handler docs become OpenAPI descriptions; errors are listed as responses"
 )]
 
+use schedr_model::{RunId, WorkerId};
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::Json;
@@ -55,7 +56,8 @@ pub struct ExtensionWorkerView {
     /// Its version.
     pub version: String,
     /// The worker.
-    pub worker_id: String,
+    #[schema(value_type = String)]
+    pub worker_id: WorkerId,
     /// When it last sent its figures.
     pub seen_at: Timestamp,
 }
@@ -66,7 +68,8 @@ pub struct ExtensionEventView {
     /// When.
     pub at: Timestamp,
     /// The worker.
-    pub worker_id: String,
+    #[schema(value_type = String)]
+    pub worker_id: WorkerId,
     /// The extension's version; empty when not known.
     pub version: String,
     /// `discovered`, `skipped`, `refused` or `dropped`.
@@ -83,7 +86,8 @@ pub struct ExtensionAttemptView {
     /// Its DAG.
     pub dag_id: String,
     /// Its run.
-    pub run_id: String,
+    #[schema(value_type = String)]
+    pub run_id: RunId,
     /// Its task.
     pub task_id: String,
     /// Its map index; none for a task that isn't mapped.
@@ -386,7 +390,7 @@ pub async fn get_extension(
                     .into_iter()
                     .map(move |worker_id| ExtensionWorkerView {
                         version: String::new(),
-                        worker_id,
+                        worker_id: WorkerId::new(worker_id),
                         seen_at,
                     })
             })
@@ -402,7 +406,7 @@ pub async fn get_extension(
         .into_iter()
         .map(|e| ExtensionEventView {
             at: e.at,
-            worker_id: String::from(e.worker_id),
+            worker_id: e.worker_id,
             version: e.version,
             kind: e.kind.name().to_owned(),
             message: mask_text(&e.message),
@@ -416,7 +420,7 @@ pub async fn get_extension(
         .map(|a| ExtensionAttemptView {
             at: a.status.at,
             dag_id: String::from(a.dag_id),
-            run_id: String::from(a.run_id),
+            run_id: a.run_id,
             task_id: String::from(a.task_id),
             map_index: u32::try_from(a.map_index).ok(),
             try_number: u32::try_from(a.try_number).unwrap_or(0),
@@ -447,7 +451,7 @@ pub async fn get_extension(
             .iter()
             .map(|v| ExtensionWorkerView {
                 version: v.version.clone(),
-                worker_id: v.worker_id.as_str().to_owned(),
+                worker_id: v.worker_id.clone(),
                 seen_at: v.seen_at,
             })
             .chain(event_workers)
