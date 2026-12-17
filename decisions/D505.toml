@@ -17,7 +17,9 @@ first in the next. A worker's later messages wait behind its queued ones (a `Der
 overtakes its `Finished`); closing the streams empties the queue (it holds their senders). A
 registration only finds what its worker never started; the next round's `Prepare` takes it back,
 read afresh. Every function that changes an instance's or a run's state takes an `InRound`, made
-only in `core/round.rs`: a writer outside the round doesn't compile. So what the round reads
+only in `core/round.rs`: a writer outside the round doesn't compile. A worker's
+message is sorted once, as it is read, by where it is handled (`WorkerSaid`), each handler taking
+its own type: a turn given a result doesn't compile either. So what the round reads
 stays true until its writes, whether read under the core lock or before it. Measured in
 scenario 1 (release): 55.7 -> 60.2 tasks a second, the lock held 41.2 -> 30.5 s. Not chosen:
 reads before the lock guarded by conditions on every write (option A then), a per-run change
@@ -25,7 +27,7 @@ counter (B), checking every write (C), a registration's results kept in `task_re
 '''
 history = "JOURNAL.md#D505"
 step = "M5.2cB"
-code = [
+code = ["crates/schedr-master/src/core/said.rs::WorkerSaid",
     "crates/schedr-master/src/service/turn.rs::round_results",
     "crates/schedr-master/src/core/round.rs::InRound",
     "crates/schedr-master/src/core/messages.rs::handle_results_in",

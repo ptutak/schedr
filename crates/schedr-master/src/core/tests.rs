@@ -5,7 +5,9 @@ use schedr_model::{AttemptId, DagId, TaskInstanceState};
 use schedr_proto::convert::parsed_file_to_proto;
 use serde_json::json;
 
+use super::said::{TriggerReport, WorkerSaid};
 use super::*;
+use schedr_proto::pb::worker_message;
 
 mod arrivals;
 mod cleanup;
@@ -502,7 +504,7 @@ mod faults {
                 for message in group.into_messages() {
                     let _ = self
                         .core
-                        .handle_in_round(&WorkerId::new("w1"), message, ts(NOW))
+                        .handle_round(&WorkerId::new("w1"), message, ts(NOW))
                         .await;
                 }
             }
@@ -733,6 +735,17 @@ fn assign_of(outgoing: &[Outgoing]) -> Option<pb::AssignTrigger> {
     })
 }
 
+/// `messages`, a trigger's, as a turn hands them over together.
+fn reports(messages: impl IntoIterator<Item = worker_message::Message>) -> Vec<TriggerReport> {
+    messages
+        .into_iter()
+        .map(|message| match message.into() {
+            WorkerSaid::Trigger(report) => report,
+            other => panic!("not a trigger's: {other:?}"),
+        })
+        .collect()
+}
+
 fn found(assign: &pb::AssignTrigger, seq: u64, key: &str) -> worker_message::Message {
     worker_message::Message::TriggerEvent(pb::TriggerEvent {
         dag_id: assign.dag_id.clone(),
@@ -868,7 +881,7 @@ async fn together_as_alone(max_queued: u32, events: &[(&str, Option<i64>)]) {
             .collect()
     };
     let batch = together
-        .handle_triggers(&WorkerId::new("w1"), of(&assign), later(2))
+        .handle_triggers(&WorkerId::new("w1"), reports(of(&assign)), later(2))
         .await
         .unwrap();
     let mut one_by_one = Vec::new();

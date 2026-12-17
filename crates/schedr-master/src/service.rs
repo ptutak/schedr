@@ -73,9 +73,7 @@ use loops::next_command;
 use stream::STOPPING;
 #[cfg(test)]
 use stream::stream_ended;
-#[cfg(test)]
-use turn::is_trigger_message;
-use turn::{Next, QueuedResult, TurnEnd, fill_turn};
+use turn::{Next, Queued, QueuedResult, TurnEnd, fill_turn};
 
 /// The size of one `FetchInputs` chunk.
 pub const INPUT_CHUNK: usize = 1024 * 1024;
@@ -140,7 +138,7 @@ pub struct Hub {
     refreshing: Arc<AtomicBool>,
     /// The most a round assigns: its upstream is read before the core lock (M5.2cA).
     assignments_per_round: usize,
-    /// The workers' results (`Finished`, `TaskEnded`, `Rejected`) a turn received, for the next
+    /// The workers' results ([`RoundMessage`](crate::core::said::RoundMessage)) a turn received, for the next
     /// round to handle (M5.2cB, decision 505): turns don't move runs forward, rounds do.
     results: Arc<std::sync::Mutex<Vec<QueuedResult>>>,
     /// When the round's slow parts (Commands, Expire, Rest) last ran (M5.2cB4, the user's due

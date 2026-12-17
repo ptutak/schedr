@@ -4,8 +4,8 @@
 //! writer outside the round doesn't compile.
 
 use schedr_model::WorkerId;
-use schedr_proto::pb::worker_message;
 
+use super::said::RoundMessage;
 use super::{CoreError, Group, MasterCore, RoundPart};
 use crate::dispatch::Outgoing;
 use jiff::Timestamp;
@@ -118,19 +118,38 @@ impl MasterCore {
             .await
     }
 
-    /// A worker's message the round handles alone: as [`Self::handle`], and what moves runs
-    /// forward too (a result, a rejection, a task's end, a deregistration).
+    /// A worker's message the round handles alone (`handle_round_in`).
     ///
     /// # Errors
     ///
-    /// As [`Self::handle`].
+    /// [`CoreError::BadMessage`] for unknown enum values, or a database failure.
+    pub async fn handle_round(
+        &mut self,
+        worker_id: &WorkerId,
+        message: RoundMessage,
+        now: Timestamp,
+    ) -> Result<Vec<Outgoing>, CoreError> {
+        self.handle_round_in(&InRound::start(), worker_id, message, now)
+            .await
+    }
+
+    /// Any message of a registered worker, as the service hands it over, a round's too. For tests.
+    ///
+    /// # Errors
+    ///
+    /// The handler's.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn handle_in_round(
         &mut self,
         worker_id: &WorkerId,
-        message: worker_message::Message,
+        message: impl Into<super::said::WorkerSaid>,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
-        self.handle_in(Some(&InRound::start()), worker_id, message, now)
-            .await
+        match message.into() {
+            super::said::WorkerSaid::Round(message) => {
+                self.handle_round(worker_id, message, now).await
+            }
+            message => self.handle(worker_id, message, now).await,
+        }
     }
 }

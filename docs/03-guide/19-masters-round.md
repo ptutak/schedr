@@ -77,9 +77,10 @@ Under the lock, one pass over the queue in arrival order:
 3. Each message is checked against its stream (`queued_served`): a replaced stream's, or a
    lost worker's, is dropped.
 4. `Started`s and `Finished`s gather into one batch across workers; any other message ends
-   the batch (it is handled first), then that message is handled alone
-   (`handle_in_round`), at most `failed_group_messages_per_turn` (10) alone a round; the rest
-   go back to the queue for the next round.
+   the batch (it is handled first), then that message is handled alone (`handle_round`, or
+   `handle_turn` for a message of the worker's turn queued behind its results), at most
+   `failed_group_messages_per_turn` (10) alone a round; the rest go back to the queue for the
+   next round.
 5. A batch is **one transaction** (`handle_results_in`, core/messages.rs), with a copy of the
    dispatcher's memory to put back if it fails:
    - **Starts** (`started_batch`): `attempts_by_ids` again, under the lock (a registration

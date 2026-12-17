@@ -750,7 +750,11 @@ async fn what_a_worker_said_before_its_stream_ended_still_counts_and_then_it_is_
     drop(busy);
     // The stream's end is queued behind them.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !hub.queued_results().iter().any(|r| r.message.is_none()) {
+    while !hub
+        .queued_results()
+        .iter()
+        .any(|r| matches!(r.message, Queued::StreamEnded))
+    {
         assert!(
             std::time::Instant::now() < deadline,
             "the stream's end queued"
@@ -1659,7 +1663,7 @@ async fn a_dropped_message_of_a_replaced_stream_leaves_the_new_streams_start() {
     hub.queued_results().push(QueuedResult {
         worker_id: WorkerId::new("w1".to_owned()),
         stream: replaced,
-        message: Some(started_msg("a1")),
+        message: Queued::Round(of_round(started_msg("a1"))),
     });
     hub.arrivals
         .start_arrived(&WorkerId::new("w1"), &hold("a1"));

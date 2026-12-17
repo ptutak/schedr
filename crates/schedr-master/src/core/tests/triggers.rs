@@ -135,8 +135,8 @@ async fn a_turns_trigger_messages_together_store_what_each_would_alone() {
     let (mut core, assign) = Box::pin(with_trigger()).await;
     let messages = [(1, "a"), (2, "b"), (3, "a")]
         .into_iter()
-        .map(|(seq, key)| found(&assign, seq, key))
-        .collect();
+        .map(|(seq, key)| found(&assign, seq, key));
+    let messages = reports(messages);
     let answer = core
         .handle_triggers(&WorkerId::new("w1"), messages, later(2))
         .await
@@ -182,7 +182,7 @@ async fn trigger_messages_together_that_fail_store_nothing_and_come_back() {
     .unwrap();
     let slots = core.dispatcher.worker("w1").unwrap().triggers.clone();
     assert_eq!(slots.len(), 1);
-    let messages = vec![found(&assign, 1, "a"), found(&assign, 2, "b")];
+    let messages = reports([found(&assign, 1, "a"), found(&assign, 2, "b")]);
     let Err(super::TriggersFailed::Again(back)) = core
         .handle_triggers(&WorkerId::new("w1"), messages.clone(), later(2))
         .await
@@ -205,7 +205,7 @@ async fn trigger_messages_together_that_fail_store_nothing_and_come_back() {
         .await
         .unwrap();
     for message in back {
-        core.handle_in_round(&WorkerId::new("w1"), message, later(2))
+        core.handle_trigger(&WorkerId::new("w1"), message, later(2))
             .await
             .unwrap();
     }
@@ -1056,7 +1056,7 @@ async fn a_stop_stored_whose_commit_answer_is_lost_is_not_handled_twice() {
     one.code_hash = String::new();
     core.db.lose_commit_answer();
     let failed = core
-        .handle_triggers(&WorkerId::new("w1"), vec![stopped.clone()], later(3))
+        .handle_triggers(&WorkerId::new("w1"), reports([stopped.clone()]), later(3))
         .await;
     assert!(matches!(failed, Err(super::TriggersFailed::Unknown(_))));
     assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 0);
@@ -1155,8 +1155,8 @@ async fn events_together_past_the_queue_limit_stop_the_trigger_where_alone_they_
     let assign = assign_of(&core.tick(later(1)).await.unwrap()).unwrap();
     let messages = [(1, "a"), (2, "b"), (3, "c"), (4, "d")]
         .into_iter()
-        .map(|(seq, key)| found(&assign, seq, key))
-        .collect();
+        .map(|(seq, key)| found(&assign, seq, key));
+    let messages = reports(messages);
     let answer = core
         .handle_triggers(&WorkerId::new("w1"), messages, later(2))
         .await
@@ -1204,7 +1204,7 @@ async fn an_instances_events_naming_two_dags_are_stored_as_one_by_one() {
                 .collect::<Vec<_>>()
         };
         together
-            .handle_triggers(&WorkerId::new("w1"), of(&assign), later(2))
+            .handle_triggers(&WorkerId::new("w1"), reports(of(&assign)), later(2))
             .await
             .unwrap();
         for message in of(&assign_alone) {
@@ -3442,7 +3442,7 @@ async fn a_stop_made_earlier_in_a_batch_is_seen_by_its_trigger_stopped() {
     });
     core.handle_triggers(
         &WorkerId::new("w1"),
-        vec![found(&assign, 3, "c"), ended],
+        reports([found(&assign, 3, "c"), ended]),
         later(3),
     )
     .await

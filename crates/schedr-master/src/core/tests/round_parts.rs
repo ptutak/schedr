@@ -274,25 +274,3 @@ async fn a_connections_job_goes_out_once_its_command_is_decided() {
     );
     assert_eq!(connection_jobs(&core.tick(later(2)).await.unwrap()), []);
 }
-
-#[tokio::test]
-async fn a_turn_is_refused_what_the_round_handles() {
-    // M5.2cB (decision 505): only the round moves runs forward; the service queues these for
-    // it, and the turns' way in refuses them.
-    let mut core = core().await;
-    core.register(&register("w1", "i1", vec![]), ts(NOW))
-        .await
-        .unwrap();
-    for message in [
-        worker_message::Message::Finished(pb::Finished::default()),
-        worker_message::Message::TaskEnded(pb::TaskEnded::default()),
-        worker_message::Message::Rejected(pb::Rejected::default()),
-        worker_message::Message::Deregister(pb::Deregister {}),
-    ] {
-        let refused = core.handle(&WorkerId::new("w1"), message, ts(NOW)).await;
-        assert!(
-            matches!(refused, Err(CoreError::BadMessage { ref reason, .. }) if reason.contains("round")),
-            "{refused:?}"
-        );
-    }
-}

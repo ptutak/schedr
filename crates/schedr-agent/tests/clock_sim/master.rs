@@ -68,6 +68,7 @@ use proptest::prelude::*;
 use schedr_agent::master_time::{MasterTime, lock};
 use schedr_db::Database;
 use schedr_db::reads::RunFilter;
+use schedr_master::core::said::{RoundMessage, TurnMessage, WorkerSaid};
 use schedr_master::core::stream_read::TriggerMessage;
 use schedr_master::core::{Group, MasterCore, Settings};
 use schedr_master::dispatch::{Outgoing, Weakened};
@@ -547,6 +548,16 @@ struct Call {
     run: Option<String>,
 }
 
+/// What waits for the simulated master's next round, as the service's queue holds it.
+enum Queued {
+    /// A message of the round's own.
+    Round(RoundMessage),
+    /// One of the worker's turn, behind its results.
+    Behind(TurnMessage),
+    /// The stream's end, behind what the worker said before.
+    StreamEnded,
+}
+
 /// When one process of a task instance ran.
 #[derive(Debug)]
 struct Interval {
@@ -576,7 +587,7 @@ struct Sim {
     heard: BTreeMap<u64, u64>,
     /// What the master's turns queued for its next round (M5.2cB, decision 505): each with its
     /// worker and stream; none, a stream's end waiting behind them.
-    queued: Vec<(usize, u64, Option<worker_message::Message>)>,
+    queued: Vec<(usize, u64, Queued)>,
     /// The last number the master used on each stream (B240).
     numbers: BTreeMap<u64, u64>,
     /// Each stream's ID in the master's `Arrivals`.
@@ -953,7 +964,7 @@ impl Sim {
         self.heard.remove(&sid);
         // As the service: the end waits behind what the worker queued for the round.
         if self.queued.iter().any(|q| q.0 == worker) {
-            self.queued.push((worker, sid, None));
+            self.queued.push((worker, sid, Queued::StreamEnded));
             return;
         }
         if let Some(core) = &mut self.core
@@ -987,10 +998,10 @@ impl Sim {
                 continue;
             }
             match message {
-                Some(worker_message::Message::Started(started)) => {
+                Queued::Round(RoundMessage::Started(started)) => {
                     group_of(&mut batch, id).started.push(started);
                 }
-                Some(worker_message::Message::Finished(finished)) => {
+                Queued::Round(RoundMessage::Finished(finished)) => {
                     group_of(&mut batch, id).finished.push(finished);
                 }
                 other => {
@@ -1042,7 +1053,8 @@ impl Sim {
                         if ended.contains(&worker) {
                             break;
                         }
-                        self.result_alone(worker, sid, Some(message), ended).await;
+                        let message = Queued::Round(message);
+                        self.result_alone(worker, sid, message, ended).await;
                     }
                 }
             }
@@ -1050,12 +1062,12 @@ impl Sim {
     }
 
     /// One queued message alone; one that can't be handled ends its stream (the worker
-    /// disconnected, its later ones dropped); none, its stream's end: disconnected.
+    /// disconnected, its later ones dropped); its stream's end: disconnected.
     async fn result_alone(
         &mut self,
         worker: usize,
         sid: u64,
-        message: Option<worker_message::Message>,
+        message: Queued,
         ended: &mut std::collections::BTreeSet<usize>,
     ) {
         let id = WORKERS[worker];
@@ -1063,13 +1075,17 @@ impl Sim {
         let Some(core) = &mut self.core else {
             return;
         };
-        let Some(message) = message else {
-            if let Err(error) = core.disconnected(&WorkerId::new(id), now).await {
-                self.fail(&format!("disconnect: {error}"));
+        let handled = match message {
+            Queued::Round(message) => core.handle_round(&WorkerId::new(id), message, now).await,
+            Queued::Behind(message) => core.handle_turn(&WorkerId::new(id), message, now).await,
+            Queued::StreamEnded => {
+                if let Err(error) = core.disconnected(&WorkerId::new(id), now).await {
+                    self.fail(&format!("disconnect: {error}"));
+                }
+                return;
             }
-            return;
         };
-        match core.handle_in_round(&WorkerId::new(id), message, now).await {
+        match handled {
             Ok(out) => self.deliver(out),
             Err(error) if error.is_data_fault() => self.fail(&format!("refused: {error}")),
             Err(_) => {
@@ -1687,28 +1703,33 @@ impl Sim {
             }
             _ => {}
         }
-        // As the service's turn (M5.2cB): what moves runs forward, and anything after what the
-        // worker still has queued (but heartbeats and warnings), waits for the round.
-        let waits = self.queued.iter().any(|q| q.0 == worker)
-            && !matches!(
-                message,
-                worker_message::Message::Heartbeat(_) | worker_message::Message::Warnings(_)
-            );
-        if waits
-            || matches!(
-                message,
-                worker_message::Message::Started(_)
-                    | worker_message::Message::Finished(_)
-                    | worker_message::Message::TaskEnded(_)
-                    | worker_message::Message::Rejected(_)
-                    | worker_message::Message::Deregister(_)
-            )
-        {
-            self.queued.push((worker, sid, Some(message)));
-            return;
-        }
+        // As the service's turn (M5.2cB): what moves runs forward, and a message of the turn's
+        // after what the worker still has queued (but heartbeats and warnings), waits for the
+        // round; a trigger's never does (B268, agy's review of R1.5.2i).
+        let waits = self.queued.iter().any(|q| q.0 == worker);
         let core = self.core.as_mut().unwrap();
-        match core.handle(&WorkerId::new(id), message, ts(self.now)).await {
+        let now = ts(self.now);
+        let handled = match WorkerSaid::from(message) {
+            WorkerSaid::Round(message) => {
+                self.queued.push((worker, sid, Queued::Round(message)));
+                return;
+            }
+            WorkerSaid::Turn(message)
+                if waits
+                    && !matches!(
+                        message,
+                        TurnMessage::Heartbeat(_) | TurnMessage::Warnings(_)
+                    ) =>
+            {
+                self.queued.push((worker, sid, Queued::Behind(message)));
+                return;
+            }
+            WorkerSaid::Turn(message) => core.handle_turn(&WorkerId::new(id), message, now).await,
+            WorkerSaid::Trigger(report) => {
+                core.handle_trigger(&WorkerId::new(id), report, now).await
+            }
+        };
+        match handled {
             Ok(out) => {
                 // Its stop handled: it holds its run no more (decision note 53).
                 if let (Some(instance), Some(stream)) = (stop, stream) {

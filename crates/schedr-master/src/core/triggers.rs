@@ -21,9 +21,10 @@ use schedr_db::{Database, DbError};
 use schedr_model::task::{EventNamed, SensorWaitFor, WaitSource};
 use schedr_model::trigger::{TRIGGER_NOT_PLACED, check_event_key};
 use schedr_model::value::Value;
-use schedr_proto::pb::{self, master_message, worker_message};
+use schedr_proto::pb::{self, master_message};
 use serde_json::json;
 
+use super::said::TriggerReport;
 use super::stream_read::{StreamOf, TriggerWord};
 use super::{CoreError, MasterCore};
 use crate::dispatch::Outgoing;
@@ -166,7 +167,7 @@ pub const RUNS_OF_A_PASS: u32 = 50;
 #[derive(Debug)]
 pub(crate) enum TriggersFailed {
     /// Rolled back: the messages, to handle one by one.
-    Again(Vec<worker_message::Message>),
+    Again(Vec<TriggerReport>),
     /// The commit's answer lost: it may have stored; the stream ends.
     Unknown(CoreError),
 }
@@ -1133,22 +1134,27 @@ impl MasterCore {
         handled
     }
 
-    /// One trigger message on its own (a turn's batch rolled back, or a message alone), as
-    /// [`Self::handle_triggers`] handles several: one transaction, memory put back with it.
-    pub(super) async fn trigger_message_alone(
+    /// One trigger message on its own (a turn's batch rolled back), as
+    /// `handle_triggers` handles several: one transaction, memory put back with it.
+    ///
+    /// # Errors
+    ///
+    /// A database failure.
+    pub async fn handle_trigger(
         &mut self,
         worker_id: &WorkerId,
-        message: worker_message::Message,
+        report: TriggerReport,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
+        self.heard_from(worker_id, now);
         let before = self.trigger_before();
         let db = self.db.clone();
-        let handled = Box::pin(db.atomically(self.trigger_message(worker_id, message, now))).await;
+        let handled = Box::pin(db.atomically(self.trigger_report(worker_id, report, now))).await;
         self.settle_trigger(handled, before).await
     }
 
     /// A worker's trigger messages that came one after another in its turn (M5.2h), in one
-    /// transaction: each handled as [`Self::handle`] handles it alone, in their order, one lease
+    /// transaction: each handled as [`Self::handle_trigger`] handles it alone, in their order, one lease
     /// check and one commit for all; what one reads sees what the ones before it wrote (a
     /// trigger's bookmark, its queued runs, a trigger stopped). What they change in memory (the
     /// watcher slots, the triggers stopping) is copied first and put back if it fails, trigger
@@ -1168,7 +1174,7 @@ impl MasterCore {
     pub(crate) async fn handle_triggers(
         &mut self,
         worker_id: &WorkerId,
-        messages: Vec<worker_message::Message>,
+        messages: Vec<TriggerReport>,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, TriggersFailed> {
         self.heard_from(worker_id, now);
@@ -1183,7 +1189,7 @@ impl MasterCore {
             // review of M5.2h3: a worker naming two for one instance).
             let mut events: Vec<((String, TriggerInstanceId), Vec<pb::TriggerEvent>)> = Vec::new();
             for message in messages {
-                if let worker_message::Message::TriggerEvent(event) = message {
+                if let TriggerReport::Event(event) = message {
                     let of_one = (
                         event.dag_id.clone(),
                         TriggerInstanceId::new(event.instance_id.as_str()),
@@ -1197,7 +1203,7 @@ impl MasterCore {
                 for (_, of) in std::mem::take(&mut events) {
                     out.extend(Box::pin(self.trigger_events(worker_id, of, now)).await?);
                 }
-                out.extend(self.trigger_message(worker_id, message, now).await?);
+                out.extend(self.trigger_report(worker_id, message, now).await?);
             }
             for (_, of) in events {
                 out.extend(Box::pin(self.trigger_events(worker_id, of, now)).await?);
@@ -1223,26 +1229,21 @@ impl MasterCore {
     }
 
     /// What a worker says of a trigger.
-    pub(super) async fn trigger_message(
+    async fn trigger_report(
         &mut self,
         worker_id: &WorkerId,
-        message: worker_message::Message,
+        report: TriggerReport,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
         // What it changes may be in memory only (a trigger stopping, a call done): the trigger
         // loop looks (Grok's review of M5.1f2).
         self.dispatcher.trigger_wake().notify_one();
-        match message {
-            worker_message::Message::TriggerEvent(event) => {
+        match report {
+            TriggerReport::Event(event) => {
                 Box::pin(self.trigger_event(worker_id, event, now)).await
             }
-            worker_message::Message::TriggerPoked(poked) => {
-                self.trigger_poked(worker_id, poked, now).await
-            }
-            worker_message::Message::TriggerStopped(stopped) => {
-                self.trigger_stopped(worker_id, stopped, now).await
-            }
-            _ => Ok(Vec::new()),
+            TriggerReport::Poked(poked) => self.trigger_poked(worker_id, poked, now).await,
+            TriggerReport::Stopped(stopped) => self.trigger_stopped(worker_id, stopped, now).await,
         }
     }
 

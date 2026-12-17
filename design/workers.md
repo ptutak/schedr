@@ -538,6 +538,7 @@ The rest were tests (waits that pass on silence, timing) and the agent's limit a
 - `crates/schedr-master/src/core/registration.rs::stale` (D525)
 - `crates/schedr-master/src/core/round.rs::InRound` (D505)
 - `crates/schedr-master/src/core/round.rs::handle_group` (D397)
+- `crates/schedr-master/src/core/said.rs::WorkerSaid` (D505)
 - `crates/schedr-master/src/dispatch.rs` (D242, D243, D255, D282)
 - `crates/schedr-master/src/dispatch.rs::AssignReads` (D506)
 - `crates/schedr-master/src/dispatch.rs::NO_CLEANUP_WORKER` (D221)

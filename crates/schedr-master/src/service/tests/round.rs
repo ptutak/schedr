@@ -200,7 +200,7 @@ async fn a_read_before_the_lock_that_fails_doesnt_stop_the_round() {
     hub.queue_results(
         &WorkerId::new("w1"),
         &outbound,
-        &mut vec![finished_msg(&assign.attempt_id)],
+        &mut vec![of_round(finished_msg(&assign.attempt_id))],
     );
     Box::pin(hub.round_results((hub.clock)())).await.unwrap();
     assert!(hub.queued_results().is_empty(), "the queue moved on");

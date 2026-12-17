@@ -1,11 +1,11 @@
 //! A worker's messages: each one's handling, the turn's groups and the round's results.
 
+use super::said::{RoundMessage, TurnMessage};
 use super::{
     ConnectionJobResult, ConnectionReport, ConnectionsResult, CoreError, DbError, DispatchError,
     ErrorSummary, HoldId, InRound, JobState, MasterCore, Outgoing, ParseKey, ParseUpload,
     SignedDuration, Timestamp, USAGE_EVERY, WatcherHostRecord, WorkerState, WorkerWarning,
-    assign_parse, parse_connection_job_id, parsed_file_from_proto, pb, round, take_up_to,
-    worker_message,
+    assign_parse, parse_connection_job_id, parsed_file_from_proto, pb, take_up_to,
 };
 use schedr_model::{TriggerInstanceId, WorkerId};
 
@@ -28,15 +28,11 @@ impl Group {
 
     /// Its messages, `Started`s first, to be handled one by one.
     #[must_use]
-    pub fn into_messages(self) -> Vec<worker_message::Message> {
+    pub fn into_messages(self) -> Vec<RoundMessage> {
         self.started
             .into_iter()
-            .map(worker_message::Message::Started)
-            .chain(
-                self.finished
-                    .into_iter()
-                    .map(worker_message::Message::Finished),
-            )
+            .map(RoundMessage::Started)
+            .chain(self.finished.into_iter().map(RoundMessage::Finished))
             .collect()
     }
 
@@ -346,62 +342,76 @@ impl MasterCore {
         }
     }
 
-    /// A message on a registered worker's stream.
+    /// What a registered worker says that its turn handles.
     ///
     /// # Errors
     ///
     /// [`CoreError::BadMessage`] for a message that doesn't fit (a second `Register`, unknown
     /// enum values), or a database failure.
-    pub async fn handle(
+    pub async fn handle_turn(
         &mut self,
         worker_id: &WorkerId,
-        message: worker_message::Message,
-        now: Timestamp,
-    ) -> Result<Vec<Outgoing>, CoreError> {
-        self.handle_in(None, worker_id, message, now).await
-    }
-
-    /// [`Self::handle`], and in a round (`in_round`) also what moves runs forward: a result, a
-    /// rejection, a task's end, a worker deregistering (M5.2cB, decision 505). Out of a round
-    /// those are refused: the service queues them for the round.
-    pub(crate) async fn handle_in(
-        &mut self,
-        in_round: Option<&InRound>,
-        worker_id: &WorkerId,
-        message: worker_message::Message,
+        message: TurnMessage,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
         self.heard_from(worker_id, now);
         Ok(match message {
-            worker_message::Message::Register(_) => {
+            TurnMessage::Register(_) => {
                 return Err(CoreError::BadMessage {
                     worker_id: worker_id.to_owned(),
                     reason: "`Register` is only the first message".to_owned(),
                 });
             }
-            worker_message::Message::Heartbeat(beat) => {
-                Box::pin(self.heartbeat(worker_id, beat, now)).await?
-            }
-            message @ (worker_message::Message::TriggerEvent(_)
-            | worker_message::Message::TriggerPoked(_)
-            | worker_message::Message::TriggerStopped(_)) => {
-                self.trigger_message_alone(worker_id, message, now).await?
-            }
+            TurnMessage::Heartbeat(beat) => Box::pin(self.heartbeat(worker_id, beat, now)).await?,
             // For people, like the last heartbeat: a failed write is logged, not the message's
             // failure (the worker sends them again after its next registration).
-            worker_message::Message::Warnings(reported) => {
+            TurnMessage::Warnings(reported) => {
                 self.worker_warnings(worker_id, reported).await;
                 Vec::new()
             }
             // A message's writes are one transaction: stored whole or not at all, with one
             // lease check and one commit (T1, 2.10b).
-            worker_message::Message::CodeVersionChanged(changed) => match changed.root {
+            TurnMessage::CodeVersionChanged(changed) => match changed.root {
                 Some(root) => self.code_version_changed(worker_id, &root, now).await?,
                 None => Vec::new(),
             },
+            TurnMessage::ApiCall(call) => self.api_call(worker_id, call, now).await?,
+            TurnMessage::CleanupStart(start) => {
+                vec![self.cleanup_go(worker_id, start).await?]
+            }
+            TurnMessage::HandlesAdded(added) => self.handles_added(worker_id, &added).await?,
+            // For people (decision 513), handed to their writer, never waited on (decision
+            // 521): its owner checked as it is stored, an attempt ended meanwhile included.
+            TurnMessage::AttemptReported(reported) => {
+                self.extension_reports()
+                    .offer(crate::extension_reports::Report::Attempt {
+                        worker_id: worker_id.to_owned(),
+                        reported,
+                    });
+                Vec::new()
+            }
+            TurnMessage::Draining(_) => self.worker_draining(worker_id, now).await?,
+            TurnMessage::ConnectionJobDone(done) => {
+                self.connection_job_done(worker_id, done).await?;
+                Vec::new()
+            }
+        })
+    }
+
+    /// What a worker says that the round handles, one message alone: an attempt started or
+    /// ended, a rejection, a task's end, a worker deregistering (M5.2cB, decision 505).
+    pub(crate) async fn handle_round_in(
+        &mut self,
+        in_round: &InRound,
+        worker_id: &WorkerId,
+        message: RoundMessage,
+        now: Timestamp,
+    ) -> Result<Vec<Outgoing>, CoreError> {
+        self.heard_from(worker_id, now);
+        Ok(match message {
             // Rolled back, their changes to memory are put back too; a commit cut off is read
             // back first (D1): stored, memory stays as the message left it.
-            worker_message::Message::Started(started) => {
+            RoundMessage::Started(started) => {
                 let (db, memory) = (self.db.clone(), self.dispatcher.memory());
                 let handled =
                     Box::pin(db.atomically(self.dispatcher.started(worker_id, &started, now)))
@@ -420,14 +430,14 @@ impl MasterCore {
                     None => Vec::new(),
                 }
             }
-            worker_message::Message::Rejected(rejected) => {
+            RoundMessage::Rejected(rejected) => {
                 let (db, memory) = (self.db.clone(), self.dispatcher.memory());
-                let handled = Box::pin(db.atomically(self.dispatcher.rejected(
-                    for_the_round(in_round, worker_id)?,
-                    worker_id,
-                    &rejected,
-                    now,
-                )))
+                let handled = Box::pin(
+                    db.atomically(
+                        self.dispatcher
+                            .rejected(in_round, worker_id, &rejected, now),
+                    ),
+                )
                 .await;
                 let id = rejected.attempt_id.as_str();
                 let hold = HoldId::parse(id);
@@ -435,43 +445,40 @@ impl MasterCore {
                 self.settle(handled, memory, id, landed).await?;
                 Vec::new()
             }
-            worker_message::Message::Finished(finished) => {
-                let in_round = for_the_round(in_round, worker_id)?;
+            RoundMessage::Finished(finished) => {
                 self.finished_message(in_round, worker_id, &finished, now)
                     .await?
             }
-            worker_message::Message::ApiCall(call) => self.api_call(worker_id, call, now).await?,
-            worker_message::Message::CleanupStart(start) => {
-                vec![self.cleanup_go(worker_id, start).await?]
-            }
-            worker_message::Message::HandlesAdded(added) => {
-                self.handles_added(worker_id, &added).await?
-            }
-            // For people (decision 513), handed to their writer, never waited on (decision
-            // 521): its owner checked as it is stored, an attempt ended meanwhile included.
-            worker_message::Message::AttemptReported(reported) => {
-                self.extension_reports()
-                    .offer(crate::extension_reports::Report::Attempt {
-                        worker_id: worker_id.to_owned(),
-                        reported,
-                    });
+            RoundMessage::TaskEnded(ended) => {
+                self.task_ended(in_round, worker_id, ended, now).await?;
                 Vec::new()
             }
-            worker_message::Message::TaskEnded(ended) => {
-                self.task_ended(for_the_round(in_round, worker_id)?, worker_id, ended, now)
-                    .await?;
-                Vec::new()
-            }
-            worker_message::Message::Draining(_) => self.worker_draining(worker_id, now).await?,
-            worker_message::Message::Deregister(_) => {
-                self.deregistered(for_the_round(in_round, worker_id)?, worker_id, now)
-                    .await?
-            }
-            worker_message::Message::ConnectionJobDone(done) => {
-                self.connection_job_done(worker_id, done).await?;
-                Vec::new()
-            }
+            RoundMessage::Deregister(_) => self.deregistered(in_round, worker_id, now).await?,
         })
+    }
+
+    /// A message of a registered worker that a turn handles, its own or a trigger's. For tests.
+    ///
+    /// # Panics
+    ///
+    /// Given one the round handles ([`Self::handle_in_round`]).
+    ///
+    /// # Errors
+    ///
+    /// The handler's.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn handle(
+        &mut self,
+        worker_id: &WorkerId,
+        message: impl Into<super::said::WorkerSaid>,
+        now: Timestamp,
+    ) -> Result<Vec<Outgoing>, CoreError> {
+        use super::said::WorkerSaid;
+        match message.into() {
+            WorkerSaid::Round(message) => panic!("the round's, not a turn's: {message:?}"),
+            WorkerSaid::Trigger(report) => self.handle_trigger(worker_id, report, now).await,
+            WorkerSaid::Turn(message) => self.handle_turn(worker_id, message, now).await,
+        }
     }
 
     /// A worker answered a connections job: its reports into the command's result.
@@ -901,16 +908,4 @@ impl MasterCore {
             }
         }
     }
-}
-
-/// The round's proof a message that moves runs forward needs (M5.2cB); out of a round, such a
-/// message is refused (the service never hands one to a turn).
-pub(super) fn for_the_round<'a>(
-    in_round: Option<&'a round::InRound>,
-    worker_id: &WorkerId,
-) -> Result<&'a round::InRound, CoreError> {
-    in_round.ok_or_else(|| CoreError::BadMessage {
-        worker_id: worker_id.to_owned(),
-        reason: "a message the master's round handles, not a turn".to_owned(),
-    })
 }

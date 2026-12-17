@@ -290,7 +290,8 @@ done_when = '''
 a result handed to a turn, or to the trigger batch, no longer compiles; the tests unchanged
 but for those naming the removed refusals.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-17
 
 [[steps]]
 id = "R1.5.2j"

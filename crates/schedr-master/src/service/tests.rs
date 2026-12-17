@@ -17,6 +17,7 @@ mod round;
 mod stream;
 mod turn;
 use crate::core::Settings;
+use crate::core::said::{RoundMessage, TurnMessage, WorkerSaid};
 
 fn fixed_now() -> Timestamp {
     "2026-10-21T08:00:00Z".parse().unwrap()
@@ -526,6 +527,14 @@ fn started_msg(attempt_id: &str) -> worker_message::Message {
         start_method: pb::StartMethod::Spawn.into(),
         ..pb::Started::default()
     })
+}
+
+/// `message`, one the round handles, as its queue holds it.
+fn of_round(message: worker_message::Message) -> RoundMessage {
+    let WorkerSaid::Round(message) = message.into() else {
+        panic!("not the round's");
+    };
+    message
 }
 
 fn finished_msg(attempt_id: &str) -> worker_message::Message {

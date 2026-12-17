@@ -255,12 +255,12 @@ async fn a_queued_message_that_cant_be_handled_ends_the_stream_and_drops_what_ca
     let (_to_master, _stream, _assign) = assigned_one(&hub, &db, &mut client).await;
     let outbound = hub.sessions.current(&WorkerId::new("w1")).unwrap();
     let mut messages = vec![
-        worker_message::Message::Rejected(pb::Rejected {
+        RoundMessage::Rejected(pb::Rejected {
             attempt_id: "01a00000-0000-7000-8000-000000000001".to_owned(),
             reason: 999,
             ..pb::Rejected::default()
         }),
-        worker_message::Message::Deregister(pb::Deregister {}),
+        RoundMessage::Deregister(pb::Deregister {}),
     ];
     hub.queue_results(&WorkerId::new("w1"), &outbound, &mut messages);
     Box::pin(hub.round_results((hub.clock)())).await.unwrap();
@@ -280,12 +280,12 @@ async fn nothing_of_a_worker_counts_in_the_round_after_its_message_ended_its_str
     let (_to_master, _stream, assign) = assigned_one(&hub, &db, &mut client).await;
     let outbound = hub.sessions.current(&WorkerId::new("w1")).unwrap();
     let mut messages = vec![
-        worker_message::Message::Finished(pb::Finished {
+        RoundMessage::Finished(pb::Finished {
             attempt_id: assign.attempt_id.clone(),
             status: 999,
             ..pb::Finished::default()
         }),
-        worker_message::Message::Deregister(pb::Deregister {}),
+        RoundMessage::Deregister(pb::Deregister {}),
     ];
     hub.queue_results(&WorkerId::new("w1"), &outbound, &mut messages);
     Box::pin(hub.round_results((hub.clock)())).await.unwrap();
@@ -311,7 +311,7 @@ async fn a_queued_message_of_a_replaced_stream_is_dropped_once_the_newer_one_end
         .await
         .sessions_mut()
         .remove(&WorkerId::new("w1"), None);
-    let mut messages = vec![worker_message::Message::Deregister(pb::Deregister {})];
+    let mut messages = vec![RoundMessage::Deregister(pb::Deregister {})];
     hub.queue_results(&WorkerId::new("w1"), &old, &mut messages);
     Box::pin(hub.round_results((hub.clock)())).await.unwrap();
     assert!(
@@ -331,7 +331,7 @@ async fn a_closing_master_queues_nothing_more_for_the_round() {
     hub.queue_results(
         &WorkerId::new("w1"),
         &outbound,
-        &mut vec![finished_msg(&assign.attempt_id)],
+        &mut vec![of_round(finished_msg(&assign.attempt_id))],
     );
     assert!(hub.queued_results().is_empty());
 }
@@ -482,7 +482,7 @@ async fn a_round_handles_at_most_ten_messages_alone_and_leaves_the_rest_in_order
     let (_to_master, _stream, _assign) = assigned_one(&hub, &db, &mut client).await;
     let outbound = hub.sessions.current(&WorkerId::new("w1")).unwrap();
     let rejected = |n: u32| {
-        worker_message::Message::Rejected(pb::Rejected {
+        RoundMessage::Rejected(pb::Rejected {
             attempt_id: format!("01a00000-0000-7000-8000-0000000000{n:02}"),
             reason: pb::RejectReason::NoFreeSlot.into(),
             ..pb::Rejected::default()
@@ -495,7 +495,7 @@ async fn a_round_handles_at_most_ten_messages_alone_and_leaves_the_rest_in_order
         .queued_results()
         .iter()
         .map(|r| match &r.message {
-            Some(worker_message::Message::Rejected(r)) => r.attempt_id.clone(),
+            Queued::Round(RoundMessage::Rejected(r)) => r.attempt_id.clone(),
             other => panic!("{other:?}"),
         })
         .collect();
@@ -510,24 +510,6 @@ async fn a_round_handles_at_most_ten_messages_alone_and_leaves_the_rest_in_order
     assert!(hub.queued_results().is_empty(), "the next round's");
 }
 
-/// M5.2f: trigger messages are timed as their own part of a turn, the rest not.
-#[test]
-fn trigger_messages_are_told_apart() {
-    use worker_message::Message;
-    assert!(is_trigger_message(&Message::TriggerEvent(
-        pb::TriggerEvent::default()
-    )));
-    assert!(is_trigger_message(&Message::TriggerPoked(
-        pb::TriggerPoked::default()
-    )));
-    assert!(is_trigger_message(&Message::TriggerStopped(
-        pb::TriggerStopped::default()
-    )));
-    assert!(!is_trigger_message(&Message::Heartbeat(
-        pb::Heartbeat::default()
-    )));
-}
-
 /// agy's review of M5.3i (rule D): once the master closes, a stream's end waiting behind its
 /// results queues nothing holding its session.
 #[tokio::test]
@@ -538,7 +520,7 @@ async fn a_stream_ending_while_the_master_closes_queues_nothing() {
     hub.queue_results(
         &WorkerId::new("w1"),
         &session,
-        &mut vec![finished_msg("a1")],
+        &mut vec![of_round(finished_msg("a1"))],
     );
     hub.close_streams();
     let core = hub.core();
@@ -547,12 +529,14 @@ async fn a_stream_ending_while_the_master_closes_queues_nothing() {
     hub.queued_results().push(QueuedResult {
         worker_id: WorkerId::new("w1".to_owned()),
         stream: Arc::clone(&session),
-        message: Some(finished_msg("a2")),
+        message: Queued::Round(of_round(finished_msg("a2"))),
     });
     hub.stream_ended(&mut core, &WorkerId::new("w1"), &session)
         .await;
     assert!(
-        hub.queued_results().iter().all(|r| r.message.is_some()),
+        hub.queued_results()
+            .iter()
+            .all(|r| !matches!(r.message, Queued::StreamEnded)),
         "no end queued while closing"
     );
 }
@@ -690,19 +674,19 @@ async fn a_stop_read_on_a_stream_waits_until_its_turn_handles_it() {
 /// turn tests reached this only when a round was slow).
 #[tokio::test]
 async fn a_message_behind_waiting_results_is_queued_after_them() {
-    let (hub, _db, mut client) = connected().await;
+    let (hub, db, mut client) = connected().await;
     let (_live, _stream) = live_w1(&mut client).await;
     let session = hub.sessions.current(&WorkerId::new("w1")).unwrap();
     hub.queue_results(
         &WorkerId::new("w1"),
         &session,
-        &mut vec![finished_msg("a1")],
+        &mut vec![of_round(finished_msg("a1"))],
     );
     let (end, took) = hub
         .alone_served(
             &WorkerId::new("w1"),
             &session,
-            worker_message::Message::Deregister(pb::Deregister {}),
+            TurnMessage::Draining(pb::Draining {}),
         )
         .await;
     assert!(matches!(end, TurnEnd::Goes));
@@ -715,8 +699,15 @@ async fn a_message_behind_waiting_results_is_queued_after_them() {
     assert_eq!(
         queued,
         vec![
-            Some(finished_msg("a1")),
-            Some(worker_message::Message::Deregister(pb::Deregister {}))
+            Queued::Round(of_round(finished_msg("a1"))),
+            Queued::Behind(TurnMessage::Draining(pb::Draining {}))
         ]
+    );
+    // The round handles both, in order.
+    Box::pin(hub.round_results((hub.clock)())).await.unwrap();
+    assert!(hub.queued_results().is_empty());
+    assert_eq!(
+        db.workers().await.unwrap()[0].state,
+        schedr_model::WorkerState::Draining
     );
 }

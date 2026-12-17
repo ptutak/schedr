@@ -3,16 +3,17 @@
 
 use super::{
     ApiCallPlan, Arc, BTreeSet, CoreError, Group, Held, Hub, MasterCore, Outgoing, Session,
-    Timestamp, VecDeque, mpsc, watch, worker_message,
+    Timestamp, VecDeque, mpsc, watch,
 };
+use crate::core::said::{RoundMessage, TriggerReport, TurnMessage, WorkerSaid};
 use schedr_model::{TriggerInstanceId, WorkerId};
 
 /// A turn from `first`: what is queued after it, up to `limit`.
 pub(super) fn fill_turn(
-    first: worker_message::Message,
-    queued: &mut mpsc::UnboundedReceiver<worker_message::Message>,
+    first: WorkerSaid,
+    queued: &mut mpsc::UnboundedReceiver<WorkerSaid>,
     limit: usize,
-) -> Vec<worker_message::Message> {
+) -> Vec<WorkerSaid> {
     let mut turn = vec![first];
     while turn.len() < limit {
         let Some(next) = queued.try_recv().ok() else {
@@ -23,13 +24,35 @@ pub(super) fn fill_turn(
     turn
 }
 
-/// A worker's result waiting for the round (M5.2cB), with the stream it came on.
+/// What the round's queue holds of a worker's stream.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Queued {
+    /// A message of the round's own.
+    Round(RoundMessage),
+    /// One of the worker's turn, behind its results: it never overtakes them.
+    Behind(TurnMessage),
+    /// The stream's end, which waits behind what the worker said before.
+    StreamEnded,
+}
+
+impl From<RoundMessage> for Queued {
+    fn from(message: RoundMessage) -> Self {
+        Self::Round(message)
+    }
+}
+
+impl From<TurnMessage> for Queued {
+    fn from(message: TurnMessage) -> Self {
+        Self::Behind(message)
+    }
+}
+
+/// What a worker said, waiting for the round (M5.2cB), with the stream it came on.
 #[derive(Debug)]
 pub(super) struct QueuedResult {
     pub(super) worker_id: WorkerId,
     pub(super) stream: Arc<Session>,
-    /// The message; none: its stream's end, which waits behind what it said before.
-    pub(super) message: Option<worker_message::Message>,
+    pub(super) message: Queued,
 }
 
 /// A worker's consecutive `Started`s and `Finished`s in a round's batch.
@@ -78,49 +101,98 @@ impl Handling {
         &mut self,
         worker_id: &WorkerId,
         stream: &Arc<Session>,
-        messages: Vec<worker_message::Message>,
+        messages: impl IntoIterator<Item = impl Into<Queued>>,
     ) {
         self.back
             .extend(messages.into_iter().map(|message| QueuedResult {
                 worker_id: worker_id.to_owned(),
                 stream: stream.clone(),
-                message: Some(message),
+                message: message.into(),
             }));
     }
 }
 
-/// Whether `message` is a trigger's: an event, a poke's report or a trigger stopped.
-pub(super) fn is_trigger_message(message: &worker_message::Message) -> bool {
-    matches!(
-        message,
-        worker_message::Message::TriggerEvent(_)
-            | worker_message::Message::TriggerPoked(_)
-            | worker_message::Message::TriggerStopped(_)
-    )
+/// A worker's message the core handles on its own.
+pub(super) trait HandledAlone: Clone + Send {
+    /// It handled, and what it sends.
+    fn handled(
+        self,
+        hub: &Hub,
+        core: &mut MasterCore,
+        worker_id: &WorkerId,
+    ) -> impl Future<Output = Result<Vec<Outgoing>, CoreError>> + Send;
 }
 
-/// A worker's message the round handles, not its turn (M5.2cB, decision 505): what moves an
-/// instance, and so its run, forward; a `Started` with them, which keeps its order; and a
-/// `Deregister`, which ends the worker's open attempts.
-pub(super) const fn is_result(message: &worker_message::Message) -> bool {
-    matches!(
-        message,
-        worker_message::Message::Started(_)
-            | worker_message::Message::Finished(_)
-            | worker_message::Message::TaskEnded(_)
-            | worker_message::Message::Rejected(_)
-            | worker_message::Message::Deregister(_)
-    )
+impl HandledAlone for RoundMessage {
+    async fn handled(
+        self,
+        hub: &Hub,
+        core: &mut MasterCore,
+        worker_id: &WorkerId,
+    ) -> Result<Vec<Outgoing>, CoreError> {
+        core.handle_round(worker_id, self, (hub.clock)()).await
+    }
 }
 
-/// What a turn came to.
-#[derive(Debug, Default)]
-pub(super) struct TurnDone {
-    pub(super) outgoing: Vec<Outgoing>,
-    /// A `Finished` was stored: a round wakes.
-    pub(super) finished: bool,
-    /// A message wasn't handled: the stream ends.
-    pub(super) unhandled: bool,
+impl HandledAlone for TriggerReport {
+    async fn handled(
+        self,
+        hub: &Hub,
+        core: &mut MasterCore,
+        worker_id: &WorkerId,
+    ) -> Result<Vec<Outgoing>, CoreError> {
+        core.handle_trigger(worker_id, self, (hub.clock)()).await
+    }
+}
+
+impl HandledAlone for TurnMessage {
+    /// A task's API call is checked here and run outside the lock (a request may take a while;
+    /// M4.11h), its answer delivered when it comes.
+    async fn handled(
+        self,
+        hub: &Hub,
+        core: &mut MasterCore,
+        worker_id: &WorkerId,
+    ) -> Result<Vec<Outgoing>, CoreError> {
+        let Self::ApiCall(call) = self else {
+            return core.handle_turn(worker_id, self, (hub.clock)()).await;
+        };
+        match core.plan_api_call(worker_id, call, (hub.clock)()).await? {
+            ApiCallPlan::Answered(answer) => Ok(vec![*answer]),
+            ApiCallPlan::Run(job) => {
+                let hub = hub.clone();
+                tokio::spawn(async move {
+                    let answer = (*job).run().await;
+                    hub.deliver(vec![answer]);
+                });
+                Ok(Vec::new())
+            }
+            // A notification's writes away from the lock too, in no particular order (B349; the
+            // user, 2026-12-11: notifications needn't keep their order).
+            ApiCallPlan::Notify(job) => {
+                let hub = hub.clone();
+                tokio::spawn(async move {
+                    let answer = (*job).run().await;
+                    hub.deliver(vec![answer]);
+                });
+                Ok(Vec::new())
+            }
+        }
+    }
+}
+
+/// What ends a stretch of a turn's results and heartbeats.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one at a time on the stack; boxing would cost an allocation a message"
+)]
+enum Barrier {
+    /// A message of the turn's, handled alone.
+    Alone(TurnMessage),
+    /// A run of trigger messages, handled together.
+    Triggers(Vec<TriggerReport>),
+    /// The turn's end.
+    End,
 }
 
 /// How a turn ended.
@@ -137,7 +209,7 @@ pub(super) enum TurnEnd {
 /// What a worker's stream's server does next.
 pub(super) enum Next {
     /// Handles this message (boxed: a message is far larger than the other cases).
-    Message(Box<worker_message::Message>),
+    Message(Box<WorkerSaid>),
     /// The worker's stream ended.
     Ended,
     /// The master closes its streams.
@@ -147,51 +219,11 @@ pub(super) enum Next {
 }
 
 impl Hub {
-    /// A worker's message handled; a task's API call checked here and run outside the lock (a
-    /// request may take a while; M4.11h), its answer delivered when it comes.
-    pub(super) async fn handle(
-        &self,
-        core: &mut MasterCore,
-        (worker_id, in_round): (&WorkerId, bool),
-        message: worker_message::Message,
-    ) -> Result<Vec<Outgoing>, CoreError> {
-        let worker_message::Message::ApiCall(call) = message else {
-            // The round's: what moves runs forward too (M5.2cB).
-            return if in_round {
-                core.handle_in_round(worker_id, message, (self.clock)())
-                    .await
-            } else {
-                core.handle(worker_id, message, (self.clock)()).await
-            };
-        };
-        match core.plan_api_call(worker_id, call, (self.clock)()).await? {
-            ApiCallPlan::Answered(answer) => Ok(vec![*answer]),
-            ApiCallPlan::Run(job) => {
-                let hub = self.clone();
-                tokio::spawn(async move {
-                    let answer = (*job).run().await;
-                    hub.deliver(vec![answer]);
-                });
-                Ok(Vec::new())
-            }
-            // A notification's writes away from the lock too, in no particular order (B349; the
-            // user, 2026-12-11: notifications needn't keep their order).
-            ApiCallPlan::Notify(job) => {
-                let hub = self.clone();
-                tokio::spawn(async move {
-                    let answer = (*job).run().await;
-                    hub.deliver(vec![answer]);
-                });
-                Ok(Vec::new())
-            }
-        }
-    }
-
     /// The worker's next message, once this master leads (not while paused: another master
     /// may be leading), unless the master closes its streams first.
     pub(super) async fn next_to_handle(
         &self,
-        queued: &mut mpsc::UnboundedReceiver<worker_message::Message>,
+        queued: &mut mpsc::UnboundedReceiver<WorkerSaid>,
         (closing, replaced): (&mut watch::Receiver<bool>, &mut watch::Receiver<bool>),
     ) -> Next {
         let next = async {
@@ -219,30 +251,40 @@ impl Hub {
     pub(super) async fn turn(
         &self,
         (worker_id, stream): (&WorkerId, &Arc<Session>),
-        turn: Vec<worker_message::Message>,
+        turn: Vec<WorkerSaid>,
     ) -> TurnEnd {
         let mut results = Vec::new();
         let mut after = Vec::new();
         let mut messages = turn.into_iter().peekable();
         loop {
             let barrier = match messages.next() {
-                Some(message) if is_result(&message) => {
+                Some(WorkerSaid::Round(message)) => {
                     results.push(message);
                     continue;
                 }
-                Some(
-                    message @ (worker_message::Message::Heartbeat(_)
-                    | worker_message::Message::Warnings(_)),
-                ) => {
+                Some(WorkerSaid::Turn(
+                    message @ (TurnMessage::Heartbeat(_) | TurnMessage::Warnings(_)),
+                )) => {
                     after.push(message);
                     continue;
                 }
-                other => other,
+                Some(WorkerSaid::Turn(message)) => Barrier::Alone(message),
+                // The trigger messages that follow it, up to the first other one, with it: one
+                // transaction for them all (M5.2h).
+                Some(WorkerSaid::Trigger(first)) => {
+                    let mut group = vec![first];
+                    while let Some(WorkerSaid::Trigger(next)) =
+                        messages.next_if(|next| matches!(next, WorkerSaid::Trigger(_)))
+                    {
+                        group.push(next);
+                    }
+                    Barrier::Triggers(group)
+                }
+                None => Barrier::End,
             };
             self.queue_results(worker_id, stream, &mut results);
             // A trigger's message timed as its own part (M5.2f's scenario: what triggers cost).
-            let trigger = barrier.as_ref().is_some_and(is_trigger_message);
-            let rest = after.len() + usize::from(barrier.is_some() && !trigger);
+            let rest = after.len() + usize::from(matches!(barrier, Barrier::Alone(_)));
             let mut held = std::time::Duration::ZERO;
             for message in after.drain(..) {
                 let (end, took) = self.alone_served(worker_id, stream, message).await;
@@ -253,25 +295,19 @@ impl Hub {
                 }
             }
             let end = match barrier {
-                // The trigger messages that follow it, up to the first other one, with it: one
-                // transaction for them all (M5.2h).
-                Some(message) if trigger => {
-                    let mut group = vec![message];
-                    while let Some(next) = messages.next_if(is_trigger_message) {
-                        group.push(next);
-                    }
+                Barrier::Triggers(group) => {
                     let count = group.len();
                     let (end, took) =
                         Box::pin(self.triggers_served(worker_id, stream, group)).await;
                     self.metrics.turn_part_done("triggers", count, took);
                     Some(end)
                 }
-                Some(message) => {
+                Barrier::Alone(message) => {
                     let (end, took) = self.alone_served(worker_id, stream, message).await;
                     held += took;
                     Some(end)
                 }
-                None => None,
+                Barrier::End => None,
             };
             if rest > 0 {
                 self.metrics.turn_part_done("rest", rest, held);
@@ -290,7 +326,7 @@ impl Hub {
         &self,
         worker_id: &WorkerId,
         stream: &Arc<Session>,
-        results: &mut Vec<worker_message::Message>,
+        results: &mut Vec<RoundMessage>,
     ) {
         if results.is_empty() {
             return;
@@ -298,7 +334,7 @@ impl Hub {
         let queued = results.drain(..).map(|message| QueuedResult {
             worker_id: worker_id.to_owned(),
             stream: stream.clone(),
-            message: Some(message),
+            message: Queued::Round(message),
         });
         self.enqueue(|queue| queue.extend(queued));
     }
@@ -344,29 +380,7 @@ impl Hub {
         if self.queued_results().is_empty() {
             return Ok(());
         }
-        // The queued `Started`s' and `Finished`s' attempts and runs read before the lock
-        // (M5.2cB3): true until the batch writes, only the round moving runs forward. One
-        // queued after this is read under the lock.
-        let ids: Vec<String> = self
-            .queued_results()
-            .iter()
-            .filter_map(|r| match &r.message {
-                Some(worker_message::Message::Started(s)) => Some(s.attempt_id.clone()),
-                Some(worker_message::Message::Finished(f)) => Some(f.attempt_id.clone()),
-                _ => None,
-            })
-            .collect();
-        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        // A failed read changes nothing: the batch reads under the lock instead (Codex's
-        // review of M5.2c: a message the read fails on, a malformed ID, would else stop every
-        // round before it is taken off the queue).
-        let reads = match crate::dispatch::ResultsReads::read(&self.db, &ids).await {
-            Ok(reads) => reads,
-            Err(error) => {
-                tracing::warn!(%error, "the round's results read before the lock failed");
-                crate::dispatch::ResultsReads::default()
-            }
-        };
+        let reads = self.results_reads().await;
         // Taken under the lock: a turn finds a worker's results still queued, or handled.
         let mut core = self.core_for("round").await;
         core.give_results_reads(reads);
@@ -405,14 +419,14 @@ impl Hub {
             }
             match message {
                 // Its stream ended after the rest: the worker disconnected, in order.
-                None => {
+                Queued::StreamEnded => {
                     let ended = std::mem::take(&mut batch);
                     Box::pin(self.results_batch(&mut core, ended, now, &mut handling)).await;
                     if !handling.back.is_empty() {
                         handling.back.push(QueuedResult {
                             worker_id,
                             stream,
-                            message: None,
+                            message: Queued::StreamEnded,
                         });
                     } else if handling.ended.contains(&worker_id) {
                         // Ended by a message of its own in the flush: disconnected already.
@@ -420,17 +434,23 @@ impl Hub {
                         tracing::error!(%worker_id, %error, "worker disconnect not recorded");
                     }
                 }
-                Some(worker_message::Message::Started(started)) => {
+                Queued::Round(RoundMessage::Started(started)) => {
                     stretch_of(&mut batch, &worker_id, &stream)
                         .started
                         .push(started);
                 }
-                Some(worker_message::Message::Finished(finished)) => {
+                Queued::Round(RoundMessage::Finished(finished)) => {
                     stretch_of(&mut batch, &worker_id, &stream)
                         .finished
                         .push(finished);
                 }
-                Some(other) => {
+                Queued::Round(other) => {
+                    let ended = std::mem::take(&mut batch);
+                    Box::pin(self.results_batch(&mut core, ended, now, &mut handling)).await;
+                    self.result_alone(&mut core, (&worker_id, &stream), other, &mut handling)
+                        .await;
+                }
+                Queued::Behind(other) => {
                     let ended = std::mem::take(&mut batch);
                     Box::pin(self.results_batch(&mut core, ended, now, &mut handling)).await;
                     self.result_alone(&mut core, (&worker_id, &stream), other, &mut handling)
@@ -453,6 +473,33 @@ impl Hub {
         drop(core);
         self.deliver(handling.outgoing);
         Ok(())
+    }
+
+    /// What the round's results part reads before the core's lock, for its first batch.
+    async fn results_reads(&self) -> crate::dispatch::ResultsReads {
+        // The queued `Started`s' and `Finished`s' attempts and runs read before the lock
+        // (M5.2cB3): true until the batch writes, only the round moving runs forward. One
+        // queued after this is read under the lock.
+        let ids: Vec<String> = self
+            .queued_results()
+            .iter()
+            .filter_map(|r| match &r.message {
+                Queued::Round(RoundMessage::Started(s)) => Some(s.attempt_id.clone()),
+                Queued::Round(RoundMessage::Finished(f)) => Some(f.attempt_id.clone()),
+                _ => None,
+            })
+            .collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        // A failed read changes nothing: the batch reads under the lock instead (Codex's
+        // review of M5.2c: a message the read fails on, a malformed ID, would else stop every
+        // round before it is taken off the queue).
+        match crate::dispatch::ResultsReads::read(&self.db, &ids).await {
+            Ok(reads) => reads,
+            Err(error) => {
+                tracing::warn!(%error, "the round's results read before the lock failed");
+                crate::dispatch::ResultsReads::default()
+            }
+        }
     }
 
     /// A round's run of `Started`s and `Finished`s in one transaction; failing, each worker's
@@ -503,7 +550,7 @@ impl Hub {
         &self,
         core: &mut MasterCore,
         (worker_id, stream): (&WorkerId, &Arc<Session>),
-        message: worker_message::Message,
+        message: impl HandledAlone + Into<Queued>,
         handling: &mut Handling,
     ) {
         // After one of its messages ended its stream, nothing more of the worker's counts
@@ -512,19 +559,16 @@ impl Hub {
             return;
         }
         if !handling.back.is_empty() || handling.alone_left == 0 {
-            handling.put_back(worker_id, stream, vec![message]);
+            handling.put_back(worker_id, stream, [message]);
             return;
         }
         handling.alone_left -= 1;
         // What was read before the lock is no longer true once this writes (Codex's review of
         // M5.2c: a `Deregister` before a batch of the same run's results).
         core.drop_results_reads();
-        let mut done = TurnDone::default();
-        if !self
-            .alone(core, (worker_id, true), message, &mut done)
-            .await
-            || done.unhandled
-        {
+        if let Some(outgoing) = self.alone(core, worker_id, message).await {
+            handling.outgoing.extend(outgoing);
+        } else {
             // As a turn's end then: the stream let go and the worker disconnected, so it
             // registers again; what it queued after this is dropped, and sent again (B101).
             core.sessions_mut().remove(worker_id, Some(stream.id()));
@@ -533,7 +577,6 @@ impl Hub {
             }
             handling.ended.insert(WorkerId::new(worker_id.to_owned()));
         }
-        handling.outgoing.extend(done.outgoing);
     }
 
     /// Whether a queued message still counts when the round comes to it (under the core's
@@ -582,61 +625,65 @@ impl Hub {
         &self,
         worker_id: &WorkerId,
         stream: &Arc<Session>,
-        message: worker_message::Message,
+        message: TurnMessage,
     ) -> (TurnEnd, std::time::Duration) {
-        let Some(mut core) = self.served_core(worker_id, stream).await else {
+        let Some(core) = self.served_core(worker_id, stream).await else {
             return (TurnEnd::Dropped, std::time::Duration::ZERO);
         };
-        // A trigger's message doesn't wait either: nothing of it depends on the worker's
-        // results, and a heartbeat carrying pokes each second outran the round's ten a round
-        // behind them, the results waiting past their resends (B268).
         if self.results_waiting(worker_id)
             && !matches!(
                 message,
-                worker_message::Message::Heartbeat(_) | worker_message::Message::Warnings(_)
+                TurnMessage::Heartbeat(_) | TurnMessage::Warnings(_)
             )
-            && !is_trigger_message(&message)
         {
             drop(core);
-            self.queue_results(worker_id, stream, &mut vec![message]);
+            let behind = QueuedResult {
+                worker_id: worker_id.to_owned(),
+                stream: stream.clone(),
+                message: Queued::Behind(message),
+            };
+            self.enqueue(|queue| queue.push(behind));
             return (TurnEnd::Goes, std::time::Duration::ZERO);
         }
+        self.alone_under(core, worker_id, message).await
+    }
+
+    /// `message` handled alone under the core's lock, already taken: what it sends delivered
+    /// after the lock is let go; with how long it was held.
+    async fn alone_under(
+        &self,
+        mut core: Held<'_>,
+        worker_id: &WorkerId,
+        message: impl HandledAlone,
+    ) -> (TurnEnd, std::time::Duration) {
         let began = std::time::Instant::now();
-        let mut done = TurnDone::default();
-        let goes_on = self
-            .alone(&mut core, (worker_id, false), message, &mut done)
-            .await;
+        let handled = self.alone(&mut core, worker_id, message).await;
         let took = began.elapsed();
         drop(core);
-        if done.finished {
-            // A stored `Finished`: a round follows.
-            self.finished.notify_one();
-        }
-        self.deliver(done.outgoing);
-        let end = if goes_on && !done.unhandled {
-            TurnEnd::Goes
-        } else {
-            TurnEnd::Unhandled
+        let Some(outgoing) = handled else {
+            return (TurnEnd::Unhandled, took);
         };
-        (end, took)
+        self.deliver(outgoing);
+        (TurnEnd::Goes, took)
     }
 
     /// A worker's trigger messages that came one after another (M5.2h), one or more: one
     /// transaction for them all under the core's lock ([`MasterCore::handle_triggers`]), where
     /// a message's writes were each their own; when that fails, each on its own as before
-    /// ([`Self::alone_served`]). Like any trigger message, they don't wait behind the worker's
-    /// results (B268).
+    /// ([`Self::alone_under`]). They don't wait behind the worker's results: nothing of them
+    /// depends on these, and a heartbeat carrying pokes each second outran the round's ten a
+    /// round behind them, the results waiting past their resends (B268).
     pub(super) async fn triggers_served(
         &self,
         worker_id: &WorkerId,
         stream: &Arc<Session>,
-        group: Vec<worker_message::Message>,
+        group: Vec<TriggerReport>,
     ) -> (TurnEnd, std::time::Duration) {
         // Its stops, each holding its run until handled (decision note 53).
         let stops: Vec<TriggerInstanceId> = group
             .iter()
             .filter_map(|message| match message {
-                worker_message::Message::TriggerStopped(stopped) => {
+                TriggerReport::Stopped(stopped) => {
                     Some(TriggerInstanceId::new(stopped.instance_id.as_str()))
                 }
                 _ => None,
@@ -677,7 +724,10 @@ impl Hub {
             }
         };
         for message in group {
-            let (end, one) = self.alone_served(worker_id, stream, message).await;
+            let Some(core) = self.served_core(worker_id, stream).await else {
+                return (TurnEnd::Dropped, took);
+            };
+            let (end, one) = self.alone_under(core, worker_id, message).await;
             took += one;
             if !matches!(end, TurnEnd::Goes) {
                 return (end, took);
@@ -687,41 +737,33 @@ impl Hub {
         (TurnEnd::Goes, took)
     }
 
-    /// One message handled on its own, as every message was before M4B.3; whether the turn
-    /// goes on (not: the stream ends).
+    /// One message handled on its own, as every message was before M4B.3: what it sends; none:
+    /// not handled, the stream ends.
     pub(super) async fn alone(
         &self,
         core: &mut MasterCore,
-        (worker_id, in_round): (&WorkerId, bool),
-        message: worker_message::Message,
-        done: &mut TurnDone,
-    ) -> bool {
-        let is_finished = matches!(message, worker_message::Message::Finished(_));
+        worker_id: &WorkerId,
+        message: impl HandledAlone,
+    ) -> Option<Vec<Outgoing>> {
         // A statement cut off at `query_timeout` is tried once more at once, a fresh one (B263:
         // a master frozen in a statement counts the stall on its thaw, and the try again finds
         // the database as it is): a second ends the stream as any database failure does
         // (decision 115). Safe: the cut-off transaction is rolled back, and a message handled
         // again is what a reconnect's resending already does (B101).
         let again = message.clone();
-        let handled = match self.handle(core, (worker_id, in_round), message).await {
+        let handled = match message.handled(self, core, worker_id).await {
             Err(error) if error.is_query_timeout() => {
                 tracing::warn!(
                     %worker_id,
                     %error,
                     "a worker message's statement ran past its limit: tried once more"
                 );
-                self.handle(core, (worker_id, in_round), again).await
+                again.handled(self, core, worker_id).await
             }
             other => other,
         };
         match handled {
-            // A round wakes for a `Finished` recorded, not one dropped or whose handling ended
-            // the stream (B191, decision 42).
-            Ok(out) => {
-                done.finished |= is_finished;
-                done.outgoing.extend(out);
-                true
-            }
+            Ok(out) => Some(out),
             // Refused for its data, it would be refused again after a reconnect, and the
             // worker's later messages with it: dropped, the stream goes on (B106; a `Finished`
             // is stored as the attempt's failure instead).
@@ -731,7 +773,7 @@ impl Hub {
                     %error,
                     "worker message dropped: the database refuses its data"
                 );
-                true
+                Some(Vec::new())
             }
             Err(error) => {
                 // Not sent again on this stream (a code report is sent once): ended, so the
@@ -742,8 +784,7 @@ impl Hub {
                     "worker message not handled: its stream is ended, so the worker registers \
                      again"
                 );
-                done.unhandled = true;
-                false
+                None
             }
         }
     }

@@ -2,10 +2,11 @@
 //! the master's clock; the heartbeats' acknowledgements.
 
 use super::{
-    Arc, Arrivals, CoreError, Duration, HoldId, Hub, MasterCore, Next, Outgoing, QueuedResult,
-    ReceiverStream, Response, Session, Sessions, Status, Streaming, Timestamp, TriggerMessage,
-    TurnEnd, fill_turn, master_message, mpsc, oneshot, pb, watch, worker_message,
+    Arc, Arrivals, CoreError, Duration, HoldId, Hub, MasterCore, Next, Outgoing, Queued,
+    QueuedResult, ReceiverStream, Response, Session, Sessions, Status, Streaming, Timestamp,
+    TriggerMessage, TurnEnd, fill_turn, master_message, mpsc, oneshot, pb, watch, worker_message,
 };
+use crate::core::said::{RoundMessage, WorkerSaid};
 use schedr_model::{TriggerInstanceId, WorkerId};
 
 /// Why a worker's stream ends when this master stops.
@@ -131,7 +132,7 @@ pub(super) async fn read_stream(
     worker_id: WorkerId,
     mut inbound: Streaming<pb::WorkerMessage>,
     arrivals: Arrivals,
-    queue: mpsc::UnboundedSender<worker_message::Message>,
+    queue: mpsc::UnboundedSender<WorkerSaid>,
     acks: HeartbeatAcks,
 ) {
     loop {
@@ -178,12 +179,13 @@ pub(super) async fn read_stream(
                     arrivals.answered_on(&worker_id, acks.stream_id, &HoldId::parse(attempt_id));
                 }
                 if let Some(message) = message.message
-                    && let Err(mpsc::error::SendError(unsent)) = queue.send(message)
+                    && let Err(mpsc::error::SendError(unsent)) = queue.send(message.into())
                 {
                     // Never to be handled: its start mustn't keep protecting the attempt.
-                    if let worker_message::Message::Started(pb::Started { attempt_id, .. })
-                    | worker_message::Message::Finished(pb::Finished { attempt_id, .. }) =
-                        &unsent
+                    if let WorkerSaid::Round(
+                        RoundMessage::Started(pb::Started { attempt_id, .. })
+                        | RoundMessage::Finished(pb::Finished { attempt_id, .. }),
+                    ) = &unsent
                     {
                         arrivals.start_handled_on(
                             &worker_id,
@@ -362,7 +364,7 @@ impl Hub {
                 queue.push(QueuedResult {
                     worker_id: worker_id.to_owned(),
                     stream: stream.clone(),
-                    message: None,
+                    message: Queued::StreamEnded,
                 });
             }
         });

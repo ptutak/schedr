@@ -19,7 +19,7 @@ use schedr_model::commands::{
 };
 use schedr_model::runner::ErrorSummary;
 use schedr_proto::convert::parsed_file_from_proto;
-use schedr_proto::pb::{self, master_message, worker_message};
+use schedr_proto::pb::{self, master_message};
 use schedr_proto::{PROTOCOL_VERSION, check_worker_version};
 
 use crate::commands::{Applied, CommandError, Commander, parse_connection_job_id};
@@ -34,6 +34,7 @@ use crate::scheduler::{Scheduler, SchedulerError};
 
 pub mod announce;
 pub mod round;
+pub mod said;
 pub mod stream_read;
 pub mod task_api;
 pub(crate) mod triggers;
