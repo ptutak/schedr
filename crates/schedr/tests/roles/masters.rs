@@ -246,7 +246,10 @@ fn one_ui_shows_a_federation_of_standalones_and_a_distributed_deployment() {
         }
         assert!(
             Instant::now() < deadline,
-            "not every deployment's DAG: {page}"
+            "not every deployment's DAG: {page}\nlite:\n{}\npg:\n{}\ndist:\n{}",
+            lite.logs(),
+            pg.logs(),
+            distributed.logs()
         );
         std::thread::sleep(Duration::from_millis(200));
     };

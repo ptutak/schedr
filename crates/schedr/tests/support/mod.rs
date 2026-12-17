@@ -259,6 +259,16 @@ impl Cluster {
                 command.env(name, value);
             }
         }
+        // A migration holds the lease while it runs and ends when a renewal fails: on the short
+        // query limit a loaded machine's write ended `db migrate` (B368), and a standalone that
+        // migrates as it starts, its API already listening (B372). Its limits are a production's,
+        // the worker lease above a deposed holder's lead.
+        if args.contains(&"--migrate") || args == ["db", "migrate"] {
+            command
+                .env("SCHEDR_HIDDEN__DATABASE__QUERY_TIMEOUT", "10s")
+                .env("SCHEDR_HIDDEN__MASTER__LEASE_PERIOD", "30s")
+                .env("SCHEDR_HIDDEN__MASTER__LEASE_TIMEOUT", "60s");
+        }
         if self.ca.is_some() {
             command
                 .env("SCHEDR_CONFIG__TLS__MODE", "app")
@@ -519,24 +529,10 @@ impl Cluster {
         }
     }
 
-    /// Migrates the database, on limits of its own: every test migrates through here.
+    /// Migrates the database, on a migration's limits ([`Self::command`]). Finished, it gives the
+    /// lease back, so the master waits for nothing.
     pub fn migrate(&self) {
-        // The migration holds the lease while it runs and ends when a renewal fails: on the
-        // roles' short query limit a loaded database's renewal ended it (B368). Its own limits
-        // are a production's; a finished migration gives the lease back, so the master waits
-        // for nothing.
-        let output = self
-            .command(&["db", "migrate"])
-            .env("SCHEDR_HIDDEN__DATABASE__QUERY_TIMEOUT", "10s")
-            .env("SCHEDR_HIDDEN__MASTER__LEASE_PERIOD", "30s")
-            // A deposed holder's lead under the worker lease, as every configuration's.
-            .env("SCHEDR_HIDDEN__MASTER__LEASE_TIMEOUT", "60s")
-            .output()
-            .unwrap();
-        let (code, err) = (
-            output.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        );
+        let (code, err) = self.schedr(&["db", "migrate"]);
         assert_eq!(code, 0, "{err}");
     }
 

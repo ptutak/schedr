@@ -55,22 +55,6 @@ step touches their code or the user schedules them.
 |---|---|---|---|---|---|
 | 1 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
 | 2 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
-| 3 | B372: the federation UI test's standalone on SQLite was gone once in a loaded integration run (Suspected) | 1 | low | rare | tests |
-
-## B372: the federation UI test's standalone on SQLite was gone once in a loaded integration run (Suspected)
-
-- **Rating:** severity **low**, probability **rare**, tests (score 1): `one_ui_shows_a_federation_of_standalones_and_a_distributed_deployment` failed once under load: its SQLite standalone couldn't be reached.
-- **Found:** 2026-12-16, in one of five local integration runs of R1.5.2f (passed in the other
-  four): after 60 s the page still said `Unavailable: lite: can't reach the schedr server`, the
-  Postgres standalone and the distributed deployment shown.
-- **Suspected cause:** B368's. The test starts `standalone --migrate` itself, so the migration and
-  the first writes run on the tests' 2 s query limit and 6 s lease, and one write held up past it
-  ends the process (an hour before, `db migrate` in another test ended so, a write at 2.1 s). Not
-  shown: the standalone's log isn't printed when the test fails.
-- **To confirm:** print the three clusters' logs in the assertion; hold the SQLite file's write
-  lock for over 2 s as the standalone starts.
-- **A fix:** the standalones migrate through `Cluster::migrate` first, and the assertion prints
-  their logs.
 
 ## B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7)
 
