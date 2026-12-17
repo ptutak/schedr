@@ -5587,3 +5587,25 @@ sensor refusing its Parcel and returning `NOT_YET` gives nothing back; the mailb
 can't read `unreadable`, no longer `refused`, so the two can't be taken for each other. Found beside
 it and fixed: the run page showed a wait for an event or for a Parcel that ran out of time green, not
 grey, though `wait-steps/steps/timed-out-grey` says grey.
+
+### 2026-12-17: B375, a Parcel published again after it was forgotten ran again; fixed
+
+Codex, reviewing the Go library, found its receiver taking a Parcel as new after it had forgotten it,
+and that schedr does the same. Both remember a Parcel until its sender's deadline and the skew margin
+(`parcels/receipts/tombstones`); after that, whoever can write to the bus and kept a copy could publish
+it again, its signature still holding, and a run took it a second time. A new Parcel whose deadline and
+margin have passed is now refused with a hint, `not_here` (`too_late`): its sender repeats it no more
+and waits for nothing. Security, critical but rare (a trusted bus is written by postmen alone), older than
+the review that found it, so fixed at once. Proposed to the user for the spec: `parcels/receipts/hints`
+says so beside `too_far`.
+
+### 2026-12-17: The Go library (R1.5.2m): what its reviews changed in its API
+
+Built in the shape agreed with the user, one module `github.com/ptutak/schedr/go`. Four things differ from
+the first draft, each because the first let a program do the wrong thing by leaving something out: an
+envelope holds its topic, and a signer and a reader their bus's way of naming topics (`KafkaTopics`,
+`RabbitMQTopics`), so what is on another topic than its own is always dropped; a `parcels.Receiver` has
+the one sender name it receives for; it takes a reply only from the deployment its Parcel went to; a store
+hands out copies. The limits on data are counted as schedr writes it, held to schedr's own vectors. Small
+choices the user may overrule: no tag until they have read the API; the stores in memory only, a database
+being the program's to bring; messages' repeats left to the program, as the guide says.

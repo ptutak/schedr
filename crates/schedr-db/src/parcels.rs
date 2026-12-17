@@ -366,6 +366,9 @@ pub enum NotHere {
     /// Its deadline lies further than `[parcels] longest_wait` from its arrival (decision note
     /// 109): never stored.
     TooFar,
+    /// Its deadline and the clock-skew margin passed: this deployment may have had it and
+    /// forgotten it, so it is never stored as new (B375).
+    TooLate,
 }
 
 impl NotHere {
@@ -379,6 +382,7 @@ impl NotHere {
             Self::NotItsAddressee => "not_its_addressee",
             Self::Unknown => "unknown",
             Self::TooFar => "too_far",
+            Self::TooLate => "too_late",
         }
     }
 }

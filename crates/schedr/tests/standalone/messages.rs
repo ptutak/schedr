@@ -896,18 +896,24 @@ fn two_copies_of_one_postman_start_each_run_once() {
 /// writes the reader), paused as a new DAG is, its depots holding one Parcel per sender; a run
 /// refuses a Parcel whose data says `bad`, with that as why.
 pub(super) fn parcelling(sender: &str, token_dir: &Path) -> Standalone {
+    parcelling_from(sender, "acme/*", token_dir)
+}
+
+/// [`parcelling`], its depot read from `senders`.
+pub(super) fn parcelling_from(sender: &str, senders: &str, token_dir: &Path) -> Standalone {
     let token_file = token_dir.join(format!("{sender}-token"));
     std::fs::write(&token_file, format!("{sender}-postman-token-long-enough")).unwrap();
     let standalone = Standalone::start_configured(
         &[(
             "orders.py",
-            "from schedr import Dag, Depot, ReceivedParcel, dag_ctx, task\n\n\
+            &"from schedr import Dag, Depot, ReceivedParcel, dag_ctx, task\n\n\
              ORDERS = Depot(\"orders\")\n\n\
              @task\ndef ship(order: ReceivedParcel) -> None:\n\
              \x20   if isinstance(order.data, dict) and \"bad\" in order.data:\n\
              \x20       order.refuse(order.data[\"bad\"])\n\n\
              with Dag(\"ship\", trigger=ORDERS.parcels(\"acme/*\")):\n\
-             \x20   ship(dag_ctx.event.data)\n",
+             \x20   ship(dag_ctx.event.data)\n"
+                .replace("acme/*", senders),
         )],
         None,
         &[],

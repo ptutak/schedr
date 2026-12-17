@@ -94,6 +94,8 @@ job: `-f base=<ref>` with a filter, both builds in turn on one runner (docs/03-g
    pre-release, images).
 4. **The release:** the same with `X.Y.Z`, tag `vX.Y.Z`; the user approves the `pypi` environment.
 5. A version commit is pushed at once and `make check` run beside CI; tag when both pass.
+6. **The Go library** (`go/`) has its own versions: when it changed, tag the same commit
+   `go/vA.B.C` (its `go get` reads that tag) and never move it: Go's proxy keeps what it served.
 
 After an upload the version is spent (PyPI refuses a file twice): fix and release the next, or
 another rc. A job failing after it: `gh run rerun <id> --failed`. An image's first push to ghcr.io

@@ -17,6 +17,7 @@ NEEDS = {
     "SCHEDR_TEST_PYTHON": "the Python with schedr installed, e.g. $(pyenv prefix)/bin/python",
     "SCHEDR_TEST_POSTGRES_URL": "an administrative Postgres URL, e.g. postgres://postgres:pw@127.0.0.1:5432/postgres",
     "SCHEDR_TEST_KAFKA": "a Kafka broker's host:port, e.g. 127.0.0.1:9092",
+    "SCHEDR_TEST_GO_PEER": "the Go test program: in go/, `go build -o <file> ./internal/peer`",
     "SCHEDR_TEST_RABBITMQ": "a RabbitMQ broker's URL, e.g. amqp://schedr@127.0.0.1:5672/%2f",
 }
 

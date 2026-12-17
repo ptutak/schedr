@@ -221,6 +221,7 @@ python/
   schedr/           # the Python package: the native API, the runner, schedr.testing
   tests/unit/schedr/    # unit tests mirroring the package: test_<module>.py
   tests/integration/
+go/                 # a Go module: messages and Parcels for programs that aren't schedr
 examples/           # example DAGs with their tests; examples/docs/ for the docs' examples
 schema/             # generated from schedr-model, committed (make schema)
 docs/               # the hand-written pages (02-dags, 03-guide, 05-design, 08-history indexes); the rest generated

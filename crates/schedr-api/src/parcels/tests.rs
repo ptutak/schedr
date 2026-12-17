@@ -14,6 +14,11 @@ use crate::messages::mailbox_router;
 use crate::router;
 use crate::state::{ApiState, Messages};
 
+/// The time these tests' deployments go by, before the deadlines written in them.
+fn today() -> jiff::Timestamp {
+    "2026-12-07T10:00:00Z".parse().unwrap()
+}
+
 /// A deployment sending as `sender`; its DAG `intake` reads the depot `orders` from `acme-us/*`.
 async fn state(sender: Option<&str>, outbox_max: u64) -> ApiState {
     let parcels = crate::state::Parcels {
@@ -39,14 +44,16 @@ async fn state(sender: Option<&str>, outbox_max: u64) -> ApiState {
     )
     .await
     .unwrap();
-    ApiState::new(db, Some("x-forwarded-user".to_owned()))
+    let mut state = ApiState::new(db, Some("x-forwarded-user".to_owned()))
         .with_max_event_size(64)
         .with_messages(Messages {
             sender: sender.map(str::to_owned),
             batch: 3,
             ..Messages::default()
         })
-        .with_parcels(parcels)
+        .with_parcels(parcels);
+    state.clock = today;
+    state
 }
 
 fn mailbox(state: ApiState) -> Router {
@@ -440,7 +447,7 @@ async fn an_answer_lists_the_copies_done() {
 async fn a_deadline_further_than_the_longest_wait_is_refused() {
     let receiving = state(Some("prod-eu"), 10).await;
     let post = mailbox(receiving.clone());
-    let now = jiff::Timestamp::now();
+    let now = today();
     let item = |id: &str, days: i64| {
         json!({"kind": "parcel", "id": id, "federation": "acme-us", "sender": "prod-us",
             "depot": "orders", "data": 1,
@@ -481,7 +488,7 @@ async fn a_reply_to_an_id_two_senders_used_is_refused() {
     let receiving = state(Some("prod-eu"), 10).await;
     let (api, post) = (router(receiving.clone()), mailbox(receiving.clone()));
     let id = "00000000-0000-4000-8000-000000000001";
-    let deadline = jiff::Timestamp::now()
+    let deadline = today()
         .checked_add(jiff::SignedDuration::from_hours(24))
         .unwrap();
     let item = |sender: &str| {

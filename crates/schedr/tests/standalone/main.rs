@@ -19,6 +19,7 @@ use tempfile::TempDir;
 mod code;
 mod dags;
 mod extensions;
+mod go_library;
 mod messages;
 mod notifications;
 mod operations;

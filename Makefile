@@ -10,7 +10,7 @@ endif
 # the integration tests run the binary installed in the environment, rebuilt by the sync.
 unexport UV_NO_SYNC
 
-.PHONY: demo-kind demo-kind-down demo-kind-postman demo-kind-postman-down chaos-kind distributed standalone-clean image-slim image-alpine image-slim-alpine server-image-alpine demo demo-image demo-check demo-down demo-clean help setup fmt fmt-check lint schema schema-check bugs bugs-check undone-check records records-check third-party third-party-check docs docs-dist docs-serve test test-rust test-python test-integration test-ui upgrade-check stressstandalone standalone-separate-ui showcase smoke smoke-musl image server-image image-requirements chart-check pin-check check clean target-size
+.PHONY: demo-kind demo-kind-down demo-kind-postman demo-kind-postman-down chaos-kind distributed standalone-clean image-slim image-alpine image-slim-alpine server-image-alpine demo demo-image demo-check demo-down demo-clean help setup fmt fmt-check lint schema schema-check bugs bugs-check undone-check records records-check third-party third-party-check docs docs-dist docs-serve test test-rust test-python test-go test-integration test-ui upgrade-check stressstandalone standalone-separate-ui showcase smoke smoke-musl image server-image image-requirements chart-check pin-check check clean target-size
 
 help:            ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-12s %s\n",$$1,$$2}'
@@ -66,13 +66,15 @@ setup:           ## Install dev tools, Python dev deps and pre-commit hooks
 	uv sync
 	uv run pre-commit install
 
-fmt:             ## Format Rust and Python code
+fmt:             ## Format Rust, Go and Python code
 	cargo fmt --all
+	gofmt -w go
 	uv run ruff format python examples scripts
 	uv run ruff check --fix python examples scripts
 
 fmt-check:       ## Verify formatting without changing files
 	cargo fmt --all -- --check
+	@test -z "$$(gofmt -l go)" || { echo "not formatted (gofmt -w go):"; gofmt -l go; exit 1; }
 	uv run ruff format --check python examples scripts
 
 # DAG code as authors write it (decision 57): the example DAGs and the typing checks.
@@ -159,7 +161,11 @@ test-rust:       ## Run Rust unit tests with coverage (fails below COVERAGE_MIN)
 test-python:     ## Run Python unit tests with coverage (fails below COVERAGE_MIN)
 	uv run pytest python/tests/unit --cov --cov-report=term-missing --cov-fail-under=$(COVERAGE_MIN)
 
-test: test-rust test-python  ## Run all unit tests
+# The Go library (go/): its own module. go.mod names the Go it needs; an older `go` fetches it.
+test-go:         ## Vet the Go library and run its unit tests, schedr's wire vectors among them
+	cd go && go vet ./... && go vet -tags integration ./... && go test -race ./...
+
+test: test-rust test-python test-go  ## Run all unit tests
 
 test-integration: ## Run integration tests (real processes, the binary; Postgres, Vault, MySQL, MariaDB, Mongo, an SSH server, Kafka and RabbitMQ in containers)
 	@set -e; \
@@ -246,6 +252,10 @@ test-integration: ## Run integration tests (real processes, the binary; Postgres
 	printf schedr > $$keys/rabbitmq-password; \
 	export SCHEDR_TEST_RABBITMQ="amqp://schedr@127.0.0.1:$$rabbit_port/%2f"; \
 	export SCHEDR_TEST_RABBITMQ_PASSWORD_FILE=$$keys/rabbitmq-password; \
+	: "the Go library's federation, and its buses against the brokers"; \
+	(cd go && go build -o $$keys/go-peer ./internal/peer); \
+	export SCHEDR_TEST_GO_PEER=$$keys/go-peer; \
+	(cd go && go test -tags integration -count=1 ./bus/...); \
 	cargo nextest run --workspace -E 'kind(test) & not binary(stress)'; \
 	: "several processes; the tests sharing the containers' names stay on one (xdist_group)"; \
 	uv run pytest python/tests/integration examples -n $(PYTEST_WORKERS) --dist loadgroup

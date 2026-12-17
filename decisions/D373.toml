@@ -14,4 +14,4 @@ the reader's documentation is `docs/`.
 history = "JOURNAL.md#D373"
 step = "n/a"
 code = ["scripts/records.py::design_blocks", "scripts/records.py::generated_page"]
-checked = 2026-12-03
+checked = 2026-12-17

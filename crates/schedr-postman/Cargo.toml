@@ -38,6 +38,7 @@ uuid.workspace = true
 axum.workspace = true
 pretty_assertions.workspace = true
 rstest.workspace = true
+schedr-db.workspace = true
 tempfile.workspace = true
 schedr-tls = { workspace = true, features = ["testing"] }
 

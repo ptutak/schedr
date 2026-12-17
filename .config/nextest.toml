@@ -29,7 +29,7 @@ filter = "(package(schedr-db) & binary(postgres)) | (package(schedr) & (binary(l
 setup = "needs-postgres"
 
 [scripts.setup.needs-buses]
-command = "sh -c 'python3 scripts/test_env.py SCHEDR_TEST_KAFKA && python3 scripts/test_env.py SCHEDR_TEST_RABBITMQ'"
+command = "sh -c 'python3 scripts/test_env.py SCHEDR_TEST_KAFKA && python3 scripts/test_env.py SCHEDR_TEST_RABBITMQ && python3 scripts/test_env.py SCHEDR_TEST_GO_PEER'"
 # Shown when it fails: what to run instead.
 capture-stderr = true
 

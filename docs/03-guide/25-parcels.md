@@ -88,6 +88,7 @@ federation's whole membership, so only presence is proven; the next repeat tries
 |---|---|
 | `not here` | The addressed deployment has no such depot, no reader of it accepting the sender, or, for a reply, no longer keeps the Parcel answered. |
 | `too_far` | The Parcel's deadline lies further than `[parcels] longest_wait` (7 days) and a clock-skew margin from its arrival; it isn't stored. |
+| `too_late` | It is new here, but its deadline and the margin have passed: this deployment may have had it and forgotten it, so it isn't taken again. |
 | `full` | Every DAG reading the depot holds its cap of that sender's copies. |
 
 A word a newer version adds is kept as a hint, with its reason, and ends no wait. A deployment

@@ -3656,3 +3656,36 @@ async fn a_refusal_of_an_attempt_no_longer_open_is_none() {
         .unwrap();
     assert_eq!(marked, None);
 }
+
+/// B375: a Parcel whose copy someone kept, published again (its signature still holds) after it was
+/// read and forgotten, was stored as new and ran again. Past its deadline and the skew margin a
+/// new one is refused (`too_late`): its sender repeats it no more, and waits for nothing.
+#[tokio::test]
+async fn a_parcel_past_its_deadline_is_never_stored_as_new() {
+    let db = db().await;
+    dag_reads(&db, "intake", "orders", ReadBy::All).await;
+    let data = json!(1);
+    let item = arriving(
+        ID,
+        Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        },
+    );
+    let arrives = async |now: &str| {
+        db.receive_parcels(std::slice::from_ref(&item), ts(now), cap(10), SKEW)
+            .await
+            .unwrap()
+            .remove(0)
+    };
+    assert_eq!(arrives("2026-12-07T10:00:00Z").await, Answer::delivered());
+    copy_state(&db, "intake", "read").await;
+    // Its deadline is 11:00, the margin an hour: forgotten from 12:00 on, and taken no more.
+    let gone = ts("2026-12-07T12:00:00Z");
+    assert_eq!(db.forget_received_parcels(gone, 10).await.unwrap(), 1);
+    let late = Answer::NotHere(NotHere::TooLate);
+    assert_eq!(arrives("2026-12-07T12:00:00Z").await, late);
+    assert_eq!(arrives("2026-12-09T00:00:00Z").await, late);
+    // Late within the margin, it is still taken: the two clocks may differ.
+    assert_eq!(arrives("2026-12-07T11:59:59Z").await, Answer::delivered());
+}

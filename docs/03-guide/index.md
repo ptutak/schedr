@@ -37,4 +37,5 @@ Read [Overview](01-overview.md) first; the other pages each go into one part.
 23-trust
 24-messages
 25-parcels
+26-go-library
 ```

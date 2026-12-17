@@ -179,7 +179,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 | D557 | 2026-12-15 | user | built R1.5.2o | parcels | Parcels and receipts: refused, a reading run's explicit refusal of its copy |
 | D556 | 2026-12-15 | user | built R1.5.2n | messages | Messages, Parcels and replies carry annotations for programs on the bus; the receiving postman terminates them |
 | D555 | 2026-12-15 | user | dropped | parcels | Depot names may hold # and : ; the release becomes 1.6.0 |
-| D554 | 2026-12-14 | user | planned (R1.5.2m) | messages | Messages and Parcels on a bus are a contract: JSON with signed headers, no version field, changed only additively |
+| D554 | 2026-12-14 | user | built R1.5.2m | messages | Messages and Parcels on a bus are a contract: JSON with signed headers, no version field, changed only additively |
 | D553 | 2026-12-14 | user | built R1.5.2b | messages | The postman binary ends with _exit, the one unsafe block of schedr-exit (B359) |
 | D552 | 2026-12-14 | user | built R1.5.2b | development | Unit-test coverage is the same on every run: racy branches get tests of their own, property tests a fixed seed |
 | D551 | 2026-12-11 | user | built M5.5f | ui-cli | The UI shows what a DAG takes from other deployments: messages and Parcels |

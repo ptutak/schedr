@@ -1219,6 +1219,7 @@ async fn an_unheard_message_counts_once_its_ack_went() {
 
 mod buses;
 mod parcels;
+mod vectors;
 
 /// Decision notes 90, 94 and 95: the report goes with a fetch to each deployment whose outbox
 /// answered, one another copy holds too (agy's review of M5.4f), counting what was taken and

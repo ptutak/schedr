@@ -4217,6 +4217,7 @@ dependencies = [
  "rustls",
  "schedr-api",
  "schedr-config",
+ "schedr-db",
  "schedr-model",
  "schedr-tls",
  "serde",

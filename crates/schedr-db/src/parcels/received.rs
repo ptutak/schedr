@@ -265,7 +265,7 @@ impl Database {
     /// copy for each DAG whose reader does, unless one of them holds `cap` copies of that sender
     /// (`full`, nothing pushed out); a reply when the Parcel it answers is this deployment's, its
     /// run still going, and it comes from that Parcel's addressee, one copy for the run's DAG.
-    /// A new one whose deadline lies too far is refused (`too_far`); one already here is
+    /// A new one whose deadline lies too far is refused (`too_far`), or too long ago (`too_late`); one already here is
     /// answered whatever its deadline. Each is remembered until its deadline and the skew margin
     /// (`deadlines`).
     ///
@@ -319,6 +319,16 @@ impl Database {
                         // review of M5.5c: a repeat after the limit was lowered got `too_far`).
                         if !matches!(item.what, Incoming::Probe) && item.deadline > furthest {
                             answers.push(Answer::NotHere(NotHere::TooFar));
+                            continue;
+                        }
+                        // As `forget_received_parcels` forgets: one it may have forgotten is
+                        // never new again, whoever published it again (B375).
+                        let keep_until = item
+                            .deadline
+                            .checked_add(deadlines.skew)
+                            .unwrap_or(Timestamp::MAX);
+                        if !matches!(item.what, Incoming::Probe) && keep_until <= now {
+                            answers.push(Answer::NotHere(NotHere::TooLate));
                             continue;
                         }
                         let (depot, reply_to, box_run, data, read_by, dags) = match &item.what {
@@ -428,10 +438,6 @@ impl Database {
                                 )
                             }
                         };
-                        let keep_until = item
-                            .deadline
-                            .checked_add(deadlines.skew)
-                            .unwrap_or(Timestamp::MAX);
                         let inserted = crate::query::query(sql(backend, INSERT_PARCEL))
                             .bind(item.id)
                             .bind(depot)

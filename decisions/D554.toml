@@ -12,8 +12,9 @@ ignore, never the bytes signed today), pinned by test vectors from the Rust side
 '''
 history = "JOURNAL.md#D554"  # <a id="D554"></a> starts its JOURNAL.md entry
 step = "R1.5.2m"  # the plan step that builds it; "later"; "n/a" for a rule
-code = []
+code = ["go/envelope.go", "go/testdata/wire.json", "crates/schedr-postman/src/round/tests/vectors.rs"]
 changes = ["messages/bus/wire"]
 diff = [
   "+- `messages/bus/wire` [decided R1.5.2m] (D554): A message or Parcel on a bus is a JSON payload with `schedr-*` headers and an Ed25519 signature over `signed_bytes`. That format is a contract other programs may implement (the Go library, `go/`): it has no version field and changes only additively, a new header or field old readers ignore, never the bytes signed today; test vectors from the Rust side pin it for every implementation.",
 ]
+checked = 2026-12-17

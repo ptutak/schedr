@@ -1,0 +1,1643 @@
+{
+  "about": "Written by schedr itself (crates/schedr-postman/src/round/tests/vectors.rs): don't edit. The reader is federation acme's postman acme-postman, its key own, trusting peer as federation other.",
+  "envelopes": [
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "eLNx2mj9cM+4k3VsyZN6NLYHYta230Oavcsgmu69HQjguGx2Pzvxgx7Mwe6m4umbSuXgqZImj2DDwcFwlwiuDg=="
+      },
+      "name": "a message",
+      "opened": {
+        "from": "other/prod-eu",
+        "message": {
+          "at": "2026-12-17T10:00:00.5Z",
+          "data": {
+            "n": 1
+          },
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "key": "o-1",
+          "name": "orders.paid"
+        },
+        "own": false,
+        "unverified": null
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9",
+      "sealed": true,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAB7eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9AAAAAAAAAA1zY2hlZHItb3JkZXJz",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "q1aeJ/TGdIw34Q73oAI2Rop1rqBsYjm0kjdDMrEewhCpdK+WEkKnvUQ9SQZnNf/4rMNsOXxQBGFIplKN/15gBg=="
+      },
+      "name": "an annotated message",
+      "opened": {
+        "from": "other/prod-eu",
+        "message": {
+          "at": "2026-12-17T10:00:00.5Z",
+          "data": {
+            "n": 1
+          },
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "key": "o-1",
+          "name": "orders.paid"
+        },
+        "own": false,
+        "unverified": null
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiIsImFubm90YXRpb25zIjp7ImhvcCI6IjEiLCJ0cmFjZS5pZCI6ImFiw6k8Jj4ifX0=",
+      "sealed": true,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAACqeyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiIsImFubm90YXRpb25zIjp7ImhvcCI6IjEiLCJ0cmFjZS5pZCI6ImFiw6k8Jj4ifX0AAAAAAAAADXNjaGVkci1vcmRlcnM=",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "eLNx2mj9cM+4k3VsyZN6NLYHYta230Oavcsgmu69HQjguGx2Pzvxgx7Mwe6m4umbSuXgqZImj2DDwcFwlwiuDg=="
+      },
+      "name": "a message moved to another topic",
+      "opened": {
+        "dropped": "misplaced"
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAB7eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9AAAAAAAAAA5zY2hlZHItcmVmdW5kcw==",
+      "topic": "schedr-refunds"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "ljaMedVxEDo5/tTzxks/w0+MUufLTtheiIbQl8KYZ02F1c3dqYHFeZ8oB74UHEf43sXJDWk9pZLaoG5M3sJGDQ=="
+      },
+      "name": "a message signed for another topic",
+      "opened": {
+        "dropped": "misplaced"
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAB7eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9AAAAAAAAAA5zY2hlZHItcmVmdW5kcw==",
+      "topic": "schedr-refunds"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "maNY3xu6dMaj3sdg4k+Lhtn8xdqxNJIbqmWH/Ah57ChLSR4VYIOyxDL3ESCU9LMFC/z2b/2kFfwIRdp1srM+CQ=="
+      },
+      "name": "a message on a reserved topic",
+      "opened": {
+        "dropped": "misplaced"
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAB7eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9AAAAAAAAABJzY2hlZHItLnBvc3Qub3RoZXI=",
+      "topic": "schedr-.post.other"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-us",
+        "schedr-signature": "eLNx2mj9cM+4k3VsyZN6NLYHYta230Oavcsgmu69HQjguGx2Pzvxgx7Mwe6m4umbSuXgqZImj2DDwcFwlwiuDg=="
+      },
+      "name": "a message changed on its way",
+      "opened": {
+        "from": null,
+        "message": {
+          "at": "2026-12-17T10:00:00.5Z",
+          "data": {
+            "n": 1
+          },
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "key": "o-1",
+          "name": "orders.paid"
+        },
+        "own": false,
+        "unverified": "bad_signature"
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC11cwAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAB7eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9AAAAAAAAAA1zY2hlZHItb3JkZXJz",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu"
+      },
+      "name": "a message with no signature",
+      "opened": {
+        "from": null,
+        "message": {
+          "at": "2026-12-17T10:00:00.5Z",
+          "data": {
+            "n": 1
+          },
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "key": "o-1",
+          "name": "orders.paid"
+        },
+        "own": false,
+        "unverified": "unsigned"
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAB7eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9AAAAAAAAAA1zY2hlZHItb3JkZXJz",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "b62e867fa2f33afe62d5d6b1642e1621d543307846b2a57b897e710919b76709",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "vEq4JlqekRwqukmpJgDqrM2lkTWVCbgQUcZRbvCvJQcxBTwWqOGwO5NdcI8UhWVjgMxg5eOhOiXuthBUv4pJBw=="
+      },
+      "name": "a message of a key nobody lists",
+      "opened": {
+        "from": null,
+        "message": {
+          "at": "2026-12-17T10:00:00.5Z",
+          "data": {
+            "n": 1
+          },
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "key": "o-1",
+          "name": "orders.paid"
+        },
+        "own": false,
+        "unverified": "unknown_key"
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAB7eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9AAAAAAAAAA1zY2hlZHItb3JkZXJz",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "third",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "0zA0peirwSwagG0OQEx/xHppmIwIt+YLRgp0QxyFg6OyPzxBl22jRD4Wwq2O1HI4FJ7ZFt0HiT1CT2PMuYYDDQ=="
+      },
+      "name": "a message as another federation",
+      "opened": {
+        "from": null,
+        "message": {
+          "at": "2026-12-17T10:00:00.5Z",
+          "data": {
+            "n": 1
+          },
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "key": "o-1",
+          "name": "orders.paid"
+        },
+        "own": false,
+        "unverified": "other_federation"
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAV0aGlyZAAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAB7eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9AAAAAAAAAA1zY2hlZHItb3JkZXJz",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "acme",
+        "schedr-key-id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "schedr-postman": "acme-postman",
+        "schedr-sender": "prod-us",
+        "schedr-signature": "9+Ou2wESHEJajMHUDv94CyD3wYf0MzQ9boAeWfUAsV1TDgYsaLyKDp09aD4OYMteb6Pw2MipWCzBgJBKT4rVBg=="
+      },
+      "name": "its own message",
+      "opened": {
+        "dropped": "own"
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9",
+      "sealed": true,
+      "signed": "AAAAAAAAAARhY21lAAAAAAAAAAdwcm9kLXVzAAAAAAAAAAxhY21lLXBvc3RtYW4AAAAAAAAAe3siaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJuYW1lIjoib3JkZXJzLnBhaWQiLCJrZXkiOiJvLTEiLCJkYXRhIjp7Im4iOjF9LCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDAuNVoifQAAAAAAAAANc2NoZWRyLW9yZGVycw==",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "acme",
+        "schedr-key-id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "schedr-postman": "acme-second",
+        "schedr-sender": "prod-us",
+        "schedr-signature": "nc6IqG3GdbgXnKW9PQjTd36Q894Dp6xiHFdLmP5Rfeg24LBZDdUdNqVgZ/L66vdgR6vZUJMLueTHf735QTAqDw=="
+      },
+      "name": "a message of its federation's other postman",
+      "opened": {
+        "from": "acme/prod-us",
+        "message": {
+          "at": "2026-12-17T10:00:00.5Z",
+          "data": {
+            "n": 1
+          },
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "key": "o-1",
+          "name": "orders.paid"
+        },
+        "own": true,
+        "unverified": null
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAARhY21lAAAAAAAAAAdwcm9kLXVzAAAAAAAAAAthY21lLXNlY29uZAAAAAAAAAB7eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6Im8tMSIsImRhdGEiOnsibiI6MX0sImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC41WiJ9AAAAAAAAAA1zY2hlZHItb3JkZXJz",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "NSnxw+4mbIyCEteug2Cn5QL4d7utExRzSsiFvgu6XM3cP0eM4xtlKbdKT8TVohBXOndvZ2HGbryVoCTeOU5bCQ=="
+      },
+      "name": "a message with a field not known",
+      "opened": {
+        "from": "other/prod-eu",
+        "message": {
+          "at": "2026-12-17T10:00:00Z",
+          "data": null,
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "key": "k",
+          "name": "orders"
+        },
+        "own": false,
+        "unverified": null
+      },
+      "payload": "eyJuZXdlciI6eyJhbnkiOjF9LCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMiLCJrZXkiOiJrIiwiYXQiOiIyMDI2LTEyLTE3VDEwOjAwOjAwWiJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAB1eyJuZXdlciI6eyJhbnkiOjF9LCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMiLCJrZXkiOiJrIiwiYXQiOiIyMDI2LTEyLTE3VDEwOjAwOjAwWiJ9AAAAAAAAAA1zY2hlZHItb3JkZXJz",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "p3+G7N2fGkZBe/9cotgyFRrGVK4BoOfcY+wL8dl1N0JA62y15Apqg25HXwzUi6vWBcGo+3STB1fTj7qRkGHkAg=="
+      },
+      "name": "a message with a number too large",
+      "opened": {
+        "dropped": "malformed"
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6ImsiLCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDBaIiwiZGF0YSI6MWU0MDB9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAB1eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6ImsiLCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDBaIiwiZGF0YSI6MWU0MDB9AAAAAAAAAA1zY2hlZHItb3JkZXJz",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "JXI69sWYEQh2w2uAIIA52t8RF4YQln8gkP9WicaVv+UowmgmDVdoZxrB5t1zL7c0ASz/lfC9029sYn/hagnWCw=="
+      },
+      "name": "a message with data of the most levels",
+      "opened": {
+        "from": "other/prod-eu",
+        "message": {
+          "at": "2026-12-17T10:00:00Z",
+          "data": [
+            [
+              [
+                [
+                  [
+                    [
+                      [
+                        [
+                          [
+                            [
+                              [
+                                [
+                                  [
+                                    [
+                                      [
+                                        [
+                                          [
+                                            [
+                                              [
+                                                [
+                                                  [
+                                                    [
+                                                      [
+                                                        [
+                                                          [
+                                                            [
+                                                              [
+                                                                [
+                                                                  [
+                                                                    [
+                                                                      [
+                                                                        [
+                                                                          [
+                                                                            [
+                                                                              [
+                                                                                [
+                                                                                  [
+                                                                                    [
+                                                                                      [
+                                                                                        [
+                                                                                          [
+                                                                                            [
+                                                                                              [
+                                                                                                [
+                                                                                                  [
+                                                                                                    [
+                                                                                                      [
+                                                                                                        [
+                                                                                                          [
+                                                                                                            [
+                                                                                                              [
+                                                                                                                [
+                                                                                                                  [
+                                                                                                                    [
+                                                                                                                      [
+                                                                                                                        [
+                                                                                                                          [
+                                                                                                                            [
+                                                                                                                              [
+                                                                                                                                [
+                                                                                                                                  [
+                                                                                                                                    [
+                                                                                                                                      [
+                                                                                                                                        [
+                                                                                                                                          [
+                                                                                                                                            [
+                                                                                                                                              [
+                                                                                                                                                [
+                                                                                                                                                  [
+                                                                                                                                                    [
+                                                                                                                                                      [
+                                                                                                                                                        [
+                                                                                                                                                          [
+                                                                                                                                                            [
+                                                                                                                                                              [
+                                                                                                                                                                [
+                                                                                                                                                                  [
+                                                                                                                                                                    [
+                                                                                                                                                                      [
+                                                                                                                                                                        [
+                                                                                                                                                                          [
+                                                                                                                                                                            [
+                                                                                                                                                                              [
+                                                                                                                                                                                [
+                                                                                                                                                                                  [
+                                                                                                                                                                                    [
+                                                                                                                                                                                      [
+                                                                                                                                                                                        [
+                                                                                                                                                                                          [
+                                                                                                                                                                                            [
+                                                                                                                                                                                              [
+                                                                                                                                                                                                [
+                                                                                                                                                                                                  [
+                                                                                                                                                                                                    [
+                                                                                                                                                                                                      [
+                                                                                                                                                                                                        [
+                                                                                                                                                                                                          [
+                                                                                                                                                                                                            [
+                                                                                                                                                                                                              [
+                                                                                                                                                                                                                [
+                                                                                                                                                                                                                  [
+                                                                                                                                                                                                                    [
+                                                                                                                                                                                                                      [
+                                                                                                                                                                                                                        [
+                                                                                                                                                                                                                          [
+                                                                                                                                                                                                                            [
+                                                                                                                                                                                                                              [
+                                                                                                                                                                                                                                [
+                                                                                                                                                                                                                                  [
+                                                                                                                                                                                                                                    [
+                                                                                                                                                                                                                                      [
+                                                                                                                                                                                                                                        [
+                                                                                                                                                                                                                                          [
+                                                                                                                                                                                                                                            [
+                                                                                                                                                                                                                                              [
+                                                                                                                                                                                                                                                [
+                                                                                                                                                                                                                                                  [
+                                                                                                                                                                                                                                                    [
+                                                                                                                                                                                                                                                      [
+                                                                                                                                                                                                                                                        [
+                                                                                                                                                                                                                                                          [
+                                                                                                                                                                                                                                                            [
+                                                                                                                                                                                                                                                              [
+                                                                                                                                                                                                                                                                [
+                                                                                                                                                                                                                                                                  [
+                                                                                                                                                                                                                                                                    []
+                                                                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                                                                ]
+                                                                                                                                                                                                                                                              ]
+                                                                                                                                                                                                                                                            ]
+                                                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                                                        ]
+                                                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                                                    ]
+                                                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                                                ]
+                                                                                                                                                                                                                                              ]
+                                                                                                                                                                                                                                            ]
+                                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                                        ]
+                                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                                    ]
+                                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                                ]
+                                                                                                                                                                                                                              ]
+                                                                                                                                                                                                                            ]
+                                                                                                                                                                                                                          ]
+                                                                                                                                                                                                                        ]
+                                                                                                                                                                                                                      ]
+                                                                                                                                                                                                                    ]
+                                                                                                                                                                                                                  ]
+                                                                                                                                                                                                                ]
+                                                                                                                                                                                                              ]
+                                                                                                                                                                                                            ]
+                                                                                                                                                                                                          ]
+                                                                                                                                                                                                        ]
+                                                                                                                                                                                                      ]
+                                                                                                                                                                                                    ]
+                                                                                                                                                                                                  ]
+                                                                                                                                                                                                ]
+                                                                                                                                                                                              ]
+                                                                                                                                                                                            ]
+                                                                                                                                                                                          ]
+                                                                                                                                                                                        ]
+                                                                                                                                                                                      ]
+                                                                                                                                                                                    ]
+                                                                                                                                                                                  ]
+                                                                                                                                                                                ]
+                                                                                                                                                                              ]
+                                                                                                                                                                            ]
+                                                                                                                                                                          ]
+                                                                                                                                                                        ]
+                                                                                                                                                                      ]
+                                                                                                                                                                    ]
+                                                                                                                                                                  ]
+                                                                                                                                                                ]
+                                                                                                                                                              ]
+                                                                                                                                                            ]
+                                                                                                                                                          ]
+                                                                                                                                                        ]
+                                                                                                                                                      ]
+                                                                                                                                                    ]
+                                                                                                                                                  ]
+                                                                                                                                                ]
+                                                                                                                                              ]
+                                                                                                                                            ]
+                                                                                                                                          ]
+                                                                                                                                        ]
+                                                                                                                                      ]
+                                                                                                                                    ]
+                                                                                                                                  ]
+                                                                                                                                ]
+                                                                                                                              ]
+                                                                                                                            ]
+                                                                                                                          ]
+                                                                                                                        ]
+                                                                                                                      ]
+                                                                                                                    ]
+                                                                                                                  ]
+                                                                                                                ]
+                                                                                                              ]
+                                                                                                            ]
+                                                                                                          ]
+                                                                                                        ]
+                                                                                                      ]
+                                                                                                    ]
+                                                                                                  ]
+                                                                                                ]
+                                                                                              ]
+                                                                                            ]
+                                                                                          ]
+                                                                                        ]
+                                                                                      ]
+                                                                                    ]
+                                                                                  ]
+                                                                                ]
+                                                                              ]
+                                                                            ]
+                                                                          ]
+                                                                        ]
+                                                                      ]
+                                                                    ]
+                                                                  ]
+                                                                ]
+                                                              ]
+                                                            ]
+                                                          ]
+                                                        ]
+                                                      ]
+                                                    ]
+                                                  ]
+                                                ]
+                                              ]
+                                            ]
+                                          ]
+                                        ]
+                                      ]
+                                    ]
+                                  ]
+                                ]
+                              ]
+                            ]
+                          ]
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ],
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "key": "k",
+          "name": "orders.paid"
+        },
+        "own": false,
+        "unverified": null
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6ImsiLCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDBaIiwiZGF0YSI6W1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dfQ==",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAFseyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6ImsiLCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDBaIiwiZGF0YSI6W1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dfQAAAAAAAAANc2NoZWRyLW9yZGVycw==",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "dG/1/FOPYHG782Kr3bLz35WDniCCeKVXifuNRUTx1ErnQ6BuQ9dBnxEEOfrRxVK6xhVkhPe7s58A0GzTVAmeAg=="
+      },
+      "name": "a message with data of one level more",
+      "opened": {
+        "dropped": "malformed"
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6ImsiLCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDBaIiwiZGF0YSI6W1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW11dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV19",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAFueyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsIm5hbWUiOiJvcmRlcnMucGFpZCIsImtleSI6ImsiLCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDBaIiwiZGF0YSI6W1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW11dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV19AAAAAAAAAA1zY2hlZHItb3JkZXJz",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "OKtMFys2LnsqGfthOKaTout757zmsJdbLseOBsgXmHfznm575gz++WtLIszleE3lXxEa4K25PnOBhML7m69BDw=="
+      },
+      "name": "what isn't a message",
+      "opened": {
+        "dropped": "malformed"
+      },
+      "payload": "WzFd",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAADWzFdAAAAAAAAAA1zY2hlZHItb3JkZXJz",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "parcel",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "6LzOK1q4MMrhVpwcLMkSRJe+NFqbRjtDi9tsULUvjlVpd1efpkz4IDsCDAjtgjKKnsP/zn3aG2o6+5MlBd5VDQ=="
+      },
+      "name": "a Parcel",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "data": {
+            "none": null,
+            "numbers": [
+              0,
+              -1,
+              1.5,
+              12345678901234567890
+            ],
+            "text": "\u0001\b\f\n\"\\/<>&é😀"
+          },
+          "deadline": "2026-12-18T10:00:00Z",
+          "depot": "orders.eu",
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "in_reply_to": "0193a000-0000-7000-8000-000000000002",
+          "key": "o-1",
+          "kind": "parcel",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJraW5kIjoicGFyY2VsIiwiaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJ0b19mZWRlcmF0aW9uIjoiYWNtZSIsInRvX3NlbmRlciI6InByb2QtdXMiLCJkZXBvdCI6Im9yZGVycy5ldSIsImtleSI6Im8tMSIsImluX3JlcGx5X3RvIjoiMDE5M2EwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwiZGF0YSI6eyJub25lIjpudWxsLCJudW1iZXJzIjpbMCwtMSwxLjUsMTIzNDU2Nzg5MDEyMzQ1Njc4OTBdLCJ0ZXh0IjoiXHUwMDAxXGJcZlxuXCJcXC88PiZ/w6nwn5iAIn0sImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoiLCJhbm5vdGF0aW9ucyI6eyJob3AiOiIxIiwidHJhY2UuaWQiOiJhYsOpPCY+In19",
+      "sealed": true,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAF0eyJraW5kIjoicGFyY2VsIiwiaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJ0b19mZWRlcmF0aW9uIjoiYWNtZSIsInRvX3NlbmRlciI6InByb2QtdXMiLCJkZXBvdCI6Im9yZGVycy5ldSIsImtleSI6Im8tMSIsImluX3JlcGx5X3RvIjoiMDE5M2EwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwiZGF0YSI6eyJub25lIjpudWxsLCJudW1iZXJzIjpbMCwtMSwxLjUsMTIzNDU2Nzg5MDEyMzQ1Njc4OTBdLCJ0ZXh0IjoiXHUwMDAxXGJcZlxuXCJcXC88PiZ/w6nwn5iAIn0sImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoiLCJhbm5vdGF0aW9ucyI6eyJob3AiOiIxIiwidHJhY2UuaWQiOiJhYsOpPCY+In19AAAAAAAAABFzY2hlZHItLnBvc3QuYWNtZQAAAAAAAAAGcGFyY2Vs",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "parcel",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "LERALXyc0i8850Gye1EXCHln/W7FbWdb5dwrh0g5W/ZH/dYiFuDsbdfxRsmcgPE0tEA9EgtdC6zBAcnkeZh9Aw=="
+      },
+      "name": "a Parcel with fields not known",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "data": {
+            "none": null,
+            "numbers": [
+              0,
+              -1,
+              1.5,
+              12345678901234567890
+            ],
+            "text": "\u0001\b\f\n\"\\/<>&é😀"
+          },
+          "deadline": "2026-12-18T10:00:00Z",
+          "depot": "orders.eu",
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "in_reply_to": "0193a000-0000-7000-8000-000000000002",
+          "key": "o-1",
+          "kind": "parcel",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJhbm5vdGF0aW9ucyI6eyJvZiBhbnkiOjN9LCJkYXRhIjp7Im5vbmUiOm51bGwsIm51bWJlcnMiOlswLC0xLDEuNSwxMjM0NTY3ODkwMTIzNDU2Nzg5MF0sInRleHQiOiJcdTAwMDFcYlxmXG5cIlxcLzw+Jn/DqfCfmIAifSwiZGVhZGxpbmUiOiIyMDI2LTEyLTE4VDEwOjAwOjAwWiIsImRlcG90Ijoib3JkZXJzLmV1IiwiaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJpbl9yZXBseV90byI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMiIsImtleSI6Im8tMSIsImtpbmQiOiJwYXJjZWwiLCJuZXdlciI6eyJhbnkiOlsidGhpbmciXX0sInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAF6eyJhbm5vdGF0aW9ucyI6eyJvZiBhbnkiOjN9LCJkYXRhIjp7Im5vbmUiOm51bGwsIm51bWJlcnMiOlswLC0xLDEuNSwxMjM0NTY3ODkwMTIzNDU2Nzg5MF0sInRleHQiOiJcdTAwMDFcYlxmXG5cIlxcLzw+Jn/DqfCfmIAifSwiZGVhZGxpbmUiOiIyMDI2LTEyLTE4VDEwOjAwOjAwWiIsImRlcG90Ijoib3JkZXJzLmV1IiwiaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJpbl9yZXBseV90byI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMiIsImtleSI6Im8tMSIsImtpbmQiOiJwYXJjZWwiLCJuZXdlciI6eyJhbnkiOlsidGhpbmciXX0sInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyJ9AAAAAAAAABFzY2hlZHItLnBvc3QuYWNtZQAAAAAAAAAGcGFyY2Vs",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "parcel",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "4YOi6lHI0C+Dqb6iloL3tpYOXGuG/YaPn8yrmQ00GO0TozHyhz+b8KDfDo19JQ/Z8CWWmKlz34l0EmfDJdD5Bg=="
+      },
+      "name": "a Parcel of the least",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "data": null,
+          "deadline": "2026-12-18T10:00:00Z",
+          "depot": "orders.eu",
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "kind": "parcel",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJraW5kIjoicGFyY2VsIiwiaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJ0b19mZWRlcmF0aW9uIjoiYWNtZSIsInRvX3NlbmRlciI6InByb2QtdXMiLCJkZXBvdCI6Im9yZGVycy5ldSIsImRhdGEiOm51bGwsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQ==",
+      "sealed": true,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAACseyJraW5kIjoicGFyY2VsIiwiaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJ0b19mZWRlcmF0aW9uIjoiYWNtZSIsInRvX3NlbmRlciI6InByb2QtdXMiLCJkZXBvdCI6Im9yZGVycy5ldSIsImRhdGEiOm51bGwsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQAAAAAAAAARc2NoZWRyLS5wb3N0LmFjbWUAAAAAAAAABnBhcmNlbA==",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "reply",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "AuSnVpmzZT+fX4dgzpCR+3MdccQXabs+e74wb4a0VUZSOlbzZk0bevwF6L9vXgefi9paUnNYFuD6XaWCuBBfDA=="
+      },
+      "name": "a reply",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "data": {
+            "ok": true
+          },
+          "deadline": "2026-12-18T10:00:00Z",
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "in_reply_to": "0193a000-0000-7000-8000-000000000002",
+          "key": "o-1",
+          "kind": "reply",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJraW5kIjoicmVwbHkiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImluX3JlcGx5X3RvIjoiMDE5M2EwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwia2V5Ijoiby0xIiwiZGF0YSI6eyJvayI6dHJ1ZX0sImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoiLCJhbm5vdGF0aW9ucyI6eyJob3AiOiIxIiwidHJhY2UuaWQiOiJhYsOpPCY+In19",
+      "sealed": true,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAEOeyJraW5kIjoicmVwbHkiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImluX3JlcGx5X3RvIjoiMDE5M2EwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwia2V5Ijoiby0xIiwiZGF0YSI6eyJvayI6dHJ1ZX0sImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoiLCJhbm5vdGF0aW9ucyI6eyJob3AiOiIxIiwidHJhY2UuaWQiOiJhYsOpPCY+In19AAAAAAAAABFzY2hlZHItLnBvc3QuYWNtZQAAAAAAAAAFcmVwbHk=",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "reply",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "KdKeiiT5zjaxdA2asaCHhtWH5S32x5tKTbARu2MU/jkVl1yyhsk9YOeZ2CTs34/j8Z5/eb2zqn6K6ET9ynSMBg=="
+      },
+      "name": "a reply with fields not known",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "data": {
+            "ok": true
+          },
+          "deadline": "2026-12-18T10:00:00Z",
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "in_reply_to": "0193a000-0000-7000-8000-000000000002",
+          "key": "o-1",
+          "kind": "reply",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJhbm5vdGF0aW9ucyI6eyJvZiBhbnkiOjN9LCJkYXRhIjp7Im9rIjp0cnVlfSwiZGVhZGxpbmUiOiIyMDI2LTEyLTE4VDEwOjAwOjAwWiIsImlkIjoiMDE5M2EwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiaW5fcmVwbHlfdG8iOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJrZXkiOiJvLTEiLCJraW5kIjoicmVwbHkiLCJuZXdlciI6eyJhbnkiOlsidGhpbmciXX0sInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAEUeyJhbm5vdGF0aW9ucyI6eyJvZiBhbnkiOjN9LCJkYXRhIjp7Im9rIjp0cnVlfSwiZGVhZGxpbmUiOiIyMDI2LTEyLTE4VDEwOjAwOjAwWiIsImlkIjoiMDE5M2EwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiaW5fcmVwbHlfdG8iOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJrZXkiOiJvLTEiLCJraW5kIjoicmVwbHkiLCJuZXdlciI6eyJhbnkiOlsidGhpbmciXX0sInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyJ9AAAAAAAAABFzY2hlZHItLnBvc3QuYWNtZQAAAAAAAAAFcmVwbHk=",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "probe",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "W5nHZKU+dQ1Erm4kRPLk35/Fhu512s1KyAnTvzwAGrEuY1gpwhR9F4PXMVXUjc7BqbAkMQB0zkzwHu0Yyvn2Cg=="
+      },
+      "name": "a probe",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "deadline": "2026-12-18T10:00:00Z",
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "kind": "probe",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQ==",
+      "sealed": true,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAACLeyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQAAAAAAAAARc2NoZWRyLS5wb3N0LmFjbWUAAAAAAAAABXByb2Jl",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "probe",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "W+bZo097yJUgus55VRlZF+3QC8o7O/zF5ujKJJlvH6mJ1oNgh+GJhU4rxVygnwrxs6zsP4CCgcNLreR7HASEDQ=="
+      },
+      "name": "a probe with fields not known",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "deadline": "2026-12-18T10:00:00Z",
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "kind": "probe",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJhbm5vdGF0aW9ucyI6eyJvZiBhbnkiOjN9LCJkZWFkbGluZSI6IjIwMjYtMTItMThUMTA6MDA6MDBaIiwiaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJraW5kIjoicHJvYmUiLCJuZXdlciI6eyJhbnkiOlsidGhpbmciXX0sInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAADAeyJhbm5vdGF0aW9ucyI6eyJvZiBhbnkiOjN9LCJkZWFkbGluZSI6IjIwMjYtMTItMThUMTA6MDA6MDBaIiwiaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJraW5kIjoicHJvYmUiLCJuZXdlciI6eyJhbnkiOlsidGhpbmciXX0sInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyJ9AAAAAAAAABFzY2hlZHItLnBvc3QuYWNtZQAAAAAAAAAFcHJvYmU=",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "receipt",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "v1K1xLDfcJ6s2B2bDPywi2LXE3QW/pEuCDAYtpchM12Lid/EMSLXg4BNRXV4kjDb+PiV1f4XuR5ooNAMISMmAA=="
+      },
+      "name": "a delivered receipt",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "at": "2026-12-17T10:00:00.123456Z",
+          "kind": "receipt",
+          "parcel_id": "0193a000-0000-7000-8000-000000000001",
+          "said": "delivered",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJraW5kIjoicmVjZWlwdCIsInBhcmNlbF9pZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsInNhaWQiOiJkZWxpdmVyZWQiLCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDAuMTIzNDU2WiJ9",
+      "sealed": true,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAACoeyJraW5kIjoicmVjZWlwdCIsInBhcmNlbF9pZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsInNhaWQiOiJkZWxpdmVyZWQiLCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDAuMTIzNDU2WiJ9AAAAAAAAABFzY2hlZHItLnBvc3QuYWNtZQAAAAAAAAAHcmVjZWlwdA==",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "receipt",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "/+mGiU9iPlZHA6rEhi0uYCseoMjIKsm20vbDktq9lwebOkmoMOcblG34JfztGsvW5+DfW9mPcOuj+tg4eQVvDA=="
+      },
+      "name": "a delivered receipt with fields not known",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "at": "2026-12-17T10:00:00.123456Z",
+          "kind": "receipt",
+          "parcel_id": "0193a000-0000-7000-8000-000000000001",
+          "said": "delivered",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJhbm5vdGF0aW9ucyI6eyJvZiBhbnkiOjN9LCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDAuMTIzNDU2WiIsImtpbmQiOiJyZWNlaXB0IiwibmV3ZXIiOnsiYW55IjpbInRoaW5nIl19LCJwYXJjZWxfaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzYWlkIjoiZGVsaXZlcmVkIiwidG9fZmVkZXJhdGlvbiI6ImFjbWUiLCJ0b19zZW5kZXIiOiJwcm9kLXVzIn0=",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAADdeyJhbm5vdGF0aW9ucyI6eyJvZiBhbnkiOjN9LCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDAuMTIzNDU2WiIsImtpbmQiOiJyZWNlaXB0IiwibmV3ZXIiOnsiYW55IjpbInRoaW5nIl19LCJwYXJjZWxfaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzYWlkIjoiZGVsaXZlcmVkIiwidG9fZmVkZXJhdGlvbiI6ImFjbWUiLCJ0b19zZW5kZXIiOiJwcm9kLXVzIn0AAAAAAAAAEXNjaGVkci0ucG9zdC5hY21lAAAAAAAAAAdyZWNlaXB0",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "receipt",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "Ya2v8Cl7LJtM4oh3mUG6X9dxtyfumLIS8HI03HwWUDqtxracGgac/wlbUVBBXH/3ZoK6gqn4mqOHKxniLFy2Bg=="
+      },
+      "name": "a copy's read",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "at": "2026-12-17T10:00:00.123456Z",
+          "dag": "intake",
+          "kind": "receipt",
+          "parcel_id": "0193a000-0000-7000-8000-000000000001",
+          "said": "read",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJraW5kIjoicmVjZWlwdCIsInBhcmNlbF9pZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsInNhaWQiOiJyZWFkIiwiZGFnIjoiaW50YWtlIiwiYXQiOiIyMDI2LTEyLTE3VDEwOjAwOjAwLjEyMzQ1NloifQ==",
+      "sealed": true,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAACyeyJraW5kIjoicmVjZWlwdCIsInBhcmNlbF9pZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsInNhaWQiOiJyZWFkIiwiZGFnIjoiaW50YWtlIiwiYXQiOiIyMDI2LTEyLTE3VDEwOjAwOjAwLjEyMzQ1NloifQAAAAAAAAARc2NoZWRyLS5wb3N0LmFjbWUAAAAAAAAAB3JlY2VpcHQ=",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "receipt",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "o6d/c/jCwD8hnkZAE1GhfdrQ3EgFcvvNiJJkPgXtnKsoCtTQh+0KbeVgi2aPlFVLBSJAU9Um8MMIulffKPRvBQ=="
+      },
+      "name": "a refused receipt with no delivered before it",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "at": "2026-12-17T10:00:00.123456Z",
+          "kind": "receipt",
+          "parcel_id": "0193a000-0000-7000-8000-000000000001",
+          "reason": "no such customer",
+          "said": "refused",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJraW5kIjoicmVjZWlwdCIsInBhcmNlbF9pZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsInNhaWQiOiJyZWZ1c2VkIiwicmVhc29uIjoibm8gc3VjaCBjdXN0b21lciIsImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC4xMjM0NTZaIn0=",
+      "sealed": true,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAADCeyJraW5kIjoicmVjZWlwdCIsInBhcmNlbF9pZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsInNhaWQiOiJyZWZ1c2VkIiwicmVhc29uIjoibm8gc3VjaCBjdXN0b21lciIsImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC4xMjM0NTZaIn0AAAAAAAAAEXNjaGVkci0ucG9zdC5hY21lAAAAAAAAAAdyZWNlaXB0",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "receipt",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "uItCHiqsntqYL+ulo8SaHYySAx/JKwPX5iga9zVLl4nO1DCxgeDvIV6uhnnLXIeXlBKC2iUqlD150BCaOOC5Bg=="
+      },
+      "name": "a copy's refused",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "at": "2026-12-17T10:00:00.123456Z",
+          "dag": "intake",
+          "kind": "receipt",
+          "parcel_id": "0193a000-0000-7000-8000-000000000001",
+          "reason": "no such customer",
+          "said": "refused",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJraW5kIjoicmVjZWlwdCIsInBhcmNlbF9pZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsInNhaWQiOiJyZWZ1c2VkIiwicmVhc29uIjoibm8gc3VjaCBjdXN0b21lciIsImRhZyI6ImludGFrZSIsImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC4xMjM0NTZaIn0=",
+      "sealed": true,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAADReyJraW5kIjoicmVjZWlwdCIsInBhcmNlbF9pZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsInNhaWQiOiJyZWZ1c2VkIiwicmVhc29uIjoibm8gc3VjaCBjdXN0b21lciIsImRhZyI6ImludGFrZSIsImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC4xMjM0NTZaIn0AAAAAAAAAEXNjaGVkci0ucG9zdC5hY21lAAAAAAAAAAdyZWNlaXB0",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "receipt",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "6R523BVAINXB4oDB8n+oBkpJlfOStCEwNf5l49oARKT6mdqW2411QqD4qWSkmMItm95nzwPJNk8xQ+M8tCASBg=="
+      },
+      "name": "a hint",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "at": "2026-12-17T10:00:00.123456Z",
+          "kind": "receipt",
+          "parcel_id": "0193a000-0000-7000-8000-000000000001",
+          "reason": "no_depot",
+          "said": "not_here",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJraW5kIjoicmVjZWlwdCIsInBhcmNlbF9pZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsInNhaWQiOiJub3RfaGVyZSIsInJlYXNvbiI6Im5vX2RlcG90IiwiYXQiOiIyMDI2LTEyLTE3VDEwOjAwOjAwLjEyMzQ1NloifQ==",
+      "sealed": true,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAC7eyJraW5kIjoicmVjZWlwdCIsInBhcmNlbF9pZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsInNhaWQiOiJub3RfaGVyZSIsInJlYXNvbiI6Im5vX2RlcG90IiwiYXQiOiIyMDI2LTEyLTE3VDEwOjAwOjAwLjEyMzQ1NloifQAAAAAAAAARc2NoZWRyLS5wb3N0LmFjbWUAAAAAAAAAB3JlY2VpcHQ=",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "receipt",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "+DKLYajbS1UjM6gZJY5nElx4GOBTbbWH+W3v8nLSi7WzJustX9gALVS8sTuWhYMGHiJR90gD4hDWcNlI0yQ8BA=="
+      },
+      "name": "a hint with fields not known",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "at": "2026-12-17T10:00:00.123456Z",
+          "kind": "receipt",
+          "parcel_id": "0193a000-0000-7000-8000-000000000001",
+          "reason": "no_depot",
+          "said": "not_here",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJhbm5vdGF0aW9ucyI6eyJvZiBhbnkiOjN9LCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDAuMTIzNDU2WiIsImtpbmQiOiJyZWNlaXB0IiwibmV3ZXIiOnsiYW55IjpbInRoaW5nIl19LCJwYXJjZWxfaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJyZWFzb24iOiJub19kZXBvdCIsInNhaWQiOiJub3RfaGVyZSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyJ9",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAADweyJhbm5vdGF0aW9ucyI6eyJvZiBhbnkiOjN9LCJhdCI6IjIwMjYtMTItMTdUMTA6MDA6MDAuMTIzNDU2WiIsImtpbmQiOiJyZWNlaXB0IiwibmV3ZXIiOnsiYW55IjpbInRoaW5nIl19LCJwYXJjZWxfaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJyZWFzb24iOiJub19kZXBvdCIsInNhaWQiOiJub3RfaGVyZSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyJ9AAAAAAAAABFzY2hlZHItLnBvc3QuYWNtZQAAAAAAAAAHcmVjZWlwdA==",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "receipt",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "XXgpG0a8F9gEGAS26besYsHRPVV6rWNuonY6ZQcknAR2H8eCO+sAXA/qezd3WwLsQdalBYZwL7Bjr3ISnFXqDQ=="
+      },
+      "name": "a word not known",
+      "opened": {
+        "from": "other/prod-eu",
+        "item": {
+          "at": "2026-12-17T10:00:00.123456Z",
+          "kind": "receipt",
+          "parcel_id": "0193a000-0000-7000-8000-000000000001",
+          "reason": "later",
+          "said": "postponed",
+          "to_federation": "acme",
+          "to_sender": "prod-us"
+        }
+      },
+      "payload": "eyJraW5kIjoicmVjZWlwdCIsInBhcmNlbF9pZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsInNhaWQiOiJwb3N0cG9uZWQiLCJyZWFzb24iOiJsYXRlciIsImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC4xMjM0NTZaIn0=",
+      "sealed": true,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAAC5eyJraW5kIjoicmVjZWlwdCIsInBhcmNlbF9pZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsInNhaWQiOiJwb3N0cG9uZWQiLCJyZWFzb24iOiJsYXRlciIsImF0IjoiMjAyNi0xMi0xN1QxMDowMDowMC4xMjM0NTZaIn0AAAAAAAAAEXNjaGVkci0ucG9zdC5hY21lAAAAAAAAAAdyZWNlaXB0",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "recall",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "6lN7tU8Sq4FrA838Mak17FNPS1Aw6g5LnZXSs9KpNckrp7B8Wbzzy6Wjd3EviUamSnI0eeUXel7D++z7JapDAg=="
+      },
+      "name": "an item of a kind not known",
+      "opened": {
+        "dropped": "unknown_kind",
+        "kind": "recall"
+      },
+      "payload": "eyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImtpbmQiOiJyZWNhbGwiLCJ0b19mZWRlcmF0aW9uIjoiYWNtZSIsInRvX3NlbmRlciI6InByb2QtdXMifQ==",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAABqeyJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsImtpbmQiOiJyZWNhbGwiLCJ0b19mZWRlcmF0aW9uIjoiYWNtZSIsInRvX3NlbmRlciI6InByb2QtdXMifQAAAAAAAAARc2NoZWRyLS5wb3N0LmFjbWUAAAAAAAAABnJlY2FsbA==",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "parcel",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "7VL+oqjjLCNUu/7wy7LpubjxXhMM009UqmIyq6DGZd3nrnSbgHDe6Bn90nBwoKJ3AU2wlHbY87xDriVfXp8aAg=="
+      },
+      "name": "a kind signed other than its payload's",
+      "opened": {
+        "dropped": "malformed"
+      },
+      "payload": "eyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQ==",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAACLeyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQAAAAAAAAARc2NoZWRyLS5wb3N0LmFjbWUAAAAAAAAABnBhcmNlbA==",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "parcel",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "W5nHZKU+dQ1Erm4kRPLk35/Fhu512s1KyAnTvzwAGrEuY1gpwhR9F4PXMVXUjc7BqbAkMQB0zkzwHu0Yyvn2Cg=="
+      },
+      "name": "a kind changed on its way",
+      "opened": {
+        "dropped": "unverified",
+        "why": "bad_signature"
+      },
+      "payload": "eyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQ==",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAACLeyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQAAAAAAAAARc2NoZWRyLS5wb3N0LmFjbWUAAAAAAAAABnBhcmNlbA==",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "W5nHZKU+dQ1Erm4kRPLk35/Fhu512s1KyAnTvzwAGrEuY1gpwhR9F4PXMVXUjc7BqbAkMQB0zkzwHu0Yyvn2Cg=="
+      },
+      "name": "a kind lost on its way",
+      "opened": {
+        "dropped": "unverified",
+        "why": "bad_signature"
+      },
+      "payload": "eyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQ==",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAACLeyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQAAAAAAAAARc2NoZWRyLS5wb3N0LmFjbWU=",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "probe",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "W5nHZKU+dQ1Erm4kRPLk35/Fhu512s1KyAnTvzwAGrEuY1gpwhR9F4PXMVXUjc7BqbAkMQB0zkzwHu0Yyvn2Cg=="
+      },
+      "name": "an item on another topic",
+      "opened": {
+        "dropped": "misplaced"
+      },
+      "payload": "eyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQ==",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAACLeyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQAAAAAAAAASc2NoZWRyLS5wb3N0Lm90aGVyAAAAAAAAAAVwcm9iZQ==",
+      "topic": "schedr-.post.other"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "probe",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "sXMJfpJoGU0id7eXT4pEicw/BA9P/s3IOQGpu/oRoLxW6UF8BYrXpZ3Fi+s+T1demNOyteek5qdxRiVGTriACw=="
+      },
+      "name": "an item signed for a message's topic",
+      "opened": {
+        "dropped": "malformed"
+      },
+      "payload": "eyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQ==",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAACLeyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQAAAAAAAAANc2NoZWRyLW9yZGVycwAAAAAAAAAFcHJvYmU=",
+      "topic": "schedr-orders"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "b62e867fa2f33afe62d5d6b1642e1621d543307846b2a57b897e710919b76709",
+        "schedr-kind": "probe",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "nNzCj0jblycVSIvHAMFRQ8FP/eVGgWQezjYxAqaXxbyligWYFAs9aMKmP2SsfFwdccSSRw73ylOxrhkpSlwdCQ=="
+      },
+      "name": "an item of a key nobody lists",
+      "opened": {
+        "dropped": "unverified",
+        "why": "unknown_key"
+      },
+      "payload": "eyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQ==",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAACLeyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQAAAAAAAAARc2NoZWRyLS5wb3N0LmFjbWUAAAAAAAAABXByb2Jl",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "acme",
+        "schedr-key-id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "schedr-kind": "probe",
+        "schedr-postman": "acme-postman",
+        "schedr-sender": "prod-us",
+        "schedr-signature": "d7anWENuC73MvR/g4FE9QEGSzMAuhvm+HLYoFhfJTdC2IU8k1uQjbejJDfDe7ZNH8D0ei6c8DzTCWGPhW7TADA=="
+      },
+      "name": "its own item",
+      "opened": {
+        "dropped": "own"
+      },
+      "payload": "eyJraW5kIjoicHJvYmUiLCJpZCI6IjAxOTNhMDAwLTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRvX2ZlZGVyYXRpb24iOiJhY21lIiwidG9fc2VuZGVyIjoicHJvZC11cyIsImRlYWRsaW5lIjoiMjAyNi0xMi0xOFQxMDowMDowMFoifQ==",
+      "sealed": true,
+      "signed": "AAAAAAAAAARhY21lAAAAAAAAAAdwcm9kLXVzAAAAAAAAAAxhY21lLXBvc3RtYW4AAAAAAAAAi3sia2luZCI6InByb2JlIiwiaWQiOiIwMTkzYTAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJ0b19mZWRlcmF0aW9uIjoiYWNtZSIsInRvX3NlbmRlciI6InByb2QtdXMiLCJkZWFkbGluZSI6IjIwMjYtMTItMThUMTA6MDA6MDBaIn0AAAAAAAAAEXNjaGVkci0ucG9zdC5hY21lAAAAAAAAAAVwcm9iZQ==",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "probe",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "8tN/SuiBCMt97STE0F2GkHe+O3IQXVsq2TH/E6ZZwDb2SBNdCFDOok21yhm8LbNkZBAVZr5DAox2/PsDNEUXCg=="
+      },
+      "name": "an item naming one field twice",
+      "opened": {
+        "dropped": "malformed"
+      },
+      "payload": "eyJraW5kIjoicHJvYmUiLCJpZCI6ImEiLCJpZCI6ImIiLCJ0b19mZWRlcmF0aW9uIjoiYWNtZSIsInRvX3NlbmRlciI6InMiLCJkZWFkbGluZSI6IjIwMjYtMTItMThUMTA6MDA6MDBaIn0=",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAABreyJraW5kIjoicHJvYmUiLCJpZCI6ImEiLCJpZCI6ImIiLCJ0b19mZWRlcmF0aW9uIjoiYWNtZSIsInRvX3NlbmRlciI6InMiLCJkZWFkbGluZSI6IjIwMjYtMTItMThUMTA6MDA6MDBaIn0AAAAAAAAAEXNjaGVkci0ucG9zdC5hY21lAAAAAAAAAAVwcm9iZQ==",
+      "topic": "schedr-.post.acme"
+    },
+    {
+      "headers": {
+        "schedr-federation": "other",
+        "schedr-key-id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+        "schedr-kind": "probe",
+        "schedr-postman": "other-postman",
+        "schedr-sender": "prod-eu",
+        "schedr-signature": "KMSoNzxnWxiCz2DmIX5DBJhGQA++QxMPi+49Ks8jmKwnsAsQ/vDrftIo9rX4NG5R8V6JtBkkc38GRBSMTEKGAg=="
+      },
+      "name": "an item with a field in other letters",
+      "opened": {
+        "dropped": "malformed"
+      },
+      "payload": "eyJraW5kIjoicHJvYmUiLCJJRCI6ImEiLCJ0b19mZWRlcmF0aW9uIjoiYWNtZSIsInRvX3NlbmRlciI6InMiLCJkZWFkbGluZSI6IjIwMjYtMTItMThUMTA6MDA6MDBaIn0=",
+      "sealed": false,
+      "signed": "AAAAAAAAAAVvdGhlcgAAAAAAAAAHcHJvZC1ldQAAAAAAAAANb3RoZXItcG9zdG1hbgAAAAAAAABieyJraW5kIjoicHJvYmUiLCJJRCI6ImEiLCJ0b19mZWRlcmF0aW9uIjoiYWNtZSIsInRvX3NlbmRlciI6InMiLCJkZWFkbGluZSI6IjIwMjYtMTItMThUMTA6MDA6MDBaIn0AAAAAAAAAEXNjaGVkci0ucG9zdC5hY21lAAAAAAAAAAVwcm9iZQ==",
+      "topic": "schedr-.post.acme"
+    }
+  ],
+  "folds": [
+    {
+      "answers": [],
+      "merged": [],
+      "name": "nothing"
+    },
+    {
+      "answers": [
+        {
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "said": "delivered"
+        }
+      ],
+      "merged": [
+        {
+          "dag": null,
+          "reason": null,
+          "said": "delivered"
+        }
+      ],
+      "name": "one delivered"
+    },
+    {
+      "answers": [
+        {
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "reason": "no_depot",
+          "said": "not_here"
+        },
+        {
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "said": "delivered"
+        },
+        {
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "said": "full"
+        }
+      ],
+      "merged": [
+        {
+          "dag": null,
+          "reason": null,
+          "said": "delivered"
+        }
+      ],
+      "name": "presence over hints"
+    },
+    {
+      "answers": [
+        {
+          "copies": [
+            {
+              "dag": "a",
+              "said": "read"
+            }
+          ],
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "said": "partly_read"
+        },
+        {
+          "copies": [
+            {
+              "dag": "a",
+              "said": "read"
+            },
+            {
+              "dag": "b",
+              "said": "read"
+            }
+          ],
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "said": "partly_read"
+        },
+        {
+          "copies": [
+            {
+              "dag": "b",
+              "said": "read"
+            }
+          ],
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "said": "read"
+        }
+      ],
+      "merged": [
+        {
+          "dag": null,
+          "reason": null,
+          "said": "partly_read"
+        },
+        {
+          "dag": null,
+          "reason": null,
+          "said": "read"
+        },
+        {
+          "dag": "a",
+          "reason": null,
+          "said": "read"
+        },
+        {
+          "dag": "b",
+          "reason": null,
+          "said": "read"
+        }
+      ],
+      "name": "each state and copy once"
+    },
+    {
+      "answers": [
+        {
+          "copies": [
+            {
+              "dag": "a",
+              "reason": "no such customer",
+              "said": "refused"
+            }
+          ],
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "reason": "no such customer",
+          "said": "refused"
+        }
+      ],
+      "merged": [
+        {
+          "dag": null,
+          "reason": "no such customer",
+          "said": "refused"
+        },
+        {
+          "dag": "a",
+          "reason": "no such customer",
+          "said": "refused"
+        }
+      ],
+      "name": "refused"
+    },
+    {
+      "answers": [
+        {
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "reason": "its ID isn't a UUID",
+          "said": "refused"
+        }
+      ],
+      "merged": [],
+      "name": "an item not read, as 1.5 said it"
+    },
+    {
+      "answers": [
+        {
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "reason": "its ID isn't a UUID",
+          "said": "unreadable"
+        }
+      ],
+      "merged": [],
+      "name": "an item not read"
+    },
+    {
+      "answers": [
+        {
+          "copies": [
+            {
+              "dag": "a",
+              "said": "read"
+            },
+            {
+              "dag": "b",
+              "reason": "no such customer",
+              "said": "refused"
+            },
+            {
+              "dag": "c",
+              "reason": "aged",
+              "said": "expired"
+            }
+          ],
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "said": "partly_read_final"
+        }
+      ],
+      "merged": [
+        {
+          "dag": null,
+          "reason": null,
+          "said": "partly_read_final"
+        },
+        {
+          "dag": "a",
+          "reason": null,
+          "said": "read"
+        },
+        {
+          "dag": "b",
+          "reason": "no such customer",
+          "said": "refused"
+        },
+        {
+          "dag": "c",
+          "reason": "aged",
+          "said": "expired"
+        }
+      ],
+      "name": "expired beside a refused copy"
+    },
+    {
+      "answers": [
+        {
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "reason": "no_depot",
+          "said": "not_here"
+        },
+        {
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "said": "full"
+        }
+      ],
+      "merged": [
+        {
+          "dag": null,
+          "reason": null,
+          "said": "full"
+        }
+      ],
+      "name": "full over not here"
+    },
+    {
+      "answers": [
+        {
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "reason": "too_far",
+          "said": "not_here"
+        },
+        {
+          "id": "0193a000-0000-7000-8000-000000000001",
+          "reason": "no_depot",
+          "said": "not_here"
+        }
+      ],
+      "merged": [
+        {
+          "dag": null,
+          "reason": "too_far",
+          "said": "not_here"
+        }
+      ],
+      "name": "the first not here"
+    }
+  ],
+  "ids": [
+    {
+      "before": null,
+      "by": "node",
+      "cleanup": false,
+      "id": "547eeef0-6dc2-8083-bea2-d3580de60cfc",
+      "map_index": -1,
+      "run": "0193a000-0000-7000-8000-000000000002",
+      "task": "ship",
+      "text": null
+    },
+    {
+      "before": null,
+      "by": "node",
+      "cleanup": false,
+      "id": "32ea6ad7-5fc9-8376-b0cc-a023250576a7",
+      "map_index": 7,
+      "run": "0193a000-0000-7000-8000-000000000002",
+      "task": "ship",
+      "text": null
+    },
+    {
+      "before": null,
+      "by": "key",
+      "cleanup": false,
+      "id": "8ee21d34-5e89-88ef-a028-b34875974f63",
+      "map_index": -1,
+      "run": "0193a000-0000-7000-8000-000000000002",
+      "task": "ship",
+      "text": "o-1"
+    },
+    {
+      "before": null,
+      "by": "key",
+      "cleanup": false,
+      "id": "603bd73b-4587-8be6-be1f-5419cb97f5d2",
+      "map_index": 7,
+      "run": "0193a000-0000-7000-8000-000000000002",
+      "task": "ship",
+      "text": "o-1"
+    },
+    {
+      "before": null,
+      "by": "key",
+      "cleanup": true,
+      "id": "388e42e3-49e9-89cb-aae8-4daa66eb836d",
+      "map_index": -1,
+      "run": "0193a000-0000-7000-8000-000000000002",
+      "task": "ship",
+      "text": "o-1"
+    },
+    {
+      "before": null,
+      "by": "key",
+      "cleanup": true,
+      "id": "dd501ede-f9a2-83fa-a75a-9f061b07d233",
+      "map_index": 7,
+      "run": "0193a000-0000-7000-8000-000000000002",
+      "task": "ship",
+      "text": "o-1"
+    },
+    {
+      "before": 2,
+      "by": "content",
+      "cleanup": false,
+      "id": "2f15369c-6532-8d2b-b01a-275ba96936ba",
+      "map_index": -1,
+      "run": "0193a000-0000-7000-8000-000000000002",
+      "task": "ship",
+      "text": "{\"to\":\"a/b\",\"depot\":\"d\",\"data\":1}"
+    },
+    {
+      "before": 2,
+      "by": "content",
+      "cleanup": false,
+      "id": "14a40b46-99c8-8fec-9087-79bf1d43cf02",
+      "map_index": 7,
+      "run": "0193a000-0000-7000-8000-000000000002",
+      "task": "ship",
+      "text": "{\"to\":\"a/b\",\"depot\":\"d\",\"data\":1}"
+    },
+    {
+      "before": 0,
+      "by": "content",
+      "cleanup": true,
+      "id": "4c0a56f4-9278-8c6c-a503-ed884823ec3e",
+      "map_index": -1,
+      "run": "0193a000-0000-7000-8000-000000000002",
+      "task": "ship",
+      "text": "{\"to\":\"a/b\",\"depot\":\"d\",\"data\":1}"
+    },
+    {
+      "before": 0,
+      "by": "content",
+      "cleanup": true,
+      "id": "e514e8b5-244d-889a-8d2a-489f368ac1ef",
+      "map_index": 7,
+      "run": "0193a000-0000-7000-8000-000000000002",
+      "task": "ship",
+      "text": "{\"to\":\"a/b\",\"depot\":\"d\",\"data\":1}"
+    }
+  ],
+  "keys": {
+    "own": {
+      "id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+      "pem": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB\n-----END PRIVATE KEY-----\n",
+      "public": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+    },
+    "peer": {
+      "id": "6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827",
+      "pem": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC\n-----END PRIVATE KEY-----\n",
+      "public": "gTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q="
+    }
+  },
+  "sizes": [
+    {
+      "data": "null",
+      "size": 4
+    },
+    {
+      "data": "[true, false, null]",
+      "size": 17
+    },
+    {
+      "data": "{ \"a\": [1, 2, {\"b\": \"c\"}], \"d\": {}, \"e\": [] }",
+      "size": 35
+    },
+    {
+      "data": "\"\\u00e9 \\ud83d\\ude00 \\u0001 \\u007f \\n \\/ \\\" \\\\ \\b\\f\\r\\t <>&\"",
+      "size": 42
+    },
+    {
+      "data": "[-0, 0, -0.0, 0.0, 1.0, 1.50, 100, 1e2, 1E+2]",
+      "size": 41
+    },
+    {
+      "data": "[18446744073709551615, 18446744073709551616, -9223372036854775808, -9223372036854775809]",
+      "size": 89
+    },
+    {
+      "data": "{\"a\": 0, \"b\": [1], \"a\": \"kept\", \"b\": {}}",
+      "size": 19
+    },
+    {
+      "data": "[1e15, 1e16, 123456789012345678e0, 1e17, 1.5e16, 1.7976931348623157e308, 5e-324, 1e-400]",
+      "size": 98
+    },
+    {
+      "data": "[0.1, 0.001, 0.0001, 0.00001, 0.000001234, 1.5e-5, 1.5e-6, -1.5e-7, 1e-10, 12345.678]",
+      "size": 75
+    }
+  ],
+  "times": {
+    "2016-12-31T23:59:60.5Z": "2016-12-31T23:59:59.5Z",
+    "2016-12-31T23:59:60Z": "2016-12-31T23:59:59Z",
+    "2026-12-17 10:00:00Z": "2026-12-17T10:00:00Z",
+    "2026-12-17T10:00:00-00:00": "2026-12-17T10:00:00Z",
+    "2026-12-17T10:00:00Z": "2026-12-17T10:00:00Z",
+    "2026-12-17T12:00:00.123456789+02:00": "2026-12-17T10:00:00.123456789Z",
+    "2026-12-17t10:00:00.5z": "2026-12-17T10:00:00.5Z"
+  }
+}

@@ -10,7 +10,7 @@ approach) are in `plan/notes.md`. A step's decisions are those whose `step` name
 To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `done` with its
 `done` date and `commits` when it is committed), then `make records`.
 
-**Next:** R1.5.2m, A Go library for schedr's messages and Parcels.
+**Next:** R1.5.2l, Release 1.6.0.
 
 ## M0: Foundations
 
@@ -351,8 +351,8 @@ there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
 | R1.5.2p | Vault outside Kubernetes: AppRole, and a token file | done 2026-12-17 | D560 |
 | R1.5.2n | Messages, Parcels and replies carry annotations, making the release 1.6.0 | done 2026-12-17 | D556 |
 | R1.5.2o | Parcels and receipts: refused | done 2026-12-17 | D557 |
-| R1.5.2m | A Go library for schedr's messages and Parcels | **next** | D554 |
-| R1.5.2l | Release 1.6.0 | planned |  |
+| R1.5.2m | A Go library for schedr's messages and Parcels | done 2026-12-17 | D554 |
+| R1.5.2l | Release 1.6.0 | **next** |  |
 
 ## M6: Airflow migration tools
 

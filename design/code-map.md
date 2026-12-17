@@ -33,6 +33,8 @@ Where each part of schedr lives, briefly; each topic's "Where in code" has the d
   - `execution.rs` / `progress.rs`: run state; `commands.rs`: applying commands;
     `service.rs`: the gRPC service (`Hub`), its `service/` `loops.rs`, `round.rs`, `turn.rs` and
     `stream.rs`; scheduling in `scheduler.rs` and friends.
+- `go/`: the Go module for other programs: the root (envelopes, keys, items, receipts), `parcels/`, `bus/`,
+  `mailbox/`, `postmanconfig/`; its vectors written by `crates/schedr-postman/src/round/tests/vectors.rs`.
 - `crates/schedr-api`: the REST `/api/v1` (axum, utoipa → `schema/openapi.json` via
   `cargo xtask`); `routes.rs` and `views.rs`, each by resource in `routes/` and `views/`;
   `logs.rs`: the log proxy (`LogSource`, `HttpLogSource`).

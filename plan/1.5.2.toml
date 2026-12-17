@@ -478,15 +478,22 @@ accepts and sends, proven by the shared vectors and by a Go program exchanging t
 postman over Kafka and RabbitMQ (test brokers); its own tests in CI; a guide page; tagged
 `go/v0.1.0` with 1.6.0.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-17
+spec_changes = ["messages/bus/wire"]
+spec_diff = [
+  "-- `messages/bus/wire` [decided R1.5.2m] (D554, D556, DN131): A message or Parcel on a bus is a JSON payload with `schedr-*` headers and an Ed25519 signature over `signed_bytes`. That format is a contract other programs may implement (the Go library, `go/`): it has no version field and changes only additively, a new header or field old readers ignore, never the bytes signed today; test vectors from the Rust side pin it for every implementation. From 1.6.0 every item on a Parcel topic (a Parcel, a reply, a probe, a receipt) accepts fields it doesn't know, as a message does, the signature still over its exact bytes; up to 1.5.x it refuses them. An item of a kind a postman doesn't know is dropped, logged and counted by why, never an error. The test vectors pin a `refused` with no `delivered` before it, each kind carrying a field it doesn't know, an item of an unknown kind, and a receipt word not known.",
+  "+- `messages/bus/wire` [built] (D554, D556, DN131): A message or Parcel on a bus is a JSON payload with `schedr-*` headers and an Ed25519 signature over `signed_bytes`. That format is a contract other programs may implement (the Go library, `go/`): it has no version field and changes only additively, a new header or field old readers ignore, never the bytes signed today; test vectors from the Rust side pin it for every implementation. From 1.6.0 every item on a Parcel topic (a Parcel, a reply, a probe, a receipt) accepts fields it doesn't know, as a message does, the signature still over its exact bytes; up to 1.5.x it refuses them. An item of a kind a postman doesn't know is dropped, logged and counted by why, never an error. The test vectors pin a `refused` with no `delivered` before it, each kind carrying a field it doesn't know, an item of an unknown kind, and a receipt word not known.",
+]
 
 [[steps]]
 id = "R1.5.2l"
 title = "Release 1.6.0"
 scope = '''
-As `AI_PROJECT.md` says (no candidate: no migration). The CHANGELOG says what changed inside and
+As `AI_PROJECT.md` says, a candidate first (migration 0007). The CHANGELOG says what changed inside and
 that nothing else changed outside, but annotations (decision 556: an annotated Parcel needs the
-receiving postman on 1.6.0). Stress on CI, paired runs of 1.5.1 and the release's commit: no
+receiving postman on 1.6.0), refused Parcels, Vault's logins, the Go library and the bugs fixed.
+`go/v0.1.0` is tagged once the user has read its API. Stress on CI, paired runs of 1.5.1 and the release's commit: no
 slowdown. No library updates (the user, 2026-12-14: 1.5.1's are fresh).
 '''
 done_when = '''
