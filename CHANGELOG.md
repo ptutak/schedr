@@ -5,6 +5,50 @@ on, the database schema changes only through new migrations and the protocol bet
 processes only additively within a major version (decision 456); 0.1.0 was a preview, its
 schema and protocol changed in place (decision 156).
 
+## 1.6.0
+
+A Parcel can be refused; messages and Parcels carry annotations; a Go library lets a program that
+isn't schedr exchange them; a Vault secret storage logs in outside Kubernetes. Inside, the code was
+split by area and its IDs, settings and messages given types. A migration (0007); the protocol is
+still 2.4.
+
+Upgrade a deployment's master first, as always, and the postmen before anyone annotates a Parcel: a
+1.5 postman drops an annotated one. A sender on 1.5 doesn't know a `refused` receipt: its node waits
+on to its time limit.
+
+- **Refusing a Parcel** (decision 557, decision note 135): a task that read a Parcel it can't use
+  says so, `parcel.refuse("no such customer")`, or `schedr-ctx parcels refuse <id> --reason "..."` in
+  a script. That DAG's copy is then done, neither returned nor tried again, and a `refused` receipt
+  goes back with the reason. A sending node waiting for the Parcel to be read
+  (`wait_for=schedr.Read`) ends `Refused`, grey, and can be routed with `.on(schedr.Refused)`; a
+  plain `>>` doesn't run on it.
+- **Annotations** (decision 556, decision notes 132 and 134): `annotations={"trace-id": "..."}` on a
+  Parcel, a message or a reply, `--annotation key=value` in the command lines: at most 32 short
+  texts for the programs that carry it between federations. The receiving postman checks the
+  signature over them and delivers without them.
+- **A Go library** (decision 554), [`go/`](go/README.md): makes, signs, verifies and answers
+  schedr's messages and Parcels on Kafka or RabbitMQ, tested against schedr's own vectors and a real
+  postman. The format on the bus is now a contract, changed only by adding to it: from 1.6.0 an item
+  on a Parcel topic may hold fields a postman doesn't know. See
+  [the guide](docs/03-guide/26-go-library.md).
+- **Vault outside Kubernetes** (decision 560): a Vault secret storage's `auth` takes AppRole
+  (`role_id`, `secret_id_file`) and a token kept in a file (`token_file`, as Vault Agent writes one).
+  A token that ends or is refused is replaced without a restart. See
+  [Secrets](docs/03-guide/13-secrets.md).
+- **The UI** shows a wait for an event or a Parcel that ran out of time in grey, not green.
+- **A Parcel published again long after its deadline** is never taken as new (B375): a deployment
+  that had read and forgotten it would have run it a second time. Its sender gets the hint
+  `too_late`.
+- **A worker judged lost** (B371, B373, B374): a heartbeat arriving while its loss was being stored
+  was still answered, so it could go on with attempts that had ended `lost`. A worker process replaced
+  by a new one is waited for from when it was last heard, not from its replacement's registration
+  (decision note 133).
+- **What a sensor or trigger was handed last** is kept with its kind (decision 559), so one whose kind
+  of trigger a new version of the DAG changed is never given the old one's item. The migration clears
+  what was kept before it.
+- **The postman** ends without waiting on librdkafka's threads, which could crash it as it stopped
+  (decision 553), and keeps count of every call a Kafka broker hasn't answered (B363).
+
 ## 1.5.1
 
 A fix. No migration; the protocol is still 2.4.
