@@ -1,0 +1,16 @@
+title = "A replaced incarnation's hold counts from when it was last heard"
+date = 2026-12-17
+by = "user"  # user, claude
+on = "D443"
+kind = "corrects"  # corrects (update the decision's summary too), adds
+summary = '''
+What a replaced incarnation's unreported attempts wait is one lease from when that incarnation was
+last heard, not from the new one's registration, and from no earlier than a deposed master may last
+have answered it. Not known (a master restarted since), it counts afresh, as before.
+'''
+history = "JOURNAL.md#DN133"
+changes = ["workers/liveness/incarnations"]
+diff = [
+  "-- `workers/liveness/incarnations` [built] (D443): When a worker registers as a new incarnation, the started attempts its journal doesn't report end `lost` only once the old incarnation's lease is over, the hold stored with each attempt.",
+  "+- `workers/liveness/incarnations` [decided R1.5.2j] (D443, DN133): When a worker registers as a new incarnation, the started attempts its journal doesn't report end `lost` only once a lease has passed since the old incarnation was last heard, or since a deposed master may last have answered it; the hold is stored with each attempt.",
+]

@@ -143,7 +143,7 @@ impl MasterCore {
             .unwrap_or(SignedDuration::MAX);
         let steady = (self.steady)(now);
         if let Some(connection) = self.connections.get_mut(worker_id) {
-            connection.heard = steady;
+            self.arrivals.handled(worker_id, steady);
             if now.duration_since(connection.persisted) >= heartbeat {
                 connection.persisted = now;
                 // A sign of life in the registry is for people: handed to its writer, never

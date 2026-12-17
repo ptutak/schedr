@@ -151,18 +151,19 @@ async fn a_new_incarnations_old_unstarted_attempt_whose_cleanup_may_move_waits_f
             (attempt.status, attempt.cleanup_moves)
         }
     };
-    // Held from the registration at 2 s for the lease (60 s); then its cleanup moves.
-    for at in (10..=60).step_by(10) {
+    // Held for the lease (60 s) from the old process's last word, at 0 s (decision note 133); then
+    // its cleanup moves.
+    for at in [10, 20, 30, 40, 50, 59] {
         core.handle_in_round(&WorkerId::new("w1"), heartbeat(), later(at))
             .await
             .unwrap();
         core.tick(later(at)).await.unwrap();
         assert_eq!(state(&core).await, (None, 0), "held at {at} s");
     }
-    core.handle_in_round(&WorkerId::new("w1"), heartbeat(), later(63))
+    core.handle_in_round(&WorkerId::new("w1"), heartbeat(), later(60))
         .await
         .unwrap();
-    core.tick(later(63)).await.unwrap();
+    core.tick(later(60)).await.unwrap();
     assert_eq!(state(&core).await, (None, 1), "its cleanup moved");
 }
 
@@ -1121,6 +1122,91 @@ async fn a_replaced_incarnations_hold_counts_from_when_a_deposed_master_is_silen
     assert_eq!(ended.status, Some(schedr_model::AttemptStatus::Lost));
 }
 
+/// Decision note 133: an attempt a replaced incarnation left ends a lease after that incarnation was
+/// last heard, not after the new one registered.
+#[tokio::test]
+async fn a_replaced_incarnations_hold_counts_from_its_last_word() {
+    let mut core = with_dag().await;
+    let w1 = WorkerId::new("w1");
+    let attempt = AttemptId::new(started_attempt(&mut core).await);
+    let heartbeat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
+    core.handle(&w1, heartbeat, later(10)).await.unwrap();
+    core.disconnected(&w1, later(12)).await.unwrap();
+    core.register(&register("w1", "i2", vec![]), later(35))
+        .await
+        .unwrap();
+    core.tick(later(69)).await.unwrap();
+    let held = core.db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(held.status, None);
+    core.tick(later(70)).await.unwrap();
+    let ended = core.db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(ended.status, Some(schedr_model::AttemptStatus::Lost));
+}
+
+/// agy's review of R1.5.2j: a worker replaced again and again (crash-looping, each process heard a
+/// while) moved its first process's hold on with every restart, its attempt never ended.
+#[tokio::test]
+async fn a_later_replacement_doesnt_move_an_earlier_ones_hold() {
+    let mut core = with_dag().await;
+    let w1 = WorkerId::new("w1");
+    let attempt = AttemptId::new(started_attempt(&mut core).await);
+    core.disconnected(&w1, later(1)).await.unwrap();
+    for (incarnation, at) in [("i2", 5), ("i3", 50)] {
+        core.register(&register("w1", incarnation, vec![]), later(at))
+            .await
+            .unwrap();
+        let heartbeat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
+        core.handle(&w1, heartbeat, later(at + 5)).await.unwrap();
+        core.disconnected(&w1, later(at + 6)).await.unwrap();
+    }
+    core.tick(later(59)).await.unwrap();
+    let held = core.db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(held.status, None);
+    core.tick(later(60)).await.unwrap();
+    let ended = core.db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(ended.status, Some(schedr_model::AttemptStatus::Lost));
+}
+
+/// agy's second review of R1.5.2j: a hold ended by a commit whose answer was lost left when it
+/// began in memory; its process back, its cleanup given back and replaced again, the new hold
+/// counted from the old one's beginning and ended at once, beside that process.
+#[tokio::test]
+async fn a_new_hold_counts_from_its_own_process_after_a_lost_commit_answer() {
+    let mut core = with_dag_of(&anywhere_file()).await;
+    let w1 = WorkerId::new("w1");
+    let id = started_attempt(&mut core).await;
+    let attempt = AttemptId::new(id.as_str());
+    core.disconnected(&w1, later(1)).await.unwrap();
+    core.register(&register("w1", "i2", vec![]), later(5))
+        .await
+        .unwrap();
+    core.disconnected(&w1, later(6)).await.unwrap();
+    core.db.lose_commit_answer();
+    core.dispatcher
+        .end_replaced(&InRound::for_tests(), later(60))
+        .await
+        .unwrap_err();
+    core.register(&register("w1", "i1", running(&id, 0)), later(61))
+        .await
+        .unwrap();
+    let back = core.db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(back.worker_id, "w1", "its cleanup given back");
+    let heartbeat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
+    core.handle(&w1, heartbeat, later(62)).await.unwrap();
+    core.disconnected(&w1, later(63)).await.unwrap();
+    core.register(&register("w1", "i3", vec![]), later(64))
+        .await
+        .unwrap();
+    for at in [65, 121] {
+        core.tick(later(at)).await.unwrap();
+        let held = core.db.attempt(&attempt).await.unwrap().unwrap();
+        assert_eq!(held.worker_id, "w1", "held at {at} s");
+    }
+    core.tick(later(122)).await.unwrap();
+    let moved = core.db.attempt(&attempt).await.unwrap().unwrap();
+    assert_eq!(moved.worker_id, "", "its cleanup waits to move");
+}
+
 /// B374: the new incarnation gone within the hold (deregistered here) ended the old one's attempts
 /// at once, its process perhaps still running them.
 #[tokio::test]
@@ -1135,10 +1221,10 @@ async fn a_replaced_incarnations_attempt_outlives_the_new_one_going_away() {
     let bye = worker_message::Message::Deregister(pb::Deregister {});
     core.handle_in_round(&w1, bye, later(10)).await.unwrap();
     assert_eq!(registry_state(&core, "w1").await.0, WorkerState::Offline);
-    core.tick(later(64)).await.unwrap();
+    core.tick(later(59)).await.unwrap();
     let held = core.db.attempt(&attempt).await.unwrap().unwrap();
     assert_eq!(held.status, None);
-    core.tick(later(65)).await.unwrap();
+    core.tick(later(60)).await.unwrap();
     let ended = core.db.attempt(&attempt).await.unwrap().unwrap();
     assert_eq!(ended.status, Some(schedr_model::AttemptStatus::Lost));
 }

@@ -64,7 +64,8 @@ Not proven, the attempt stays with its worker, and only the worker's fate ends i
   accepted, so one not started and not reported is taken back (`unreported_unstarted`); what the
   old stream still carries, the worker drops;
 - a new incarnation: proven never started on the old stream, taken back (`take_back_unstarted`);
-  otherwise held as a started one, a lease from the registration (decision 443), then `lost`;
+  otherwise held as a started one, a lease from when the old
+  process was last heard (decision 443, its note 133), then `lost`;
 - the worker lost: proven, `assignment_expired`; otherwise `end_lost` (it may run there; for a
   `cleanup_anywhere` task, `move_cleanup`).
 
@@ -138,20 +139,25 @@ way included). The move wait breaks
 
 A new incarnation registers at once. The attempts the old process had started, and that the new
 journal does not report, end `lost` only once a worker lease of master time has passed since the
-mark. That stops a retry, or a moved cleanup, from overlapping the old process while its own
-cutoff is still ahead. The old stream is answered no more, so its heartbeats do not push the mark
-out.
+old process was last heard, as for a worker that never comes back. That stops a retry, or a moved
+cleanup, from overlapping the old process while its own cutoff is still ahead. The old stream is
+answered no more, so what it still brings does not push that moment out.
 
 The mark is at registration: `dispatch::incarnation_replaced` keeps `started && !moving &&` not
-reported, `attempts::mark_replaced` stores `replaced_at`, and `replaced_since` records master time.
-`dispatch::end_replaced` ends one when `master_time >= mark + lease` (`duration_since < lease`
-waits). After a restart the row is still marked and the lease is counted from when this master
-first sees it (`or_insert`), so the hold is never shorter than a lease here. `HeartbeatAcks::answer`
-sends nothing once `is_current` is false, so the old stream's last stamp is at or before the mark.
-A journal that reports the attempt clears the mark (`dispatch::reported`), so a continue is not
-ended when the hold runs out. While the old process still has a sample, it cuts off by
-`bound(last_stamp + lease)`, at or before `mark + lease`, which is when `end_replaced` may end the
-attempt; the suspend and unseen-stall limits below can make that stop late. Decision 443. Breaks
+reported and not held already, `attempts::mark_replaced` stores `replaced_at`, and
+`replaced_since` keeps the old process's last word (`Arrivals::own_word`, in `core/last_word.rs`),
+no earlier than a deposed master's last answers (`deposed_until`). A later replacement leaves it as
+it is: it is the word of the process the attempt ran in.
+`dispatch::end_replaced` ends one when `master_time >= replaced_since + lease` (`duration_since <
+lease` waits). After a restart the row is still marked and the lease is counted from when this
+master first sees it (`or_insert`). `HeartbeatAcks::answer` sends nothing once `is_current` is
+false. A journal that reports the attempt clears the mark (`dispatch::reported`), so a continue is
+not ended when the hold runs out. While the old process still has a sample and a heartbeat of its
+was named as heard, it cuts off by `heard_sent + lease`, at or before its last word plus the lease
+(the cutoff above, decision 453), which is when `end_replaced` may end the attempt; the suspend and
+unseen-stall limits below can make that stop late, and before a session's first heartbeat is
+answered only `heard + lease` and the last stamp's bound hold, as for a lost worker. Decision 443
+and its note 133. Breaks
 `dispatch::tests::a_replaced_incarnation_loses_only_its_started_unreported_attempts` (still open at
 one second under the lease, ended on it),
 `core::tests::a_replaced_incarnations_hold_survives_a_master_restart`,
@@ -309,9 +315,10 @@ The rest were tests (waits that pass on silence, timing) and the agent's limit a
 - **`workers/liveness/run-twice`** (built; D280, DN38): A disconnected or frozen worker can make a
   task run twice (tasks should be idempotent); chaos records the permitted overlaps as
   `tries_run_twice` and fails on any other.
-- **`workers/liveness/incarnations`** (built; D443): When a worker registers as a new incarnation,
-  the started attempts its journal doesn't report end `lost` only once the old incarnation's lease
-  is over, the hold stored with each attempt.
+- **`workers/liveness/incarnations`** (decided, R1.5.2j; D443, DN133): When a worker registers as a
+  new incarnation, the started attempts its journal doesn't report end `lost` only once a lease has
+  passed since the old incarnation was last heard, or since a deposed master may last have answered
+  it; the hold is stored with each attempt.
 - **`workers/liveness/takeover`** (built; D444): After a takeover a worker the new leader hasn't
   heard counts as lost only a lead time plus a lease after it began leading; workers refuse
   messages from a lower lease epoch until a lease passes without word from it.
@@ -531,6 +538,7 @@ The rest were tests (waits that pass on silence, timing) and the agent's limit a
 - `crates/schedr-master/src/core.rs::takeover_wait` (D444)
 - `crates/schedr-master/src/core/arrivals.rs::Registering` (D530)
 - `crates/schedr-master/src/core/cleanup.rs::take_back` (D308)
+- `crates/schedr-master/src/core/last_word.rs::own_word` (D443)
 - `crates/schedr-master/src/core/messages.rs::handle_results_in` (D505)
 - `crates/schedr-master/src/core/registration.rs::not_live` (D530)
 - `crates/schedr-master/src/core/registration.rs::registration_undone` (D531)

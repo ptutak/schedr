@@ -331,8 +331,8 @@ An assignment shown never started uses no task retry. Otherwise the task may sti
 on the lost worker. A lost result uses the task's retry policy.
 
 A restart that omits an attempt is reconciled similarly, once the old incarnation's lease is
-over (60 s from the new one's registration, the master's last word to the old one; stored, so
-a master restart counts it afresh); a saved task result is retained. An old incarnation that
+over (60 s from when the master last heard from it; stored, so a master restart counts it
+afresh); a saved task result is retained. An old incarnation that
 registers again with the attempt in its journal keeps it.
 
 ## Lost worker with cleanup_anywhere

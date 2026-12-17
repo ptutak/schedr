@@ -28,7 +28,8 @@ impl MasterCore {
     /// it): what [`Self::registration_undone`] puts back.
     #[must_use]
     pub fn before_registration(&self, worker_id: &WorkerId) -> BeforeRegistration {
-        BeforeRegistration(self.connections.get(worker_id).cloned())
+        let known = self.connections.get(worker_id).cloned();
+        BeforeRegistration(known.map(|known| (known, self.arrivals.process(worker_id))))
     }
 
     /// The one undo of a registration (M5.3i), whichever way it failed: half-way at the
@@ -43,7 +44,10 @@ impl MasterCore {
     pub fn registration_undone(&mut self, worker_id: &WorkerId, before: &BeforeRegistration) {
         self.not_live(worker_id);
         match &before.0 {
-            Some(connection) => {
+            Some((connection, process)) => {
+                if let Some(process) = process {
+                    self.arrivals.process_back(worker_id, process.clone());
+                }
                 self.connections.insert(
                     worker_id.to_owned(),
                     Connection {
@@ -471,17 +475,21 @@ impl MasterCore {
     }
 
     /// The registering worker's connection, as this master knows it from now; a process it
-    /// replaces retired first ([`Self::retire_process`]).
+    /// replaces gone (its last word kept).
     pub(super) fn connect(&mut self, register: &pb::Register, now: Timestamp) {
         let worker_id = &WorkerId::new(register.worker_id.as_str());
-        self.retire_process(worker_id, Some(&register.incarnation_id));
+        self.arrivals.process_is(
+            worker_id,
+            &register.incarnation_id,
+            (self.steady)(now),
+            self.unknown_hold(),
+        );
         self.connections.insert(
             WorkerId::new(worker_id.to_owned()),
             Connection {
                 incarnation: register.incarnation_id.clone(),
                 newest: Some(register.connection),
                 schedr_version: register.schedr_version.clone(),
-                heard: (self.steady)(now),
                 persisted: now,
                 live: true,
                 secret_storages: Some(crate::validate::WorkerStorages::of(register)),

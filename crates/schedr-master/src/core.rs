@@ -42,6 +42,7 @@ pub(crate) use triggers::TriggersFailed;
 mod arrivals;
 mod cleanup;
 mod code;
+mod last_word;
 mod messages;
 mod registration;
 mod round_parts;
@@ -426,9 +427,6 @@ struct Connection {
     /// registers with this master (restored from the database: learned, not stored).
     newest: Option<u64>,
     schedr_version: String,
-    /// When it was last heard from, in master time (B228; see [`crate::clock`]): its lease
-    /// counts from it.
-    heard: Timestamp,
     /// When its last sign of life was last written to the registry (at most once per heartbeat
     /// interval).
     persisted: Timestamp,
@@ -680,8 +678,7 @@ impl MasterCore {
             .unwrap_or(Timestamp::MAX);
         // Every trigger fact this master doesn't have counts from here: what a deposed master
         // heard may still run until then (decision note 52).
-        self.trigger_facts.set_floor(heard);
-        self.dispatcher.set_answered_until(heard);
+        self.arrivals.set_deposed_until(heard);
         for worker in self.db.workers().await? {
             if worker.state.is_gone() {
                 continue;
@@ -690,13 +687,14 @@ impl MasterCore {
                 .set_worker_state(&worker.id, WorkerState::Disconnected, now)
                 .await?;
             self.dispatcher.worker_away(&worker.id);
+            self.arrivals
+                .process_is(&worker.id, &worker.incarnation, heard, self.unknown_hold());
             self.connections.insert(
                 worker.id,
                 Connection {
                     incarnation: worker.incarnation,
                     newest: None,
                     schedr_version: worker.schedr_version,
-                    heard,
                     persisted: now,
                     live: false,
                     secret_storages: None,

@@ -307,7 +307,9 @@ process (worker and incarnation) of when it was last heard and whether anything 
 it, with one function giving from when nothing can (its session ended, its last word read again, a
 deposed master's answers allowed for). The worker's loss, the trigger release rule and a replaced
 incarnation's hold ask it, in place of each judging by its own times (B371, B373, B374 were each a
-step missing in one of the three). Behaviour unchanged; then the move, behaviour unchanged too.
+step missing in one of the three). Behaviour unchanged but for decision note 133 (the user,
+2026-12-17): a replaced incarnation's hold counts from its last word, not from the new one's
+registration; then the move, behaviour unchanged.
 '''
 done_when = '''
 the trigger code no longer reaches into `MasterCore`'s fields; the tests unchanged but for

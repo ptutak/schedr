@@ -548,9 +548,8 @@ impl Hub {
         // connection is refused below (decision 525).
         self.replace_stream(&mut core, &register).await?;
         // The worker's old stream, no longer live (a live one refuses this registration), is
-        // answered no more from here (decision 443): a replaced incarnation's lease runs out
-        // from this registration, the master's last word to it, whatever the old process
-        // still sends.
+        // answered no more (decision 443): a replaced incarnation's lease runs out from when it
+        // was last heard, whatever the old process still sends (decision note 133).
         // (Not live, it has no session: `MasterCore::not_live`.)
         let before = core.before_registration(&worker);
         let registered = core.register(&register, (self.clock)()).await;

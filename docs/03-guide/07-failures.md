@@ -66,8 +66,8 @@ result is lost and may use a retry after cleanup; those its messages showed it n
 connection dropped, its `Started` held up, counts as started: `lost`, using a retry, its
 `cleanup_anywhere` cleanup moving after the same wait (the cancel grace and the cleanup move
 wait: 40 s by default). One a worker restarted as a new incarnation left behind, and may have
-started, is held like its started ones, a worker lease from the new one's registration (the old
-process's cutoff), then ends the same way. On return, reconciliation decides what to stop or
+started, is held like its started ones, a worker lease from when the old one was last heard (its
+cutoff), then ends the same way. On return, reconciliation decides what to stop or
 clean, including missing handles as described below.
 
 ### A worker's agent restarts
@@ -76,8 +76,8 @@ clean, including missing handles as described below.
 saved results. An attempt with recoverable cleanup holds a slot and waits for `Continue`: a
 running task becomes `lost`, while a task already in cleanup keeps its result; cleanup starts
 again with its saved handles. `Kill` discards it. Without recoverable cleanup, the master ends
-the missing attempt `lost` once the old incarnation's lease is over (60 s from the new one's
-registration, which the old process no longer hears from), as it would for a lost worker: an old
+the missing attempt `lost` once the old incarnation's lease is over (60 s from when the master last
+heard from it), as it would for a lost worker: an old
 process still running meanwhile is cut off from the master. An ordinary task such an old process
 still runs past the lease may overlap its retry, as with a lost worker.
 

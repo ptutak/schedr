@@ -337,8 +337,8 @@ async fn an_extension_task_nobody_offers_waits_then_is_unschedulable_until_one_d
 
 #[tokio::test]
 async fn a_new_incarnation_ends_the_started_attempts_it_doesnt_report() {
-    // Once the old incarnation's lease (60 s) from the registration is over (decision 443,
-    // B230): its process may run them until then.
+    // Once the old incarnation's lease (60 s) from its last word is over (decision 443, its note
+    // 133; B230): its process may run them until then.
     let mut core = with_dag().await;
     let attempt = started_attempt(&mut core).await;
     core.disconnected(&WorkerId::new("w1"), later(1))
@@ -348,7 +348,7 @@ async fn a_new_incarnation_ends_the_started_attempts_it_doesnt_report() {
         .await
         .unwrap();
     assert!(core.is_live(&WorkerId::new("w1")));
-    core.tick(later(64)).await.unwrap();
+    core.tick(later(59)).await.unwrap();
     let open = core
         .db
         .attempt(&AttemptId::new(&attempt))
@@ -356,7 +356,7 @@ async fn a_new_incarnation_ends_the_started_attempts_it_doesnt_report() {
         .unwrap()
         .unwrap();
     assert_eq!(open.status, None, "held within the old lease");
-    core.tick(later(65)).await.unwrap();
+    core.tick(later(60)).await.unwrap();
     let ended = core
         .db
         .attempt(&AttemptId::new(&attempt))

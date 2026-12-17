@@ -17,11 +17,11 @@ their own; the clock simulator passes on 600 scenarios.
 
 ## Recent
 
+- DN133 (2026-12-17): A replaced incarnation's hold counts from when it was last heard (corrects D443)
 - D559 (2026-12-16): What a wait was handed is stored with its kind
 - D558 (2026-12-16): Typed IDs, checked where they are read
 - DN132 (2026-12-16): Annotation keys named as event names are (corrects D556)
 - DN131 (2026-12-16): Every Parcel topic item accepts fields it doesn't know; an unknown kind dropped and counted; test vectors for both (adds to D554)
-- DN130 (2026-12-16): A refused or expired receipt implies delivered; a receipt word not known kept as a hint (adds to D557)
 - R1.5.2i (2026-12-17): Messages by where they are handled: a turn can't be given a result
 - R1.5.2h (2026-12-17): Enums for unclear bool parameters
 - R1.5.2g (2026-12-17): Typed IDs: the agent, the API, the UI, the client, the postman

@@ -827,8 +827,9 @@ async fn an_old_stream_of_a_worker_neither_changes_nor_disconnects_its_new_one()
 
 #[tokio::test]
 async fn a_replaced_stream_gets_no_more_heartbeat_answers() {
-    // Decision 443 (B230): a new incarnation's registration is the master's last word to the
-    // old one, so the old process's lease runs out from it; the new stream is answered.
+    // Decision 443 (B230): after a new incarnation's registration the master answers the old one
+    // no more, so the old process's lease runs out (decision note 133); the new stream is
+    // answered.
     let (hub, _db, client) = connected().await;
     let open = |message: pb::WorkerMessage| {
         let mut client = client.clone();

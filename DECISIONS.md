@@ -33,6 +33,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN133 | 2026-12-17 | user | corrects D443 | A replaced incarnation's hold counts from when it was last heard |
 | DN132 | 2026-12-16 | user | corrects D556 | Annotation keys named as event names are |
 | DN131 | 2026-12-16 | user | adds to D554 | Every Parcel topic item accepts fields it doesn't know; an unknown kind dropped and counted; test vectors for both |
 | DN130 | 2026-12-16 | user | adds to D557 | A refused or expired receipt implies delivered; a receipt word not known kept as a hint |

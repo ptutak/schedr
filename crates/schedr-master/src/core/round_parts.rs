@@ -307,17 +307,12 @@ impl MasterCore {
     /// Whether `worker_id`, known here, has been silent for over the lease: since the later of its
     /// last handled message and its last arrived one.
     fn is_silent(&self, worker_id: &WorkerId, now: Timestamp) -> bool {
-        let Some(connection) = self.connections.get(worker_id) else {
+        let Some(heard) = self.arrivals.last_word(worker_id) else {
             return false;
         };
         let lease = SignedDuration::try_from(self.settings.dispatch.lease_timeout)
             .unwrap_or(SignedDuration::MAX);
-        let heard = connection.heard;
-        let seen = self
-            .arrivals
-            .last(worker_id)
-            .map_or(heard, |a| a.max(heard));
-        (self.steady)(now).duration_since(seen) > lease
+        (self.steady)(now).duration_since(heard) > lease
     }
 
     /// The rule of a worker's loss (B371): it is judged lost only once nothing answers it any

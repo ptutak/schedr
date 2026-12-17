@@ -2279,21 +2279,6 @@ impl MasterCore {
         Ok(holds)
     }
 
-    /// When `worker_id`'s process `process` was last heard from (master time): its connection's
-    /// while it is the worker's current process, else what was kept when it was replaced or
-    /// forgotten; `None` when not known (counted from the floor).
-    fn process_heard(&self, worker_id: &WorkerId, process: Option<&str>) -> Option<Timestamp> {
-        let process = process?;
-        match self.connections.get(worker_id) {
-            Some(known) if known.incarnation == process => Some(
-                self.arrivals
-                    .last(worker_id)
-                    .map_or(known.heard, |at| at.max(known.heard)),
-            ),
-            _ => self.trigger_facts.retired_heard.get(process).copied(),
-        }
-    }
-
     /// Whose `hold`'s worker's current stream is: only the word of the process the run was given
     /// to settles it (Codex's review of decision note 53).
     fn stream_of(&self, hold: &TriggerHold) -> StreamOf {
@@ -2402,7 +2387,7 @@ impl MasterCore {
         word: TriggerWord,
         master_now: Timestamp,
     ) -> Option<Timestamp> {
-        let floor = self.trigger_facts.floor;
+        let floor = self.arrivals.deposed_until();
         let hold_for = self.hold_of(hold.dag_id.as_ref());
         // What its worker's stream settles first (decision note 53): it doesn't run there (its
         // assignment never sent, or a report that had handled one of its messages leaves it out,
@@ -2444,8 +2429,10 @@ impl MasterCore {
             .get(&hold.instance_id)
             .copied()
             .unwrap_or(floor);
-        let heard = self
-            .process_heard(&hold.worker_id, hold.incarnation.as_deref())
+        let heard = hold
+            .incarnation
+            .as_deref()
+            .and_then(|process| self.arrivals.last_word_of(&hold.worker_id, process))
             .unwrap_or(floor);
         let since = assigned.max(heard).max(floor);
         (master_now.duration_since(since) < hold_for)
@@ -2552,6 +2539,11 @@ impl MasterCore {
         };
         let still_refs: Vec<&TriggerHold> = still.iter().collect();
         self.trigger_facts.keep_only(&still_refs);
+        let processes: BTreeSet<&str> = still_refs
+            .iter()
+            .filter_map(|hold| hold.incarnation.as_deref())
+            .collect();
+        self.arrivals.keep_gone(&processes);
         self.arrivals
             .keep_triggers(&still_refs.iter().map(|h| h.instance_id.as_str()).collect());
         // On the monotonic clock, never the wall's (master time is never compared with it:
@@ -2578,8 +2570,8 @@ struct PassReads {
 
 /// What was said and done about trigger runs, and when, in master time (decision note 52): facts
 /// only, recorded as they come and never deciding anything there; the trigger loop's release rule
-/// ([`MasterCore::release_due`]) reads them. Missing, a time counts from `floor` (a master's start
-/// or takeover point), so nothing is let go early for having been forgotten.
+/// ([`MasterCore::release_due`]) reads them. Missing, a time counts from when a deposed master is
+/// silent ([`super::Arrivals::deposed_until`]), so nothing is let go early for having been forgotten.
 #[derive(Debug, Default)]
 pub(crate) struct TriggerFacts {
     /// Per run: when it was given to its worker (a master message stretching that worker's lease).
@@ -2590,10 +2582,6 @@ pub(crate) struct TriggerFacts {
     told: BTreeMap<TriggerInstanceId, Timestamp>,
     /// Runs whose assignment may be stored but was never sent (its commit's answer lost).
     never_sent: BTreeSet<TriggerInstanceId>,
-    /// Per process no longer its worker's current one: when it was last heard from.
-    retired_heard: BTreeMap<String, Timestamp>,
-    /// What a missing time counts from.
-    floor: Timestamp,
 }
 
 impl TriggerFacts {
@@ -2613,25 +2601,6 @@ impl TriggerFacts {
         *entry = (*entry).max(at);
     }
 
-    /// `process` is no longer its worker's current one, last heard from at `heard`. Those last
-    /// heard more than `longest` (the longest hold) before it are forgotten: a run of theirs is
-    /// let go by then anyway, so counting from the floor changes nothing (agy's fourteenth review:
-    /// on a cluster whose trigger pass never runs, they piled up).
-    pub(crate) fn retire(&mut self, process: &str, heard: Timestamp, longest: SignedDuration) {
-        self.retired_heard
-            .retain(|_, at| heard.duration_since(*at) < longest);
-        let entry = self
-            .retired_heard
-            .entry(process.to_owned())
-            .or_insert(heard);
-        *entry = (*entry).max(heard);
-    }
-
-    /// What a missing time counts from: a master's start or takeover point.
-    pub(crate) fn set_floor(&mut self, at: Timestamp) {
-        self.floor = at;
-    }
-
     /// Forgets what no held run needs (bounded by them); a stop's time only for a run stopping,
     /// so one rolled back carries none to a later stop.
     fn keep_only(&mut self, held: &[&TriggerHold]) {
@@ -2641,18 +2610,12 @@ impl TriggerFacts {
             .filter(|h| h.stopping)
             .map(|h| h.instance_id.as_str())
             .collect();
-        let processes: BTreeSet<&str> = held
-            .iter()
-            .filter_map(|h| h.incarnation.as_deref())
-            .collect();
         self.assigned
             .retain(|instance, _| instances.contains(instance.as_str()));
         self.never_sent
             .retain(|instance| instances.contains(instance.as_str()));
         self.told
             .retain(|instance, _| stopping.contains(instance.as_str()));
-        self.retired_heard
-            .retain(|process, _| processes.contains(process.as_str()));
     }
 }
 

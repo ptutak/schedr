@@ -5511,3 +5511,24 @@ the trigger waits for now is passed without moving the cursor.
 Not chosen: the kind taken from the DAG's present `wait_for` (wrong once it changed); the strings
 kept; old rows labelled by looking each up (more SQL and cases for data nobody has); 1.5.1's
 migrations edited in place (released: never edited).
+
+### <a id="DN133"></a>2026-12-17: A replaced incarnation's hold counts from when it was last heard (decision note 133; corrects D443)
+
+
+Found designing R1.5.2j's one record of when a worker process may last be answered: the loss of a
+worker and the release of a trigger run count from the process's last word, the hold of a replaced
+incarnation's attempts from the new one's registration. So a worker coming back as a new process
+made its old tasks wait longer than one never coming back.
+
+- **Read first:** the worker counts its cutoff from the send of the latest heartbeat the master
+  named as heard (decision 453, B233), no later than the master heard it, so counting from the last
+  word waits it out. Before its first heartbeat is answered it counts from the last message
+  received, which may be later; the lost worker's rule has had the same gap.
+- **Chosen (the user, proposed by Claude):** one lease from when the old process was last heard.
+  "It seems logical and consistent and valid, which is more valuable than 'safe overhead'."
+  With a pod dying at 0 s and its new one registering at 25 s, the retry comes at 60 s, not 85 s.
+- Kept: the deposed master's last answers waited out (decision 444, B373); counted afresh where the
+  last word isn't known, as after a master's restart.
+
+Not chosen: from the registration, as decided in D443 (a second time kept for this rule alone, for a
+margin nothing needs).

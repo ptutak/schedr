@@ -143,7 +143,7 @@ happens to the worker:
 |---|---|
 | Its messages name them as handled | Taken back at once if no `Started` came first. |
 | The same process registers again (a broken stream) | Its journal lists every assignment it accepted; one not started and not in the journal is taken back at once, except one held for a replaced incarnation (next row), which only the old process could know (B260). What the old stream still carries, the worker drops. |
-| A new incarnation registers | Those the old stream showed never started are taken back at once. The others may be running in the old process: held as started ones are, a lease from the registration (decision 443), then ended `lost`. |
+| A new incarnation registers | Those the old stream showed never started are taken back at once. The others may be running in the old process: held as started ones are, a lease from when the old process was last heard (decision note 133), then ended `lost`. |
 | The worker is lost | Those shown never started are taken back. The others may be running there: ended `lost`, using a retry, as a started one is. |
 
 A moved cleanup follows the same rules on the worker it was given to. While it is assigned and
@@ -282,13 +282,14 @@ wait early, a step back makes it longer (decision 478).
 
 ## Identity built on it
 
-### A replaced incarnation (decision 443)
+### A replaced incarnation (decision 443, its note 133)
 
 A new incarnation can register once the old stream is no longer live. A duplicate live
 stream for the same worker ID is refused; after the old stream closes, registration need
 not wait for its lease to expire. The attempts the old process had started, and that the
-new journal does not report, end `lost` only after a worker lease of master time from that
-registration. The old stream is answered no more, so its heartbeats do not keep it alive.
+new journal does not report, end `lost` only after a worker lease of master time from when the
+old process was last heard, as for a worker that never comes back. The old stream is answered
+no more, so its heartbeats do not keep it alive.
 The hold is stored on each attempt. A master that restarts keeps the hold and counts the
 lease afresh from when it first sees the attempt. While a deposed master may still answer the
 old process (the next section), no hold's lease has begun. The new incarnation going away too
@@ -298,7 +299,7 @@ does not shorten the hold.
 |---|---|---|---|
 | The registration, after the old stream closes | Accepts it; the old stream gets no more heartbeat answers. Marks the started attempts the new journal does not report, the mark stored with each. | | Sends `Register`. |
 | Its own lease | | It begins stopping its `cleanup_anywhere` tasks. An ordinary task may still be running. | |
-| 60 s of master time after the registration | Ends the marked attempts `lost`. | | |
+| 60 s of master time after the old process was last heard | Ends the marked attempts `lost`. | | |
 | After a restart | Keeps the mark, and counts the 60 s afresh, after the 20 s of a takeover. | | |
 
 Refusing the new incarnation until the old one was lost would make a fast restart wait a

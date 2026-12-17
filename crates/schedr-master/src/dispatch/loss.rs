@@ -161,17 +161,11 @@ impl Dispatcher {
         Ok(expired.len())
     }
 
-    /// A deposed master may answer the workers it had until `at` (decision 444), in master time.
-    pub const fn set_answered_until(&mut self, at: Timestamp) {
-        self.answered_until = Some(at);
-    }
-
-    /// From when, in master time, nothing answers a process replaced by `now`: no earlier than
-    /// a deposed master's last answers (B373).
-    fn unanswered_from(&self, now: Timestamp) -> Timestamp {
-        let steady = (self.steady)(now);
-        self.answered_until
-            .map_or(steady, |until| until.max(steady))
+    /// From when, in master time, nothing has answered a process last heard `word` (decision note
+    /// 133): not known, from `now`; no earlier than a deposed master's last answers (B373).
+    fn unanswered_from(&self, word: Option<Timestamp>, now: Timestamp) -> Timestamp {
+        word.unwrap_or_else(|| (self.steady)(now))
+            .max(self.arrivals.deposed_until())
     }
 
     /// A worker's agent restarted (a new incarnation), before its stream replaces the old
@@ -197,7 +191,9 @@ impl Dispatcher {
         let mut left = Vec::new();
         let mut never = Vec::new();
         for attempt in self.db.open_attempts(Some(worker_id)).await? {
-            if reported.contains(attempt.hold().to_string().as_str()) {
+            // One held already is an earlier process's, its hold counted from that one's word
+            // (agy's review of R1.5.2j: a crash-looping worker moved it on for ever).
+            if attempt.held || reported.contains(attempt.hold().to_string().as_str()) {
                 continue;
             }
             // Not started here: the task never heard starting, or a moved cleanup assigned
@@ -209,11 +205,12 @@ impl Dispatcher {
             }
         }
         self.db.mark_replaced(&left, now).await?;
-        let since = self.unanswered_from(now);
+        // Its process is the worker's current one still: the new one is recorded after this.
+        let word = self.arrivals.own_word(worker_id);
+        let since = self.unanswered_from(word, now);
+        // Newly marked, each of them: what memory has is an earlier hold's (agy's review).
         for attempt_id in &left {
-            self.replaced_since
-                .entry(attempt_id.clone())
-                .or_insert(since);
+            self.replaced_since.insert(attempt_id.clone(), since);
         }
         self.take_backs
             .extend(never.into_iter().map(|a| (worker_id.to_owned(), a.id)));
@@ -356,7 +353,7 @@ impl Dispatcher {
     ) -> Result<usize, DispatchError> {
         let left = self.db.replaced_attempts().await?;
         let steady = (self.steady)(now);
-        let first_seen = self.unanswered_from(now);
+        let first_seen = self.unanswered_from(None, now);
         self.replaced_since.retain(|id, _| left.contains(id));
         let mut ended = 0;
         for attempt_id in left {

@@ -166,10 +166,11 @@ impl MasterCore {
         outgoing.extend(moved.into_iter().map(assign_parse));
         self.discovery.worker_gone(worker_id, now).await?;
         self.sync_code();
-        self.retire_process(worker_id, None);
+        // Gone, its stream with it (M5.3i: before, its stream stayed until its next message), and
+        // first: nothing answers it any more when its last word is kept (the rule of B371).
+        self.not_live(worker_id);
+        self.arrivals.process_gone(worker_id, self.unknown_hold());
         self.connections.remove(worker_id);
-        // Gone, its stream with it (M5.3i: before, its stream stayed until its next message).
-        self.sessions.remove(worker_id, None);
         self.arrivals.forget(worker_id);
         // After what is retried: its failure is logged, the CLI giving up after its timeout.
         if let Err(error) = self
@@ -182,27 +183,6 @@ impl MasterCore {
             tracing::warn!(%worker_id, %error, "a lost worker's connection jobs not marked lost");
         }
         Ok(())
-    }
-
-    /// `worker_id`'s current process stops being its current one (forgotten, or replaced by
-    /// `by`, another): when it was last heard from is kept for the trigger release rule (decision
-    /// note 52), the later of its last handled and last arrived message, as the lease check reads.
-    pub(super) fn retire_process(&mut self, worker_id: &WorkerId, by: Option<&str>) {
-        let Some(known) = self.connections.get(worker_id) else {
-            return;
-        };
-        if by == Some(known.incarnation.as_str()) {
-            return;
-        }
-        // Its own stream's messages only: a new process's registration waiting isn't its word
-        // (agy's thirteenth review).
-        let heard = self
-            .arrivals
-            .last_arrived(worker_id)
-            .map_or(known.heard, |at| at.max(known.heard));
-        let longest = self.unknown_hold();
-        self.trigger_facts
-            .retire(&known.incarnation, heard, longest);
     }
 
     /// A worker deregistered: forgotten as `Offline`. A failure is retried by the lease check

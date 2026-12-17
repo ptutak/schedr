@@ -7,7 +7,7 @@
 //!
 //! 1. **No retry within a replaced incarnation's hold:** a worker cut off from the master stops
 //!    by master time last stamp + lease; the master ends its attempts no earlier than a lease
-//!    after it marks them, which is after its last stamp to that worker (decision 443). And it
+//!    after it last heard that process (decision 443, its note 133), and the process
 //!    stops by a lease after the master last heard it (B233): a cut one way only, heartbeats
 //!    lost on their way while the master's messages still arrive, stamped later each time, as
 //!    the master counts the worker lost.

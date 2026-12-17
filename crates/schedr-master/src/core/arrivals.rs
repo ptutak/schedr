@@ -1,7 +1,7 @@
 //! What a worker's streams brought, read without the core's lock (B240, M5.3i): `Arrivals`,
 //! and a registration's place in it.
 
-use super::{Arc, BTreeMap, BTreeSet, Connection, HoldId, Timestamp, stream_read};
+use super::{Arc, BTreeMap, BTreeSet, Connection, HoldId, Timestamp, last_word, stream_read};
 use schedr_model::{TriggerInstanceId, WorkerId};
 
 /// What has arrived from workers before the master handled it (cheap to clone; clones share
@@ -20,6 +20,8 @@ pub struct Arrivals(pub(super) Arc<std::sync::Mutex<Arrived>>);
 #[derive(Debug, Default)]
 pub(super) struct Arrived {
     pub(super) last: BTreeMap<WorkerId, Timestamp>,
+    /// When each worker process was last heard from.
+    pub(super) words: last_word::LastWords,
     /// Attempts whose start arrived and waits to be handled, each with the worker it came
     /// from: one worker's message neither stands for nor clears another's (decision 520,
     /// agy's review of M5.2i14).
@@ -50,7 +52,7 @@ pub(super) struct Arrived {
 /// A worker's connection as it was before a registration ([`MasterCore::before_registration`](super::MasterCore::before_registration)),
 /// if it had one: what an undone registration puts back.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BeforeRegistration(pub(super) Option<Connection>);
+pub struct BeforeRegistration(pub(super) Option<(Connection, Option<last_word::Process>)>);
 
 /// A worker's `Register` waiting for the lock ([`Arrivals::registering`]): handled once dropped,
 /// the starts its journal reports going with it unless [kept](Self::keep).
@@ -146,17 +148,11 @@ impl Arrivals {
         *last = (*last).max(at);
     }
 
-    /// When `worker_id`'s current stream's latest message arrived, a registration waiting not
-    /// counted (it is a newer process's, perhaps).
-    #[must_use]
-    pub fn last_arrived(&self, worker_id: &WorkerId) -> Option<Timestamp> {
-        self.inner().last.get(worker_id).copied()
-    }
-
-    /// When the latest message from `worker_id` arrived, if one has since it was forgotten, or
+    /// For tests: when the latest message from `worker_id` arrived, if one has since it was forgotten, or
     /// a `Register` of its that still waits for the lock (B267).
+    #[cfg(test)]
     #[must_use]
-    pub fn last(&self, worker_id: &WorkerId) -> Option<Timestamp> {
+    pub(crate) fn last(&self, worker_id: &WorkerId) -> Option<Timestamp> {
         let inner = self.inner();
         let waiting = inner.registering.get(worker_id).map(|(at, _)| *at);
         inner.last.get(worker_id).copied().max(waiting)

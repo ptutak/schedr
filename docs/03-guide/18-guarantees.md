@@ -72,7 +72,7 @@ message that names the assignment as handled.
 
 An attempt left that way ends with its worker. The same process registering again takes back
 what its journal lacks; a new incarnation's hold ends it `lost` a lease after the
-registration (decision 443); a lost worker ends it `lost`, using a retry. The lease must be
+old one was last heard (decision note 133); a lost worker ends it `lost`, using a retry. The lease must be
 at least four heartbeats, 40 s, or the process refuses to start.
 
 ### The worker lease, and the cutoff
@@ -130,9 +130,10 @@ not extend the hold.
 
 | When | Master | Old process | New incarnation |
 |---|---|---|---|
-| 0 s of master time | Marks the started attempts the new journal does not report. | | Sends `Register`. |
-| By its bound of its last stamp plus 60 s | | It begins stopping its `cleanup_anywhere` tasks. That stamp is at or before the mark. | |
-| 60 s of master time after the mark | Ends those attempts lost. | An ordinary task can still be running. | |
+| 0 s of master time | Hears the old process for the last time. | Its stream closes. | |
+| The registration, 25 s say | Marks the started attempts the new journal does not report. | | Sends `Register`. |
+| By 60 s after it sent the last heartbeat the master named as heard | | It begins stopping its `cleanup_anywhere` tasks. That heartbeat was sent before the master heard it, at 0 s at the latest. | |
+| 60 s of master time | Ends those attempts lost. | An ordinary task can still be running. | |
 | After a restart or a takeover | Keeps the mark, and counts the 60 s from when this master first sees the attempt, but not from before a deposed master stops answering (20 s after the takeover). | | |
 
 When the assigned worker reports the attempt in its journal, the master clears the mark.

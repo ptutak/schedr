@@ -429,13 +429,10 @@ pub struct Dispatcher {
     /// When each cleanup waiting to move may go to another worker, in master time (D256, B228);
     /// after a restart, a whole wait from when it is first seen.
     move_not_before: BTreeMap<AttemptId, Timestamp>,
-    /// When each attempt a replaced incarnation left behind was marked, in master time
-    /// (decision 443): it ends `lost` a lease after; after a restart, from when it is first
-    /// seen.
+    /// Per attempt a replaced incarnation left behind, from when nothing has answered that
+    /// incarnation, in master time (decision 443, its note 133): it ends `lost` a lease after;
+    /// not known, after a restart, from when it is first seen.
     replaced_since: BTreeMap<AttemptId, Timestamp>,
-    /// Until when a deposed master may still answer the workers of before this one took over
-    /// (decision 444), in master time: no replaced incarnation's hold counts from earlier.
-    answered_until: Option<Timestamp>,
     /// Attempts a registration found its worker never started (B240), with that worker: taken
     /// back by the next round's `Prepare` part, not by the registration (M5.2cB, decision 505:
     /// only the round moves runs).
@@ -615,7 +612,6 @@ impl Dispatcher {
             wall: None,
             move_not_before: BTreeMap::new(),
             replaced_since: BTreeMap::new(),
-            answered_until: None,
             take_backs: Vec::new(),
             no_hold: false,
             weakened: Vec::new(),
