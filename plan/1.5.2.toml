@@ -487,6 +487,23 @@ spec_diff = [
 ]
 
 [[steps]]
+id = "R1.5.2q"
+title = "Where 1.6.0's 1 to 2 % a task goes, against 1.5.1"
+scope = '''
+(the user, 2026-12-17) After 1.6.0rc1, before 1.6.0. The paired Stress of 1.5.1 and ef78b2c3 (run
+50149727536, three pairs) has scenarios 01, 13 and 24 slower in every pair, by 1.6, 1.2 and 2.2 % in tasks
+a second, all under its 5 % limit; scenario 15, the same kind of load as 01, isn't. In 01 a slot's cycle is
+some 5 ms longer (of 290), in the part where the task's process runs. Both builds profiled on one machine
+under one load: the processor time per task of each process (master, worker, webserver, Postgres, the
+tasks' own), then the functions and statements that differ. No Stress rerun.
+'''
+done_when = '''
+the difference is named with numbers, or shown not to be there; what is worth fixing is proposed to the
+user, before 1.6.0.
+'''
+status = "planned"
+
+[[steps]]
 id = "R1.5.2l"
 title = "Release 1.6.0"
 scope = '''

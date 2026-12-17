@@ -6,8 +6,9 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 ## Now (2026-12-17)
 
 - **Milestone:** 1.5.2, 1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations; a Go library.
-- **Next step:** R1.5.2l, Release 1.6.0. Done when: 1.6.0 on PyPI, its images and chart on ghcr.io; the paired Stress runs show no slowdown.
-- **Then:** M6.1, M6.2, M6.3, M6.4, M6.5.
+- **Next step:** R1.5.2q, Where 1.6.0's 1 to 2 % a task goes, against 1.5.1. Done when: the difference is named with numbers, or shown not to be there; what is worth fixing is proposed to the
+user, before 1.6.0.
+- **Then:** R1.5.2l, M6.1, M6.2, M6.3, M6.4.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 2; first: B39 (low/possible), B38 (low/possible) (`BUGS.md`).
