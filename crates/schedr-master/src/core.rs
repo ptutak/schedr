@@ -6,7 +6,7 @@
 //! this core, so everything here is tested without a network.
 
 use schedr_model::hold::HoldId;
-use schedr_model::{DagId, SchedrVersion, TriggerInstanceId, WorkerId, WorkerState};
+use schedr_model::{SchedrVersion, WorkerId, WorkerState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,6 +43,7 @@ mod arrivals;
 mod cleanup;
 mod code;
 mod last_word;
+mod links;
 mod messages;
 mod registration;
 mod round_parts;
@@ -221,6 +222,20 @@ impl Default for MasterTimings {
             trigger_restart_backoff_max: Duration::from_mins(5),
             slow_tick_log: Duration::ZERO,
         }
+    }
+}
+
+impl Settings {
+    /// How long a trigger instance this master doesn't know holds the `@trigger(wait_for=...)`
+    /// DAGs at most (B279): the cancel grace and a lease, by when an honest worker killed it.
+    /// Its grace the larger of a task's and a trigger's: whoever gave it may have sent either.
+    pub(crate) fn unknown_trigger_hold(&self) -> SignedDuration {
+        let grace = self
+            .dispatch
+            .cancel_grace
+            .max(self.dispatch.trigger_cancel_grace);
+        SignedDuration::try_from(grace.saturating_add(self.dispatch.lease_timeout))
+            .unwrap_or(SignedDuration::MAX)
     }
 }
 
@@ -479,15 +494,8 @@ pub struct MasterCore {
     /// The connection jobs sent and not answered, by job ID, with their worker (lost with
     /// it) and when they are given up on (`schedr connections check` / `test`).
     connection_jobs: BTreeMap<String, (WorkerId, Timestamp)>,
-    /// Triggers told to stop and not heard of since, by instance, with their worker and DAG: each
-    /// keeps its watcher slot, as the worker's own count does, and what it ends with still counts
-    /// (a strike for getting its host killed on the way). Rebuilt from the database (its runs
-    /// ended and not released) by `sync_triggers`, never edited apart (agy's sixth review of
-    /// M5.3j, the user's A); no DAG for an instance of no DAG known (decision note 52).
-    stopping_triggers: BTreeMap<TriggerInstanceId, (WorkerId, Option<DagId>)>,
-    /// What workers said of trigger runs, and when (decision note 52): facts the trigger
-    /// loop's release rule reads, never a decision of their own.
-    trigger_facts: triggers::TriggerFacts,
+    /// What the trigger code keeps ([`Self::triggers`]).
+    trigger_state: triggers::TriggerState,
     /// The API tasks call through their agents (M4.11h); none: they are refused.
     task_api: Option<Arc<dyn task_api::TaskApi>>,
     /// `[notifications]`.
@@ -531,8 +539,7 @@ impl MasterCore {
             sent_uses: crate::discovery::ScriptUses::new(),
             script_roots_seen: (BTreeMap::new(), None),
             connection_jobs: BTreeMap::new(),
-            stopping_triggers: BTreeMap::new(),
-            trigger_facts: triggers::TriggerFacts::default(),
+            trigger_state: triggers::TriggerState::default(),
             task_api: None,
             notifications: Arc::default(),
             steady: crate::clock::as_given,
@@ -636,6 +643,50 @@ impl MasterCore {
         self.dispatcher.lead_taken();
     }
 
+    /// The triggers at work, by reference to what they use of the core.
+    fn triggers(&mut self) -> triggers::Triggers<'_> {
+        triggers::Triggers {
+            state: &mut self.trigger_state,
+            workers: links::Links::new(&mut self.connections, &mut self.sessions, &self.arrivals),
+            db: &self.db,
+            settings: &self.settings,
+            dispatcher: &mut self.dispatcher,
+            scheduler: &self.scheduler,
+            metrics: &self.metrics,
+            arrivals: &self.arrivals,
+            notifications: &self.notifications,
+            steady: self.steady,
+        }
+    }
+
+    /// A worker's trigger message on its own (`Triggers::handle_trigger`).
+    ///
+    /// # Errors
+    ///
+    /// A database failure.
+    pub async fn handle_trigger(
+        &mut self,
+        worker_id: &WorkerId,
+        report: said::TriggerReport,
+        now: Timestamp,
+    ) -> Result<Vec<Outgoing>, CoreError> {
+        self.heard_from(worker_id, now);
+        self.triggers().handle_trigger(worker_id, report, now).await
+    }
+
+    /// A worker's trigger messages that came one after another (`Triggers::handle_triggers`).
+    pub(crate) async fn handle_triggers(
+        &mut self,
+        worker_id: &WorkerId,
+        messages: Vec<said::TriggerReport>,
+        now: Timestamp,
+    ) -> Result<Vec<Outgoing>, TriggersFailed> {
+        self.heard_from(worker_id, now);
+        self.triggers()
+            .handle_triggers(worker_id, messages, now)
+            .await
+    }
+
     /// The dispatcher (its workers, for status and tests).
     #[must_use]
     pub const fn dispatcher(&self) -> &Dispatcher {
@@ -687,8 +738,12 @@ impl MasterCore {
                 .set_worker_state(&worker.id, WorkerState::Disconnected, now)
                 .await?;
             self.dispatcher.worker_away(&worker.id);
-            self.arrivals
-                .process_is(&worker.id, &worker.incarnation, heard, self.unknown_hold());
+            self.arrivals.process_is(
+                &worker.id,
+                &worker.incarnation,
+                heard,
+                self.settings.unknown_trigger_hold(),
+            );
             self.connections.insert(
                 worker.id,
                 Connection {

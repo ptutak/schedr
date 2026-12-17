@@ -1,6 +1,7 @@
 //! A cleanup at its barrier, a task taken back, and a worker's end: disconnected, lost,
 //! deregistered.
 
+use super::links::Links;
 use super::{
     CoreError, DbError, HoldId, InRound, KeptResults, MasterCore, Outgoing, Timestamp, WorkerState,
     assign_parse, master_message, pb,
@@ -19,12 +20,9 @@ impl MasterCore {
         worker_id: &WorkerId,
         now: Timestamp,
     ) -> Result<(), CoreError> {
-        if self.not_live(worker_id) {
-            self.db
-                .set_worker_state(worker_id, WorkerState::Disconnected, now)
-                .await?;
-        }
-        Ok(())
+        Links::new(&mut self.connections, &mut self.sessions, &self.arrivals)
+            .disconnected((&self.db, &mut self.dispatcher), worker_id, now)
+            .await
     }
 
     /// The answer to a cleanup at its barrier (B255, decision 504).
@@ -169,7 +167,8 @@ impl MasterCore {
         // Gone, its stream with it (M5.3i: before, its stream stayed until its next message), and
         // first: nothing answers it any more when its last word is kept (the rule of B371).
         self.not_live(worker_id);
-        self.arrivals.process_gone(worker_id, self.unknown_hold());
+        self.arrivals
+            .process_gone(worker_id, self.settings.unknown_trigger_hold());
         self.connections.remove(worker_id);
         self.arrivals.forget(worker_id);
         // After what is retried: its failure is logged, the CLI giving up after its timeout.

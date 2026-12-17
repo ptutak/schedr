@@ -573,7 +573,12 @@ impl MasterCore {
         call: &pb::ApiCall,
     ) -> Result<Option<String>, CoreError> {
         if !call.trigger_dag_id.is_empty() {
-            let held = self.held_trigger(worker_id, &call.trigger_dag_id, &call.attempt_id);
+            let held = super::triggers::held_trigger(
+                &self.db,
+                worker_id,
+                &call.trigger_dag_id,
+                &call.attempt_id,
+            );
             return Ok(held
                 .await?
                 .map(|_| format!("trigger:{}", call.trigger_dag_id)));

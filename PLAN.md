@@ -10,7 +10,7 @@ approach) are in `plan/notes.md`. A step's decisions are those whose `step` name
 To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `done` with its
 `done` date and `commits` when it is committed), then `make records`.
 
-**Next:** R1.5.2j, The core's trigger handling as a component of its own.
+**Next:** R1.5.2k, One copy of small things written several times.
 
 ## M0: Foundations
 
@@ -346,8 +346,8 @@ there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
 | R1.5.2g | Typed IDs: the agent, the API, the UI, the client, the postman | done 2026-12-17 |  |
 | R1.5.2h | Enums for unclear bool parameters | done 2026-12-17 |  |
 | R1.5.2i | Messages by where they are handled: a turn can't be given a result | done 2026-12-17 |  |
-| R1.5.2j | The core's trigger handling as a component of its own | **next** |  |
-| R1.5.2k | One copy of small things written several times | planned |  |
+| R1.5.2j | The core's trigger handling as a component of its own | done 2026-12-17 |  |
+| R1.5.2k | One copy of small things written several times | **next** |  |
 | R1.5.2p | Vault outside Kubernetes: AppRole, and a token file | planned |  |
 | R1.5.2n | Messages, Parcels and replies carry annotations, making the release 1.6.0 | planned | D556 |
 | R1.5.2o | Parcels and receipts: refused | planned | D557 |

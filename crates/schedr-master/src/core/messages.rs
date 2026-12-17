@@ -321,7 +321,8 @@ impl MasterCore {
                 .map(TriggerInstanceId::new)
                 .collect();
         let pokes = take_up_to(worker_id, "pokes", beat.pokes, most);
-        self.heartbeat_triggers(worker_id, &running, &pokes, now)
+        self.triggers()
+            .heartbeat_triggers(worker_id, &running, &pokes, now)
             .await
     }
 

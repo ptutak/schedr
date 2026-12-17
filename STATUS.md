@@ -6,11 +6,8 @@ Start here, then read only what the step needs: `PLAN.md` (the step's row), `DEC
 ## Now (2026-12-17)
 
 - **Milestone:** 1.5.2, 1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations; a Go library.
-- **Next step:** R1.5.2j, The core's trigger handling as a component of its own. Done when: the trigger code no longer reaches into `MasterCore`'s fields; the tests unchanged but for
-their paths; Stress on CI shows no slowdown.
-one function says since when nothing answers a worker process, its three callers keeping no time of
-their own; the clock simulator passes on 600 scenarios.
-- **Then:** R1.5.2k, R1.5.2p, R1.5.2n, R1.5.2o, R1.5.2m.
+- **Next step:** R1.5.2k, One copy of small things written several times. Done when: each written once; the tests unchanged.
+- **Then:** R1.5.2p, R1.5.2n, R1.5.2o, R1.5.2m, R1.5.2l.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 3; first: B39 (low/possible), B38 (low/possible), B372 (low/rare) (`BUGS.md`).
@@ -22,12 +19,13 @@ their own; the clock simulator passes on 600 scenarios.
 - D558 (2026-12-16): Typed IDs, checked where they are read
 - DN132 (2026-12-16): Annotation keys named as event names are (corrects D556)
 - DN131 (2026-12-16): Every Parcel topic item accepts fields it doesn't know; an unknown kind dropped and counted; test vectors for both (adds to D554)
+- R1.5.2j (2026-12-17): The core's trigger handling as a component of its own
 - R1.5.2i (2026-12-17): Messages by where they are handled: a turn can't be given a result
 - R1.5.2h (2026-12-17): Enums for unclear bool parameters
-- R1.5.2g (2026-12-17): Typed IDs: the agent, the API, the UI, the client, the postman
 
 ## In progress
 
+- R1.5.2j done (2026-12-17), two commits: one record of when each worker process was last heard from (`core/last_word.rs`), asked by a worker's loss, a trigger run's release and a replaced incarnation's hold; and the core's trigger handling a component of its own (`Triggers`, its state private, the workers' connections through `core/links.rs`). One change of behaviour, the user's (decision note 133): a replaced incarnation's unreported attempts wait one lease from its last word, not from the new one's registration. agy reviewed it twice: 5 findings (1 high, a crash-looping worker moving the first hold on for ever, in the note's change; 1 medium, older: a waiting registration taken for the older process's word; 3 low), then 2 (1 critical but rare, an earlier hold's beginning kept after a lost commit answer; 1 low), all fixed, series ended. The clock simulator: 1,600 random scenarios. CI 49997378108 and Stress 49997479094 on R1.5.2i passed. Next: Stress paired against fdcb721c (a slowdown stops for the user), then R1.5.2k.
 - R1.5.2i done (2026-12-17): a worker's message is sorted once, as it is read, into the round's (Started, Finished, TaskEnded, Rejected, Deregister), a trigger's or the turn's (`core/said.rs`), each handler taking its own type; the refusal at run time and the in_round flag gone, a turn given a result no longer compiling; behaviour unchanged. agy reviewed it once: 2 findings, 1 medium and 1 low, both in the clock simulator (a trigger's message waited behind results there, as it never does in the service; older than the step), fixed by giving it the service's queue. Small decisions the user may overrule: the type is TriggerReport, TriggerMessage being the master's own; a second Register stays a turn's message, refused as before. CI 49977610144 on R1.5.2h passed. Next R1.5.2j, with decision note 133.
 - R1.5.2h done (2026-12-17): the survey's functions whose callers passed a bare true or false take an enum named for what it decides, or a shape that needs none (the round's two flags one value, since the slow parts include the commands; a drain's and a resume's follow-up two methods; a wait step's slot by its SensorMode; a DAG's pause one Switch, so unpausing can't cancel runs); SQL and the published schema unchanged, the tests changed only at their calls. agy reviewed it once: 7 findings, all low, no behaviour changed; 5 fixed, one goes with R1.5.2i (the turn's in_round flag), one left (text_of: only its tests pass a bare flag). Left, not on the survey's list: start_task_runner's preload. CI 49961398258 on R1.5.2g passed. Next R1.5.2i.
 - R1.5.2g done (2026-12-17): typed IDs in the agent, the API, the client, the UI and the CLI (decision 558 extended); the published schema, the wire and the files unchanged. agy reviewed it once: 3 findings, 1 medium (a view's DAG and task IDs checked as the UI read them, so one ID another version allows made a whole list unreadable: text again, tested), 2 low (needless copies; texts that could still be swapped), all fixed. Small decisions the user may overrule: one WorkId for what a worker runs (an attempt's hold, a trigger, a connection's test); DAG and task IDs stay text in the views, the client and the command line; a typed view field keeps `value_type = String` so openapi.json stays as it was. CI 49935197155 and Stress 49935228882 on R1.5.2f2 passed. Next R1.5.2h.

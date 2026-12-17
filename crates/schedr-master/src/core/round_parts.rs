@@ -140,7 +140,7 @@ impl MasterCore {
                 .map_err(CoreError::from),
             RoundPart::Triggers => {
                 let from = outgoing.len();
-                let passed = Box::pin(self.trigger_pass(now, outgoing)).await;
+                let passed = Box::pin(self.triggers().trigger_pass(now, outgoing)).await;
                 // Sent only on the streams they were decided for (agy's fourteenth review of
                 // M5.3j: delivered after the lock, an assignment landed on a newer stream or a
                 // new process's, its run settled meanwhile).

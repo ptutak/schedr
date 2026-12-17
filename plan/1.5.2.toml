@@ -317,7 +317,13 @@ their paths; Stress on CI shows no slowdown.
 one function says since when nothing answers a worker process, its three callers keeping no time of
 their own; the clock simulator passes on 600 scenarios.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-17
+spec_changes = ["workers/liveness/incarnations"]
+spec_diff = [
+  "-- `workers/liveness/incarnations` [decided R1.5.2j] (D443, DN133): When a worker registers as a new incarnation, the started attempts its journal doesn't report end `lost` only once a lease has passed since the old incarnation was last heard, or since a deposed master may last have answered it; the hold is stored with each attempt.",
+  "+- `workers/liveness/incarnations` [built] (D443, DN133): When a worker registers as a new incarnation, the started attempts its journal doesn't report end `lost` only once a lease has passed since the old incarnation was last heard, or since a deposed master may last have answered it; the hold is stored with each attempt.",
+]
 
 [[steps]]
 id = "R1.5.2k"

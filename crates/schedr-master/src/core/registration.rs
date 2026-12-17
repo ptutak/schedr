@@ -1,5 +1,6 @@
 //! A worker's registration: checked, recorded, its journal reconciled and accepted.
 
+use super::links::Links;
 use super::{
     BTreeSet, BeforeRegistration, Connection, CoreError, HoldId, MasterCore, Outgoing,
     PROTOCOL_VERSION, Timestamp, WorkerRegistration, check_worker_version, master_message, millis,
@@ -64,21 +65,10 @@ impl MasterCore {
         }
     }
 
-    /// The one way a worker's connection goes not live: the core, the dispatcher and its
-    /// session together (agy's sixth review of M5.3g: a third place left the worker connected
-    /// at the dispatcher, rounds picking a worker with no stream; M5.3i). Whether it was live.
-    /// Memory only.
+    /// A worker's connection goes not live (`Links::not_live`). Whether it was live.
     pub(super) fn not_live(&mut self, worker_id: &WorkerId) -> bool {
-        let was = self
-            .connections
-            .get_mut(worker_id)
-            .is_some_and(|connection| std::mem::replace(&mut connection.live, false));
-        self.dispatcher.worker_disconnected(worker_id);
-        // Its session too: a worker not live has none (M5.3i), and what its stream still brings
-        // is no sign of life (agy's review of B371).
-        self.sessions.remove(worker_id, None);
-        self.arrivals.close_stream(worker_id);
-        was
+        Links::new(&mut self.connections, &mut self.sessions, &self.arrivals)
+            .not_live(&mut self.dispatcher, worker_id)
     }
 
     /// Whether this master knows `worker_id` (registered, or read back): only then does its
@@ -177,7 +167,10 @@ impl MasterCore {
                     .iter()
                     .map(|instance| TriggerInstanceId::new(instance.as_str()))
                     .collect();
-                let triggers = self.triggers_on_register(process, &reported, now).await;
+                let triggers = self
+                    .triggers()
+                    .triggers_on_register(process, &reported, now)
+                    .await;
                 triggers.map(|triggers| {
                     outgoing.extend(triggers);
                     (registered, outgoing)
@@ -482,7 +475,7 @@ impl MasterCore {
             worker_id,
             &register.incarnation_id,
             (self.steady)(now),
-            self.unknown_hold(),
+            self.settings.unknown_trigger_hold(),
         );
         self.connections.insert(
             WorkerId::new(worker_id.to_owned()),

@@ -691,7 +691,10 @@ async fn too_many_queued_runs_stop_a_trigger_until_they_have_started() {
         .await
         .unwrap();
     let mut told = Vec::new();
-    core.trigger_pass(later(3), &mut told).await.unwrap();
+    core.triggers()
+        .trigger_pass(later(3), &mut told)
+        .await
+        .unwrap();
     assert!(matches!(
         message(&told[0]),
         master_message::Message::CancelTrigger(_)
@@ -709,14 +712,20 @@ async fn too_many_queued_runs_stop_a_trigger_until_they_have_started() {
         .await
         .unwrap();
     let mut told = Vec::new();
-    core.trigger_pass(later(4), &mut told).await.unwrap();
+    core.triggers()
+        .trigger_pass(later(4), &mut told)
+        .await
+        .unwrap();
     assert_eq!(assign_of(&told), None, "not until the queue has drained");
     sqlx::query("UPDATE runs SET state = 'running'")
         .execute(&pool)
         .await
         .unwrap();
     let mut told = Vec::new();
-    core.trigger_pass(later(5), &mut told).await.unwrap();
+    core.triggers()
+        .trigger_pass(later(5), &mut told)
+        .await
+        .unwrap();
     assert_eq!(assign_of(&told).unwrap().after.as_deref(), Some("b"));
 }
 
@@ -3116,7 +3125,8 @@ async fn a_stop_whose_write_fails_is_kept_for_its_next_handling() {
     );
     assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 1);
     assert!(
-        core.stopping_triggers
+        core.trigger_state
+            .stopping()
             .contains_key(assign.instance_id.as_str())
     );
     core.handle(&WorkerId::new("w1"), ended(), later(5))
@@ -3125,7 +3135,8 @@ async fn a_stop_whose_write_fails_is_kept_for_its_next_handling() {
     assert_eq!(core.dispatcher.worker("w1").unwrap().watched(), 0);
     assert!(
         !core
-            .stopping_triggers
+            .trigger_state
+            .stopping()
             .contains_key(assign.instance_id.as_str())
     );
 }
@@ -3272,7 +3283,7 @@ async fn a_placement_stored_and_its_answer_lost_is_settled_by_the_heartbeat() {
     assert_eq!(core.db.trigger_holds().await.unwrap().len(), 1);
     // Past the hold, its worker's report not listing it: the release rule lets it go (decision
     // note 52), at the trigger loop's next look, never at the heartbeat.
-    let late = later(2) + core.unknown_hold();
+    let late = later(2) + core.settings.unknown_trigger_hold();
     core.handle(&WorkerId::new("w1"), beat(), late)
         .await
         .unwrap();
@@ -3281,7 +3292,7 @@ async fn a_placement_stored_and_its_answer_lost_is_settled_by_the_heartbeat() {
         1,
         "not at the heartbeat"
     );
-    core.release_due(late).await.unwrap();
+    core.triggers().release_due(late).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
     assert_eq!(
         core.dispatcher.worker("w1").unwrap().triggers,
@@ -3340,7 +3351,8 @@ async fn a_stopping_triggers_refusal_keeps_its_dags_refusers() {
         .unwrap();
     core.tick(later(9)).await.unwrap();
     assert!(
-        core.stopping_triggers
+        core.trigger_state
+            .stopping()
             .contains_key(second.instance_id.as_str())
     );
     core.handle_in_round(
@@ -3357,7 +3369,8 @@ async fn a_stopping_triggers_refusal_keeps_its_dags_refusers() {
     assert_eq!(refusers, Some([WorkerId::new("w1")].into()));
     assert!(
         !core
-            .stopping_triggers
+            .trigger_state
+            .stopping()
             .contains_key(second.instance_id.as_str())
     );
 }
@@ -3387,7 +3400,8 @@ async fn a_stop_whose_write_fails_leaves_memory_as_the_database_holds_it() {
         let holds = core.db.trigger_holds().await.unwrap();
         let stopping = holds.iter().any(|h| h.stopping);
         assert_eq!(
-            core.stopping_triggers
+            core.trigger_state
+                .stopping()
                 .contains_key(assign.instance_id.as_str()),
             stopping,
             "write {nth} failing"
@@ -3448,7 +3462,7 @@ async fn a_stop_made_earlier_in_a_batch_is_seen_by_its_trigger_stopped() {
     .await
     .unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
-    assert!(core.stopping_triggers.is_empty());
+    assert!(core.trigger_state.stopping().is_empty());
 }
 
 /// agy's seventh review of M5.3j: a worker gone holds no trigger run once its process can't run
@@ -3463,7 +3477,8 @@ async fn a_gone_worker_holds_no_run_and_an_unreported_stop_waits_the_grace() {
         .unwrap();
     core.tick(later(3)).await.unwrap();
     assert!(
-        core.stopping_triggers
+        core.trigger_state
+            .stopping()
             .contains_key(assign.instance_id.as_str())
     );
     let beat = || worker_message::Message::Heartbeat(pb::Heartbeat::default());
@@ -3472,11 +3487,11 @@ async fn a_gone_worker_holds_no_run_and_an_unreported_stop_waits_the_grace() {
         .await
         .unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap().len(), 1);
-    let late = later(4) + core.unknown_hold();
+    let late = later(4) + core.settings.unknown_trigger_hold();
     core.handle(&WorkerId::new("w1"), beat(), late)
         .await
         .unwrap();
-    core.release_due(late).await.unwrap();
+    core.triggers().release_due(late).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
 
     // Another run, held by a worker then lost: let go by the release rule once its process was
@@ -3610,12 +3625,12 @@ async fn a_new_incarnation_leaves_the_old_ones_trigger_to_the_grace() {
     core.handle(&WorkerId::new("w1"), beat(), later(5))
         .await
         .unwrap();
-    let late = later(5) + core.unknown_hold();
+    let late = later(5) + core.settings.unknown_trigger_hold();
     core.handle(&WorkerId::new("w1"), beat(), late)
         .await
         .unwrap();
     // The old process silent for the hold: the release rule lets its run go (decision note 52).
-    core.release_due(late).await.unwrap();
+    core.triggers().release_due(late).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
     assert!(
         assign_of(&core.tick(late).await.unwrap()).is_some(),
@@ -3717,7 +3732,7 @@ async fn an_older_processs_trigger_waits_its_hold_when_the_new_one_deregisters()
         stored.instance_id,
         Some(TriggerInstanceId::new(assign.instance_id))
     );
-    let late = later(21) + core.unknown_hold();
+    let late = later(21) + core.settings.unknown_trigger_hold();
     assert!(
         assign_of(&core.tick(late).await.unwrap()).is_some(),
         "placed after the hold"
@@ -3737,7 +3752,8 @@ async fn a_stopping_call_of_a_lost_worker_holds_its_dag_for_the_hold_from_its_st
     core.db.set_paused_at(&sync, true, later(4)).await.unwrap();
     core.tick(later(4)).await.unwrap();
     assert!(
-        core.stopping_triggers
+        core.trigger_state
+            .stopping()
             .contains_key(call.instance_id.as_str())
     );
     core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
@@ -3804,7 +3820,7 @@ async fn an_older_processs_unknown_call_holds_after_the_new_one_deregisters() {
         assign_of(&core.tick(later(7)).await.unwrap()).is_none(),
         "held: its process may still run it"
     );
-    let past = later(3) + core.unknown_hold() + jiff::SignedDuration::from_secs(1);
+    let past = later(3) + core.settings.unknown_trigger_hold() + jiff::SignedDuration::from_secs(1);
     let beat = worker_message::Message::Heartbeat(pb::Heartbeat::default());
     core.handle_in_round(&WorkerId::new("w1"), beat, past)
         .await
@@ -3901,7 +3917,10 @@ async fn a_trigger_is_stopped_only_on_a_live_stream() {
             .any(|o| matches!(message(o), master_message::Message::CancelTrigger(_))),
         "{out:?}"
     );
-    assert!(core.stopping_triggers.is_empty(), "away: not stopped");
+    assert!(
+        core.trigger_state.stopping().is_empty(),
+        "away: not stopped"
+    );
     let mut back = register("w1", "i1", vec![]);
     back.running_triggers = vec![assign.instance_id.clone()];
     core.register(&back, later(40)).await.unwrap();
@@ -3912,15 +3931,16 @@ async fn a_trigger_is_stopped_only_on_a_live_stream() {
         "back: stopped on its stream: {out:?}"
     );
     assert!(
-        core.stopping_triggers
+        core.trigger_state
+            .stopping()
             .contains_key(assign.instance_id.as_str())
     );
     // Its hold from the stop it got, not from when it was away.
     let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
     let early = later(3) + hold + Duration::from_secs(1);
-    core.release_due(early).await.unwrap();
+    core.triggers().release_due(early).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap().len(), 1, "held");
-    core.release_due(later(41) + hold).await.unwrap();
+    core.triggers().release_due(later(41) + hold).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
 }
 
@@ -3946,12 +3966,13 @@ async fn a_stop_rolled_back_leaves_its_time_to_none() {
         // The stop's own write failed: stopped later, its hold from then.
         core.tick(later(50)).await.unwrap();
         assert!(
-            core.stopping_triggers
+            core.trigger_state
+                .stopping()
                 .contains_key(assign.instance_id.as_str())
         );
         let hold =
             core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
-        core.release_due(later(4) + hold).await.unwrap();
+        core.triggers().release_due(later(4) + hold).await.unwrap();
         assert_eq!(
             core.db.trigger_holds().await.unwrap().len(),
             1,
@@ -3999,7 +4020,7 @@ async fn a_run_its_worker_handled_and_doesnt_list_is_let_go_at_once() {
         (3, later(0)),
     );
     let held = async |core: &mut MasterCore, at: i64| {
-        core.release_due(later(at)).await.unwrap();
+        core.triggers().release_due(later(at)).await.unwrap();
         core.db.trigger_holds().await.unwrap().len()
     };
     arrivals.trigger_report(on, 2, &[]);
@@ -4042,7 +4063,7 @@ async fn a_trigger_assignment_never_sent_is_let_go_at_once() {
         &WorkerId::new("w1"),
         &TriggerInstanceId::new(&assign.instance_id),
     );
-    core.release_due(later(2)).await.unwrap();
+    core.triggers().release_due(later(2)).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
 }
 
@@ -4069,7 +4090,7 @@ async fn a_stopping_run_whose_cancel_was_handled_is_let_go_a_grace_after() {
         (7, later(0)),
     );
     arrivals.processed(&WorkerId::new("w1"), stream, 6, (core.steady)(later(4)));
-    core.release_due(later(4)).await.unwrap();
+    core.triggers().release_due(later(4)).await.unwrap();
     assert_eq!(
         core.db.trigger_holds().await.unwrap().len(),
         1,
@@ -4083,7 +4104,8 @@ async fn a_stopping_run_whose_cancel_was_handled_is_let_go_a_grace_after() {
         std::slice::from_ref(&assign.instance_id),
     );
     let grace = core.settings.dispatch.trigger_cancel_grace;
-    core.release_due(later(5) + grace - Duration::from_millis(1))
+    core.triggers()
+        .release_due(later(5) + grace - Duration::from_millis(1))
         .await
         .unwrap();
     assert_eq!(
@@ -4091,7 +4113,7 @@ async fn a_stopping_run_whose_cancel_was_handled_is_let_go_a_grace_after() {
         1,
         "within its grace"
     );
-    core.release_due(later(5) + grace).await.unwrap();
+    core.triggers().release_due(later(5) + grace).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
 }
 
@@ -4112,7 +4134,7 @@ async fn an_earlier_streams_trigger_facts_settle_nothing_on_the_next() {
     let new = arrivals.new_stream(&WorkerId::new("w1"));
     arrivals.processed(&WorkerId::new("w1"), new, 5, (core.steady)(later(2)));
     arrivals.trigger_report((&WorkerId::new("w1"), new), 5, &[]);
-    core.release_due(later(2)).await.unwrap();
+    core.triggers().release_due(later(2)).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap().len(), 1);
 }
 
@@ -4143,7 +4165,7 @@ async fn a_new_process_streams_word_doesnt_settle_an_older_process_run() {
     arrivals.processed(&WorkerId::new("w1"), stream, 2, (core.steady)(later(5)));
     arrivals.trigger_report((&WorkerId::new("w1"), stream), 2, &[]);
     let grace = core.settings.dispatch.trigger_cancel_grace;
-    core.release_due(later(6) + grace).await.unwrap();
+    core.triggers().release_due(later(6) + grace).await.unwrap();
     assert_eq!(
         core.db.trigger_holds().await.unwrap().len(),
         1,
@@ -4175,7 +4197,10 @@ async fn a_run_whose_stop_waits_to_be_handled_is_not_let_go() {
         &TriggerInstanceId::new(&assign.instance_id),
     );
     let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
-    core.release_due(later(4) + hold + hold).await.unwrap();
+    core.triggers()
+        .release_due(later(4) + hold + hold)
+        .await
+        .unwrap();
     assert_eq!(
         core.db.trigger_holds().await.unwrap().len(),
         1,
@@ -4185,7 +4210,10 @@ async fn a_run_whose_stop_waits_to_be_handled_is_not_let_go() {
         (&WorkerId::new("w1"), stream),
         std::slice::from_ref(&TriggerInstanceId::new(&assign.instance_id)),
     );
-    core.release_due(later(4) + hold + hold).await.unwrap();
+    core.triggers()
+        .release_due(later(4) + hold + hold)
+        .await
+        .unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new());
 }
 
@@ -4199,7 +4227,7 @@ async fn a_stop_arriving_after_its_run_was_let_go_counts_once() {
     core.db.set_paused_at(&sync, true, later(3)).await.unwrap();
     core.tick(later(3)).await.unwrap();
     let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
-    core.release_due(later(3) + hold).await.unwrap();
+    core.triggers().release_due(later(3) + hold).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
     let struck = || {
         worker_message::Message::TriggerStopped(pb::TriggerStopped {
@@ -4238,9 +4266,9 @@ async fn a_trigger_let_go_on_silence_has_its_workers_session_ended_first() {
     core.sessions_mut().install(&session).unwrap();
     let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
     let due = 1 + i64::try_from(hold.as_secs()).unwrap();
-    core.release_due(later(due - 1)).await.unwrap();
+    core.triggers().release_due(later(due - 1)).await.unwrap();
     assert!(core.sessions().is_current(&session), "not yet");
-    core.release_due(later(due)).await.unwrap();
+    core.triggers().release_due(later(due)).await.unwrap();
     assert!(!core.sessions().is_current(&session));
     assert!(!core.is_live(&w1));
     assert!(sent.recv().await.unwrap().is_err(), "told to connect again");
@@ -4259,7 +4287,10 @@ async fn every_trigger_of_a_worker_heard_as_its_session_goes_is_kept() {
     core.arrivals().arrived(&w1, later(due));
     let word = crate::core::stream_read::TriggerWord::Unsettled;
     for which in ["the first", "the next"] {
-        let heard = core.heard_as_unanswered(&hold, word, later(due)).await;
+        let heard = core
+            .triggers()
+            .heard_as_unanswered(&hold, word, later(due))
+            .await;
         assert!(heard.unwrap().is_break(), "{which} is kept");
         assert!(!core.is_live(&w1));
     }
@@ -4291,6 +4322,7 @@ async fn a_trigger_left_out_of_the_last_report_is_let_go_on_it() {
     };
     arrivals.message_read((&w1, stream), &report, later(66));
     let word = core
+        .triggers()
         .heard_as_unanswered(&hold, TriggerWord::Unsettled, later(66))
         .await
         .unwrap();
@@ -4316,15 +4348,16 @@ async fn a_wait_for_call_let_go_on_time_waits_for_its_late_done_before_its_run_i
         .await
         .unwrap()
         .unwrap();
-    core.stop_trigger(
-        &record,
-        crate::core::triggers::Keep::Stop,
-        later(6),
-        &mut Vec::new(),
-    )
-    .await
-    .unwrap();
-    core.sync_triggers().await;
+    core.triggers()
+        .stop_trigger(
+            &record,
+            crate::core::triggers::Keep::Stop,
+            later(6),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
+    core.triggers().sync_triggers().await;
     let arrivals = core.arrivals();
     let stream = arrivals.new_stream(&WorkerId::new("w1"));
     arrivals.trigger_sent(
@@ -4367,15 +4400,16 @@ async fn a_late_call_done_passes_only_the_run_that_call_was_handed() {
         .await
         .unwrap()
         .unwrap();
-    core.stop_trigger(
-        &record,
-        crate::core::triggers::Keep::Stop,
-        later(6),
-        &mut Vec::new(),
-    )
-    .await
-    .unwrap();
-    core.sync_triggers().await;
+    core.triggers()
+        .stop_trigger(
+            &record,
+            crate::core::triggers::Keep::Stop,
+            later(6),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
+    core.triggers().sync_triggers().await;
     let arrivals = core.arrivals();
     let stream = arrivals.new_stream(&WorkerId::new("w1"));
     arrivals.trigger_sent(
@@ -4386,7 +4420,7 @@ async fn a_late_call_done_passes_only_the_run_that_call_was_handed() {
     );
     arrivals.processed(&WorkerId::new("w1"), stream, 2, (core.steady)(later(7)));
     let grace = i64::try_from(core.settings.dispatch.trigger_cancel_grace.as_secs()).unwrap();
-    core.release_due(later(7 + grace)).await.unwrap();
+    core.triggers().release_due(later(7 + grace)).await.unwrap();
     assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
     // Meanwhile the trigger moved on: it now waits on `second`.
     let moved = schedr_db::run_of::HandedItem {
@@ -4421,7 +4455,7 @@ async fn a_late_stop_from_another_process_counts_nothing() {
     core.db.set_paused_at(&sync, true, later(3)).await.unwrap();
     core.tick(later(3)).await.unwrap();
     let hold = core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
-    core.release_due(later(3) + hold).await.unwrap();
+    core.triggers().release_due(later(3) + hold).await.unwrap();
     core.disconnected(&WorkerId::new("w1"), later(3) + hold)
         .await
         .unwrap();
@@ -4473,7 +4507,7 @@ async fn the_release_step_prunes_facts_of_runs_no_longer_held() {
         (3, later(0)),
     );
     assert!(arrivals.has_trigger_facts());
-    core.release_due(later(1)).await.unwrap();
+    core.triggers().release_due(later(1)).await.unwrap();
     assert!(!arrivals.has_trigger_facts());
     arrivals.trigger_report((&WorkerId::new("w1"), stream), 9, &[]);
     assert!(
@@ -4495,7 +4529,10 @@ async fn a_running_runs_late_stop_counts_its_failure_or_return() {
             .unwrap();
         let hold =
             core.settings.dispatch.trigger_cancel_grace + core.settings.dispatch.lease_timeout;
-        core.release_due(later(2) + hold + hold).await.unwrap();
+        core.triggers()
+            .release_due(later(2) + hold + hold)
+            .await
+            .unwrap();
         assert_eq!(core.db.trigger_holds().await.unwrap(), Vec::new(), "let go");
         core.register(&register("w1", "i1", vec![]), later(200))
             .await

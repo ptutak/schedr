@@ -24,11 +24,14 @@ use schedr_model::value::Value;
 use schedr_proto::pb::{self, master_message};
 use serde_json::json;
 
+use super::links::Links;
 use super::said::TriggerReport;
 use super::stream_read::{StreamOf, TriggerWord};
-use super::{CoreError, MasterCore};
-use crate::dispatch::Outgoing;
-use crate::metrics::TriggerCounts;
+use super::{Arrivals, CoreError, Settings};
+use crate::dispatch::{Dispatcher, Outgoing};
+use crate::metrics::{MasterMetrics, TriggerCounts};
+use crate::notifications::Notifications;
+use crate::scheduler::Scheduler;
 
 /// The error a generator's return ends it with.
 const TRIGGER_RETURNED: &str = "trigger_returned";
@@ -163,7 +166,7 @@ fn backoff(failures: u32, first: Duration, most: Duration) -> Duration {
 /// How many runs one pass starts for a DAG started by `RunOf`; the rest wait for the next.
 pub const RUNS_OF_A_PASS: u32 = 50;
 
-/// How [`MasterCore::handle_triggers`] failed.
+/// How [`Triggers::handle_triggers`] failed.
 #[derive(Debug)]
 pub(crate) enum TriggersFailed {
     /// Rolled back: the messages, to handle one by one.
@@ -172,26 +175,53 @@ pub(crate) enum TriggersFailed {
     Unknown(CoreError),
 }
 
-impl MasterCore {
-    /// How long a trigger instance this master doesn't know holds the `@trigger(wait_for=...)`
-    /// DAGs at most (B279): the cancel grace and a lease, by when an honest worker killed it.
-    /// Its grace the larger of a task's and a trigger's: whoever gave it may have sent either.
-    pub(crate) fn unknown_hold(&self) -> jiff::SignedDuration {
-        let grace = self
-            .settings
-            .dispatch
-            .cancel_grace
-            .max(self.settings.dispatch.trigger_cancel_grace);
-        jiff::SignedDuration::try_from(grace.saturating_add(self.settings.dispatch.lease_timeout))
-            .unwrap_or(jiff::SignedDuration::MAX)
-    }
+/// What the trigger code keeps of its own: nothing else of the core reads or changes it.
+#[derive(Debug, Default)]
+pub(super) struct TriggerState {
+    /// Triggers told to stop and not heard of since, by instance, with their worker and DAG: each
+    /// keeps its watcher slot, as the worker's own count does, and what it ends with still counts
+    /// (a strike for getting its host killed on the way). Rebuilt from the database (its runs
+    /// ended and not released) by [`Triggers::sync_triggers`], never edited apart (agy's sixth
+    /// review of M5.3j, the user's A); no DAG for an instance of no DAG known (decision note 52).
+    stopping: BTreeMap<TriggerInstanceId, (WorkerId, Option<DagId>)>,
+    /// What workers said of trigger runs, and when (decision note 52): facts the trigger
+    /// loop's release rule reads, never a decision of their own.
+    facts: TriggerFacts,
+}
 
+#[cfg(test)]
+impl TriggerState {
+    /// The triggers stopping, for tests.
+    pub(super) const fn stopping(&self) -> &BTreeMap<TriggerInstanceId, (WorkerId, Option<DagId>)> {
+        &self.stopping
+    }
+}
+
+/// The triggers of event-triggered DAGs at work: what they keep ([`TriggerState`]), and by
+/// reference what they use of the core ([`MasterCore::triggers`](super::MasterCore::triggers)),
+/// the workers' connections through a narrow view of them.
+#[derive(Debug)]
+pub(super) struct Triggers<'a> {
+    pub(super) state: &'a mut TriggerState,
+    pub(super) workers: Links<'a>,
+    pub(super) db: &'a Database,
+    pub(super) settings: &'a Settings,
+    pub(super) dispatcher: &'a mut Dispatcher,
+    pub(super) scheduler: &'a Scheduler,
+    pub(super) metrics: &'a MasterMetrics,
+    pub(super) arrivals: &'a Arrivals,
+    pub(super) notifications: &'a Notifications,
+    /// Master time (B228).
+    pub(super) steady: crate::clock::Steady,
+}
+
+impl Triggers<'_> {
     /// How long a held run of `dag_id` must go unvouched for before the release rule may let it
     /// go (decision note 52): a trigger's own cancel grace and a lease, by when its worker has
-    /// killed it (decision 522); for an instance of no DAG known, [`Self::unknown_hold`].
+    /// killed it (decision 522); for an instance of no DAG known, [`Settings::unknown_trigger_hold`].
     fn hold_of(&self, dag_id: Option<&DagId>) -> jiff::SignedDuration {
         if dag_id.is_none() {
-            return self.unknown_hold();
+            return self.settings.unknown_trigger_hold();
         }
         let grace = self.settings.dispatch.trigger_cancel_grace;
         // The simulator's mutation only (decision 446): never in a master.
@@ -278,9 +308,7 @@ impl MasterCore {
                 let now_there = record
                     .worker_id
                     .as_ref()
-                    .and_then(|worker| self.connections.get(worker))
-                    .filter(|known| known.live)
-                    .map(|known| known.incarnation.as_str());
+                    .and_then(|worker| self.workers.live_process(worker));
                 let given = processes.get(instance).and_then(Option::as_deref);
                 now_there.is_some() && given == now_there
             });
@@ -718,7 +746,8 @@ impl MasterCore {
         let id = &dag.dag.id;
         if waits_for(&dag.dag).is_some()
             && self
-                .stopping_triggers
+                .state
+                .stopping
                 .values()
                 .any(|(_, d)| d.as_ref().is_none_or(|d| d == id))
         {
@@ -771,7 +800,7 @@ impl MasterCore {
         };
         // Its worker gone: nobody to tell; the run is left to the release rule, which lets it go
         // once its process can't run it any more (decision note 52).
-        if !self.connections.contains_key(worker_id) {
+        if self.workers.process(worker_id).is_none() {
             return Keep::Yes;
         }
         let Some(dag) = dag.filter(|dag| wanted(dag, now)) else {
@@ -922,7 +951,7 @@ impl MasterCore {
         }
         // Given from now (decision note 52); a fact kept for a run never stored is forgotten at
         // the next pass.
-        self.trigger_facts.assigned(&instance, (self.steady)(now));
+        self.state.facts.assigned(&instance, (self.steady)(now));
         // Failed, the slot reserved for it goes at the rebuild, which follows any outcome; the
         // loop isn't woken here (agy's sixth review: a failing database spun it every 50 ms).
         let db = self.db.clone();
@@ -931,10 +960,7 @@ impl MasterCore {
                 self.db.hand_trigger_item(&dag.dag.id, run).await?;
             }
             // The process it is given to: only its word settles the run (agy's tenth review).
-            let process = self
-                .connections
-                .get(&message.worker_id)
-                .map(|known| known.incarnation.as_str());
+            let process = self.workers.process(&message.worker_id);
             self.db
                 .trigger_assigned_to(
                     &dag.dag.id,
@@ -954,7 +980,7 @@ impl MasterCore {
         // Not sent: whatever was stored, nobody got it (its commit's answer lost); the release
         // rule lets it go at once (agy's thirteenth review).
         if stored.is_err() {
-            self.trigger_facts.never_sent(&instance);
+            self.state.facts.never_sent(&instance);
         }
         stored?;
         self.dispatcher.note(crate::timeline::of_dag(
@@ -1146,7 +1172,6 @@ impl MasterCore {
         report: TriggerReport,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
-        self.heard_from(worker_id, now);
         let before = self.trigger_before();
         let db = self.db.clone();
         let handled = Box::pin(db.atomically(self.trigger_report(worker_id, report, now))).await;
@@ -1177,7 +1202,6 @@ impl MasterCore {
         messages: Vec<TriggerReport>,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, TriggersFailed> {
-        self.heard_from(worker_id, now);
         let db = self.db.clone();
         let before = self.trigger_before();
         let again = messages.clone();
@@ -1269,7 +1293,12 @@ impl MasterCore {
         let acks = |events: &[pb::TriggerEvent]| -> Vec<Outgoing> {
             events.iter().map(|e| event_ack(worker_id, e)).collect()
         };
-        let held = self.held_trigger(worker_id, &events[0].dag_id, &events[0].instance_id);
+        let held = held_trigger(
+            self.db,
+            worker_id,
+            &events[0].dag_id,
+            &events[0].instance_id,
+        );
         let Some(record) = held.await? else {
             return Ok(acks(&events));
         };
@@ -1368,7 +1397,7 @@ impl MasterCore {
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
         let ack = event_ack(worker_id, &event);
-        let held = self.held_trigger(worker_id, &event.dag_id, &event.instance_id);
+        let held = held_trigger(self.db, worker_id, &event.dag_id, &event.instance_id);
         let Some(record) = held.await? else {
             return Ok(vec![ack]);
         };
@@ -1441,7 +1470,7 @@ impl MasterCore {
                 .await?;
             return Ok(Vec::new());
         }
-        let held = self.held_trigger(worker_id, &stopped.dag_id, &stopped.instance_id);
+        let held = held_trigger(self.db, worker_id, &stopped.dag_id, &stopped.instance_id);
         let Some(record) = held.await? else {
             self.late_stop(worker_id, (&stopped, &instance), now)
                 .await?;
@@ -1497,7 +1526,7 @@ impl MasterCore {
             let tries = record.failures.saturating_add(1);
             let why = format!("failed {tries} times, the last: {why}");
             let call = Some(stopped.instance_id.as_str());
-            let passed = pass_handed_run(&self.db, &dag.dag, &why, call).await?;
+            let passed = pass_handed_run(self.db, &dag.dag, &why, call).await?;
             if passed.is_ok() {
                 self.dispatcher.note(crate::timeline::of_dag(
                     &record.dag_id,
@@ -1544,7 +1573,7 @@ impl MasterCore {
         {
             let tries = failures.saturating_add(1);
             let why = format!("failed {tries} times, the last: {why}");
-            pass_handed_run(&self.db, &dag.dag, &why, None).await?.ok();
+            pass_handed_run(self.db, &dag.dag, &why, None).await?.ok();
             return Ok(());
         }
         let wait = backoff(
@@ -1558,21 +1587,6 @@ impl MasterCore {
             .await?;
         tracing::warn!(dag = %id, why, "a trigger's call couldn't be made");
         Ok(())
-    }
-
-    /// The trigger a worker's message names, if this worker holds this run of it. A DAG ID that
-    /// isn't one names no trigger, as an unknown one.
-    pub(super) async fn held_trigger(
-        &self,
-        worker_id: &WorkerId,
-        dag_id: &str,
-        instance: &str,
-    ) -> Result<Option<TriggerRecord>, CoreError> {
-        let Ok(dag_id) = DagId::new(dag_id) else {
-            return Ok(None);
-        };
-        let record = self.db.trigger(&dag_id).await?;
-        Ok(record.filter(|r| holds(r, worker_id, instance)))
     }
 
     /// Passes what `id`'s trigger was handed and can't be called with any more, and `why`: gone,
@@ -1656,7 +1670,7 @@ impl MasterCore {
         poked: pb::TriggerPoked,
         now: Timestamp,
     ) -> Result<Vec<Outgoing>, CoreError> {
-        let held = self.held_trigger(worker_id, &poked.dag_id, &poked.instance_id);
+        let held = held_trigger(self.db, worker_id, &poked.dag_id, &poked.instance_id);
         let Some(record) = held.await? else {
             return Ok(Vec::new());
         };
@@ -1732,11 +1746,7 @@ impl MasterCore {
         (stopped, instance): (&pb::TriggerStopped, &TriggerInstanceId),
         now: Timestamp,
     ) -> Result<(), CoreError> {
-        let Some(process) = self
-            .connections
-            .get(worker_id)
-            .map(|c| c.incarnation.clone())
-        else {
+        let Some(process) = self.workers.process(worker_id).map(str::to_owned) else {
             return Ok(());
         };
         let Some(let_go) = self.db.take_let_go(instance, (worker_id, &process)).await? else {
@@ -1804,7 +1814,7 @@ impl MasterCore {
         {
             let tries = record.failures.saturating_add(1);
             let why = format!("failed {tries} times, the last: {why}");
-            let _ = pass_handed_run(&self.db, &active.dag, &why, None).await?;
+            let _ = pass_handed_run(self.db, &active.dag, &why, None).await?;
             return Ok(());
         }
         let wait = backoff(
@@ -1881,7 +1891,7 @@ impl MasterCore {
             .await?;
         // Released unknown instances (rows of no DAG) kept twice the hold, then forgotten, on
         // whichever path releases (agy's thirteenth review: only the release rule's did).
-        let kept = self.unknown_hold().saturating_mul(2);
+        let kept = self.settings.unknown_trigger_hold().saturating_mul(2);
         self.db
             .forget_unknown_triggers(now.checked_sub(kept).unwrap_or(now))
             .await?;
@@ -1992,7 +2002,7 @@ impl MasterCore {
         let queued = self.notifications.queued(
             &event,
             schedr_model::notify::NotifyEvent::TriggerFailing,
-            &self.metrics,
+            self.metrics,
         );
         self.db.queue_notifications(&queued, now).await?;
         Ok(())
@@ -2013,10 +2023,7 @@ impl MasterCore {
     ) -> Result<Vec<Outgoing>, CoreError> {
         // Nothing is let go here (decision note 52): what it lists that the database doesn't
         // hold becomes a stopping row, told to stop below; the release rule does the rest.
-        let process = self
-            .connections
-            .get(worker_id)
-            .map(|c| c.incarnation.clone());
+        let process = self.workers.process(worker_id).map(str::to_owned);
         if !reported.is_empty()
             && let Some(process) = process
         {
@@ -2165,7 +2172,7 @@ impl MasterCore {
             // Committed already when no transaction holds it: told to stop from now (in one, the
             // release rule's first sight of it counts).
             if !self.db.in_transaction() {
-                self.trigger_facts.told(instance, (self.steady)(now));
+                self.state.facts.told(instance, (self.steady)(now));
             }
             added = true;
         }
@@ -2220,7 +2227,7 @@ impl MasterCore {
                 && h.incarnation.as_deref() == Some(incarnation)
                 && reported.contains(&h.instance_id)
         }) {
-            self.trigger_facts.told(&hold.instance_id, master_now);
+            self.state.facts.told(&hold.instance_id, master_now);
         }
         for hold in holds
             .iter()
@@ -2275,16 +2282,16 @@ impl MasterCore {
             }
         }
         self.dispatcher.set_triggers(&held);
-        self.stopping_triggers = stopping;
+        self.state.stopping = stopping;
         Ok(holds)
     }
 
     /// Whose `hold`'s worker's current stream is: only the word of the process the run was given
     /// to settles it (Codex's review of decision note 53).
     fn stream_of(&self, hold: &TriggerHold) -> StreamOf {
-        let current = self.connections.get(&hold.worker_id);
-        match (&hold.incarnation, current) {
-            (Some(process), Some(known)) if known.incarnation == *process => StreamOf::ItsProcess,
+        let current = self.workers.process(&hold.worker_id);
+        match (hold.incarnation.as_deref(), current) {
+            (Some(process), Some(known)) if known == process => StreamOf::ItsProcess,
             _ => StreamOf::AnotherProcess,
         }
     }
@@ -2407,7 +2414,8 @@ impl MasterCore {
         // B279: one never stopping it would hold the `wait_for` DAGs for ever).
         if hold.stopping {
             let told = *self
-                .trigger_facts
+                .state
+                .facts
                 .told
                 .entry(hold.instance_id.clone())
                 .or_insert(master_now);
@@ -2416,7 +2424,7 @@ impl MasterCore {
                 .then(|| told.checked_add(hold_for).unwrap_or(Timestamp::MAX));
         }
         // Stored, its assignment never sent (its commit's answer lost): nobody got it.
-        if self.trigger_facts.never_sent.contains(&hold.instance_id) {
+        if self.state.facts.never_sent.contains(&hold.instance_id) {
             return None;
         }
         // Running: its process may run it until a hold after the later of its last word and the
@@ -2424,7 +2432,8 @@ impl MasterCore {
         // live process's report not listing it proves nothing (agy's thirteenth review: an
         // assignment unread in its stream starts later); only its silence, or its own word, does.
         let assigned = self
-            .trigger_facts
+            .state
+            .facts
             .assigned
             .get(&hold.instance_id)
             .copied()
@@ -2440,7 +2449,7 @@ impl MasterCore {
     }
 
     /// Before `hold`, running and due only by its worker's silence, is let go: nothing may answer
-    /// that worker any more (B371, the rule of [`Self::lose_if_silent`]), or a heartbeat answered
+    /// that worker any more (B371, the rule of [`super::MasterCore::lose_if_silent`]), or a heartbeat answered
     /// meanwhile would let the run go on beside the one placed next. Its session goes first (an
     /// earlier run of it may have seen to that), then its last word is read again: `Continue`
     /// with the word to let the run go on, or, heard, `Break` with the next moment it may be.
@@ -2452,11 +2461,13 @@ impl MasterCore {
     ) -> Result<ControlFlow<Timestamp, TriggerWord>, CoreError> {
         let by_silence = !hold.stopping
             && word == TriggerWord::Unsettled
-            && !self.trigger_facts.never_sent.contains(&hold.instance_id);
+            && !self.state.facts.never_sent.contains(&hold.instance_id);
         if !by_silence || self.stream_of(hold) == StreamOf::AnotherProcess {
             return Ok(ControlFlow::Continue(word));
         }
-        self.disconnected(&hold.worker_id, now).await?;
+        self.workers
+            .disconnected((self.db, self.dispatcher), &hold.worker_id, now)
+            .await?;
         let word =
             self.arrivals
                 .trigger_word(&hold.worker_id, &hold.instance_id, StreamOf::ItsProcess);
@@ -2538,7 +2549,7 @@ impl MasterCore {
             still?
         };
         let still_refs: Vec<&TriggerHold> = still.iter().collect();
-        self.trigger_facts.keep_only(&still_refs);
+        self.state.facts.keep_only(&still_refs);
         let processes: BTreeSet<&str> = still_refs
             .iter()
             .filter_map(|hold| hold.incarnation.as_deref())
@@ -2570,7 +2581,7 @@ struct PassReads {
 
 /// What was said and done about trigger runs, and when, in master time (decision note 52): facts
 /// only, recorded as they come and never deciding anything there; the trigger loop's release rule
-/// ([`MasterCore::release_due`]) reads them. Missing, a time counts from when a deposed master is
+/// ([`Triggers::release_due`]) reads them. Missing, a time counts from when a deposed master is
 /// silent ([`super::Arrivals::deposed_until`]), so nothing is let go early for having been forgotten.
 #[derive(Debug, Default)]
 pub(crate) struct TriggerFacts {
@@ -2657,6 +2668,21 @@ pub(crate) async fn pass_handed_run(
         "a trigger's item was passed"
     );
     Ok(Ok(item))
+}
+
+/// The trigger a worker's message names, if this worker holds this run of it. A DAG ID that
+/// isn't one names no trigger, as an unknown one.
+pub(super) async fn held_trigger(
+    db: &Database,
+    worker_id: &WorkerId,
+    dag_id: &str,
+    instance: &str,
+) -> Result<Option<TriggerRecord>, CoreError> {
+    let Ok(dag_id) = DagId::new(dag_id) else {
+        return Ok(None);
+    };
+    let record = db.trigger(&dag_id).await?;
+    Ok(record.filter(|r| holds(r, worker_id, instance)))
 }
 
 /// What a trigger's last error says of an item passed: `passed run <its ID>: <why>`.
@@ -2791,7 +2817,7 @@ fn cancel_trigger(worker_id: &WorkerId, instance: &TriggerInstanceId) -> Outgoin
     }
 }
 
-/// Whose stop [`MasterCore::stopped_as_told`] handles.
+/// Whose stop [`Triggers::stopped_as_told`] handles.
 #[derive(Debug, Clone, Copy)]
 enum Told<'a> {
     /// A run still held, stopping: no call of its DAG has started since, its run handed still.
@@ -2802,7 +2828,7 @@ enum Told<'a> {
 }
 
 /// What a trigger operation may change in memory, copied before its transaction
-/// ([`MasterCore::trigger_before`]).
+/// ([`Triggers::trigger_before`]).
 struct TriggerMemory {
     memory: crate::dispatch::Memory,
 }

@@ -1,7 +1,7 @@
 use pretty_assertions::assert_eq;
 use schedr_model::commands::CommandStatus;
 use schedr_model::runner::ParsedFile;
-use schedr_model::{AttemptId, DagId, TaskInstanceState};
+use schedr_model::{AttemptId, DagId, TaskInstanceState, TriggerInstanceId};
 use schedr_proto::convert::parsed_file_to_proto;
 use serde_json::json;
 

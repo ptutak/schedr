@@ -315,8 +315,8 @@ The rest were tests (waits that pass on silence, timing) and the agent's limit a
 - **`workers/liveness/run-twice`** (built; D280, DN38): A disconnected or frozen worker can make a
   task run twice (tasks should be idempotent); chaos records the permitted overlaps as
   `tries_run_twice` and fails on any other.
-- **`workers/liveness/incarnations`** (decided, R1.5.2j; D443, DN133): When a worker registers as a
-  new incarnation, the started attempts its journal doesn't report end `lost` only once a lease has
+- **`workers/liveness/incarnations`** (built; D443, DN133): When a worker registers as a new
+  incarnation, the started attempts its journal doesn't report end `lost` only once a lease has
   passed since the old incarnation was last heard, or since a deposed master may last have answered
   it; the hold is stored with each attempt.
 - **`workers/liveness/takeover`** (built; D444): After a takeover a worker the new leader hasn't
