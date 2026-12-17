@@ -195,6 +195,12 @@ impl Dispatcher {
             (ParcelAwaits::Read, Some(OutState::PartlyReadFinal)) => {
                 Some(succeeded("PartlyRead", json!({"id": attempt.parcel_id})))
             }
+            // A reading run refused it, and nobody read it (decision 557).
+            (ParcelAwaits::Read, Some(OutState::Refused)) => {
+                let reason = self.refused_for(&attempt.parcel_id).await?;
+                let output = json!({"id": attempt.parcel_id, "reason": reason});
+                Some(succeeded("Refused", output))
+            }
             // A receipt past its time doesn't count, as a run waited for (seen a round late).
             _ if now >= deadline => Some(succeeded(TIMED_OUT, json!({}))),
             _ => None,
@@ -204,6 +210,15 @@ impl Dispatcher {
                 .await?;
         }
         Ok(false)
+    }
+
+    /// Why the sent Parcel `id` is `refused`: its own receipt's reason, the first.
+    async fn refused_for(&self, id: &str) -> Result<String, DispatchError> {
+        let receipts = self.db.parcel_receipts(id).await?;
+        let refused = receipts
+            .into_iter()
+            .find(|r| r.said == "refused" && r.dag.is_none());
+        Ok(refused.and_then(|r| r.reason).unwrap_or_default())
     }
 
     /// Queues the attempt's Parcel by its ID: its state once queued (`None` while the outbox is

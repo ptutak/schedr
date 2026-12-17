@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import unicodedata
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -65,6 +66,7 @@ from schedr.event_triggers import (
     made_event,
 )
 from schedr.outcomes import FAILED_NAME, TIMED_OUT_NAME, Failed, TimedOut
+from schedr.parcels import MAX_REASON
 from schedr.runner.parse import extend_sys_path, import_dag_entries
 from schedr.runner.task import member_named
 from schedr.runner.waiting import Batch
@@ -112,7 +114,9 @@ class TestRunValues(RunValues):
             order, as the API gives them (JSON).
         sent_parcels: The Parcels the block sent (``schedr.parcel``, ``parcel.reply``), in
             order: their ID and what the task gave (``to``, ``depot``, ``reply_to``, ``data``,
-            ``key``, ``in_reply_to``, ``wait_for``).
+            ``key``, ``in_reply_to``, ``wait_for``, ``annotations``).
+        refused_parcels: The Parcels the block refused (``parcel.refuse``), in order:
+            ``{"id": ..., "reason": ...}``.
     """
 
     __test__ = False  # not a test class, for pytest
@@ -121,6 +125,7 @@ class TestRunValues(RunValues):
     posted_events: list[dict[str, object]] = field(default_factory=list)
     notifications: list[dict[str, object]] = field(default_factory=list)
     sent_messages: list[dict[str, object]] = field(default_factory=list)
+    refused_parcels: list[dict[str, object]] = field(default_factory=list)
     sent_parcels: list[dict[str, object]] = field(default_factory=list)
 
 
@@ -251,8 +256,8 @@ def _fake_api(values: TestRunValues, caller: str) -> ApiCaller:
             return post(body, key, "event")
         if (method, bare) == ("POST", "/api/v1/messages"):
             return post(body, key, "message")
-        if (method, bare) == ("POST", "/api/v1/parcels"):
-            return parcel(body, key)
+        if method == "POST" and bare in {"/api/v1/parcels", "/api/v1/parcels/refusals"}:
+            return parcel(body, key) if bare == "/api/v1/parcels" else _refused(values, body)
         return 403, {"error": f"`{method} {bare}` isn't open to tasks"}
 
     def parcel(body: object, key: str | None) -> tuple[int, object]:
@@ -338,6 +343,31 @@ def _unsendable(body: Mapping[str, Any], kind: str) -> str | None:
     if kind == "event" and "annotations" in body:
         return "an event has no annotations; a message has"
     return annotations_problem(body.get("annotations", {}))
+
+
+def _refused(values: TestRunValues, body: object) -> tuple[int, object]:
+    """A task's refusal, recorded in ``values.refused_parcels`` (any Parcel's: none is held)."""
+    given = body if isinstance(body, dict) else {}
+    parcel, reason, sender = (given.get(name) for name in ("id", "reason", "sender"))
+    if (
+        not isinstance(parcel, str)
+        or not isinstance(reason, str)
+        or not isinstance(sender, str | None)
+        or given.keys() - {"id", "reason", "sender"}
+    ):
+        return 400, {"error": "the refusal: a Parcel's `id`, the `reason` and a `sender` or none"}
+    try:
+        parcel = str(uuid.UUID(parcel))
+    except ValueError:
+        return 400, {"error": "id: not a Parcel's ID (a UUID)"}
+    if (
+        not reason.strip()
+        or len(reason) > MAX_REASON
+        or any(unicodedata.category(c) == "Cc" for c in reason)
+    ):
+        return 400, {"error": f"reason: say why, printable and in at most {MAX_REASON} characters"}
+    values.refused_parcels.append({"id": parcel, "reason": reason})
+    return 200, {"refused": True}
 
 
 def _notified(values: TestRunValues, body: object) -> tuple[int, object]:

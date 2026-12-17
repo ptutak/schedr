@@ -5572,3 +5572,18 @@ secret is shown masked whole on a Parcel's pages; a message's answer repeats the
 they were given, as it does its data; a 1.5 postman beside a 1.6 server sends a message without them
 and can't read a batch holding an annotated Parcel, so the guide says to upgrade the postmen first
 (nobody runs schedr yet).
+
+### <a id="DN135"></a>2026-12-17: A script refuses a Parcel too (decision note 135; adds to D557)
+
+A task could refuse a Parcel (`parcel.refuse(reason)`), a script could not, though a script reads
+Parcels (`schedr-ctx parcels list`) and sends them. The user took option A: the same from a script,
+`schedr-ctx parcels refuse <id> --reason "..."`, `--sender` where the run holds two senders' Parcels of
+one ID. Not chosen: left to Python tasks.
+
+Small decisions while building R1.5.2o, the user may overrule: a plain `>>` from a `Parcel` node, and its
+replies' reader, run once it was read, not once it was refused, as they don't once it timed out; the
+first reason stays when a Parcel is refused twice; any task of the run holding it may refuse it; a
+sensor refusing its Parcel and returning `NOT_YET` gives nothing back; the mailbox answers an item it
+can't read `unreadable`, no longer `refused`, so the two can't be taken for each other. Found beside
+it and fixed: the run page showed a wait for an event or for a Parcel that ran out of time green, not
+grey, though `wait-steps/steps/timed-out-grey` says grey.

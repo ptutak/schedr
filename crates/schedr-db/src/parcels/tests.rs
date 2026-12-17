@@ -138,7 +138,7 @@ fn arriving<'a>(id: &'a str, what: Incoming<'a>) -> Delivered<'a> {
     }
 }
 
-fn receipt(said: Said) -> Receipt<'static> {
+fn receipt(said: Said<'_>) -> Receipt<'_> {
     Receipt {
         parcel_id: ID,
         said,
@@ -565,7 +565,7 @@ async fn an_unread_parcel_expires_and_its_tombstone_answers_until_its_deadline_a
         again,
         vec![Answer::Stored(
             OutState::Expired,
-            Some(Expiry::Aged),
+            Some("aged".to_owned()),
             vec![("intake".to_owned(), CopyDone::Expired(Expiry::Aged))],
         )]
     );
@@ -1085,7 +1085,7 @@ async fn paused_dags_arent_counted_and_expired_means_none_read() {
     .await;
     assert_eq!(
         state(probe_answer(&db).await),
-        (OutState::Expired, Some(Expiry::Aged))
+        (OutState::Expired, Some("aged".to_owned()))
     );
 }
 
@@ -2511,6 +2511,7 @@ async fn a_reply_held_by_a_failed_run_expires_once_with_its_box() {
             .unwrap(),
         Settled {
             read: 0,
+            refused: 0,
             returned: 0,
             expired: 1,
             more: false
@@ -3288,4 +3289,370 @@ async fn a_parcels_annotations_are_part_of_its_content() {
         panic!("{due:?}")
     };
     assert_eq!(given.annotations, annotations);
+}
+
+/// Sets `dag`'s copy of `ID` refused for `why`.
+async fn copy_refused(db: &Database, dag: &str, why: &str) {
+    execute(
+        db,
+        &format!(
+            "UPDATE parcel_copies SET state = 'refused', expired_why = NULL, refusal = '{why}' \
+             WHERE parcel_id = '{ID}' AND dag_id = '{dag}'"
+        ),
+    )
+    .await;
+}
+
+/// Decision 557, `parcels/depots/read-by`: refused once no counted copy was read, none is open
+/// and one was refused; some read and some refused is partly read for good (`ALL`); read once
+/// one is (`AT_LEAST_ONE`).
+#[tokio::test]
+async fn a_parcel_is_refused_once_none_read_it_and_none_is_open() {
+    for read_by in [ReadBy::All, ReadBy::AtLeastOne] {
+        let db = db().await;
+        for dag in ["audit", "intake"] {
+            dag_reads(&db, dag, "orders", read_by).await;
+        }
+        let data = json!(1);
+        let what = Incoming::Parcel {
+            depot: "orders",
+            data: &data,
+        };
+        let at = ts("2026-12-07T10:00:00Z");
+        db.receive_parcels(&[arriving(ID, what)], at, cap(10), SKEW)
+            .await
+            .unwrap();
+        copy_refused(&db, "intake", "no such customer").await;
+        let refused = || CopyDone::Refused("no such customer".to_owned());
+        let Answer::Stored(state, why, done) = probe_answer(&db).await else {
+            panic!("stored")
+        };
+        assert_eq!((state, why), (OutState::Delivered, None), "audit's is open");
+        assert_eq!(done, [("intake".to_owned(), refused())]);
+        execute(
+            &db,
+            "UPDATE parcel_copies SET state = 'expired', expired_why = 'aged' WHERE dag_id = 'audit'",
+        )
+        .await;
+        let Answer::Stored(state, why, _) = probe_answer(&db).await else {
+            panic!("stored")
+        };
+        assert_eq!(state, OutState::Refused, "{read_by:?}");
+        assert_eq!(why.as_deref(), Some("no such customer"));
+        execute(
+            &db,
+            "UPDATE parcel_copies SET state = 'read', expired_why = NULL WHERE dag_id = 'audit'",
+        )
+        .await;
+        let Answer::Stored(state, why, _) = probe_answer(&db).await else {
+            panic!("stored")
+        };
+        let want = match read_by {
+            ReadBy::All => OutState::PartlyReadFinal,
+            ReadBy::AtLeastOne => OutState::Read,
+        };
+        assert_eq!((state, why), (want, None));
+    }
+}
+
+/// The attempt of `RUN` that refuses what it holds, open on `w1`.
+const ATTEMPT: &str = "0193a000-0000-7000-8000-0000000000e1";
+
+/// [`RUN`] going, an attempt of it open on `w1`.
+async fn run_at_work(db: &Database) {
+    run(db, RUN, "running").await;
+    let instance = "0193a000-0000-7000-8000-0000000000e2";
+    let at = "2026-12-07T00:00:00Z";
+    execute(
+        db,
+        &format!(
+            "INSERT INTO task_instances (id, run_id, task_id, map_index, state, updated_at) \
+             VALUES ('{instance}', '{RUN}', 'check', -1, 'running', '{at}')"
+        ),
+    )
+    .await;
+    execute(
+        db,
+        &format!(
+            "INSERT INTO attempts (id, task_instance_id, try_number, worker_id, assigned_at) \
+             VALUES ('{ATTEMPT}', '{instance}', 1, 'w1', '{at}')"
+        ),
+    )
+    .await;
+}
+
+/// A refusal of `id` from that attempt, held as `hold` by `worker`.
+async fn refused_by(
+    db: &Database,
+    (worker, hold): (&str, u32),
+    (id, sender): (&str, Option<&str>),
+    why: &str,
+) -> crate::parcels::holds::Refusal {
+    let by = crate::parcels::holds::RefusedBy {
+        hold: &schedr_model::hold::HoldId::new(ATTEMPT, hold),
+        worker_id: &schedr_model::WorkerId::new(worker),
+        run_id: &RUN_ID,
+    };
+    db.refuse_parcel(by, id, sender, why).await.unwrap()
+}
+
+/// Decision 557 and its note 129: a refusal outranks a read and a return, whatever its run ends
+/// with; the first reason stays, the Parcel's data goes, and a repeat is answered refused.
+#[tokio::test]
+async fn a_refused_copy_is_never_read_or_returned() {
+    use crate::parcels::holds::{Refusal, Settling};
+    for end in ["success", "failed", "cancelled"] {
+        let db = db().await;
+        one_unread(&db).await;
+        run_at_work(&db).await;
+        let refuse = async |id: &str, sender: Option<&str>, why: &str| {
+            refused_by(&db, ("w1", 0), (id, sender), why).await
+        };
+        assert_eq!(refuse(ID, None, "x").await, Refusal::NotHeld, "not yet");
+        assert_eq!(db.take_parcels(RUN, &orders_take()).await.unwrap().len(), 1);
+        assert_eq!(refuse(ID2, None, "x").await, Refusal::NotHeld, "another");
+        let wrong = refuse(ID, Some("acme-us/other"), "x").await;
+        assert_eq!(wrong, Refusal::NotHeld, "another sender's");
+        let sender = Some("acme-us/prod-us");
+        assert_eq!(refuse(ID, sender, "bad total").await, Refusal::Refused);
+        assert_eq!(refuse(ID, None, "another why").await, Refusal::Refused);
+        // Held still: its run hasn't ended.
+        assert_eq!(probe_answer(&db).await, Answer::delivered());
+        execute(
+            &db,
+            &format!("UPDATE runs SET state = '{end}' WHERE id = '{RUN}'"),
+        )
+        .await;
+        let settled = db.settle_parcels(3, 100, Settling::Due).await.unwrap();
+        assert_eq!((settled.refused, settled.read, settled.returned), (1, 0, 0));
+        let why = "bad total".to_owned();
+        assert_eq!(
+            probe_answer(&db).await,
+            Answer::Stored(
+                OutState::Refused,
+                Some(why.clone()),
+                vec![("intake".to_owned(), CopyDone::Refused(why))]
+            ),
+            "{end}"
+        );
+        let data: Option<String> = sqlx::query_scalar("SELECT data FROM depot_parcels")
+            .fetch_one(sqlite(&db))
+            .await
+            .unwrap();
+        assert_eq!(data, None, "a tombstone");
+    }
+}
+
+/// Decision note 129: a sensor refusing what it was handed and then saying `NOT_YET` gives back
+/// nothing.
+#[tokio::test]
+async fn a_refused_copy_given_back_is_refused() {
+    let db = db().await;
+    one_unread(&db).await;
+    run_at_work(&db).await;
+    db.take_parcels(RUN, &orders_take()).await.unwrap();
+    refused_by(&db, ("w1", 0), (ID, None), "no").await;
+    assert_eq!(db.release_held(RUN).await.unwrap(), 0);
+    assert!(matches!(
+        probe_answer(&db).await,
+        Answer::Stored(OutState::Refused, _, _)
+    ));
+    assert_eq!(db.take_parcels(RUN, &orders_take()).await.unwrap().len(), 0);
+}
+
+/// Decision note 130: `refused` first counts as `delivered` too; it moves no more, and undoes no
+/// read; a word this version doesn't know is kept as a hint, the latest a postman.
+#[tokio::test]
+async fn a_refused_receipt_implies_delivered_and_an_unknown_word_is_a_hint() {
+    let db = db().await;
+    let data = json!(1);
+    let now = ts("2026-12-07T10:00:00Z");
+    for (id, awaits) in [(ID, Awaits::Delivered), (ID2, Awaits::Read)] {
+        db.send_parcel(&parcel(id, &data, awaits), "anna", None, now, 9)
+            .await
+            .unwrap();
+    }
+    let of = |id, said: Said<'static>, reason| Receipt {
+        parcel_id: id,
+        reason: Some(reason),
+        ..receipt(said)
+    };
+    let state = async |id: &str| db.sent_parcel(id).await.unwrap().unwrap().state;
+    let word = Said::of("postponed").unwrap();
+    for why in ["first", "second"] {
+        assert_eq!(
+            db.take_receipts(&[of(ID, word, why)]).await.unwrap(),
+            [true]
+        );
+    }
+    assert_eq!(state(ID).await, OutState::Sending, "a hint moves nothing");
+    let kept = db.parcel_receipts(ID).await.unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (kept[0].said.as_str(), kept[0].reason.as_deref()),
+        ("postponed", Some("second"))
+    );
+    db.take_receipts(&[of(ID, Said::Refused, "no")])
+        .await
+        .unwrap();
+    assert_eq!(state(ID).await, OutState::Refused);
+    assert!(Awaits::Delivered.met_by(OutState::Refused));
+    db.take_receipts(&[of(ID, Said::Read, "")]).await.unwrap();
+    assert_eq!(state(ID).await, OutState::Refused, "the first wins");
+    db.take_receipts(&[of(ID2, Said::PartlyRead, "")])
+        .await
+        .unwrap();
+    db.take_receipts(&[of(ID2, Said::Refused, "no")])
+        .await
+        .unwrap();
+    assert_eq!(
+        state(ID2).await,
+        OutState::PartlyRead,
+        "a read isn't undone"
+    );
+    for word in ["", "Opened", "a b", "a-b"] {
+        assert_eq!(Said::of(word), None, "{word}");
+    }
+    assert_eq!(Said::of(&"a".repeat(65)), None);
+}
+
+/// Migration 0007 makes the Parcels' tables anew in SQLite (a check can't be changed): their rows
+/// stay, a receipt beside its Parcel and a copy beside its own, and go with them as before.
+#[tokio::test]
+async fn migration_0007_keeps_every_parcel_receipt_and_copy() {
+    const SENT: &str = "SELECT COUNT(*) FROM parcels_out WHERE annotations = '{}'";
+    const RECEIPTS: &str = "SELECT COUNT(*) FROM parcel_receipts";
+    const COPIES: &str = "SELECT COUNT(*) FROM parcel_copies WHERE returns = 2";
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let all = crate::backend::Backend::Sqlite.migrator();
+    let (before, after): (Vec<_>, Vec<_>) = all.iter().partition(|m| m.version < 7);
+    for migration in before {
+        sqlx::raw_sql(migration.sql.clone())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let rows = format!(
+        "INSERT INTO parcels_out (id, to_federation, to_sender, data, sent_at, deadline, sent_by, \
+            awaits, state) VALUES ('{ID}', 'a', 'b', '1', 't', 't', 'anna', 'read', 'delivered'); \
+         INSERT INTO parcel_receipts (parcel_id, said, federation, sender, postman, at) \
+            VALUES ('{ID}', 'delivered', 'a', 'b', 'p', 't'), ('{ID}', 'full', 'a', 'b', 'p', 't'); \
+         INSERT INTO depot_parcels (id, depot, from_federation, from_sender, own, received_at, \
+            deadline, keep_until, read_by) VALUES ('{ID2}', 'd', 'a', 'b', 0, 't', 't', 't', 'all'); \
+         INSERT INTO parcel_copies (parcel_id, dag_id, depot, from_federation, from_sender, \
+            received_at, state, returns) VALUES ('{ID2}', 'intake', 'd', 'a', 'b', 't', 'unread', 2)"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(rows))
+        .execute(&pool)
+        .await
+        .unwrap();
+    for migration in after {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql(migration.sql.clone())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let count =
+        async |of: &'static str| -> i64 { sqlx::query_scalar(of).fetch_one(&pool).await.unwrap() };
+    assert_eq!(
+        (
+            count(SENT).await,
+            count(RECEIPTS).await,
+            count(COPIES).await
+        ),
+        (1, 2, 1)
+    );
+    let broken = sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await;
+    assert_eq!(broken.unwrap().len(), 0);
+    for gone in ["DELETE FROM parcels_out", "DELETE FROM depot_parcels"] {
+        sqlx::query(gone).execute(&pool).await.unwrap();
+    }
+    assert_eq!((count(RECEIPTS).await, count(COPIES).await), (0, 0));
+}
+
+/// agy's review of R1.5.2o: one of many senders' Parcels of one ID, its sender named, is refused
+/// however many there are; none named, three of them are given to choose from.
+#[tokio::test]
+async fn a_named_senders_parcel_is_refused_among_many_of_its_id() {
+    use crate::parcels::holds::Refusal;
+    let db = db().await;
+    run_at_work(&db).await;
+    for sender in ["a", "b", "c", "d"] {
+        let (at, keep) = ("2026-12-07", "2026-12-09");
+        senders_copy(&db, ID, sender, "intake", "unread", at, keep).await;
+    }
+    execute(
+        &db,
+        &format!("UPDATE parcel_copies SET state = 'held', held_by = '{RUN}', held_run = '{RUN}'"),
+    )
+    .await;
+    let refuse = async |sender| refused_by(&db, ("w1", 0), (ID, sender), "no").await;
+    let Refusal::Several(named) = refuse(None).await else {
+        panic!("several")
+    };
+    assert_eq!(named, ["acme-us/a", "acme-us/b", "acme-us/c"]);
+    assert_eq!(refuse(Some("acme-us/d")).await, Refusal::Refused);
+    assert_eq!(refuse(Some("acme-us/e")).await, Refusal::NotHeld);
+    assert_eq!(refuse(Some("acme-us")).await, Refusal::NotHeld);
+    let marked: Vec<String> =
+        sqlx::query_scalar("SELECT from_sender FROM parcel_copies WHERE refusal IS NOT NULL")
+            .fetch_all(sqlite(&db))
+            .await
+            .unwrap();
+    assert_eq!(marked, ["d"]);
+}
+/// A Parcel in a final state before every bus carried it: its repeats stop as it is carried,
+/// whichever state it is (`refused` was left out: R1.5.2o).
+#[tokio::test]
+async fn a_final_parcel_carried_after_its_receipt_repeats_no_more() {
+    let data = json!(1);
+    let now = ts("2026-12-07T10:00:00Z");
+    for said in [
+        Said::Read,
+        Said::PartlyReadFinal,
+        Said::Expired,
+        Said::Refused,
+    ] {
+        let db = db().await;
+        let sent = parcel(ID, &data, Awaits::Read);
+        db.send_parcel(&sent, "anna", None, now, 10).await.unwrap();
+        db.take_receipts(&[receipt(said)]).await.unwrap();
+        let state = db.sent_parcel(ID).await.unwrap().unwrap().state;
+        assert!(state.is_final(), "{said:?}");
+        db.parcels_carried(&[ID.to_owned()]).await.unwrap();
+        let later = ts("2026-12-07T10:30:00Z");
+        let due = db.parcels_due(10, later, REPEAT).await.unwrap();
+        assert_eq!(due, vec![], "{said:?}");
+    }
+}
+
+/// agy's second review of R1.5.2o: a refusal written after its attempt ended, was lost or had its
+/// cleanup moved changes nothing: checked in the write itself.
+#[tokio::test]
+async fn a_refusal_of_an_attempt_no_longer_open_is_none() {
+    use crate::parcels::holds::Refusal;
+    let db = db().await;
+    one_unread(&db).await;
+    run_at_work(&db).await;
+    db.take_parcels(RUN, &orders_take()).await.unwrap();
+    for (worker, hold) in [("w2", 0), ("w1", 1)] {
+        let got = refused_by(&db, (worker, hold), (ID, None), "late").await;
+        assert_eq!(got, Refusal::NotOpen, "{worker} {hold}");
+    }
+    execute(&db, "UPDATE attempts SET status = 'lost'").await;
+    let got = refused_by(&db, ("w1", 0), (ID, None), "late").await;
+    assert_eq!(got, Refusal::NotOpen);
+    let marked: Option<String> = sqlx::query_scalar("SELECT refusal FROM parcel_copies")
+        .fetch_one(sqlite(&db))
+        .await
+        .unwrap();
+    assert_eq!(marked, None);
 }

@@ -359,3 +359,12 @@ fn depth(value: &serde_json::Value) -> usize {
         _ => 0,
     }
 }
+
+/// The most characters of a receipt's reason, a refusal's among them.
+pub const REASON_MOST: usize = 200;
+
+/// Whether `text` is a receipt's reason: printable, at most [`REASON_MOST`] characters.
+#[must_use]
+pub fn is_reason(text: &str) -> bool {
+    text.chars().count() <= REASON_MOST && !text.chars().any(char::is_control)
+}

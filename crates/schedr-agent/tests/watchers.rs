@@ -818,7 +818,7 @@ async fn a_poke_keeps_its_deadline_across_a_move() {
     let schedr_model::TaskKind::Sensor { max_wait_ms, .. } = &mut request.task.kind else {
         panic!()
     };
-    *max_wait_ms = Some(4000);
+    *max_wait_ms = Some(8000);
     let process = spec(
         &worker.setup,
         &worker.root,
@@ -834,7 +834,7 @@ async fn a_poke_keeps_its_deadline_across_a_move() {
     let began = std::time::Instant::now();
     let copies = BTreeMap::from([("etl".to_owned(), new_root)]);
     let changing = async {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
         worker.hosts.code_changed(&copies);
     };
     let running = run_watcher(
@@ -853,9 +853,10 @@ async fn a_poke_keeps_its_deadline_across_a_move() {
     };
     assert_eq!(outcome, "TimedOut");
     assert!(worker.log("polls").contains("moved to new code"));
-    // Its 4 s from the start, not 4 s more from the move.
+    // Its 8 s from the start, not 8 s more from the move (12 s at least): a slow start has room
+    // between (failed once at 6.9 s of 5.4 under load, with less).
     assert!(
-        began.elapsed() < Duration::from_millis(5400),
+        began.elapsed() < Duration::from_millis(11_800),
         "{:?}",
         began.elapsed()
     );

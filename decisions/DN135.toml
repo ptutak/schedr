@@ -1,0 +1,15 @@
+title = "A script refuses a Parcel too"
+date = 2026-12-17
+by = "user"  # user, claude
+on = "D557"
+kind = "adds"  # corrects (update the decision's summary too), adds
+summary = '''
+A script refuses a Parcel its run holds with `schedr-ctx parcels refuse <id> --reason "..."`, as a
+task does with `parcel.refuse(reason)`.
+'''
+history = "JOURNAL.md#DN135"
+changes = ["parcels/depots/refused"]
+diff = [
+  "-- `parcels/depots/refused` [decided R1.5.2o] (D557): `parcel.refuse(reason)` in a task holding a copy marks that DAG's copy refused, its reason printable and at most `REASON_MOST` characters (200), as a receipt's: applied when the run settles its copies, it outranks `read` and a return, so the copy is never returned or retried, and a `refused` receipt goes back naming the DAG, with the reason. The receiving deployment never refuses at the door: what it can't take stays a hint (`parcels/receipts/hints`).",
+  "+- `parcels/depots/refused` [decided R1.5.2o] (D557, DN135): `parcel.refuse(reason)` in a task holding a copy, or `schedr-ctx parcels refuse <id> --reason \"...\"` in a script, marks that DAG's copy refused, its reason printable and at most `REASON_MOST` characters (200), as a receipt's: applied when the run settles its copies, it outranks `read` and a return, so the copy is never returned or retried, and a `refused` receipt goes back naming the DAG, with the reason. The receiving deployment never refuses at the door: what it can't take stays a hint (`parcels/receipts/hints`).",
+]

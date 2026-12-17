@@ -644,6 +644,16 @@ fn event_body(
     Ok(body)
 }
 
+/// `schedr-ctx parcels refuse`'s request, to the master.
+fn refusal(id: &str, reason: &str, sender: Option<&str>) -> CtxRequest {
+    CtxRequest::ApiCall {
+        method: "POST".to_owned(),
+        path: "/api/v1/parcels/refusals".to_owned(),
+        body: Some(serde_json::json!({"id": id, "reason": reason, "sender": sender})),
+        idempotency_key: None,
+    }
+}
+
 /// Puts `pairs`, the `--annotation`s given, in `body` (decision 556).
 fn annotate(body: &mut Value, pairs: &[String]) -> Result<(), String> {
     let annotations = schedr_model::annotations::Annotations::from_pairs(pairs)
@@ -692,7 +702,8 @@ pub fn run_task_ctx_messages(
 
 /// `schedr task-ctx parcels send`: the Parcel sent through the task's agent, which numbers it
 /// for its ID (`parcels/addressing/id`); its ID printed. `parcels list`: the Parcels the task's
-/// `parcels=` reader took, as one line of JSON (a script's way to them).
+/// `parcels=` reader took, as one line of JSON (a script's way to them). `parcels refuse`: one
+/// the run holds refused (decision 557).
 ///
 /// # Errors
 ///
@@ -735,6 +746,10 @@ pub fn run_task_ctx_parcels(
                 return out
                     .write_all(format!("{parcels}\n").as_bytes())
                     .map_err(|e| format!("can't write output: {e}"));
+            }
+            TaskParcelsCommand::Refuse { id, reason, sender } => {
+                let request = refusal(id, reason, sender.as_deref());
+                return api_call(env, version, &request, err).map(|_| ());
             }
             TaskParcelsCommand::Send {
                 to,

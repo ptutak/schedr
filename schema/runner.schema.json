@@ -4762,7 +4762,7 @@
           "type": "object"
         },
         {
-          "description": "`Parcel(...)` (decision 549): sends a Parcel, carried out by the master with no process\nand no slot, held until its sender is told what it waits for: `Delivered`, `Read`,\n`PartlyRead` (waiting for `Read`, nothing counted left open), else `TimedOut` at\n`max_wait`. Its value is the Parcel's ID.",
+          "description": "`Parcel(...)` (decision 549): sends a Parcel, carried out by the master with no process\nand no slot, held until its sender is told what it waits for: `Delivered`, `Read`,\n`PartlyRead` or `Refused` (waiting for `Read`, nothing counted left open), else `TimedOut` at\n`max_wait`. Its value is the Parcel's ID.",
           "properties": {
             "address": {
               "$ref": "#/$defs/ParcelAddress",

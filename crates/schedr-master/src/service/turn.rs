@@ -167,6 +167,15 @@ impl HandledAlone for TurnMessage {
                 });
                 Ok(Vec::new())
             }
+            // A refusal's too: one row of its own run's.
+            ApiCallPlan::Refuse(job) => {
+                let hub = hub.clone();
+                tokio::spawn(async move {
+                    let answer = (*job).run().await;
+                    hub.deliver(vec![answer]);
+                });
+                Ok(Vec::new())
+            }
             // A notification's writes away from the lock too, in no particular order (B349; the
             // user, 2026-12-11: notifications needn't keep their order).
             ApiCallPlan::Notify(job) => {

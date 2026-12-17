@@ -546,7 +546,7 @@ pub enum TaskKind {
     },
     /// `Parcel(...)` (decision 549): sends a Parcel, carried out by the master with no process
     /// and no slot, held until its sender is told what it waits for: `Delivered`, `Read`,
-    /// `PartlyRead` (waiting for `Read`, nothing counted left open), else `TimedOut` at
+    /// `PartlyRead` or `Refused` (waiting for `Read`, nothing counted left open), else `TimedOut` at
     /// `max_wait`. Its value is the Parcel's ID.
     Parcel {
         /// Where it goes.

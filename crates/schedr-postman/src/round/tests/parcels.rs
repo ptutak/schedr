@@ -54,7 +54,23 @@ fn answers_of_deployments_sharing_a_name_merge_presence_first() {
         ]),
         [("not_here".to_owned(), Some("no_depot".to_owned()), None)]
     );
+    assert_eq!(merged(&[answer("unreadable", Some("bad"))]), []);
+    // A 1.5 deployment's word for that: no copy refused, so no Parcel's state (decision 557).
     assert_eq!(merged(&[answer("refused", Some("bad"))]), []);
+    let mut refused = answer("refused", Some("no such customer"));
+    refused.copies = vec![schedr_api::parcels::CopyAnswer {
+        dag: "intake".to_owned(),
+        said: "refused".to_owned(),
+        reason: Some("no such customer".to_owned()),
+    }];
+    let why = Some("no such customer".to_owned());
+    assert_eq!(
+        merged(&[refused]),
+        [
+            ("refused".to_owned(), why.clone(), None),
+            ("refused".to_owned(), why, Some("intake".to_owned())),
+        ]
+    );
     // Decision note 104: each copy done, once per DAG and word, after the state, its DAG named.
     let mut a = answer("delivered", None);
     a.copies = vec![schedr_api::parcels::CopyAnswer {

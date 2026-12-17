@@ -165,6 +165,8 @@ struct WaitSteps {
     all: BTreeSet<String>,
     /// Those the master ends, which wait `queued` (`wait_for`).
     queued_waits: BTreeSet<String>,
+    /// The `Parcel` nodes: at work as any task is, their unmet ends grey as a wait step's.
+    parcels: BTreeSet<String>,
 }
 
 impl WaitSteps {
@@ -179,26 +181,30 @@ impl WaitSteps {
                 .collect()
         };
         Self {
-            all: of_kind(&["sensor", "wait_for"]),
-            queued_waits: of_kind(&["wait_for"]),
+            all: of_kind(&["sensor", "wait_for", "wait_for_event", "wait_for_parcels"]),
+            queued_waits: of_kind(&["wait_for", "wait_for_event", "wait_for_parcels"]),
+            parcels: of_kind(&["parcel"]),
         }
     }
 
     /// How a task's state looks (its CSS classes). A wait step at work pulses (`wait_for` waits
     /// queued, as no worker takes it). One whose time
-    /// ran out looks skipped, as nothing broke and what it waited for didn't come; it says
-    /// `TimedOut` all the same, as it did run.
+    /// ran out, or whose Parcel was refused, looks skipped, as nothing broke and what it waited for
+    /// didn't come; it says `TimedOut` or `Refused` all the same, as it did run.
     fn look(&self, task: &TaskView) -> String {
         let wait_step = self.all.contains(task.task_id.as_str());
+        // `Refused` is a `Parcel` node's own: a sensor's is its author's word.
+        let parcel = self.parcels.contains(task.task_id.as_str());
         let waits_queued = self.queued_waits.contains(task.task_id.as_str())
             && task.state == schedr_model::TaskInstanceState::Queued.as_str();
         if (wait_step && task.state == schedr_model::TaskInstanceState::Running.as_str())
             || waits_queued
         {
             "running waiting".to_owned()
-        } else if wait_step
+        } else if (wait_step || parcel)
             && task.state == schedr_model::TaskInstanceState::Success.as_str()
-            && task.outcome.as_deref() == Some(TIMED_OUT)
+            && (task.outcome.as_deref() == Some(TIMED_OUT)
+                || parcel && task.outcome.as_deref() == Some(REFUSED))
         {
             "skipped waited-out".to_owned()
         } else {
@@ -249,6 +255,9 @@ fn resource_row(run_href: &str, resource: &ResourceView, tasks: &[TaskView]) -> 
 
 /// The outcome of a wait step whose time ran out.
 const TIMED_OUT: &str = "TimedOut";
+
+/// The outcome of a `Parcel` node whose Parcel was refused: an answer, as a time run out is.
+const REFUSED: &str = "Refused";
 
 /// How a cleanup ended, when it says something: `cleanup failed`, `cleanup lost` (its worker
 /// was lost with what it should have cleaned up).

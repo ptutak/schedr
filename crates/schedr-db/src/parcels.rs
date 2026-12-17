@@ -177,6 +177,8 @@ pub enum OutState {
     Read,
     /// It aged out unread, or came back too many times.
     Expired,
+    /// No counted copy was read, and a reading run refused its own (decision 557).
+    Refused,
 }
 
 impl OutState {
@@ -188,6 +190,7 @@ impl OutState {
             "partly_read_final" => Self::PartlyReadFinal,
             "read" => Self::Read,
             "expired" => Self::Expired,
+            "refused" => Self::Refused,
             other => {
                 return Err(DbError::InvalidData {
                     what: "parcels_out.state",
@@ -205,13 +208,18 @@ impl OutState {
             Self::PartlyReadFinal => "partly_read_final",
             Self::Read => "read",
             Self::Expired => "expired",
+            Self::Refused => "refused",
         }
     }
 
-    /// Whether nothing moves it any more: `read`, `expired`, `partly_read_final` (DN113).
+    /// Whether nothing moves it any more: `read`, `expired`, `refused`, `partly_read_final`
+    /// (DN113).
     #[must_use]
     pub const fn is_final(self) -> bool {
-        matches!(self, Self::PartlyReadFinal | Self::Read | Self::Expired)
+        matches!(
+            self,
+            Self::PartlyReadFinal | Self::Read | Self::Expired | Self::Refused
+        )
     }
 }
 
@@ -439,22 +447,24 @@ impl Expiry {
     }
 }
 
-/// A DAG's copy that is done: read by it, or expired and why (decision note 104).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A DAG's copy that is done: read by it, expired or refused, and why (decision note 104).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CopyDone {
     /// Its run settled it.
     Read,
     /// It expired.
     Expired(Expiry),
+    /// Its run refused it, saying why (decision 557).
+    Refused(String),
 }
 
 /// The answer to one item: its Parcel's state with its copies done, or a hint
 /// (`parcels/receipts/current-state`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
-    /// Stored: its state as its read rule says it now (`delivered`, `read`, or `expired` and
-    /// why), and each DAG's copy that is done, with how.
-    Stored(OutState, Option<Expiry>, Vec<(String, CopyDone)>),
+    /// Stored: its state as its read rule says it now (`delivered`, `read`, or `expired` or
+    /// `refused` and why, as it is said), and each DAG's copy that is done, with how.
+    Stored(OutState, Option<String>, Vec<(String, CopyDone)>),
     /// Not here, and why.
     NotHere(NotHere),
     /// A depot holds its most of this sender for a DAG reading it: refused, nothing pushed out.
@@ -471,7 +481,7 @@ impl Answer {
 
 /// What came back about a sent Parcel: a receipt or a hint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Said {
+pub enum Said<'a> {
     /// `delivered`.
     Delivered,
     /// `partly_read` (decision note 107).
@@ -484,12 +494,45 @@ pub enum Said {
     Expired,
     /// The hint `not here`.
     NotHere,
+    /// `refused` (decision 557).
+    Refused,
     /// The hint `full`.
     Full,
+    /// A word this version doesn't know: kept as a hint (decision note 130).
+    Other(&'a str),
 }
 
-impl Said {
-    pub(crate) const fn as_str(self) -> &'static str {
+impl<'a> Said<'a> {
+    /// The receipt or hint `word` says; none for what isn't a word (1 to 64 lowercase letters
+    /// and `_`).
+    #[must_use]
+    pub fn of(word: &'a str) -> Option<Self> {
+        Some(match word {
+            "delivered" => Self::Delivered,
+            "partly_read" => Self::PartlyRead,
+            "partly_read_final" => Self::PartlyReadFinal,
+            "read" => Self::Read,
+            "expired" => Self::Expired,
+            "refused" => Self::Refused,
+            "not_here" => Self::NotHere,
+            "full" => Self::Full,
+            other
+                if (1..=64).contains(&other.len())
+                    && other.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
+            {
+                Self::Other(other)
+            }
+            _ => return None,
+        })
+    }
+
+    /// Whether it may be about one DAG's copy (decision note 104).
+    #[must_use]
+    pub const fn of_a_copy(self) -> bool {
+        matches!(self, Self::Read | Self::Expired | Self::Refused)
+    }
+
+    pub(crate) const fn as_str(self) -> &'a str {
         match self {
             Self::Delivered => "delivered",
             Self::PartlyRead => "partly_read",
@@ -497,7 +540,9 @@ impl Said {
             Self::Read => "read",
             Self::Expired => "expired",
             Self::NotHere => "not_here",
+            Self::Refused => "refused",
             Self::Full => "full",
+            Self::Other(word) => word,
         }
     }
 
@@ -509,7 +554,8 @@ impl Said {
             Self::PartlyReadFinal => Some(OutState::PartlyReadFinal),
             Self::Read => Some(OutState::Read),
             Self::Expired => Some(OutState::Expired),
-            Self::NotHere | Self::Full => None,
+            Self::Refused => Some(OutState::Refused),
+            Self::NotHere | Self::Full | Self::Other(_) => None,
         }
     }
 }
@@ -520,8 +566,8 @@ pub struct Receipt<'a> {
     /// The Parcel's ID, canonical.
     pub parcel_id: &'a str,
     /// What it says.
-    pub said: Said,
-    /// Why, for an `expired` or a hint.
+    pub said: Said<'a>,
+    /// Why, for an `expired`, a `refused` or a hint.
     pub reason: Option<&'a str>,
     /// The other deployment's DAG whose copy it concerns (its ID, as it says it): a `read` or
     /// `expired` of one copy, recorded only; none for the Parcel's own state, which moves it

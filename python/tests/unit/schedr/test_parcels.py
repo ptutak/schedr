@@ -1,6 +1,7 @@
 """Parcels: what a DAG file says (decision 549, M5.5d's Python API)."""
 
-from datetime import timedelta
+import asyncio
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from schedr import (
     Read,
     ReadBy,
     ReceivedParcel,
+    Refused,
     TimedOut,
     dag_ctx,
     secrets,
@@ -28,6 +30,8 @@ from schedr import (
     wait_for,
 )
 from schedr._model.parcels import READER_MOST
+from schedr.api import ApiError, Client
+from schedr.testing import task_context
 from schedr.types import Json
 
 # One per name in this process (decision note 105): each test reads its own.
@@ -44,6 +48,16 @@ ORDERS_LINE = next(
 @task
 def store(parcel: ReceivedParcel[Json]) -> None:
     """Takes a Parcel."""
+
+
+@task
+def after() -> None:
+    """Runs after a Parcel."""
+
+
+@task
+def told(sent: Refused) -> None:
+    """Takes a refused Parcel's outcome."""
 
 
 @task
@@ -81,6 +95,7 @@ def test_a_depots_reader_as_trigger_and_a_parcel_with_its_replies(validate: Any)
     assert [o["name"] for o in tasks["parcel_invoices"]["outcomes"]] == [
         "Read",
         "PartlyRead",
+        "Refused",
         "TimedOut",
     ]
     assert tasks["parcel_invoices_replies"]["reader"] == {"replies": "parcel_invoices"}
@@ -493,3 +508,64 @@ def test_a_parcels_annotation_is_no_secret_or_list() -> None:
         for given in ([dag_ctx.run.id], {"x": dag_ctx.run.id}, secrets["db"]["pw"]):
             with pytest.raises(TypeError, match="annotation `a` is a string or a reference to one"):
                 Parcel(to="a/b", depot="d", data=1, annotations={"a": given})
+
+
+def test_a_parcel_waiting_for_read_may_end_refused(validate: Any) -> None:
+    """Decision 557: refused is an answer, grey and routable, its reason at hand."""
+    with Dag("send") as dag:
+        sent = Parcel(to="a/b", depot="d", data=1, wait_for=Read)
+        told(sent.on(Refused))
+    json = model(dag)
+    validate("Dag", json)
+    tasks = {t["id"]: t for t in json["tasks"]}
+    names = [o["name"] for o in tasks["parcel_d"]["outcomes"]]
+    assert names == ["Read", "PartlyRead", "Refused", "TimedOut"]
+    # A plain `>>`, and its replies' reader, run once it was read, not refused or out of time.
+    with Dag("after") as dag:
+        sent = Parcel(to="a/b", depot="d", data=1, wait_for=Read)
+        wait_for(sent.replies())
+        sent >> after()
+    plain = [e["on"] for e in model(dag)["edges"]]
+    assert plain == [["Read", "PartlyRead"], ["Read", "PartlyRead"]]
+    with Dag("delivered"), pytest.raises(TypeError, match="isn't one of its outcomes"):
+        Parcel(to="a/b", depot="d", data=1).on(Refused)
+
+
+def test_a_task_refuses_a_parcel_with_a_reason() -> None:
+    received = ReceivedParcel(
+        id="0193a000-0000-7000-8000-000000000001",
+        sender="acme-us/prod-us",
+        depot="orders",
+        key=None,
+        in_reply_to=None,
+        data={"n": 1},
+        received_at=datetime(2026, 12, 8, tzinfo=UTC),
+    )
+    with task_context() as values:
+        received.refuse("no such customer")
+        asyncio.run(received.arefuse("twice"))
+        for reason in ("", " ", "x" * 201, "a\nb"):
+            with pytest.raises(ApiError, match="reason"):
+                received.refuse(reason)
+    assert [r["reason"] for r in values.refused_parcels] == ["no such customer", "twice"]
+    assert values.refused_parcels[0]["id"] == received.id
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({"id": "order-1", "reason": "no"}, "not a Parcel's ID"),
+        ({"reason": "no"}, "a Parcel's `id`"),
+        ({"id": "0193a000-0000-7000-8000-000000000001", "reason": "no", "sender": 3}, "`sender`"),
+        ({"id": "0193a000-0000-7000-8000-000000000001", "reason": "no", "why": 1}, "the refusal"),
+    ],
+)
+def test_a_task_context_checks_a_refusal_as_the_master_does(body: Json, message: str) -> None:
+    """agy's review of R1.5.2o: a test passed what the master refuses."""
+    with task_context(), pytest.raises(ApiError, match=message):
+        Client().request("POST", "/api/v1/parcels/refusals", json=body)
+
+
+def test_a_task_context_has_the_masters_parcel_routes_only() -> None:
+    with task_context(), pytest.raises(ApiError, match="isn't open to tasks"):
+        Client().request("POST", "/api/v1/parcels/other", json={})

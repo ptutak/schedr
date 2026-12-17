@@ -49,6 +49,9 @@ if TYPE_CHECKING:
 NAME_MOST: Final = 200
 """The most characters of a federation's or a sender's name (decision note 57)."""
 
+MAX_REASON: Final = 200
+"""The most characters of a refusal's reason, as of any receipt's."""
+
 SENDER_FORMS: Final = "`acme-us/prod-us`, `acme-us/*`, `*/prod-us` or `*/*`"
 """The forms a reader's sender takes."""
 
@@ -458,6 +461,33 @@ class ReceivedParcel[T = Json]:
             annotations=annotations,
         )
 
+    def refuse(self, reason: str) -> None:
+        """Refuses it from a task: its sender is told ``refused`` with ``reason``, not ``read``.
+
+        This DAG's copy of it, held by this run, is done: never returned unread or tried again,
+        whatever the run ends with. Applied as the run ends (`parcels/depots/refused`); refused
+        again, the first reason stays.
+
+        Args:
+            reason: Why, for its sender: printable, 200 characters at most.
+
+        Raises:
+            ApiError: For a Parcel this run doesn't hold, or a reason over the limit.
+        """
+        from schedr.api import Client  # noqa: PLC0415 (the API only when a task refuses)
+
+        Client().refuse_parcel(self.id, reason, sender=self.sender)
+
+    async def arefuse(self, reason: str) -> None:
+        """:meth:`refuse` from a coroutine: run in a thread, the loop goes on meanwhile.
+
+        Args:
+            reason: Why, for its sender: printable, 200 characters at most.
+        """
+        import asyncio  # noqa: PLC0415 (only a coroutine refusing needs it)
+
+        await asyncio.to_thread(self.refuse, reason)
+
     async def areply(
         self,
         data: object = None,
@@ -516,6 +546,20 @@ class PartlyRead(Data, frozen=True):
     id: str
 
 
+class Refused(Data, frozen=True):
+    """A ``Parcel(wait_for=Read)`` node's end: a reading run refused it, and none read it.
+
+    Grey, the run successful, as ``TimedOut``: an answer, not a failure (decision 557).
+
+    Attributes:
+        id: The Parcel's ID.
+        reason: Why, as the refusing task said it.
+    """
+
+    id: str
+    reason: str
+
+
 class Sent(Protocol):
     """What type checkers read a ``Parcel`` node as.
 
@@ -531,6 +575,10 @@ class Sent(Protocol):
     def on[U, V](self, kind: type[U], other: type[V], /) -> U | V: ...
     @overload
     def on[U, V, W](self, kind: type[U], other: type[V], third: type[W], /) -> U | V | W: ...
+    @overload
+    def on[U, V, W, X](
+        self, kind: type[U], other: type[V], third: type[W], fourth: type[X], /
+    ) -> U | V | W | X: ...
     def on(self, *kinds: object) -> object:
         """Narrows to its outcomes' classes (see ``Output.on``)."""
         ...
@@ -555,7 +603,7 @@ class Sent(Protocol):
         ...
 
 
-class SentParcel(Output[Delivered | Read | PartlyRead | TimedOut]):
+class SentParcel(Output[Delivered | Read | PartlyRead | Refused | TimedOut]):
     """A ``Parcel`` node's handle: its outcome, and the reader of its replies."""
 
     __slots__ = ()
@@ -703,7 +751,8 @@ def Parcel(  # noqa: N802 (a node, named as one; the documented arguments)
     ``Parcel(to="acme-eu/prod-eu", depot="orders", data=order)``, or a reply,
     ``Parcel(reply_to=answer, data=...)`` with ``answer`` a received Parcel upstream. It ends
     ``Delivered`` (or ``Read``, with ``wait_for=Read``; ``PartlyRead`` waiting for it on a
-    ``partly_read_final`` receipt, some copies read and the rest expired), else ``TimedOut``
+    ``partly_read_final`` receipt, some copies read and the rest expired or refused; or
+    ``Refused``, a reading run refusing it and none reading it, grey), else ``TimedOut``
     at ``max_wait``, grey, the run successful; route it with ``.on(...)``.
 
     Args:
@@ -758,7 +807,7 @@ def Parcel(  # noqa: N802 (a node, named as one; the documented arguments)
     annotated = _annotations({} if annotations is None else annotations, upstream)
     node = builder.qualified(task_id) if task_id is not None else _free_id(builder, base)
     members: tuple[type, ...] = (
-        (Delivered, TimedOut) if wait_for is Delivered else (Read, PartlyRead, TimedOut)
+        (Delivered, TimedOut) if wait_for is Delivered else (Read, PartlyRead, Refused, TimedOut)
     )
     spec = _outcomes.OutcomeSpec(
         names=tuple(_outcomes.member_name(m) for m in members), classes=members

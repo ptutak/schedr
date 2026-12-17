@@ -1119,3 +1119,33 @@ fn annotations_given_go_into_the_request() {
         assert!(parsed.contains(r#"["a=1", "b=2"]"#), "{parsed}");
     }
 }
+
+/// Decision 557: a script refuses a Parcel its run holds, saying why, a reason starting with `-`
+/// too.
+#[test]
+fn a_script_refuses_a_parcel_with_a_reason() {
+    use clap::Parser as _;
+    let refuse = |args: &[&str]| {
+        let mut line = vec!["schedr-ctx", "parcels", "refuse"];
+        line.extend_from_slice(args);
+        Small::try_parse_from(&line).map(|parsed| format!("{parsed:?}"))
+    };
+    let parsed = refuse(&["p1", "--reason", "-1 left", "--sender", "a/b"]).unwrap();
+    let said = r#"Refuse { id: "p1", reason: "-1 left", sender: Some("a/b") }"#;
+    assert!(parsed.contains(said), "{parsed}");
+    for args in [&["p1"][..], &["--reason", "no"][..]] {
+        assert!(refuse(args).is_err(), "{args:?}");
+    }
+    let schedr_model::ctx::CtxRequest::ApiCall {
+        method, path, body, ..
+    } = super::refusal("p1", "no", None)
+    else {
+        panic!("an API call")
+    };
+    assert_eq!(
+        (method.as_str(), path.as_str()),
+        ("POST", "/api/v1/parcels/refusals")
+    );
+    let given = serde_json::json!({"id": "p1", "reason": "no", "sender": null});
+    assert_eq!(body, Some(given));
+}

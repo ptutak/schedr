@@ -857,7 +857,7 @@ mod parcels {
         }
     }
 
-    fn receipt(said: Said) -> Receipt<'static> {
+    fn receipt(said: Said<'_>) -> Receipt<'_> {
         Receipt {
             parcel_id: ID,
             said,
@@ -1035,7 +1035,7 @@ mod parcels {
             probe,
             vec![Answer::Stored(
                 OutState::Expired,
-                Some(Expiry::Aged),
+                Some("aged".to_owned()),
                 vec![("intake".to_owned(), CopyDone::Expired(Expiry::Aged))],
             )]
         );
@@ -1451,6 +1451,81 @@ mod parcels {
             1
         );
     }
+
+    /// agy's review of R1.5.2o: a refusal committed between settling's read of a held copy and
+    /// its write broke the copy's check, the whole pass rolled back. The pass leaves it held, the
+    /// next refuses it, however the run ended.
+    #[tokio::test]
+    async fn a_refusal_beside_settling_is_kept_for_the_next_pass() {
+        use schedr_db::parcels::OutState;
+        use schedr_db::parcels::holds::{Settled, Settling, Source, Take};
+        let run = "0193a000-0000-7000-8000-0000000000aa";
+        for end in ["success", "failed"] {
+            let db = ready().await;
+            let data: &'static serde_json::Value = Box::leak(Box::new(json!(1)));
+            let item = |what| Delivered {
+                id: ID,
+                what,
+                federation: "acme-us",
+                sender: "prod-us",
+                own: false,
+                key: None,
+                in_reply_to: None,
+                deadline: ts("2026-12-08T00:00:00Z"),
+            };
+            let (now, cap) = (ts("2026-12-07T10:00:00Z"), NonZeroU64::new(10).unwrap());
+            let parcel = Incoming::Parcel {
+                depot: "orders",
+                data,
+            };
+            db.receive_parcels(&[item(parcel)], now, cap, SKEW)
+                .await
+                .unwrap();
+            let take = Take {
+                dag_id: &INTAKE,
+                source: Source::Depot("orders"),
+                senders: &ANY,
+                key: None,
+                in_reply_to: None,
+                most: 1,
+                settled_by: None,
+                after: None,
+            };
+            assert_eq!(db.take_parcels(run, &take).await.unwrap().len(), 1);
+            sqlx::query("UPDATE runs SET state = $2 WHERE id = $1::uuid")
+                .bind(run)
+                .bind(end)
+                .execute(pg(&db))
+                .await
+                .unwrap();
+            // A task's refusal, its transaction open while the pass starts.
+            let mut refusing = pg(&db).begin().await.unwrap();
+            sqlx::query("UPDATE parcel_copies SET refusal = 'no such customer'")
+                .execute(&mut *refusing)
+                .await
+                .unwrap();
+            let settling = {
+                let db = db.clone();
+                tokio::spawn(async move { db.settle_parcels(3, 100, Settling::Due).await })
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            assert!(!settling.is_finished(), "it waits for the copy's row");
+            refusing.commit().await.unwrap();
+            assert_eq!(settling.await.unwrap().unwrap(), Settled::default());
+            let next = db.settle_parcels(3, 100, Settling::Due).await.unwrap();
+            assert_eq!(next.refused, 1, "{next:?}");
+            let probe = db
+                .receive_parcels(&[item(Incoming::Probe)], now, cap, SKEW)
+                .await
+                .unwrap();
+            let Answer::Stored(state, why, _) = &probe[0] else {
+                panic!("{probe:?}")
+            };
+            assert_eq!(*state, OutState::Refused);
+            assert_eq!(why.as_deref(), Some("no such customer"));
+        }
+    }
+
     /// agy's second review of M5.5d2: a reader's senders and its cursor in its statement on
     /// Postgres: two senders' Parcels of one ID, the second reached past a cursor on the first,
     /// a sender the reader doesn't take left out.

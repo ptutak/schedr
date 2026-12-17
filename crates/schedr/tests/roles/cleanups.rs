@@ -188,7 +188,12 @@ fn a_handle_registered_while_the_master_is_down_is_cleaned_up_after_its_restart(
     tell_to_register(&marker);
     handle_journaled(&cluster);
     cluster.start("master");
-    cluster.wait("the run to end", || cluster.run_state(&run_id) == "failed");
+    // The master back just within the worker's lease: the task runs on, and the run succeeds;
+    // else the worker stopped it, and it failed (CI 50088681624). Its handle is cleaned up in both.
+    cluster.wait("the run to end, cleaned up", || {
+        ["failed", "success"].contains(&cluster.run_state(&run_id).as_str())
+            && !cluster.attempts(&run_id, "work")[0]["cleanup"]["result"].is_null()
+    });
     let attempt = &cluster.attempts(&run_id, "work")[0];
     assert_eq!(
         std::fs::read_to_string(&marker).unwrap_or_default(),

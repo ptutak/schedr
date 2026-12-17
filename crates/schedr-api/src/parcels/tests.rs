@@ -214,7 +214,8 @@ async fn a_delivery_is_answered_item_by_item_with_states_hints_and_refusals() {
         .collect();
     assert_eq!(said[0], ("delivered", None));
     assert_eq!(said[1], ("not_here", Some("no_depot")));
-    assert_eq!(said[2].0, "refused");
+    // Its own word, never a Parcel's `refused` (decision 557).
+    assert_eq!(said[2].0, "unreadable");
     // Every repeat or probe is answered with its state.
     let again = json!({"items": [item(first, "probe", None, "prod-us"), item(first, "parcel", Some("orders"), "prod-us")]});
     let (_, answered) = call(&post, (Method::POST, "/parcels/in"), Some(&again), None).await;
@@ -267,7 +268,7 @@ async fn receipts_are_checked_and_ones_about_others_parcels_ignored() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(kept["kept"], json!([false]));
-    for bad in [receipt("opened", "prod-eu"), receipt("read", "prod eu")] {
+    for bad in [receipt("Opened up", "prod-eu"), receipt("read", "prod eu")] {
         let (status, body) = call(
             &post,
             (Method::POST, "/parcels/receipts"),
@@ -361,18 +362,36 @@ async fn a_bad_receipt_is_refused_alone() {
     )
     .await;
     assert_eq!(shown["state"], "delivered", "{shown}");
-    // An unknown word is refused alone too.
+    // A word this version doesn't know is kept as a hint, its DAG left out (decision note 130);
+    // what isn't a word is refused alone.
+    let mut newer = receipt("opened", "2026-12-07T10:00:00Z");
+    newer["dag"] = json!("intake");
+    newer["reason"] = json!("soon");
     let (status, kept) = call(
         &post,
         (Method::POST, "/parcels/receipts"),
-        Some(&json!({"receipts": [receipt("opened", "2026-12-07T10:00:00Z")]})),
+        Some(&json!({"receipts": [newer, receipt("Opened!", "2026-12-07T10:00:00Z")]})),
         None,
     )
     .await;
     assert_eq!(
         (status, &kept["kept"]),
-        (StatusCode::OK, &json!([false])),
+        (StatusCode::OK, &json!([true, false])),
         "{kept}"
+    );
+    let shown_at = format!("/api/v1/parcels/{id}");
+    let (_, shown) = call(&api, (Method::GET, &shown_at), None, None).await;
+    assert_eq!(shown["state"], "delivered", "{shown}");
+    let hint = shown["receipts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["said"] == "opened");
+    let hint = hint.unwrap();
+    assert_eq!(
+        (&hint["reason"], &hint["dag"]),
+        (&json!("soon"), &Json::Null),
+        "{shown}"
     );
 }
 

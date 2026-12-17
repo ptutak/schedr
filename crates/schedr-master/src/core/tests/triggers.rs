@@ -4695,3 +4695,83 @@ async fn a_parcels_triggers_in_reply_to_matches_whatever_its_case() {
     core.tick(later(4)).await.unwrap();
     assert_eq!(sync_runs(&core).await.len(), 1);
 }
+
+/// Decision 557: a task refuses a Parcel its run holds through its worker, its job away from the
+/// core's lock; one the run doesn't hold, a reason over the limit and a wrong body are told so.
+#[tokio::test]
+async fn a_task_refuses_the_parcel_its_run_holds() {
+    let mut core = with_dag_of(&parcels_file()).await;
+    let sync = DagId::new("sync").unwrap();
+    core.db.set_paused_at(&sync, false, later(1)).await.unwrap();
+    let held = "0193a000-0000-7000-8000-000000000001";
+    parcel_arrives(&core, held, later(2)).await;
+    let mut out = core.tick(later(3)).await.unwrap();
+    out.extend(core.tick(later(4)).await.unwrap());
+    let attempt = out
+        .iter()
+        .find_map(|sent| match message(sent) {
+            master_message::Message::AssignTask(assign) => Some(assign.attempt_id.clone()),
+            _ => None,
+        })
+        .expect("its run's task assigned");
+    let mut refuse = async |body: serde_json::Value| {
+        let call = pb::ApiCall {
+            attempt_id: attempt.clone(),
+            method: "POST".to_owned(),
+            path: "/api/v1/parcels/refusals".to_owned(),
+            body_json: serde_json::to_vec(&body).unwrap(),
+            ..pb::ApiCall::default()
+        };
+        let w1 = WorkerId::new("w1");
+        let answered = core.api_call(&w1, call, later(5)).await.unwrap();
+        let master_message::Message::ApiAnswer(answer) = message(&answered[0]) else {
+            panic!("{answered:?}")
+        };
+        let said = String::from_utf8(answer.body_json.clone()).unwrap();
+        (answer.status, said)
+    };
+    let another = "0193a000-0000-7000-8000-000000000009";
+    for (body, status, why) in [
+        (
+            json!({"id": another, "reason": "no"}),
+            404,
+            "holds no Parcel",
+        ),
+        (json!({"id": held, "reason": " "}), 400, "reason: say why"),
+        (
+            json!({"id": held, "reason": "x".repeat(201)}),
+            400,
+            "at most 200",
+        ),
+        (json!({"id": held, "reason": "a\nb"}), 400, "printable"),
+        (json!({"id": "x", "reason": "no"}), 400, "not a Parcel's ID"),
+        (json!({"id": held}), 400, "the body is"),
+        (
+            json!({"id": held, "reason": "no", "why": 1}),
+            400,
+            "the body is",
+        ),
+        (
+            json!({"id": held, "reason": "no", "sender": "a/b"}),
+            404,
+            "holds no",
+        ),
+        (
+            json!({"id": held, "reason": "no such customer", "sender": null}),
+            200,
+            "refused",
+        ),
+    ] {
+        let (got, said) = refuse(body.clone()).await;
+        assert_eq!(got, status, "{body}: {said}");
+        assert!(said.contains(why), "{body}: {said}");
+    }
+    let schedr_db::database::Pool::Sqlite(pool) = core.db.pool() else {
+        unreachable!()
+    };
+    let marked: (String, String) = sqlx::query_as("SELECT state, refusal FROM parcel_copies")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(marked, ("held".to_owned(), "no such customer".to_owned()));
+}

@@ -893,16 +893,21 @@ fn two_copies_of_one_postman_start_each_run_once() {
 
 /// A deployment sending as `sender` whose Parcels repeat within a second or two, its DAG `ship`
 /// started by the Parcels of its depot `orders` from `acme/*` (decision 549, M5.5d: its parse
-/// writes the reader), paused as a new DAG is, its depots holding one Parcel per sender.
+/// writes the reader), paused as a new DAG is, its depots holding one Parcel per sender; a run
+/// refuses a Parcel whose data says `bad`, with that as why.
 pub(super) fn parcelling(sender: &str, token_dir: &Path) -> Standalone {
     let token_file = token_dir.join(format!("{sender}-token"));
     std::fs::write(&token_file, format!("{sender}-postman-token-long-enough")).unwrap();
     let standalone = Standalone::start_configured(
         &[(
             "orders.py",
-            "from schedr import Dag, Depot, task\n\nORDERS = Depot(\"orders\")\n\n\
-             @task\ndef ship() -> None:\n    pass\n\n\
-             with Dag(\"ship\", trigger=ORDERS.parcels(\"acme/*\")):\n    ship()\n",
+            "from schedr import Dag, Depot, ReceivedParcel, dag_ctx, task\n\n\
+             ORDERS = Depot(\"orders\")\n\n\
+             @task\ndef ship(order: ReceivedParcel) -> None:\n\
+             \x20   if isinstance(order.data, dict) and \"bad\" in order.data:\n\
+             \x20       order.refuse(order.data[\"bad\"])\n\n\
+             with Dag(\"ship\", trigger=ORDERS.parcels(\"acme/*\")):\n\
+             \x20   ship(dag_ctx.event.data)\n",
         )],
         None,
         &[],
@@ -1123,6 +1128,33 @@ pub(super) fn parcels_start_runs_and_come_back_read(
         let runs = us.runs("ship");
         runs.len() == 3 && runs.iter().all(|run| run["state"] == "success")
     });
+    // Decision 557: refused by its run, which succeeds; eu hears it, with why and by which DAG,
+    // and a repeat after it is told the same.
+    let (status, sent) = post_json(
+        eu,
+        "/api/v1/parcels",
+        &json!({"to": "globex/prod-us", "depot": "orders", "key": "o-3", "wait_for": "read",
+            "data": {"bad": "no such customer"}}),
+    );
+    assert_eq!(status, 201, "{sent}");
+    let shown_at = format!("/api/v1/parcels/{}", sent["id"].as_str().unwrap());
+    globex.wait(us, "its run refused it, refused back at eu", || {
+        eu.get(&shown_at)
+            .is_some_and(|shown| shown["state"] == "refused")
+    });
+    let shown = eu.get(&shown_at).unwrap();
+    let refused: Vec<(&str, Option<&str>)> = shown["receipts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["said"] == "refused")
+        .map(|r| (r["reason"].as_str().unwrap_or_default(), r["dag"].as_str()))
+        .collect();
+    for dag in [None, Some("ship")] {
+        assert!(refused.contains(&("no such customer", dag)), "{shown}");
+    }
+    let runs = us.runs("ship");
+    assert!(runs.iter().all(|run| run["state"] == "success"), "{runs:?}");
 }
 
 #[test]

@@ -44,7 +44,8 @@ It ends on its receipt, its outcome routed with `.on(...)`:
 |---|---|
 | `Delivered` | A depot stored it (`wait_for=Delivered`). |
 | `Read` | Its depot's read rule was met (`wait_for=Read`). |
-| `PartlyRead` | `wait_for=Read`: some DAGs read it, and the rest of the copies expired, so it will never be `Read`. |
+| `PartlyRead` | `wait_for=Read`: some DAGs read it, and the rest of the copies expired or were refused, so it will never be `Read`. |
+| `Refused` | `wait_for=Read`: a run there [refused it](#refusing-a-parcel) and none read it; its `reason` says why. Grey, the run successful: an answer, not a failure. |
 | `TimedOut` | No such receipt within `max_wait`. Grey, the run successful, as any wait's. |
 
 Until its receipt comes, the Parcel is sent again with the same ID, at growing intervals (10 s,
@@ -200,17 +201,52 @@ with Dag("intake"):
 A copy returned unread `[parcels] max_returns` times (3) is dropped, its sender told `expired`,
 so a Parcel that always fails its run can't start runs forever.
 
+### Refusing a Parcel
+
+A run that can read a Parcel but won't take it says so, instead of failing until it expires:
+
+```python
+@task
+def check(order: ReceivedParcel) -> None:
+    if order.data["customer"] not in known_customers():
+        order.refuse("no such customer")
+```
+
+The DAG's copy is then done: never read, returned or tried again, whatever the run ends with and
+whatever its `settled_by` step does. It is applied as the run ends, and the sender hears
+`refused` with the reason. The task goes on after `refuse`; end it, or the run, as you like.
+
+- The reason is printable, 200 characters at most. Refused twice, the first reason stays.
+- Any task of the run holding the Parcel may refuse it; a Parcel the run doesn't hold is an error.
+- A sensor that refuses its Parcel and returns `NOT_YET` gives nothing back: the copy is refused,
+  and a later Parcel is handed next.
+- From a coroutine, `await order.arefuse(...)`; from a script, `schedr-ctx parcels refuse <id>
+  --reason "no such customer"` (with `--sender` if the run holds two senders' Parcels of one ID).
+  In `task_context()` the refusals are kept in `refused_parcels`.
+
+The sending DAG branches on it:
+
+```python
+sent = Parcel(to="acme-eu/prod-eu", depot="orders", data=order, wait_for=Read)
+tell_sales(sent.on(Refused))      # its parameter: Refused, with id and reason
+```
+
+A plain `sent >> next_step()` runs once the Parcel was read, as after any wait: not when it was
+refused or ran out of time.
+
 ### When a Parcel counts as read
 
 A depot's read rule says when its sender is told `read`:
 
 | Rule | The sender is told |
 |---|---|
-| `ReadBy.ALL` (the default) | `partly_read` once some DAGs read their copies, `read` once every one has. If the rest expire, `partly_read_final`: it will never be `read`. |
+| `ReadBy.ALL` (the default) | `partly_read` once some DAGs read their copies, `read` once every one has. If the rest expire or are refused, `partly_read_final`: it will never be `read`. |
 | `ReadBy.AT_LEAST_ONE` | `read` at the first DAG reading its copy. |
 
-Only DAGs not paused count. `expired` comes only when no copy was read and every one aged out
-or was returned `max_returns` times.
+Only DAGs not paused count; a copy already read or refused always does. `expired` comes only when
+no copy was read and every one aged out or was returned `max_returns` times; `refused` when no copy
+was read, none is open and at least one was refused. So with several DAGs reading a depot, one
+refusing is not the answer while another may still read it.
 
 ### How much a depot keeps
 

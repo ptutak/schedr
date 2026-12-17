@@ -2619,7 +2619,7 @@
             "type": "string"
           },
           "dag": {
-            "description": "The DAG whose copy it concerns, for a copy's `read` or `expired` (decision note 104).",
+            "description": "The DAG whose copy it concerns, for a copy's `read`, `expired` or `refused` (decision note 104).",
             "type": [
               "string",
               "null"
@@ -2634,14 +2634,14 @@
             "type": "string"
           },
           "reason": {
-            "description": "Why, for an `expired` or a hint.",
+            "description": "Why, for an `expired`, a `refused` or a hint.",
             "type": [
               "string",
               "null"
             ]
           },
           "said": {
-            "description": "`delivered`, `partly_read`, `partly_read_final`, `read`, `expired`, `not_here` or\n`full`.",
+            "description": "`delivered`, `partly_read`, `partly_read_final`, `read`, `expired`, `refused`; or a hint:\n`not_here`, `full` or a word this version doesn't know.",
             "type": "string"
           }
         },
@@ -3339,7 +3339,7 @@
             "type": "string"
           },
           "state": {
-            "description": "`sending`, `delivered`, `partly_read`, `partly_read_final`, `read` or `expired`.",
+            "description": "`sending`, `delivered`, `partly_read`, `partly_read_final`, `read`, `expired` or `refused`.",
             "type": "string"
           },
           "to": {

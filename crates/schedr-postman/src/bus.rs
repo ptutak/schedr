@@ -270,9 +270,10 @@ pub enum ParcelWire {
         to_federation: String,
         /// The Parcel's sender's name.
         to_sender: String,
-        /// `delivered`, `read`, `expired`, `not_here` or `full`.
+        /// `delivered`, `partly_read`, `partly_read_final`, `read`, `expired`, `refused`,
+        /// `not_here` or `full`; a word of a newer version's is passed on as it is.
         said: String,
-        /// Why, for an `expired` or a hint.
+        /// Why, for an `expired`, a `refused` or a hint.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
         /// The DAG whose copy it concerns, for a copy's `read` or `expired` (decision note 104);

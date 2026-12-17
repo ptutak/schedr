@@ -27,7 +27,11 @@ from schedr import (
     Messages,
     NotYet,
     Outcome,
+    Parcel,
+    PartlyRead,
+    Read,
     ReceivedEvent,
+    Refused,
     RunOf,
     RunSelector,
     Task,
@@ -102,6 +106,15 @@ def fetch() -> Rows | Unavailable:
 
 @task
 def use_rows(rows: Rows | None) -> None: ...
+
+
+@task
+def heard(end: Read | PartlyRead | Refused | TimedOut) -> None: ...
+
+
+with Dag("parcels"):
+    asked = Parcel(to="a/b", depot="d", data=1, wait_for=Read)
+    heard(asked.on(Read, PartlyRead, Refused, TimedOut))
 
 
 @task

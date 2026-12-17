@@ -296,7 +296,8 @@ pub async fn pass(
                     schedr_db::parcels::holds::Settling::Full,
                 )
                 .await?;
-            pass.parcels_settled += settled.read + settled.returned + settled.expired;
+            pass.parcels_settled +=
+                settled.read + settled.refused + settled.returned + settled.expired;
             if !settled.more {
                 break;
             }

@@ -81,7 +81,7 @@ async fn parcel_ids(db: &Database) -> Vec<String> {
     .unwrap()
 }
 
-async fn told(db: &Database, id: &str, said: Said) {
+async fn told(db: &Database, id: &str, said: Said<'_>) {
     let receipt = Receipt {
         parcel_id: id,
         said,
@@ -1585,4 +1585,38 @@ async fn a_parcel_nodes_annotations_are_read_for_the_run() {
 
 fn id_of(task: &str) -> schedr_model::TaskId {
     id(task)
+}
+
+/// Decision 557: waiting for `Read`, a `refused` receipt ends the node `Refused` with its reason,
+/// the run successful; waiting for `Delivered`, it implies it (decision note 130).
+#[tokio::test]
+async fn a_refused_parcel_ends_its_node_refused_with_its_reason() {
+    for (wait_for, outcome) in [("read", "Refused"), ("delivered", "Delivered")] {
+        let dag = sending_dag(&json!({"wait_for": wait_for}), 0);
+        let (mut dispatcher, db, run_id) = sending(dag).await;
+        step(&mut dispatcher, ts(NOW)).await;
+        let id = parcel_ids(&db).await.remove(0);
+        let refused = |dag| Receipt {
+            parcel_id: &id,
+            said: Said::Refused,
+            reason: Some("no such customer"),
+            dag,
+            federation: "acme-eu",
+            sender: "prod-eu",
+            postman: "eu-post",
+            at: ts(NOW),
+        };
+        let receipts = [refused(Some("intake")), refused(None)];
+        db.take_receipts(&receipts).await.unwrap();
+        step(&mut dispatcher, later(1)).await;
+        let instances = db.run_instances(&run_id).await.unwrap();
+        let start = instances.iter().find(|i| i.task_id == "start").unwrap();
+        assert_eq!(start.state, TaskInstanceState::Success);
+        assert_eq!(start.outcome.as_deref(), Some(outcome));
+        let mut want = json!({"id": id});
+        if outcome == "Refused" {
+            want["reason"] = json!("no such customer");
+        }
+        assert_eq!(output_of(&db, run_id.as_str(), "start").await, want);
+    }
 }

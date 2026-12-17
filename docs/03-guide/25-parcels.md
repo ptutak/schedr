@@ -11,7 +11,7 @@ messages are in [Messages between deployments](24-messages.md).
 |---|---|---|
 | Addressed to | Whoever listens to the name, in any deployment | One depot of one deployment (`federation/sender`) |
 | Delivery | Sent and forgotten: one nobody takes is gone | Repeated until its sender is told what became of it |
-| The sender learns | Nothing (a warning when nobody listens) | `delivered`, `partly_read`, `read`, `expired`; hints |
+| The sender learns | Nothing (a warning when nobody listens) | `delivered`, `partly_read`, `read`, `refused`, `expired`; hints |
 | Taken by | Every DAG listening, any number of times | Each DAG reading the depot, once |
 | Unverified senders | Delivered, taken only with `messages=ANYONE` | Dropped: only verified Parcels exist |
 
@@ -69,13 +69,17 @@ run in eu: Parcel(to="acme-us/prod-us", depot="orders", ...)
 |---|---|
 | `delivered` | A depot stored it. |
 | `partly_read` | Some DAGs' copies were read, not all (`ReadBy.ALL`). |
-| `partly_read_final` | As `partly_read`, and no counted copy is left open: the rest expired. |
+| `partly_read_final` | As `partly_read`, and no counted copy is left open: the rest expired or were refused. |
 | `read` | The depot's read rule was met. |
+| `refused` | No copy was read, none is left open, and a reading run [refused](../02-dags/26-parcels.md#refusing-a-parcel) its own, saying why. |
 | `expired` | No copy was read, and every one aged out unread or came back `max_returns` times. |
 
-A copy's `read` or `expired` names the DAG it concerns. A receipt needs no acknowledgement: a
+A copy's `read`, `expired` or `refused` names the DAG it concerns. A receipt needs no acknowledgement: a
 lost one is answered again at the next repeat. The state only moves forward: `delivered`, then
-`partly_read`, then `read` or `partly_read_final`; `expired` only from `delivered`.
+`partly_read`, then `read` or `partly_read_final`; `expired` or `refused` only from `delivered`.
+Either one implies `delivered`: coming first, it counts as both, so a node waiting for `Delivered`
+ends `Delivered`. Only a run refuses: what a deployment can't take at its door is a hint, as another
+deployment of the same name may take it.
 
 A hint tells the sender why a Parcel wasn't stored, and never ends a wait (nobody knows a
 federation's whole membership, so only presence is proven; the next repeat tries again):
@@ -86,6 +90,9 @@ federation's whole membership, so only presence is proven; the next repeat tries
 | `too_far` | The Parcel's deadline lies further than `[parcels] longest_wait` (7 days) and a clock-skew margin from its arrival; it isn't stored. |
 | `full` | Every DAG reading the depot holds its cap of that sender's copies. |
 
+A word a newer version adds is kept as a hint, with its reason, and ends no wait. A deployment
+older than 1.6.0 drops a `refused` receipt, and its node ends `TimedOut` as before.
+
 Several deployments may share one sender name, as one role: each gets the Parcel and may
 process it, the first `delivered` counts, and every receipt is recorded. A deployment that must
 process each Parcel once has a name of its own.
@@ -95,7 +102,7 @@ process each Parcel once has a name of its own.
 | Where | What | How long |
 |---|---|---|
 | Sender's outbox | The Parcel, its receipts and hints | Until its deadline and its run's end; a sent Parcel whose run still holds replies open is kept until a round closes its box. |
-| Receiver's depot | The Parcel's data, a copy per DAG | Until every copy is read or expired. |
+| Receiver's depot | The Parcel's data, a copy per DAG | Until every copy is read, expired or refused. |
 | Receiver, afterwards | The Parcel's ID and state, no data | Until its sender's deadline and a skew margin (1 h), so a late repeat is answered, never stored as new. |
 
 ## Held copies and the master
@@ -110,7 +117,8 @@ A reader's take holds a copy for its run. The master settles held copies in its 
   boxes (their unread replies expire), and clears the mark of each with nothing left. A backlog
   costs a batch a round. Only ended runs are settled, nothing moving any more: a copy is read if
   its reader's `settled_by` step succeeded, or without one if the run succeeded; else it
-  returns unread.
+  returns unread. One a task refused is refused, either way: the refusal is stored on the copy
+  while it is held, so a failover loses none.
 - **Reply boxes.** A reply's copy records the run whose box it is in, and a delivery writes
   no mark and takes no lock on runs, so it never waits on the master. A reply stored just as
   its run's box closed (its run ending at that moment) is closed by the next full pass.
@@ -123,7 +131,7 @@ A reader's take holds a copy for its run. The master settles held copies in its 
 
 While its sender keeps a Parcel (its deadline), the Parcel is either stored by the addressed
 depot once, its sender told `delivered`, or its sender is told it wasn't (`TimedOut`,
-`expired`): never lost without its sender knowing. Each depot stores it once; a run processes
+`expired`, `refused`): never lost without its sender knowing. Each depot stores it once; a run processes
 it at least once (a run that fails returns its copy for the next). Provided a trusted path
 between the two federations exists within that time and both databases keep their data. See
 [Guarantees](18-guarantees.md).
@@ -137,5 +145,6 @@ between the two federations exists within that time and both databases keep thei
 | The receiving deployment has no such depot or reader | A `not here` hint on the sending run; repeats go on until the deadline. |
 | A depot is full | A `full` hint; the next repeat tries again. Nothing stored is pushed out. |
 | The run holding a copy fails | The copy goes back unread for that DAG; after `max_returns` returns it expires. |
+| A run refuses a Parcel | `refused` with its reason on the sending run; a node waiting for `Read` ends `Refused`, grey. |
 | The master fails over | The new master's rounds settle the marked runs that ended; nothing is kept in memory. |
 | A signature isn't trusted | The Parcel or receipt is dropped, logged and counted; never delivered. |

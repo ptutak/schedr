@@ -31,18 +31,24 @@ pub(super) struct ReadParcel {
 /// The receipts or hint `answers` (one per deployment of the addressed name) come to
 /// (`parcels/receipts/routed`, decision notes 102 and 104): every state any gave, once each, and
 /// every copy any said is done, once per DAG and word, its DAG named; else `full` if any was
-/// full; else the first `not here`. A refusal (an item a deployment can't read) says nothing.
+/// full; else the first `not here`. An item a deployment can't read says nothing.
 /// Each as its word, its reason and the DAG it concerns; none: nothing to say.
 #[must_use]
 pub(super) fn merged(answers: &[InAnswer]) -> Vec<(String, Option<String>, Option<String>)> {
     let mut said: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    // A Parcel's `refused` names the copy refused; without one it is a 1.5 deployment's word for
+    // an item it can't read, which says nothing (decision 557).
+    let refused = |answer: &InAnswer| {
+        answer.said == "refused" && answer.copies.iter().any(|copy| copy.said == "refused")
+    };
     for answer in answers {
-        if matches!(
+        if (matches!(
             answer.said.as_str(),
             "delivered" | "partly_read" | "partly_read_final" | "read" | "expired"
-        ) && !said
-            .iter()
-            .any(|(word, _, dag)| *word == answer.said && dag.is_none())
+        ) || refused(answer))
+            && !said
+                .iter()
+                .any(|(word, _, dag)| *word == answer.said && dag.is_none())
         {
             said.push((answer.said.clone(), answer.reason.clone(), None));
         }

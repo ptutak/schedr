@@ -34,9 +34,10 @@ pub struct DepotReader {
 /// A receipt or hint as kept for a sent Parcel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptReceipt {
-    /// `delivered`, `read`, `expired`, `not_here` or `full`.
+    /// `delivered`, `partly_read`, `partly_read_final`, `read`, `expired`, `refused`; or a hint:
+    /// `not_here`, `full` or a word this version doesn't know.
     pub said: String,
-    /// Why, for an `expired` or a hint.
+    /// Why, for an `expired`, a `refused` or a hint.
     pub reason: Option<String>,
     /// Who said it.
     pub federation: String,
@@ -50,19 +51,19 @@ pub struct KeptReceipt {
     pub at: Timestamp,
 }
 
-/// A copy as read: its DAG, state and why it expired.
-/// A copy: its DAG, state, why it expired, and whether its DAG is paused (1) now.
+/// A copy: its DAG, state, why it expired or was refused, and whether its DAG is paused (1) now.
 type CopyRow = (String, String, Option<String>, i32);
 
 /// A Parcel's state by `read_by` from its `copies` (decision notes 104 and 107), each with
-/// whether its DAG is paused. Counted: every copy read (processed, paused since or not), and the
-/// others of DAGs not paused. `all`: read once every counted copy is, partly read once some are;
-/// `at_least_one`: read once one is; either: expired only when none was read and every counted
-/// one expired; else delivered (so too while every DAG is paused). With each copy done, and how.
+/// whether its DAG is paused. Counted: every copy read or refused (processed, paused since or not),
+/// and the others of DAGs not paused. `all`: read once every counted copy is, partly read once some are;
+/// `at_least_one`: read once one is; either: refused once none was read, none is open and one was
+/// refused (decision 557), expired only when every counted one expired; else delivered (so too while every DAG is paused). With each copy done, and how.
 fn overall(read_by: ReadBy, copies: &[CopyRow]) -> Result<Answer, DbError> {
     let mut done = Vec::new();
-    let (mut counted, mut read, mut expired, mut why) = (0_usize, 0_usize, 0_usize, None);
-    for (dag, state, expired_why, paused) in copies {
+    let (mut counted, mut read, mut closed) = (0_usize, 0_usize, 0_usize);
+    let (mut expired_for, mut refused_for) = (None, None);
+    for (dag, state, reason, paused) in copies {
         let paused = *paused != 0;
         match state.as_str() {
             "read" => {
@@ -71,13 +72,20 @@ fn overall(read_by: ReadBy, copies: &[CopyRow]) -> Result<Answer, DbError> {
                 done.push((dag.clone(), CopyDone::Read));
             }
             "expired" => {
-                let one = Expiry::parse(expired_why.as_deref().unwrap_or("aged"))?;
+                let one = Expiry::parse(reason.as_deref().unwrap_or("aged"))?;
                 done.push((dag.clone(), CopyDone::Expired(one)));
                 if !paused {
                     counted += 1;
-                    expired += 1;
-                    why.get_or_insert(one);
+                    closed += 1;
+                    expired_for.get_or_insert(one);
                 }
+            }
+            "refused" => {
+                let why = reason.clone().unwrap_or_default();
+                counted += 1;
+                closed += 1;
+                refused_for.get_or_insert_with(|| why.clone());
+                done.push((dag.clone(), CopyDone::Refused(why)));
             }
             "waiting" | "unread" | "held" => counted += usize::from(!paused),
             other => {
@@ -91,14 +99,19 @@ fn overall(read_by: ReadBy, copies: &[CopyRow]) -> Result<Answer, DbError> {
     let state = match read_by {
         _ if counted == 0 => OutState::Delivered,
         ReadBy::All if read == counted => OutState::Read,
-        // Nothing counted left open, the rest expired: final (DN113).
-        ReadBy::All if read > 0 && read + expired == counted => OutState::PartlyReadFinal,
+        // Nothing counted left open, the rest expired or refused: final (DN113).
+        ReadBy::All if read > 0 && read + closed == counted => OutState::PartlyReadFinal,
         ReadBy::All if read > 0 => OutState::PartlyRead,
         ReadBy::AtLeastOne if read > 0 => OutState::Read,
-        _ if expired == counted => OutState::Expired,
+        _ if closed == counted && refused_for.is_some() => OutState::Refused,
+        _ if closed == counted => OutState::Expired,
         _ => OutState::Delivered,
     };
-    let why = (state == OutState::Expired).then_some(why).flatten();
+    let why = match state {
+        OutState::Expired => expired_for.map(|why| why.as_str().to_owned()),
+        OutState::Refused => refused_for,
+        _ => None,
+    };
     Ok(Answer::Stored(state, why, done))
 }
 
@@ -135,7 +148,7 @@ pub(crate) const SENDERS_OF_DAG: &str = "SELECT p.from_federation, p.from_sender
 const STORED: &str = "SELECT read_by, depot, reply_to{text} FROM depot_parcels \
     WHERE id = $1{uuid} AND from_federation = $2 AND from_sender = $3";
 // A DAG's pause is its trigger's switch; one run by hand only (no trigger) isn't paused.
-const COPIES: &str = "SELECT c.dag_id, c.state, c.expired_why, \
+const COPIES: &str = "SELECT c.dag_id, c.state, COALESCE(c.expired_why, c.refusal), \
     CASE WHEN t.paused THEN 1 ELSE 0 END FROM parcel_copies c \
     LEFT JOIN dag_triggers t ON t.dag_id = c.dag_id \
     WHERE c.parcel_id = $1{uuid} AND c.from_federation = $2 AND c.from_sender = $3 \
@@ -498,7 +511,8 @@ impl Database {
     pub async fn parcels_carried(&self, ids: &[String]) -> Result<u64, DbError> {
         const CARRIED: &str = "UPDATE parcels_out SET carried = TRUE, \
             next_try_at = CASE WHEN (awaits = 'delivered' AND state <> 'sending') \
-            OR state IN ('partly_read_final', 'read', 'expired') THEN NULL ELSE next_try_at END \
+            OR state IN ('partly_read_final', 'read', 'expired', 'refused') THEN NULL \
+            ELSE next_try_at END \
             WHERE id IN (SELECT value{uuid} FROM {json_each}($1{json})) AND NOT carried";
         // Rows locked in ID order first, as `take_receipts` locks them, so two webservers never
         // wait on each other in a cycle (agy's second review of M5.5d1 and d3).
@@ -528,7 +542,7 @@ impl Database {
     /// receipts at once never move it back; agy's review of M5.5c1): one about a Parcel not
     /// here, or not from the deployment it went to, is ignored (`false`). A receipt is kept once
     /// per deployment and DAG; the Parcel's own state (no DAG) moves it forward only (`sending`,
-    /// `delivered`, then `read` or `expired`), the one its sender waits for stopping its repeats;
+    /// `delivered`, then `read`, `expired` or `refused`), the one its sender waits for stopping its repeats;
     /// a copy's (a DAG named) is recorded only; a hint is kept, the latest per postman.
     ///
     /// # Errors
@@ -540,12 +554,12 @@ impl Database {
         const KEEP: &str = "INSERT INTO parcel_receipts (parcel_id, said, reason, federation, \
             sender, dag, postman, at) VALUES ($1{uuid}, $2, $3, $4, $5, $6, $7, $8{ts}) \
             ON CONFLICT (parcel_id, said, federation, sender, dag) \
-            WHERE said IN ('delivered', 'partly_read', 'partly_read_final', 'read', 'expired') \
-            DO NOTHING";
+            WHERE said IN ('delivered', 'partly_read', 'partly_read_final', 'read', 'expired', \
+            'refused') DO NOTHING";
         const HINT: &str = "INSERT INTO parcel_receipts (parcel_id, said, reason, federation, \
             sender, dag, postman, at) VALUES ($1{uuid}, $2, $3, $4, $5, '', $6, $7{ts}) \
-            ON CONFLICT (parcel_id, said, postman) WHERE said IN ('not_here', 'full') \
-            DO UPDATE SET reason = excluded.reason, federation = excluded.federation, \
+            ON CONFLICT (parcel_id, said, postman) WHERE said NOT IN ('delivered', \
+            'partly_read', 'partly_read_final', 'read', 'expired', 'refused') DO UPDATE SET reason = excluded.reason, federation = excluded.federation, \
             sender = excluded.sender, at = excluded.at";
         // Its repeats stop at the receipt it waits for once every bus took it too (B340).
         const MOVE: &str = "UPDATE parcels_out SET state = $2, \
@@ -611,7 +625,11 @@ impl Database {
                     // state moves no more (DN113).
                     let next = match from {
                         from if from.is_final() => None,
-                        OutState::PartlyRead if to == OutState::Expired => None,
+                        OutState::PartlyRead
+                            if matches!(to, OutState::Expired | OutState::Refused) =>
+                        {
+                            None
+                        }
                         from if to > from => Some(to),
                         _ => None,
                     };

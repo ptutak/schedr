@@ -47,6 +47,7 @@ from schedr.parcels import (
     Read,
     ReadBy,
     ReceivedParcel,
+    Refused,
     Sent,
     SentParcel,
 )
@@ -107,6 +108,7 @@ __all__ = [
     "ReadBy",
     "ReceivedEvent",
     "ReceivedParcel",
+    "Refused",
     "Resource",
     "RunIf",
     "RunOf",

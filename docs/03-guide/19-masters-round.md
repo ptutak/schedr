@@ -222,10 +222,11 @@ Under the lock (`assign_round`):
    takes, so a wait this round takes what came back:
    the open runs that ended (probe: `ParcelsToSettle`, an index of exactly those): **one
    transaction** picking a batch of them (`FOR UPDATE` on Postgres, in their IDs' order),
-   reading or returning their held copies (one statement per kind), closing their reply
+   reading, refusing or returning their held copies (one statement per kind), closing their reply
    boxes (a SELECT, then one UPDATE), clearing the marks of those with nothing left (a run
    is marked as it takes a copy or sends a Parcel). Only ended runs: a copy is read if its
-   `settled_by` step, or without one its run, succeeded (decision note 120).
+   `settled_by` step, or without one its run, succeeded (decision note 120), refused if a task
+   refused it, either way (decision note 129).
 
    Then chained tasks (`TriggerDagOperator`) started (own transaction each, then
    `chained_attempts`, probe: `ChainedAttempts`); `Parcel` nodes (`parcels_into`, probe:

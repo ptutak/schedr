@@ -558,6 +558,10 @@ async fn a_wait_step_pulses_at_work_and_a_timeout_looks_skipped() {
         task("returned_it", "success", Some("TimedOut"), None),
         task("found", "success", Some("SUCCESS"), None),
         task("alert", "scheduled", None, None),
+        task("parcel", "success", Some("Refused"), None),
+        task("late_parcel", "success", Some("TimedOut"), None),
+        task("event", "queued", None, None),
+        task("review", "success", Some("Refused"), None),
     ];
     let sensor = |id: &str| json!({"id": id, "kind": "sensor"});
     let answers = scripted(&[
@@ -578,6 +582,8 @@ async fn a_wait_step_pulses_at_work_and_a_timeout_looks_skipped() {
                     sensor("working"), sensor("heard"), sensor("unheard"), sensor("broken"), sensor("found"),
                     {"id": "plain", "kind": "python"}, {"id": "returned_it", "kind": "python"},
                     {"id": "alert", "kind": "python"},
+                    {"id": "parcel", "kind": "parcel"}, {"id": "late_parcel", "kind": "parcel"},
+                    {"id": "event", "kind": "wait_for_event"}, sensor("review"),
                 ],
                 "edges": [
                     {"from": "heard", "to": "alert", "kind": "order", "on": ["TimedOut"]},
@@ -605,16 +611,22 @@ async fn a_wait_step_pulses_at_work_and_a_timeout_looks_skipped() {
             "state success",
             "state success",
             "state scheduled",
+            // Decision 557: a `Parcel` node refused or out of time, grey as a wait step.
+            "state skipped waited-out",
+            "state skipped waited-out",
+            "state running waiting",
+            // A sensor's own outcome of that name, an ordinary end.
+            "state success",
         ]
     );
     assert_eq!(
         attrs(&html, "svg.dag rect.box.waiting", "class"),
-        ["box running waiting"]
+        ["box running waiting", "box running waiting"]
     );
     // Whether a task takes the timeout or not: not taking it is the author's to choose.
     assert_eq!(
         attrs(&html, "svg.dag rect.box.waited-out", "class").len(),
-        2
+        4
     );
     assert!(
         texts(&html, "table.tasks tbody .state").contains(&"success · TimedOut".to_owned()),

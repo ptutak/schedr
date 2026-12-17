@@ -83,15 +83,15 @@ pub struct TaskParcel {
 /// A receipt or hint kept for a sent Parcel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ReceiptView {
-    /// `delivered`, `partly_read`, `partly_read_final`, `read`, `expired`, `not_here` or
-    /// `full`.
+    /// `delivered`, `partly_read`, `partly_read_final`, `read`, `expired`, `refused`; or a hint:
+    /// `not_here`, `full` or a word this version doesn't know.
     pub said: String,
-    /// Why, for an `expired` or a hint.
+    /// Why, for an `expired`, a `refused` or a hint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The deployment that said it, `federation/sender`.
     pub from: String,
-    /// The DAG whose copy it concerns, for a copy's `read` or `expired` (decision note 104).
+    /// The DAG whose copy it concerns, for a copy's `read`, `expired` or `refused` (decision note 104).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dag: Option<String>,
     /// The postman that carried it.
@@ -125,7 +125,7 @@ pub struct SentParcelView {
     pub sent_at: jiff::Timestamp,
     /// When its sender stops repeating it.
     pub deadline: jiff::Timestamp,
-    /// `sending`, `delivered`, `partly_read`, `partly_read_final`, `read` or `expired`.
+    /// `sending`, `delivered`, `partly_read`, `partly_read_final`, `read`, `expired` or `refused`.
     pub state: String,
     /// Its receipts and hints, oldest first.
     #[serde(default)]
@@ -140,6 +140,7 @@ const fn state_text(state: OutState) -> &'static str {
         OutState::PartlyReadFinal => "partly_read_final",
         OutState::Read => "read",
         OutState::Expired => "expired",
+        OutState::Refused => "refused",
     }
 }
 
@@ -692,15 +693,18 @@ pub struct InDelivery {
     pub items: Vec<InItem>,
 }
 
+/// What an item this deployment can't read is answered: no state of a Parcel, told to nobody.
+pub const UNREADABLE: &str = "unreadable";
+
 /// A DAG's copy that is done, as an answer says it (decision note 104).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CopyAnswer {
     /// The DAG reading it.
     pub dag: String,
-    /// `read` or `expired`.
+    /// `read`, `expired` or `refused`.
     pub said: String,
-    /// Why it expired: `aged` or `returned`.
+    /// Why it expired (`aged` or `returned`) or was refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -711,10 +715,11 @@ pub struct CopyAnswer {
 pub struct InAnswer {
     /// The Parcel's ID, as given.
     pub id: String,
-    /// `delivered`, `read`, `expired`, `not_here`, `full`; `refused` for an item this deployment
-    /// can't read (a bad ID, name or data), logged.
+    /// `delivered`, `partly_read`, `partly_read_final`, `read`, `expired`, `refused`, `not_here`,
+    /// `full`; [`UNREADABLE`] for an item this deployment can't read (a bad ID, name or data),
+    /// logged. A `refused` with no copy refused is 1.5's word for that: it says nothing.
     pub said: String,
-    /// Why, for a hint, a refusal or an `expired`.
+    /// Why, for a hint, an `expired` or a `refused`, or an item not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Each DAG's copy that is done, for a Parcel stored (decision note 104).
@@ -787,7 +792,7 @@ fn in_answer(id: Option<&str>, answer: Option<Answer>) -> InAnswer {
     let (said, reason, copies) = match answer {
         Some(Answer::Stored(state, why, done)) => (
             state_text(state),
-            why.map(|w| w.as_str().to_owned()),
+            why,
             done.into_iter()
                 .map(|(dag, done)| match done {
                     CopyDone::Read => CopyAnswer {
@@ -799,6 +804,11 @@ fn in_answer(id: Option<&str>, answer: Option<Answer>) -> InAnswer {
                         dag,
                         said: "expired".to_owned(),
                         reason: Some(why.as_str().to_owned()),
+                    },
+                    CopyDone::Refused(why) => CopyAnswer {
+                        dag,
+                        said: "refused".to_owned(),
+                        reason: Some(why),
                     },
                 })
                 .collect(),
@@ -821,7 +831,7 @@ fn in_answer(id: Option<&str>, answer: Option<Answer>) -> InAnswer {
 
 /// `POST /parcels/in`: Parcels, replies and probes the postman delivers, each answered with its
 /// Parcel's state or a hint (`parcels/receipts/current-state`), in order; an item this
-/// deployment can't read is answered `refused`, logged.
+/// deployment can't read is answered [`UNREADABLE`], logged.
 pub(crate) async fn deliver(
     State(state): State<ApiState>,
     body: Bytes,
@@ -871,7 +881,7 @@ pub(crate) async fn deliver(
                 );
                 answers.push(Some(InAnswer {
                     id: item.id.clone(),
-                    said: "refused".to_owned(),
+                    said: UNREADABLE.to_owned(),
                     reason: Some(why),
                     copies: Vec::new(),
                 }));
@@ -910,13 +920,13 @@ pub(crate) async fn deliver(
 pub struct ReceiptItem {
     /// The Parcel's ID.
     pub parcel_id: String,
-    /// `delivered`, `partly_read`, `partly_read_final`, `read`, `expired`, `not_here` or
-    /// `full`.
+    /// `delivered`, `partly_read`, `partly_read_final`, `read`, `expired`, `refused`; or a hint:
+    /// `not_here`, `full` or a word this version doesn't know.
     pub said: String,
-    /// Why, for an `expired` or a hint.
+    /// Why, for an `expired`, a `refused` or a hint.
     #[serde(default)]
     pub reason: Option<String>,
-    /// The DAG whose copy it concerns: a copy's `read` or `expired` (decision note 104); none
+    /// The DAG whose copy it concerns: a copy's `read`, `expired` or `refused` (decision note 104); none
     /// for the Parcel's own state or a hint.
     #[serde(default)]
     pub dag: Option<String>,
@@ -951,7 +961,7 @@ pub struct ReceiptsKept {
 }
 
 /// The most characters of a receipt's reason.
-const REASON_MOST: usize = 200;
+const REASON_MOST: usize = schedr_model::parcels::REASON_MOST;
 
 /// `POST /parcels/receipts`: receipts and hints about Parcels this deployment may have sent
 /// (decision note 102: handed to every deployment of the sender's name); each one about a Parcel
@@ -977,7 +987,7 @@ pub(crate) async fn receipts(
         match id {
             Ok(id) => taken.push(Receipt {
                 parcel_id: id,
-                said: said_of(&item.said).unwrap_or(Said::NotHere),
+                said: Said::of(&item.said).unwrap_or(Said::NotHere),
                 reason: item.reason.as_deref(),
                 dag: item.dag.as_deref(),
                 federation: &item.federation,
@@ -1013,20 +1023,6 @@ pub(crate) async fn receipts(
     }))
 }
 
-/// A receipt's or hint's word as kept, if it is one.
-fn said_of(text: &str) -> Option<Said> {
-    Some(match text {
-        "delivered" => Said::Delivered,
-        "partly_read" => Said::PartlyRead,
-        "partly_read_final" => Said::PartlyReadFinal,
-        "read" => Said::Read,
-        "expired" => Said::Expired,
-        "not_here" => Said::NotHere,
-        "full" => Said::Full,
-        _ => return None,
-    })
-}
-
 /// `item`'s Parcel ID, canonical, or why it isn't a receipt this deployment keeps: names,
 /// its word, a reason printable and short, a DAG only on a copy's `read` or `expired`, a time
 /// from year 1.
@@ -1044,15 +1040,15 @@ fn receipt_refusal(item: &ReceiptItem) -> Result<String, String> {
     ] {
         schedr_config::config::check_message_name(what, name)?;
     }
-    let said = said_of(&item.said).ok_or_else(|| {
+    let said = Said::of(&item.said).ok_or_else(|| {
         format!(
-            "said `{}` isn't a receipt or hint",
+            "said `{}` isn't a receipt's or a hint's word",
             schedr_config::masked::mask_text(&item.said)
         )
     })?;
     for (what, text) in [("reason", &item.reason), ("dag", &item.dag)] {
         if let Some(text) = text
-            && (text.chars().count() > REASON_MOST || text.chars().any(char::is_control))
+            && !schedr_model::parcels::is_reason(text)
         {
             return Err(format!(
                 "{what}: printable and at most {REASON_MOST} characters"
@@ -1064,8 +1060,9 @@ fn receipt_refusal(item: &ReceiptItem) -> Result<String, String> {
     if item.dag.as_deref() == Some("") {
         return Err("dag: a DAG's ID, not empty".to_owned());
     }
-    if item.dag.is_some() && !matches!(said, Said::Read | Said::Expired) {
-        return Err("a DAG is named only on a copy's `read` or `expired`".to_owned());
+    // A word this version doesn't know may name one: kept without it (decision note 130).
+    if item.dag.is_some() && !said.of_a_copy() && !matches!(said, Said::Other(_)) {
+        return Err("a DAG is named only on a copy's `read`, `expired` or `refused`".to_owned());
     }
     if item.at < crate::named_events::EARLIEST_AT {
         return Err(format!(

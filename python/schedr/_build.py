@@ -1099,8 +1099,14 @@ class DagBuilder:
             kind = EdgeKind.SELECTION
         names = self.outcomes[from_].names if from_ in self.outcomes else ()
         if kind == EdgeKind.ORDER and not on and TIMED_OUT_NAME in names:
-            # A plain `>>` from a wait step means "when it has its value" (decision 324).
-            on = tuple(name for name in names if name != TIMED_OUT_NAME)
+            # A plain `>>` from a wait step means "when it has its value" (decision 324); from a
+            # `Parcel` node, not once it was refused, as grey an end (decision 557).
+            unmet = (
+                {TIMED_OUT_NAME, "Refused"}
+                if isinstance(task.kind, ParcelKind)
+                else {TIMED_OUT_NAME}
+            )
+            on = tuple(name for name in names if name not in unmet)
         edge = Edge(from_, to, kind, on)
         if edge not in self.edges:
             self.edges.append(edge)

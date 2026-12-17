@@ -51,6 +51,7 @@ __all__ = [
 _EVENTS = "/api/v1/events"
 _MESSAGES = "/api/v1/messages"
 _PARCELS = "/api/v1/parcels"
+_REFUSALS = "/api/v1/parcels/refusals"
 _NOTIFICATIONS = "/api/v1/notifications"
 _CTX_FD_ENV = "SCHEDR_CTX_FD"
 _TIMEOUT = 100.0
@@ -449,6 +450,24 @@ class Client:
         _annotate(body, annotations)
         answer = _object(self.request("POST", _PARCELS, json=body))
         return str(answer["id"])
+
+    def refuse_parcel(self, parcel: str, reason: str, *, sender: str | None = None) -> None:
+        """Refuses a Parcel the calling task's run holds (decision 557).
+
+        As :meth:`schedr.ReceivedParcel.refuse`, by the Parcel's ID.
+
+        Args:
+            parcel: Its ID.
+            reason: Why, for its sender: printable, 200 characters at most.
+            sender: Its sender, ``"federation/sender"``: needed only where the run holds two
+                senders' Parcels of that ID.
+
+        Raises:
+            ApiError: For a Parcel this run doesn't hold, or a reason over the limit. Outside a
+                task, the server has no such route (404).
+        """
+        body = {"id": parcel, "reason": reason, "sender": sender}
+        self.request("POST", _REFUSALS, json=body)
 
     def notify(self, channel: str, *, text: str | None = None, data: object = None) -> None:
         """Sends a message to a notification channel, from a running task (decision 421).

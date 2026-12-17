@@ -20,6 +20,7 @@ pub const TASK_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/events"),
     ("POST", "/api/v1/messages"),
     ("POST", PARCELS),
+    ("POST", REFUSALS),
     ("POST", NOTIFICATIONS),
 ];
 
@@ -27,6 +28,10 @@ pub const TASK_ROUTES: &[(&str, &str)] = &[
 /// master from the attempt's run, task and map index and the count the worker numbered it with
 /// (`parcels/addressing/id`), so a retry sends the same ID.
 pub const PARCELS: &str = "/api/v1/parcels";
+
+/// A task's refusal of a Parcel its run holds (decision 557): `{"id": ..., "reason": ...,
+/// "sender": ...}`, the sender needed only where two share the ID.
+pub const REFUSALS: &str = "/api/v1/parcels/refusals";
 
 /// A task's own notification: `{"channel": ..., "text": ..., "data": ...}`, answered 202 once
 /// queued.
@@ -120,6 +125,147 @@ pub enum ApiCallPlan {
     /// A notification to queue, away from the core's lock as a call to run is (B349: a chatty
     /// plugin's writes on a slow database held the core up); in no particular order.
     Notify(Box<NotifyJob>),
+    /// A refusal to write, away from the lock too.
+    Refuse(Box<RefuseJob>),
+}
+
+/// A task's refusal of a Parcel's copy its run holds (decision 557, `parcels/depots/refused`),
+/// marked on the copy; the run settles it.
+#[derive(Debug)]
+pub struct RefuseJob {
+    db: schedr_db::Database,
+    worker_id: WorkerId,
+    call: pb::ApiCall,
+}
+
+/// A refusal's body.
+#[derive(Debug)]
+struct RefuseRequest {
+    id: String,
+    reason: String,
+    sender: Option<String>,
+}
+
+impl RefuseRequest {
+    /// `{"id": "...", "reason": "...", "sender": "..." | null}`, nothing else; none otherwise.
+    fn read(body: &[u8]) -> Option<Self> {
+        let Ok(serde_json::Value::Object(mut map)) = serde_json::from_slice(body) else {
+            return None;
+        };
+        let mut text = |field: &str| match map.remove(field) {
+            Some(serde_json::Value::String(text)) => Some(Some(text)),
+            None | Some(serde_json::Value::Null) => Some(None),
+            Some(_) => None,
+        };
+        let read = Self {
+            id: text("id")??,
+            reason: text("reason")??,
+            sender: text("sender")?,
+        };
+        map.is_empty().then_some(read)
+    }
+}
+
+impl RefuseJob {
+    /// Marks the copy refused: the answer for the worker. A database failure is answered 503
+    /// (refused again, it is refused once) and logged.
+    pub async fn run(self) -> Outgoing {
+        let (status, body) = match self.refuse().await {
+            Ok(()) => (
+                200,
+                serde_json::to_vec(&serde_json::json!({"refused": true})).unwrap_or_default(),
+            ),
+            Err(Refused::Because(status, why)) => (status, refusal(&why)),
+            Err(Refused::Failed(error)) => {
+                tracing::error!(worker_id = %self.worker_id, %error, "a refusal not written");
+                (
+                    503,
+                    refusal("the master's database failed: refuse it again"),
+                )
+            }
+        };
+        answer(&self.worker_id, self.call.request_id, status, body)
+    }
+
+    async fn refuse(&self) -> Result<(), Refused> {
+        use schedr_db::parcels::holds::{Refusal, RefusedBy};
+        let because = |status: u16, why: String| Err(Refused::Because(status, why));
+        if !self.call.trigger_dag_id.is_empty() {
+            return because(
+                403,
+                "a trigger holds no Parcel; a task can refuse one".to_owned(),
+            );
+        }
+        // Only the current hold's counts, as a notification's (decision 535).
+        let hold = HoldId::parse(&self.call.attempt_id);
+        let attempt = self.db.attempt(hold.attempt()).await?;
+        let Some(attempt) = attempt
+            .filter(|a| a.worker_id == self.worker_id && a.hold() == hold && a.status.is_none())
+        else {
+            return because(403, "no open attempt of this worker makes it".to_owned());
+        };
+        let Some(request) = RefuseRequest::read(&self.call.body_json) else {
+            return because(
+                400,
+                "the body is {\"id\": a Parcel's ID, \"reason\": why, \"sender\": \
+                 \"federation/sender\" or null}"
+                    .to_owned(),
+            );
+        };
+        let Some(id) = schedr_db::canonical_uuid(&request.id) else {
+            return because(400, "id: not a Parcel's ID (a UUID)".to_owned());
+        };
+        if request.reason.trim().is_empty() || !schedr_model::parcels::is_reason(&request.reason) {
+            return because(
+                400,
+                format!(
+                    "reason: say why, printable and in at most {} characters",
+                    schedr_model::parcels::REASON_MOST
+                ),
+            );
+        }
+        let sender = request.sender.as_deref();
+        let by = RefusedBy {
+            hold: &hold,
+            worker_id: &self.worker_id,
+            run_id: &attempt.run_id,
+        };
+        match self
+            .db
+            .refuse_parcel(by, &id, sender, &request.reason)
+            .await?
+        {
+            Refusal::Refused => Ok(()),
+            Refusal::NotOpen => because(403, "no open attempt of this worker makes it".to_owned()),
+            Refusal::NotHeld => because(
+                404,
+                format!("this run holds no Parcel `{id}`: only one its reader took is refused"),
+            ),
+            Refusal::Several(senders) => because(
+                422,
+                format!(
+                    "this run holds Parcels `{id}` of several senders ({}{}): name one (`sender`)",
+                    senders[..senders.len().min(2)].join(", "),
+                    if senders.len() > 2 { " and more" } else { "" }
+                ),
+            ),
+        }
+    }
+}
+
+/// Why a Parcel wasn't refused.
+#[derive(Debug)]
+enum Refused {
+    /// The call is wrong: its status and why.
+    Because(u16, String),
+    /// The database failed.
+    Failed(schedr_db::DbError),
+}
+
+impl From<schedr_db::DbError> for Refused {
+    fn from(error: schedr_db::DbError) -> Self {
+        Self::Failed(error)
+    }
 }
 
 /// A task's or plugin's notification (`POST /api/v1/notifications`), checked and queued with
@@ -410,6 +556,7 @@ impl MasterCore {
                 ApiCallPlan::Answered(answer) => *answer,
                 ApiCallPlan::Run(job) => (*job).run().await,
                 ApiCallPlan::Notify(job) => (*job).run().await,
+                ApiCallPlan::Refuse(job) => (*job).run().await,
             },
         ])
     }
@@ -462,6 +609,13 @@ impl MasterCore {
                 worker_id: worker_id.to_owned(),
                 call,
                 now,
+            })));
+        }
+        if bare(&call.path) == REFUSALS {
+            return Ok(ApiCallPlan::Refuse(Box::new(RefuseJob {
+                db: self.db.clone(),
+                worker_id: worker_id.to_owned(),
+                call,
             })));
         }
         let Some(caller) = self.api_caller(worker_id, &call).await? else {

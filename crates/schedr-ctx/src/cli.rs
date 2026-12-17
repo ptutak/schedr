@@ -251,10 +251,6 @@ pub enum TaskMessagesCommand {
 }
 
 /// `schedr task-ctx parcels ...`: as `schedr parcels send`, made as the task.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "parsed once; a subcommand's arguments aren't boxed"
-)]
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum TaskParcelsCommand {
     /// Send a Parcel: to a depot of one deployment (`--to`, `--depot`), or a reply to one
@@ -294,6 +290,19 @@ pub enum TaskParcelsCommand {
         /// Parcel queued the first time.
         #[arg(long, value_name = "KEY")]
         idempotency_key: Option<String>,
+    },
+    /// Refuse a Parcel this run holds (its task's, a wait's or its trigger's), saying why: its
+    /// DAG's copy is done, never returned or tried again, and its sender is told `refused`. It
+    /// is applied as the run ends, whatever it ends with.
+    Refuse {
+        /// The Parcel's ID.
+        id: String,
+        /// Why, for its sender: printable, at most 200 characters.
+        #[arg(long, allow_hyphen_values = true)]
+        reason: String,
+        /// Its sender (`federation/sender`), needed only where two senders' Parcels share the ID.
+        #[arg(long)]
+        sender: Option<String>,
     },
     /// The Parcels the task's `parcels=` reader took, as one line of JSON: a list of
     /// `{"id", "sender", "depot", "key", "in_reply_to", "data", "received_at"}` (one, not a

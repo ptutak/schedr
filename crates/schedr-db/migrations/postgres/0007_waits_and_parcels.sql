@@ -28,3 +28,25 @@ ALTER TABLE trigger_runs ADD COLUMN handed_kind TEXT
 -- 556), JSON: kept with it until it leaves the outbox.
 ALTER TABLE outbox ADD COLUMN annotations JSONB NOT NULL DEFAULT '{}';
 ALTER TABLE parcels_out ADD COLUMN annotations JSONB NOT NULL DEFAULT '{}';
+
+-- A reading run refuses its copy of a Parcel (decision 557): `refusal` is why, kept while the copy
+-- is held and applied as its run settles it; the Parcel's and its receipts' state `refused`. A
+-- receipt word this version doesn't know is kept, as a hint (decision note 130): its form checked,
+-- not its word.
+ALTER TABLE parcels_out DROP CONSTRAINT parcels_out_state_check,
+    ADD CONSTRAINT parcels_out_state_check CHECK (state IN ('sending', 'delivered',
+        'partly_read', 'partly_read_final', 'read', 'expired', 'refused'));
+ALTER TABLE parcel_copies ADD COLUMN refusal TEXT,
+    DROP CONSTRAINT parcel_copies_state_check,
+    ADD CONSTRAINT parcel_copies_state_check CHECK (state IN ('waiting', 'unread', 'held',
+        'read', 'expired', 'refused')),
+    ADD CONSTRAINT parcel_copies_refusal_check CHECK (CASE state WHEN 'refused'
+        THEN refusal IS NOT NULL WHEN 'held' THEN TRUE ELSE refusal IS NULL END);
+DROP INDEX parcel_receipts_once;
+DROP INDEX parcel_hints_latest;
+ALTER TABLE parcel_receipts DROP CONSTRAINT parcel_receipts_said_check,
+    ADD CONSTRAINT parcel_receipts_said_check CHECK (said ~ '^[a-z_]{1,64}$');
+CREATE UNIQUE INDEX parcel_receipts_once ON parcel_receipts (parcel_id, said, federation, sender, dag)
+    WHERE said IN ('delivered', 'partly_read', 'partly_read_final', 'read', 'expired', 'refused');
+CREATE UNIQUE INDEX parcel_hints_latest ON parcel_receipts (parcel_id, said, postman)
+    WHERE said NOT IN ('delivered', 'partly_read', 'partly_read_final', 'read', 'expired', 'refused');

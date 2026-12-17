@@ -454,11 +454,37 @@ macro_rules! picked_runs {
     }};
 }
 
+/// Who refuses a held copy: the attempt, as its worker holds it, and its run.
+#[derive(Debug, Clone, Copy)]
+pub struct RefusedBy<'a> {
+    /// The attempt's hold.
+    pub hold: &'a schedr_model::hold::HoldId,
+    /// The worker it runs on.
+    pub worker_id: &'a schedr_model::WorkerId,
+    /// Its run, the copy's holder.
+    pub run_id: &'a RunId,
+}
+
+/// What refusing a held copy did ([`Database::refuse_parcel`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// It is refused, now or before.
+    Refused,
+    /// The run holds no copy of that Parcel.
+    NotHeld,
+    /// The attempt ended, or its cleanup moved, since it was checked.
+    NotOpen,
+    /// It holds one of several senders' Parcels of that ID: these, three at most.
+    Several(Vec<String>),
+}
+
 /// What one settling pass did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Settled {
     /// Copies read: their run (or their `settled_by` step) settled them.
     pub read: u64,
+    /// Copies refused by their run (decision 557).
+    pub refused: u64,
     /// Copies back unread: their run failed, was cancelled first or is gone.
     pub returned: u64,
     /// Copies expired: returned `max_returns` times, or replies unread when their box closed.
@@ -505,7 +531,7 @@ macro_rules! settled_rows {
 }
 const SETTLED: &str = concat!(
     "SELECT c.from_federation, c.from_sender, c.parcel_id{text}, c.dag_id, c.held_run{text}, c.depot, c.returns, \
-    r.state, ",
+    c.refusal IS NOT NULL, r.state, ",
     step_settled!(),
     " ",
     settled_rows!(),
@@ -533,7 +559,8 @@ macro_rules! settled_due_columns {
     ($($step:tt)+) => {
         concat!(
             "SELECT c.from_federation, c.from_sender, c.parcel_id{text}, c.dag_id, \
-            c.held_run{text}, c.depot, c.returns, r.state, ",
+            c.held_run{text}, c.depot, c.returns, \
+            c.refusal IS NOT NULL, r.state, ",
             $($step)+,
             " "
         )
@@ -592,23 +619,35 @@ const DUE: &str = concat!(
 // The held copies settled alike, one statement for them all (agy's second review of M5.5d2): `$1`
 // their runs (`parcel_copies_held_run`), `$2` each copy's `federation/sender/id/dag`; what changed
 // returned, its depot woken once.
+// None but a refused copy's own takes one refused since the pass read it: it stays held, its run's
+// mark kept, for the next pass to refuse (agy's review of R1.5.2o).
 macro_rules! settled_copies {
-    () => {
-        " WHERE state = 'held' AND held_run IN (SELECT value{uuid} FROM {json_each}($1{json})) \
+    ($of:literal) => {
+        concat!(
+            " WHERE ",
+            $of,
+            " AND state = 'held' AND held_run IN (SELECT value{uuid} FROM {json_each}($1{json})) \
         AND from_federation || '/' || from_sender || '/' || parcel_id{text} || '/' || dag_id \
         IN (SELECT value FROM {json_each}($2{json})) \
         RETURNING from_federation, from_sender, parcel_id{text}, depot"
+        )
     };
 }
 const READ: &str = concat!(
     "UPDATE parcel_copies SET state = 'read', held_by = NULL, held_run = NULL, \
     settled_by = NULL",
-    settled_copies!()
+    settled_copies!("refusal IS NULL")
+);
+// Its `refusal`, said while it was held, stays: why.
+const REFUSE: &str = concat!(
+    "UPDATE parcel_copies SET state = 'refused', held_by = NULL, held_run = NULL, \
+    settled_by = NULL",
+    settled_copies!("refusal IS NOT NULL")
 );
 const RETURN: &str = concat!(
     "UPDATE parcel_copies SET state = 'unread', held_by = NULL, held_run = NULL, \
     settled_by = NULL, returns = returns + 1",
-    settled_copies!()
+    settled_copies!("refusal IS NULL")
 );
 // A reply its run held, that run ended without reading it: its box closed with the run
 // (`parcels/replies/box`), it expires (agy's fourth review of M5.5d2: given back first, it was
@@ -616,12 +655,12 @@ const RETURN: &str = concat!(
 const EXPIRE_REPLY: &str = concat!(
     "UPDATE parcel_copies SET state = 'expired', expired_why = 'aged', held_by = NULL, \
     held_run = NULL, settled_by = NULL",
-    settled_copies!()
+    settled_copies!("refusal IS NULL")
 );
 const DROP_RETURNED: &str = concat!(
     "UPDATE parcel_copies SET state = 'expired', expired_why = 'returned', held_by = NULL, \
     held_run = NULL, settled_by = NULL, returns = returns + 1",
-    settled_copies!()
+    settled_copies!("refusal IS NULL")
 );
 // What closes with its box expires, at most `$1`.
 // The replies a full pass closes, `$1` at most: read first, so whether more are left is told
@@ -640,21 +679,32 @@ type SettledRow = (
     Option<String>,
     Option<String>,
     i32,
+    bool,
     Option<String>,
     Option<bool>,
 );
 
-/// Held copies by how they settle, as [`SettledRow`]s say: `[read, returned, dropped,
-/// replies]`. Read once their run (or `settled_by` step) succeeded; a reply of a run that ended
-/// otherwise expires with its box; else back unread, dropped at the `max_returns`th return.
-fn classify(rows: Vec<SettledRow>, max_returns: u32) -> [SettledAlike; 4] {
-    let [mut read, mut returned, mut dropped, mut replies] = <[SettledAlike; 4]>::default();
-    for (federation, sender, parcel, dag, run, depot, returns, run_state, step_settled) in rows {
+/// Held copies by how they settle, as [`SettledRow`]s say: `[refused, read, returned, dropped,
+/// replies]`. Refused when a task did, whatever became of its run (decision note 129); read once
+/// their run (or `settled_by` step) succeeded; a reply of a run that ended otherwise expires with
+/// its box; else back unread, dropped at the `max_returns`th return.
+fn classify(rows: Vec<SettledRow>, max_returns: u32) -> [SettledAlike; 5] {
+    let [
+        mut refused,
+        mut read,
+        mut returned,
+        mut dropped,
+        mut replies,
+    ] = <[SettledAlike; 5]>::default();
+    for (federation, sender, parcel, dag, run, depot, returns, is_refused, run_state, step) in rows
+    {
         // Its named step decides; without one, its run's success (decision note 120; Codex's
         // review of DN120: a run succeeding past a skipped step read the copy).
-        let is_read = step_settled
-            .unwrap_or(run_state.as_deref() == Some(schedr_model::RunState::Success.as_str()));
-        let alike = if is_read {
+        let is_read =
+            step.unwrap_or(run_state.as_deref() == Some(schedr_model::RunState::Success.as_str()));
+        let alike = if is_refused {
+            &mut refused
+        } else if is_read {
             &mut read
         } else if depot.is_none() {
             &mut replies
@@ -668,7 +718,7 @@ fn classify(rows: Vec<SettledRow>, max_returns: u32) -> [SettledAlike; 4] {
             .keys
             .push(format!("{federation}/{sender}/{parcel}/{dag}"));
     }
-    [read, returned, dropped, replies]
+    [refused, read, returned, dropped, replies]
 }
 
 /// Copies of one kind of settling: their runs (each once) and keys, bound to [`READ`],
@@ -688,9 +738,21 @@ const HOLDER_STATE: &str = concat!(
     " THEN 'queued' ELSE 'stopping' END \
     FROM task_instances t JOIN runs r ON r.id = t.run_id WHERE t.id = $1{uuid}"
 );
-const RELEASE: &str = "UPDATE parcel_copies SET state = 'unread', held_by = NULL, \
+// One its holder refused is refused, never given back (decision note 129).
+const RELEASE: &str = "UPDATE parcel_copies SET \
+    state = CASE WHEN refusal IS NULL THEN 'unread' ELSE 'refused' END, held_by = NULL, \
     held_run = NULL, settled_by = NULL WHERE held_by = $1{uuid} AND state = 'held' \
-    RETURNING from_federation, from_sender, parcel_id{text}, depot";
+    RETURNING from_federation, from_sender, parcel_id{text}, depot, refusal IS NULL";
+// The run's hold on a Parcel's copy marked refused, the first reason kept: `$3` and `$4` its
+// sender. Only while the attempt that says so is open, its worker and hold the same (`$6` to
+// `$8`): one ended since it was checked says nothing (agy's second review of R1.5.2o).
+const REFUSED_BY: &str = "UPDATE parcel_copies SET refusal = COALESCE(refusal, $5) \
+    WHERE held_run = $1{uuid} AND state = 'held' AND parcel_id = $2{uuid} \
+    AND from_federation = $3 AND from_sender = $4 \
+    AND EXISTS (SELECT 1 FROM attempts a WHERE a.id = $6{uuid} AND a.status IS NULL \
+        AND a.worker_id = $7 AND a.cleanup_holder = $8)";
+const STILL_OPEN: &str = "SELECT EXISTS (SELECT 1 FROM attempts a WHERE a.id = $1{uuid} \
+    AND a.status IS NULL AND a.worker_id = $2 AND a.cleanup_holder = $3)";
 
 /// A copy that became unread, by its Parcel (`federation`, `sender`, ID) and its depot (none:
 /// a reply).
@@ -775,10 +837,11 @@ impl Database {
                     };
                     // The Parcels a copy of ended for: their data cleared once none is open.
                     let mut done: Vec<(String, String, String)> = Vec::new();
-                    let [read, returned, dropped, replies] = classify(rows, max_returns);
+                    let [refused, read, returned, dropped, replies] = classify(rows, max_returns);
                     // Copies back unread: their readers woken, each once.
                     let mut unread: Vec<Unread> = Vec::new();
                     for (alike, statement) in [
+                        (refused, REFUSE),
                         (read, READ),
                         (dropped, DROP_RETURNED),
                         (replies, EXPIRE_REPLY),
@@ -799,6 +862,8 @@ impl Database {
                         } else {
                             if statement == READ {
                                 settled.read += count;
+                            } else if statement == REFUSE {
+                                settled.refused += count;
                             } else {
                                 settled.expired += count;
                             }
@@ -862,6 +927,82 @@ impl Database {
         Ok(due)
     }
 
+    /// Marks the copy of the Parcel `id` held for `by`'s run refused, saying why (decision 557): applied as
+    /// the run settles its copies, whatever becomes of it; refused again, the first reason
+    /// stays. `sender` (`federation/sender`) tells two senders' Parcels of one ID apart.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError`] if a statement fails.
+    pub async fn refuse_parcel(
+        &self,
+        by: RefusedBy<'_>,
+        id: &str,
+        sender: Option<&str>,
+        reason: &str,
+    ) -> Result<Refusal, DbError> {
+        let named = sender.and_then(|sender| sender.split_once('/'));
+        let (federation, from) = match (named, sender) {
+            (Some((federation, from)), _) => (federation.to_owned(), from.to_owned()),
+            (None, Some(_)) => return Ok(Refusal::NotHeld),
+            (None, None) => {
+                let mut senders = self.held_senders(by.run_id, id).await?;
+                match (senders.pop(), senders.is_empty()) {
+                    (None, _) => return Ok(Refusal::NotHeld),
+                    (Some(one), true) => one,
+                    (Some(last), false) => {
+                        senders.push(last);
+                        let several = senders.into_iter().map(|(f, s)| format!("{f}/{s}"));
+                        return Ok(Refusal::Several(several.collect()));
+                    }
+                }
+            }
+        };
+        let holder = i64::from(by.hold.holder());
+        let (marked, open) = in_tx!(self, |tx, backend| {
+            let marked = crate::query::query(sql(backend, REFUSED_BY))
+                .bind(by.run_id)
+                .bind(id)
+                .bind(&federation)
+                .bind(&from)
+                .bind(reason)
+                .bind(by.hold.attempt())
+                .bind(by.worker_id)
+                .bind(holder)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+            let open: bool = marked > 0
+                || crate::query::query_scalar(sql(backend, STILL_OPEN))
+                    .bind(by.hold.attempt())
+                    .bind(by.worker_id)
+                    .bind(holder)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            (marked, open)
+        });
+        Ok(match (marked, open) {
+            (0, false) => Refusal::NotOpen,
+            (0, true) => Refusal::NotHeld,
+            _ => Refusal::Refused,
+        })
+    }
+
+    /// The senders whose Parcel `id` `run_id` holds a copy of, three at most.
+    async fn held_senders(
+        &self,
+        run_id: &RunId,
+        id: &str,
+    ) -> Result<Vec<(String, String)>, DbError> {
+        Ok(on_pool!(self, |pool, backend| {
+            crate::query::query_as(sql(backend, super::received::SENDERS_HELD))
+                .bind(id)
+                .bind(run_id)
+                .fetch_all(pool)
+                .await?
+        }))
+    }
+
     /// Gives back unread what `holder` holds, no return counted (a sensor's function said
     /// `NOT_YET` to it, decision 549): its depot is woken for other readers. How many.
     ///
@@ -875,12 +1016,30 @@ impl Database {
         let released: u64 = self
             .waking(async {
                 let done: u64 = in_tx!(self, |tx, backend| {
-                    let released: Vec<Unread> = crate::query::query_as(sql(backend, RELEASE))
-                        .bind(holder)
-                        .fetch_all(&mut *tx)
-                        .await?;
-                    let count = u64::try_from(released.len()).unwrap_or(u64::MAX);
-                    wake_readers!(tx, backend, released, &mut woke);
+                    let released: Vec<(String, String, String, Option<String>, bool)> =
+                        crate::query::query_as(sql(backend, RELEASE))
+                            .bind(holder)
+                            .fetch_all(&mut *tx)
+                            .await?;
+                    let mut unread: Vec<Unread> = Vec::new();
+                    let (mut ids, mut keys) = (BTreeSet::new(), Vec::new());
+                    for (federation, sender, id, depot, given_back) in released {
+                        if given_back {
+                            unread.push((federation, sender, id, depot));
+                        } else {
+                            keys.push(format!("{federation}/{sender}/{id}"));
+                            ids.insert(id);
+                        }
+                    }
+                    if !keys.is_empty() {
+                        crate::query::query(sql(backend, super::CLEAR_DONE))
+                            .bind(crate::query::to_json(&ids))
+                            .bind(crate::query::to_json(&keys))
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                    let count = u64::try_from(unread.len()).unwrap_or(u64::MAX);
+                    wake_readers!(tx, backend, unread, &mut woke);
                     count
                 });
                 self.tell_woken(std::mem::take(&mut woke)).await;
