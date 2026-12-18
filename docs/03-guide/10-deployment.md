@@ -22,6 +22,11 @@ the folder it starts in, so `--dag-path .` is that folder, a root named after it
 | `schedr worker` | as many as the load needs | `[worker] master_url`, the DAG code (e.g. a git-sync sidecar), a disk for its journal and logs; a StatefulSet with a headless Service, each pod's `log_address` set to its DNS name |
 | `schedr ui` | one | `[ui] deployments` (each webserver's URL); no database. Listens on `[ui] port` (8082). The chart's distributed mode deploys it (`ui.enabled`); elsewhere, [run it yourself](#running-schedr-ui) |
 
+- **The database belongs on an SSD,** SQLite's file and Postgres's data alike, and the workers' data
+  directory with it: every step of a run is a commit flushed to disk. One machine finished 8 to 14
+  times as many tasks a second on an SSD as on a hard disk
+  ([measured](11-stress.md#how-far-one-standalone-goes-160-2026-12-18)). On Kubernetes, choose the
+  volume's storage class accordingly.
 - **Postgres** is the database for anything spread over several hosts. Migrate the schema
   with `schedr db migrate` before starting the master (it holds the master's lease while it
   migrates, so it is refused while a master runs; `--wait` waits for the lease instead), or

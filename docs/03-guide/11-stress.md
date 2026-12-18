@@ -55,7 +55,7 @@ are in the report.
 | 7 | Rolling restart: workers stopped with SIGTERM one after another | draining under load; no task fails |
 | 8 | Code churn: many DAG files, changed every few seconds while runs go on | parsing keeps up (a parse of code a root moved on from stops, B259); runs succeed; its waits scale with the profile (the first parse within 5 minutes quick, 15 full) |
 | 9 | Standalone on SQLite under load, 8 slots | no "database is locked"; the master's round time |
-| 9b | The same with 32 slots (`09b_standalone_sqlite_32_slots`) | where standalone's own limit is, beyond its slots' (58 tasks a second against 29 at 8, 2026-11-18) |
+| 9b | The same with 32 slots (`09b_standalone_sqlite_32_slots`) | standalone beyond 8 slots (58 tasks a second against 29 on the laptop, 2026-11-18; how far it goes: [below](#how-far-one-standalone-goes-160-2026-12-18)) |
 | 10 | Soak: a steady load (3 minutes quick, an hour full) | each role's memory and open files stay flat |
 | 11 | Heavy output: big logs read through the API at once, outputs near their limit | logs complete and served in time |
 | 12 | The memory watchdog: many tasks over their budget beside normal ones | only those are killed (`oom_killed`); the workers stay |
@@ -736,3 +736,135 @@ several, of the same profile. A round's p99 is read from buckets a square root o
 6 read 5.79 s and failed their limit of 5 s, with the product code of 1.2.0, where they read 4.10 s.
 Scenario 21 failed there too, its check mistaken: a try stopped after 39 ms, between two of the
 harness's looks, was given the end of its cleanup, and has its worker's own time since.
+
+## How far one standalone goes: 1.6.0 (2026-12-18)
+
+How many tasks a second can schedr finish, and what stops it? Three answers, from the everyday one to
+the limit:
+
+| Where | Tasks a second | What it shows |
+|---|---|---|
+| A small cloud machine (GitHub's runner) | some 60 to 70 | probably a typical installation |
+| A desktop, the database on an NVMe SSD | **298** on SQLite, **268** on Postgres | the best of a real setup |
+| The same desktop, the database in memory | 321 on SQLite, 282 on Postgres | the limit with no disk in the way |
+
+The same desktop with its database on a **hard disk** finishes 16 to 28. All of these are for tasks of
+a tenth of a second, the hardest case: longer ones ask for less of schedr each second.
+
+### A small cloud machine
+
+The full profile on CI (runs 50241339698 and 50262217786), each scenario alone on a runner that the
+master, the workers, the API, the database and the tasks share, as a small installation would. It is the
+unoptimized test build, so an installed schedr should do better; and runners differ (scenario 1 gave 35
+tasks a second on 1.5.1's run).
+
+| Scenario | Slots | Database | Tasks | Tasks a second |
+|---|---|---|---|---|
+| 1 throughput, separate roles | 64 | Postgres | 21,001 | 61 |
+| 9 standalone | 8 | SQLite | 1,100 | 33 |
+| 9b standalone | 32 | SQLite | 1,100 | 69 |
+
+### A desktop, on three kinds of storage
+
+An AMD Ryzen 9 3900X (12 cores, 24 threads, 31 GB), the released 1.6.0 from PyPI, one `schedr
+standalone`. The load is scenario 9's, larger: 400 DAGs, 4,400 tasks, each a `sleep 0.1` but one in
+eleven, a short Python task. It was a scenario made for this, not one of the suite's. *Theoretical* is
+the slots divided by 0.1 s, as if starting a process took no time.
+
+| Slots | Database | Storage | Theoretical | Tasks a second | Share of it | Processors busy |
+|---|---|---|---|---|---|---|
+| 32 | SQLite | NVMe SSD | 320 | 197 | 62 % | 51 % |
+| 64 | SQLite | NVMe SSD | 640 | 273 | 43 % | 76 % |
+| 128 | SQLite | NVMe SSD | 1,280 | **298** | 23 % | 84 % |
+| 32 | Postgres | NVMe SSD | 320 | 167 | 52 % | 46 % |
+| 64 | Postgres | NVMe SSD | 640 | 237 | 37 % | 68 % |
+| 128 | Postgres | NVMe SSD | 1,280 | **268** | 21 % | 76 % |
+| 32 | SQLite | hard disk | 320 | 16 | 5 % | 5 % |
+| 64 | SQLite | hard disk | 640 | 20 | 3 % | 7 % |
+| 32 | Postgres | hard disk | 320 | 16 | 5 % | 6 % |
+| 64 | Postgres | hard disk | 640 | 28 | 4 % | 9 % |
+| 32 | SQLite | memory | 320 | 205 | 64 % | 53 % |
+| 64 | SQLite | memory | 640 | 297 | 46 % | 80 % |
+| 128 | SQLite | memory | 1,280 | 321 | 25 % | 86 % |
+| 32 | Postgres | memory | 320 | 175 | 55 % | 47 % |
+| 64 | Postgres | memory | 640 | 247 | 39 % | 69 % |
+| 128 | Postgres | memory | 1,280 | 282 | 22 % | 79 % |
+
+Means of two runs, of four in memory but for Postgres at 32 and 64 slots. On the SSD and the hard disk
+the worker's journal and the logs lay there too, and each commit was flushed. Two notes: Postgres at 32
+slots varied (183 and 151 on the SSD), why isn't known; SQLite at 32 slots on the hard disk is one run,
+the second (11) having shared the disk with other work. 128 slots weren't tried on the hard disk: the
+master had nothing left to give at 64.
+
+- **The disk matters most.** An SSD gives 8 to 14 times what a hard disk does, and comes within 4 to 8 %
+  of memory. No choice between the databases comes near that.
+- **The share falls as slots are added, and should:** theoretical doubles with them while the tasks a
+  second level off. That is a ceiling showing, not schedr slowing down.
+- **SQLite is ahead on an SSD,** by some 10 to 20 %, having no other process to ask. On a hard disk with
+  64 slots Postgres is. Postgres is also the one for more than one machine.
+
+### What a slot spends its time on
+
+From one task's assignment to the next one's in the same slot, on SQLite:
+
+| Slots | Storage | A task's run | Waiting between two tasks | Share of the time spent running |
+|---|---|---|---|---|
+| 32 | memory | 147 ms | 9 ms | **94 %** |
+| 64 | memory | 180 ms | 36 ms | 83 % |
+| 128 | memory | 236 ms | 164 ms | 59 % |
+| 32 | NVMe SSD | 147 ms | 16 ms | **90 %** |
+| 64 | NVMe SSD | 176 ms | 59 ms | 75 % |
+| 128 | NVMe SSD | 218 ms | 212 ms | 51 % |
+| 32 | hard disk | 132 ms | 1,924 ms | 6 % |
+
+- **At 32 slots on an SSD schedr hardly shows.** A worker is given its next task before the last one's
+  end is stored, so its slot doesn't wait for that. It works while the master keeps up; on the hard disk
+  it can't.
+- **The same task takes longer as slots are added,** 147 to 236 ms: more processes than the machine has
+  threads, waiting for a processor.
+
+### The master's own ceiling
+
+Everything that moves a run forward takes turns on the master's one lock
+([The master's round](19-masters-round.md)), so the share of the time it is held says how near the
+master is to its limit, and one second divided by the time each task holds it estimates that limit:
+
+| Slots | Database | Storage | Tasks a second | Lock held | Held for each task | If held all the time |
+|---|---|---|---|---|---|---|
+| 32 | SQLite | NVMe SSD | 197 | 41 % | 2.1 ms | 480 |
+| 64 | SQLite | NVMe SSD | 273 | 64 % | 2.4 ms | 425 |
+| 128 | SQLite | NVMe SSD | 298 | 78 % | 2.6 ms | **380** |
+| 32 | Postgres | NVMe SSD | 167 | 42 % | 2.5 ms | 400 |
+| 64 | Postgres | NVMe SSD | 237 | 59 % | 2.5 ms | 400 |
+| 128 | Postgres | NVMe SSD | 268 | 67 % | 2.5 ms | **400** |
+| 32 | SQLite | hard disk | 16 | 97 % | 62 ms | 16 |
+| 64 | SQLite | hard disk | 20 | 99 % | 49 ms | 20 |
+| 32 | Postgres | hard disk | 16 | 94 % | 57 ms | 17 |
+| 64 | Postgres | hard disk | 28 | 95 % | 34 ms | 30 |
+| 32 | SQLite | memory | 204 | 35 % | 1.7 ms | 580 |
+| 64 | SQLite | memory | 298 | 58 % | 2.0 ms | 510 |
+| 128 | SQLite | memory | 318 | 71 % | 2.2 ms | **450** |
+| 128 | Postgres | memory | 282 | 70 % | 2.5 ms | **400** |
+
+- **On the hard disk the master is the limit,** held up by the disk: the lock is held nearly all the time
+  while the processors idle. The estimate is what was measured there, which speaks for it elsewhere.
+- **On the SSD the machine is the limit first:** it runs the tasks, the master, the worker and the API
+  together. The master's 380 to 400 is an estimate, not reached.
+- **The time held isn't processor time alone:** waiting for the database is in it, so a faster disk or
+  database raises the ceiling. The rest is one holder at a time, so the speed of one core counts, not
+  their number; more cores, or workers on other machines, help to run the tasks.
+
+What follows is reasoning, not measured:
+
+- **Little is left on SQLite.** Something busy 78 % of the time already makes others queue for it.
+- **Postgres has more to gain,** with workers on other machines leaving this one to the master and the
+  database.
+- **Slots run out long before schedr does.** 300 tasks a second are 26 million a day. With tasks of ten
+  seconds it would take 3,000 of them running at once to get there, with tasks of a minute 18,000.
+
+### The build
+
+The suite runs the unoptimized test build unless given `STRESS_RELEASE=1`. In memory the released
+program finished 23 to 39 % more tasks a second than the test build (321 against 233 at 128 slots on
+SQLite), so the suite's other tables are below what an installed schedr does where the disk isn't the
+limit.

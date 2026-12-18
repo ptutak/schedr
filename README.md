@@ -133,6 +133,20 @@ What works:
   postmen and buses between deployments, and the federated postman UI; runs and DAGs in numbered
   pages.
 
+## How fast
+
+Tasks finished a second by 1.6.0, each a tenth of a second long, the hardest case for a scheduler:
+
+| Setup | SQLite | Postgres |
+|---|---|---|
+| **A small cloud machine** (GitHub's runner), probably an average real-life installation | 69 | 61 |
+| **A desktop with an NVMe SSD** (Ryzen 9 3900X), the best measured on a real disk | **298** | **268** |
+
+That is 5 to 6 million tasks a day on the small machine and 23 to 26 million on the desktop, the
+tasks themselves running beside schedr. Put the database on an SSD: on a hard disk the same desktop finished
+16 to 28 a second. How it was measured, and what sets the limit:
+[Stress tests](https://github.com/ptutak/schedr/blob/main/docs/03-guide/11-stress.md#how-far-one-standalone-goes-160-2026-12-18).
+
 ## Documentation
 
 Online at https://ptutak.github.io/schedr/ (the latest release).
