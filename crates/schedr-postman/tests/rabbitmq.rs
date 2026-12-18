@@ -24,11 +24,11 @@ fn broker() -> (String, String) {
 }
 
 /// The limit on each call to the broker in the tests binding many keys (B345): one bind is far
-/// within it (some 2 ms on CI, 4 ms here), all of them far beyond (some 6 s on CI).
-const CALL_LIMIT: Duration = Duration::from_secs(2);
+/// within it (some 2 ms on CI, 0.4 ms on a fast machine), all of them beyond (some 12 s and 2 s).
+const CALL_LIMIT: Duration = Duration::from_millis(1500);
 
 /// How many keys those tests listen to.
-const KEYS: usize = 3000;
+const KEYS: usize = 6000;
 
 /// The keys those tests listen to.
 fn many_names() -> BTreeSet<String> {
@@ -135,7 +135,7 @@ async fn a_queue_the_broker_lost_is_bound_again_on_the_next_connection() {
 
 /// B345: connecting bound every key one after another under one timeout, so a postman listening
 /// to more names than it could bind in that time never connected, each attempt starting over.
-/// Each call to the broker waits the timeout now, not the whole: 3000 keys, each bind answered
+/// Each call to the broker waits the timeout now, not the whole: 6000 keys, each bind answered
 /// well within the limit, all of them not.
 #[tokio::test]
 async fn binding_more_keys_than_fit_in_one_timeout_still_connects() {
