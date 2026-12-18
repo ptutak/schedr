@@ -226,7 +226,9 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 
 ## M5: Performance, metrics, the master's throughput
 
-**Done when:** Not set yet (archive/PROJECT.md, Roadmap). Scope, criteria and notes: `plan/M5.toml`.
+**Done when:** Scenario 1 finishes at least 100 tasks a second in the quick profile on CI (the user, 2026-11-18); the UI
+shows metrics; task kinds run by plugins; deployments exchange messages and Parcels; each released, 1.1.0
+to 1.5.0. Met on 2026-12-11 (112 tasks a second on 2026-11-24, 111 on 1.5.1). Written once it was done. Scope, criteria and notes: `plan/M5.toml`.
 
 | Step | Title | State | Decisions |
 |---|---|---|---|

@@ -1,6 +1,10 @@
 title = "Performance, metrics, the master's throughput"
 order = 80
-done_when = "Not set yet (archive/PROJECT.md, Roadmap)."
+done_when = '''
+Scenario 1 finishes at least 100 tasks a second in the quick profile on CI (the user, 2026-11-18); the UI
+shows metrics; task kinds run by plugins; deployments exchange messages and Parcels; each released, 1.1.0
+to 1.5.0. Met on 2026-12-11 (112 tasks a second on 2026-11-24, 111 on 1.5.1). Written once it was done.
+'''
 notes = '''
 Two parts (the user, 2026-11-13): M5.1, performance (M5.1a-f) and metrics in the UI (M5.1g-l),
 with the worker's start time (M5.1m); then release 1.1.0 (R1.1); then M5.2, the master's
