@@ -33,6 +33,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN136 | 2026-12-18 | user | adds to D549 | A new Parcel past its deadline is answered too_late |
 | DN135 | 2026-12-17 | user | adds to D557 | A script refuses a Parcel too |
 | DN134 | 2026-12-17 | user | adds to D556 | Annotations are part of a Parcel's content: its ID and the same key sent again |
 | DN133 | 2026-12-17 | user | corrects D443 | A replaced incarnation's hold counts from when it was last heard |

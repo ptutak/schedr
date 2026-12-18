@@ -5609,3 +5609,10 @@ the one sender name it receives for; it takes a reply only from the deployment i
 hands out copies. The limits on data are counted as schedr writes it, held to schedr's own vectors. Small
 choices the user may overrule: no tag until they have read the API; the stores in memory only, a database
 being the program's to bring; messages' repeats left to the program, as the guide says.
+
+### <a id="DN136"></a>2026-12-18: A new Parcel past its deadline is answered too_late (decision note 136; adds to D549)
+
+B375's fix (R1.5.2m) refuses a Parcel arriving new after its deadline and the skew margin, when its
+tombstone may already be gone, with a `not here` hint, `too_late`, never storing it: a copy somebody kept
+and published again no longer runs twice. The user agreed the spec saying so: `parcels/receipts/hints`
+names it beside `too_far`, the two bounding what a deployment stores to the window its tombstones cover.

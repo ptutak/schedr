@@ -280,7 +280,7 @@ closes: replies unread then expire, and later ones get a `not here` hint.
 - **The DAG's page** lists the depots it reads, with their senders and key, and its `Parcel`
   nodes' reply boxes; a DAG started by Parcels has the trigger kind `Parcels` (decision 551).
 - **The run's page** lists the Parcels its run sent, each with its receipts as they came and the
-  hints (`not here`, `full`, `too_far`) the receiving side gave.
+  hints (`not here`, `full`, `too_far`, `too_late`) the receiving side gave.
 - **The Deployments page** lists the depots with their read rule and, per DAG reading each, its
   waiting, unread and held copies, and the run holding each held one; readers declaring
   different rules are marked.

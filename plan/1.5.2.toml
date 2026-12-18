@@ -501,7 +501,8 @@ done_when = '''
 the difference is named with numbers, or shown not to be there; what is worth fixing is proposed to the
 user, before 1.6.0.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-18
 
 [[steps]]
 id = "R1.5.2l"
@@ -510,8 +511,9 @@ scope = '''
 As `AI_PROJECT.md` says, a candidate first (migration 0007). The CHANGELOG says what changed inside and
 that nothing else changed outside, but annotations (decision 556: an annotated Parcel needs the
 receiving postman on 1.6.0), refused Parcels, Vault's logins, the Go library and the bugs fixed.
-`go/v0.1.0` is tagged once the user has read its API. Stress on CI, paired runs of 1.5.1 and the release's commit: no
-slowdown. No library updates (the user, 2026-12-14: 1.5.1's are fresh).
+`go/v0.1.0` is tagged once the user has read its API (read, 2026-12-18). Stress on CI, paired runs of 1.5.1 and the release's commit: no
+slowdown; R1.5.2q's runs are those (the user, 2026-12-18). The README updated with the CHANGELOG, for what 1.6.0
+adds; the user accepted it before reading (2026-12-18). No library updates (the user, 2026-12-14: 1.5.1's are fresh).
 '''
 done_when = '''
 1.6.0 on PyPI, its images and chart on ghcr.io; the paired Stress runs show no slowdown.

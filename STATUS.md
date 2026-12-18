@@ -3,31 +3,31 @@
 
 Start here, then read only what the step needs: `PLAN.md` (the step's row), `DECISIONS.md` and `design/<topic>.md`, `BUGS.md`. Reasons are in `JOURNAL.md` (`archive/PROJECT.md` before D367). The notes below come from `status.toml`: edit that, then `make records`.
 
-## Now (2026-12-17)
+## Now (2026-12-18)
 
 - **Milestone:** 1.5.2, 1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations; a Go library.
-- **Next step:** R1.5.2q, Where 1.6.0's 1 to 2 % a task goes, against 1.5.1. Done when: the difference is named with numbers, or shown not to be there; what is worth fixing is proposed to the
-user, before 1.6.0.
-- **Then:** R1.5.2l, M6.1, M6.2, M6.3, M6.4.
+- **Next step:** R1.5.2l, Release 1.6.0. Done when: 1.6.0 on PyPI, its images and chart on ghcr.io; the paired Stress runs show no slowdown.
+- **Then:** M6.1, M6.2, M6.3, M6.4, M6.5.
 - **Open questions:** 1 (`DECISIONS.md`).
 - **The user's notes:** 2; latest: N2 (2026-12-01): A message's identity as a network stack: each layer reads its own header and strips it for the next; N1 (2026-11-19): Scenario 1's round trace: what each step and point cost, and where the trace points are (M5.2g) (`NOTES.md`).
 - **Open bugs:** 2; first: B39 (low/possible), B38 (low/possible) (`BUGS.md`).
 
 ## Recent
 
+- DN136 (2026-12-18): A new Parcel past its deadline is answered too_late (adds to D549)
 - DN135 (2026-12-17): A script refuses a Parcel too (adds to D557)
 - DN134 (2026-12-17): Annotations are part of a Parcel's content: its ID and the same key sent again (adds to D556)
 - D560 (2026-12-17): A Vault storage logs in without Kubernetes too: AppRole, or a token file
 - DN133 (2026-12-17): A replaced incarnation's hold counts from when it was last heard (corrects D443)
-- D559 (2026-12-16): What a wait was handed is stored with its kind
+- R1.5.2q (2026-12-18): Where 1.6.0's 1 to 2 % a task goes, against 1.5.1
 - R1.5.2p (2026-12-17): Vault outside Kubernetes: AppRole, and a token file
 - R1.5.2o (2026-12-17): Parcels and receipts: refused
-- R1.5.2n (2026-12-17): Messages, Parcels and replies carry annotations, making the release 1.6.0
 
 ## In progress
 
-- R1.5.2q, paused 2026-12-17 to move to a faster machine (the user): where 1.6.0's 1 to 2 % a task goes against 1.5.1. Paired Stress 50149727536 (1.5.1 against ef78b2c3, 3 pairs): 01 -1.6 %, 13 -1.2 %, 24 -2.2 % in tasks a second, all pairs alike; the rest noise. Done: 13 is mostly the new Python code's load (+4.5 ms of processor time a task, measured; nothing to do). 24: its loss is in storing a task's end (+16.6 ms of +19), the master's rounds 2 % longer in all; read the heartbeat and trigger path, the SQL (450 statements the same) and the schema (no difference beyond noise): nothing found. 01: +5.3 ms a task, no part steady. Next, agreed with the user: (2) scenario 24 on both builds locally, processor time per process from /proc (the sampler was written, not kept: rewrite); (3) branch `q-cpu` adds each role's and Postgres's processor time to every Stress report (tests/stress/cpu.rs); the same patch on a branch from v1.5.1, then one paired CI run of 01 and 24, about 8 pairs, base that branch. 1.6.0rc1 tagged on c80d5266, its release run 50164479223.
-- R1.5.2m done (2026-12-17): a Go module, `go/` (github.com/ptutak/schedr/go), for programs that exchange messages and Parcels on a bus: envelopes, keys, signatures, the items and their limits, a sender's repeats and a receiver's answers, Kafka and RabbitMQ, the mailbox port, a postman's configuration (decision 554: the wire a contract). Held to schedr's own vectors (go/testdata/wire.json) and run against a real postman over both buses, in make check and CI; the guide's page 26. Reviewed by Codex in four rounds (11 findings, 5 critical; 8, 1 critical; 5, 2 critical, after which the Kafka offsets were reworked; 4, none over 4) and Grok for security (8, 3 high); all fixed. With it B375: a Parcel published again long after its deadline is never taken as new (`too_late`). Not tagged yet: `go/v0.1.0` waits for the user to read its API.
+- After 1.6.0 (the user, 2026-12-18): a full Stress run and a chaos run on CI, then stop: nothing further until the user says.
+- R1.5.2q done (2026-12-18): 1.6.0 loses no throughput against 1.5.1: the 1 to 2 % of run 50149727536 (3 pairs) was noise. Each role's and Postgres's processor time added to the Stress reports on two throwaway branches, `q-cpu` (1.6.0rc1) and `q-cpu-151` (v1.5.1), not merged. CI's paired run 50180418134 (8 pairs): 01 tasks a second -0.0 %, 24 -1.0 %, every role's processor time within noise. Four local pairs on piotr-x570, whose processor times vary far less: 01 the same; 24 the master +4.8 % of processor time (+3.5 to +9.0 %, every pair; 34.9 to 36.6 s for the same 2,620 tasks, some 0.65 ms a task) and Postgres +3.3 % (+1.3 to +6.5 %), tasks a second unchanged. Earlier, scenario 13: the new Python code's load, +4.5 ms of processor time a task. The user: not worth profiling, we move on (2026-12-18). These runs are 1.6.0's paired Stress against 1.5.1: no slowdown (the user, 2026-12-18), so R1.5.2l runs no other. Not chosen: a profile of the master on scenario 24, both builds. The branches q-cpu and q-cpu-151 stay on GitHub until the user says to delete them.
+- R1.5.2m done (2026-12-17): a Go module, `go/` (github.com/ptutak/schedr/go), for programs that exchange messages and Parcels on a bus: envelopes, keys, signatures, the items and their limits, a sender's repeats and a receiver's answers, Kafka and RabbitMQ, the mailbox port, a postman's configuration (decision 554: the wire a contract). Held to schedr's own vectors (go/testdata/wire.json) and run against a real postman over both buses, in make check and CI; the guide's page 26. Reviewed by Codex in four rounds (11 findings, 5 critical; 8, 1 critical; 5, 2 critical, after which the Kafka offsets were reworked; 4, none over 4) and Grok for security (8, 3 high); all fixed. With it B375: a Parcel published again long after its deadline is never taken as new (`too_late`). The user read its API (2026-12-18: go looks good): `go/v0.1.0` is tagged with 1.6.0 (R1.5.2l).
 - R1.5.2o done (2026-12-17): a reading run refuses its copy of a Parcel (`parcel.refuse(reason)`, `schedr-ctx parcels refuse`; decision 557, decision note 135), a `refused` receipt names the DAG and the reason, a sending node waiting for Read ends Refused, grey. Beside it: a wait for an event or a Parcel that ran out of time is grey in the UI, not green; two tests that failed under load fixed. agy reviewed it twice (6 findings, 2 high; then 3, 1 high), Codex a third time (none), agy out of quota; all fixed. Full checks, the upgrade check and the browser tests passed.
 - R1.5.2n done (2026-12-17): messages, Parcels and replies carry annotations (decision 556, decision note 134: they are part of what a Parcel is), given in a node, a task, a script and the command line, kept in the outbox, sent in the signed JSON and dropped by the receiving postman; every Parcel topic item accepts fields it doesn't know, an unknown kind dropped and counted by why (`schedr_postman_bus_dropped`). Migration 0007 (open) has the two columns. agy reviewed it twice (7 findings, 1 high: a request with the most annotations refused as too large; then 4, 2 medium), all fixed but the older postman beside a newer server (the guide says to upgrade the postmen first). Next R1.5.2o.
 - R1.5.2p done (2026-12-17): a Vault storage logs in outside Kubernetes too (decision 560): with AppRole, its secret ID read from a file at each login, or with a token read from a file (Vault Agent's sink) and read again when it ends or is refused; a credential never in an error, a refused token kept until a login replaces it. Checked against a real Vault 2.1.2 (4 tests). agy reviewed it twice (10 findings, 2 critical, four of them older than the step; then 6: 1 critical but rare, 2 medium, 3 low), Grok once for security (5, all among agy's); all fixed, series ended. Small decisions the user may overrule: a renewal Vault doesn't answer is tried again, only a refused one logs in again; a mount's name may hold no space, `?`, `#` or `%`. Next R1.5.2n.
@@ -55,8 +55,7 @@ user, before 1.6.0.
 
 ## Waiting for the user
 
-- Read the Go library's API (docs/03-guide/26-go-library.md, go/): `go/v0.1.0` is tagged after it, and Go's proxy keeps a tag for good.
-- Agree a spec change for B375: `parcels/receipts/hints` would say that a new Parcel past its deadline and the skew margin is answered `not_here` (`too_late`), beside `too_far`.
+Nothing.
 
 ## Rules in force
 
@@ -65,7 +64,7 @@ user, before 1.6.0.
 - Bugs (the user, 2026-12-09): a behaviour bug found (B327 on) is fixed before moving on; a test flaking only under load is logged and fixed after the 1.5.0 candidate (B338, B339 and the like).
 - Each plan step is pushed by Claude once done and checked (review ended, make check, records, squash, undone gate); anything else waits for the user's word (the user, 2026-12-02).
 - Before a release, every bug found is fixed, none logged, but B306, B38, B39, B314, B315, B325 and B326 (the user, 2026-12-02, 2026-12-05 and 2026-12-07: the flaky tests B325 and B326 in B306, B314 and B315's category).
-- Profiling runs locally (stress scenarios with timers or statement counts on one build); a comparison of versions is a paired run on CI, never local (the user, 2026-12-01).
+- Profiling runs locally (stress scenarios with timers or statement counts on one build); a comparison of versions is a paired run on CI, never local (the user, 2026-12-01); on piotr-x570 (24 threads, 31 GB) local paired runs are allowed, a comparison there needing no CI run; not on the laptop (the user, 2026-12-18).
 - The spec says what is true now (decision 544, the user, 2026-12-03, in AI_INSTRUCTIONS.md): read the area's statements before claiming anything; a decision names the statements it changes, agreed first, then `spec.py decide`; the map's edges are added as steps touch an area (option A: shared decisions stand in meanwhile).
 - Reading a review (the user, 2026-12-03, in AI_INSTRUCTIONS.md): each finding's problem first, my own solution, then the reviewer's; every option says whose it is.
 - Review rules (the user, 2026-11-26 and 2026-11-30, in AI_INSTRUCTIONS.md): before fixing a finding, find the similar places and fix the rule they keep in one place; after three rounds, findings less severe or fewer, else propose a better design and wait; a series ends on a round whose findings all score 4 or less, fixed.

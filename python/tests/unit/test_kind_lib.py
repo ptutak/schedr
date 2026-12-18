@@ -2,6 +2,7 @@
 machine (agy's review of M5.2i7: a context's cluster read by the context's name, and a server
 `https://127.0.0.1:1@host` taken for local). Run against crafted kubeconfigs with `kubectl`."""
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -32,9 +33,13 @@ users:
 def allowed(config: Path) -> bool:
     """Whether `require_local_context` lets the context through."""
     script = f'source "{LIB}"; CONTEXT=kind-demo; require_local_context'
+    # The system's folders, and kubectl's wherever it is installed (a snap's is /snap/bin).
+    path = "/usr/local/bin:/usr/bin:/bin"
+    if kubectl := shutil.which("kubectl"):
+        path = f"{Path(kubectl).parent}:{path}"
     done = subprocess.run(
         ["bash", "-c", script],
-        env={"KUBECONFIG": str(config), "PATH": "/usr/local/bin:/usr/bin:/bin"},
+        env={"KUBECONFIG": str(config), "PATH": path},
         capture_output=True,
         check=False,
     )
