@@ -38,11 +38,12 @@ with Dag(
 
 ## Status
 
-**1.5.1 is the current release** (`pip install schedr`). What each one brought, in full in
+**1.6.0 is the current release** (`pip install schedr`). What each one brought, in full in
 `CHANGELOG.md`:
 
 | Release | What it brought |
 |---|---|
+| 1.6.0 | A Parcel can be refused, its sender told why; annotations on messages and Parcels; a Go library for programs that exchange them with schedr; a Vault secret storage logs in outside Kubernetes (AppRole, a token file) |
 | 1.5.1 | `schedr db migrate` on a locked SQLite file tries again within the lease's period instead of giving up after one try |
 | 1.5.0 | Parcels: data sent to one depot of one other deployment, confirmed and resent; signing in through oauth2-proxy without a mesh; the Helm chart published with each release |
 | 1.4.0 | Messages between deployments, carried by `schedr-postman`, over Kafka or RabbitMQ between federations, signed and verified; the chart in Istio's ambient mode by default |
@@ -74,10 +75,12 @@ What works:
 - **Between deployments:** `schedr.send` sends an event to whichever deployments' DAGs take it,
   by its name and sender (`EventNamed(..., messages=...)`); a `Parcel` goes to one `Depot` of
   one deployment, with a receipt once delivered or read, and can be answered
-  (`parcel.reply`). `schedr-postman` carries both: within a federation itself, between
-  federations over Kafka or RabbitMQ, signed and verified.
-- **Secrets and connections:** `secrets[...]` in tasks and commands, from Vault (KV v2) or the
-  database (`schedr secrets`, encrypted), masked in logs; `@connection` with typed clients
+  (`parcel.reply`) or refused (`parcel.refuse`); both carry annotations for the programs between.
+  `schedr-postman` carries them: within a federation itself, between federations over Kafka or
+  RabbitMQ, signed and verified. A Go library (`go/`) lets a program that isn't schedr do the same.
+- **Secrets and connections:** `secrets[...]` in tasks and commands, from Vault (KV v2; logging
+  in by Kubernetes, AppRole or a token file) or the database (`schedr secrets`, encrypted), masked
+  in logs; `@connection` with typed clients
   (HTTP, SSH, SQL, Mongo, ...), given to commands as variables and files; `schedr connections
   check` / `test`.
 - **Cleanups and resources:** a task's `cleanup=` run after each attempt, on its worker or,
@@ -166,14 +169,14 @@ Wheels for Linux x86_64 (glibc and musl), Linux aarch64 and macOS arm64; each ca
 the package: standalone and workers, the base for your own image), `ghcr.io/ptutak/schedr-slim`
 (the same without the task libraries and connection clients) and
 `ghcr.io/ptutak/schedr-server` (the binary alone: master, webserver and UI), on Debian
-(glibc), tagged with the version (`1.5.0`) and its series (`1.5`); the same on Alpine add
-`-alpine` (`1.5.0-alpine`). There is no `latest`: a deployment names the version it runs.
+(glibc), tagged with the version (`1.6.0`) and its series (`1.6`); the same on Alpine add
+`-alpine` (`1.6.0-alpine`). There is no `latest`: a deployment names the version it runs.
 
 On Kubernetes, the Helm chart, its version the release's
 ([Deployment](https://ptutak.github.io/schedr/03-guide/10-deployment.html)):
 
 ```sh
-helm install schedr oci://ghcr.io/ptutak/charts/schedr --version 1.5.1 -f my-values.yaml
+helm install schedr oci://ghcr.io/ptutak/charts/schedr --version 1.6.0 -f my-values.yaml
 ```
 
 ## Trying it
