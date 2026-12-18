@@ -33,6 +33,7 @@ Journal entries correcting or adding to a decision (`decisions/DN<n>.toml`, its 
 
 | # | Date | By | On | Title |
 |---|---|---|---|---|
+| DN137 | 2026-12-18 | user | adds to D510 | The plugin protocol in the spec |
 | DN136 | 2026-12-18 | user | adds to D549 | A new Parcel past its deadline is answered too_late |
 | DN135 | 2026-12-17 | user | adds to D557 | A script refuses a Parcel too |
 | DN134 | 2026-12-17 | user | adds to D556 | Annotations are part of a Parcel's content: its ID and the same key sent again |

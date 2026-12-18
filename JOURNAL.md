@@ -5616,3 +5616,36 @@ B375's fix (R1.5.2m) refuses a Parcel arriving new after its deadline and the sk
 tombstone may already be gone, with a `not here` hint, `too_late`, never storing it: a copy somebody kept
 and published again no longer runs twice. The user agreed the spec saying so: `parcels/receipts/hints`
 names it beside `too_far`, the two bounding what a deployment stores to the window its tombstones cover.
+
+### 2026-12-18: Points left open in the status, moved here
+
+STATUS.md carried them for one to two weeks; none was taken up, so what was built stands:
+
+- `schedr_changes` announced once per master round, not by each commit's triggers (Grok's third idea on
+  B322): it would change the live updates' design.
+- A hand-set `config.WEBSERVER__MAILBOX_PORT_IN_MESH` bypasses the chart's mesh policy (Grok's third
+  review of M5.4d2, 2026-12-04): left as the operator's own key.
+- Without a mesh a separate `schedr ui` reaches a proxied deployment over mTLS only (2026-12-10): Codex's
+  UI port checking a token not taken.
+- A line in `AI_PROJECT.md` that a release tag nothing was published from may be moved (offered
+  2026-12-12): GitHub's rulesets block moving one since 2026-12-18.
+- Libraries held back so far: jiff 0.2, croner 4, types-paramiko, uvloop.
+
+### <a id="DN137"></a>2026-12-18: The plugin protocol in the spec (decision note 137; adds to D510)
+
+The spec said what extensions do, not what a plugin must do on the wire: only the guide
+(`22-plugin-protocol.md`) did. The user asked for it in the spec and agreed eight statements,
+`task-processes/plugin-protocol/*`, drafted from the guide and the decisions, their main rules read in
+the code (`schedr-agent`'s channel, extensions, attempt and service). Nothing in the code changed.
+
+The user then asked whether every decision on the protocol had been found: not at first. All 45 files
+that mention extensions, plugins or the protocol's own words were read; DN31, DN32, DN35, DN37 and DN62
+had no statement and have one now (two new, `extensions/service-not-ready` and `service-metrics`, three
+changed). Left out on purpose: DN19, DN21 and DN40 (the Extensions page), DN27 (command names), D540 (a
+release's protocol number), DN64 (heartbeats).
+
+Found while drafting, by reading messages with the worker's own types: a plugin's message with one field
+the worker doesn't know is refused (`RunnerMessage` denies unknown fields) and closes the channel, while
+a plugin ignores the worker's new fields. Neither the guide nor `schema/extension.schema.json` said so;
+the guide does now. Open: whether the worker should ignore them too, so that a plugin written for a
+later protocol 1 worker runs on an earlier one.

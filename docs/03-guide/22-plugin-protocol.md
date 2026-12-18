@@ -235,14 +235,17 @@ Within protocol 1 (and the service's protocol 1):
 
 - the worker may add **fields** to its messages: a plugin ignores the fields it doesn't know;
 - **new message types** come only with a new protocol version, which a plugin's `hello` and
-  `--describe` name; a worker refuses a plugin speaking another protocol than its own.
+  `--describe` name; a worker refuses a plugin speaking another protocol than its own;
+- **a plugin adds no fields of its own:** a message of it with a field the worker doesn't know can't be
+  read and closes the channel, as one of an unknown type does. The JSON Schema doesn't say so: it
+  allows further fields, as the worker's messages may have them.
 
 The Rust crate's version follows the protocol: `schedr-extension` 1.x speaks protocol 1.
 
 ## Every message
 
 Each message is a JSON object whose `type` names it, framed by its 4-byte big-endian length. The
-schemas are `schema/runner.schema.json` (the plugin's channel) and `schema/extension.schema.json`.
+schema is `schema/extension.schema.json`, for all three channels.
 **In Python** is what `schedr_extension` does for you: the call that sends the message, or what
 its answer becomes; a plugin or service in another language sends and reads **On the wire**
 itself.
