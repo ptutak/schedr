@@ -19,11 +19,13 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 
 # The recipes with an EXIT trap under `set -e`, and what their cleanup must have done.
+# `-v`: a database's image keeps its files in a volume of its own, which `rm -f` alone leaves behind
+# (some 3 GB after each `make test-integration`).
 RECIPES = {
-    "stress": ["rm -f pg bouncer kafka rabbit", "network rm net"],
-    "test-integration": ["rm -f name vault mysql mariadb mongo sshd kafka rabbit"],
-    "upgrade-check": ["rm -f name"],
-    "distributed": ["rm -f vault"],
+    "stress": ["rm -fv pg bouncer kafka rabbit", "network rm net"],
+    "test-integration": ["rm -fv name vault mysql mariadb mongo sshd kafka rabbit"],
+    "upgrade-check": ["rm -fv name"],
+    "distributed": ["rm -fv vault"],
 }
 
 

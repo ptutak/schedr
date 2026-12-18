@@ -49,7 +49,8 @@ CONTAINER ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo do
 # A recipe's cleanup on exit (its EXIT trap) begins with `set +e`: under the recipe's `set -e` a
 # failing step (podman's `rm -f` of a container that isn't there exits 125, `kill` with no job 2)
 # would end the shell at once with its own code, the rest of the cleanup skipped and the recipe's
-# status lost (B376). python/tests/unit/test_makefile_cleanup.py checks each such trap.
+# status lost (B376). `-v` removes a container's volumes too, a database's files among them.
+# python/tests/unit/test_makefile_cleanup.py checks each such trap.
 
 # Port for make docs-serve; override with e.g. `make docs-serve DOCS_PORT=9000`.
 DOCS_PORT ?= 8765
@@ -183,7 +184,7 @@ test-integration: ## Run integration tests (real processes, the binary; Postgres
 	kafka=schedr-test-kafka-$$$$; rabbit=schedr-test-rabbitmq-$$$$; \
 	keys=$$(mktemp -d); \
 	: "set before any container starts: a start failing leaves none behind"; \
-	trap 'set +e; $(CONTAINER) rm -f '$$name' '$$vault' '$$mysql' '$$mariadb' '$$mongo' '$$sshd' '$$kafka' '$$rabbit' >/dev/null 2>&1; rm -rf '$$keys EXIT; \
+	trap 'set +e; $(CONTAINER) rm -fv '$$name' '$$vault' '$$mysql' '$$mariadb' '$$mongo' '$$sshd' '$$kafka' '$$rabbit' >/dev/null 2>&1; rm -rf '$$keys EXIT; \
 	: "room for 12 tests at once, each a master and a webserver with pools of their own (B280)"; \
 	$(CONTAINER) run -d --rm --name $$name -e POSTGRES_PASSWORD=schedr -p 127.0.0.1::5432 \
 		$(POSTGRES_IMAGE) -c max_connections=500 >/dev/null; \
@@ -273,7 +274,7 @@ upgrade-check:   ## Migrate a database the previous release filled, on SQLite an
 	cargo build -p schedr; \
 	uv run --no-sync python scripts/upgrade_check.py --binary target/debug/schedr; \
 	name=schedr-upgrade-pg-$$$$; \
-	trap 'set +e; $(CONTAINER) rm -f '$$name' >/dev/null 2>&1' EXIT; \
+	trap 'set +e; $(CONTAINER) rm -fv '$$name' >/dev/null 2>&1' EXIT; \
 	$(CONTAINER) run -d --rm --name $$name -e POSTGRES_PASSWORD=schedr -p 127.0.0.1::5432 \
 		$(POSTGRES_IMAGE) >/dev/null; \
 	port=$$($(CONTAINER) port $$name 5432/tcp | head -1 | sed 's/.*://'); \
@@ -556,7 +557,7 @@ distributed:     ## Run 2 masters, a webserver, DIST_WORKERS (4) workers of DIST
 	python="$(DIST_ENV)/bin/python"; bin="$(DIST_ENV)/bin/schedr"; \
 	b=$(DIST_PORT); \
 	vault=schedr-dist-vault-$$$$; vault_port=$$((b + 20)); \
-	trap 'set +e; kill $$(jobs -p) 2>/dev/null; wait; $(CONTAINER) rm -f '$$vault' >/dev/null 2>&1' EXIT INT TERM; \
+	trap 'set +e; kill $$(jobs -p) 2>/dev/null; wait; $(CONTAINER) rm -fv '$$vault' >/dev/null 2>&1' EXIT INT TERM; \
 	$(CONTAINER) run -d --rm --name $$vault --network host -e VAULT_DEV_ROOT_TOKEN_ID=root \
 		-e VAULT_DEV_LISTEN_ADDRESS=127.0.0.1:$$vault_port -e SKIP_SETCAP=1 $(VAULT_IMAGE) >/dev/null; \
 	until curl -sf -o /dev/null http://127.0.0.1:$$vault_port/v1/sys/health; do sleep 0.5; done; \
@@ -706,7 +707,7 @@ stress:          ## Run the stress suite (STRESS_PROFILE=quick|full, STRESS=<fil
 	net=schedr-stress-$$$$; pg=schedr-stress-pg-$$$$; bouncer=schedr-stress-bouncer-$$$$; \
 	kafka=schedr-stress-kafka-$$$$; rabbit=schedr-stress-rabbitmq-$$$$; buskeys=$$(mktemp -d); \
 	$(CONTAINER) network create $$net >/dev/null; \
-	trap 'set +e; $(CONTAINER) rm -f '$$pg' '$$bouncer' '$$kafka' '$$rabbit' >/dev/null 2>&1; $(CONTAINER) network rm '$$net' >/dev/null; rm -f '$$buskeys'/rabbitmq-password; rmdir '$$buskeys'' EXIT; \
+	trap 'set +e; $(CONTAINER) rm -fv '$$pg' '$$bouncer' '$$kafka' '$$rabbit' >/dev/null 2>&1; $(CONTAINER) network rm '$$net' >/dev/null; rm -f '$$buskeys'/rabbitmq-password; rmdir '$$buskeys'' EXIT; \
 	$(CONTAINER) run -d --rm --name $$pg --network $$net -e POSTGRES_PASSWORD=schedr \
 		-p 127.0.0.1::5432 $(if $(STRESS_TMPFS),--tmpfs /var/lib/postgresql/data:rw$(comma)size=2g) \
 		$(POSTGRES_IMAGE) -c max_connections=500 \
