@@ -196,13 +196,7 @@ pub(super) fn signal_load(scenario: &str, number: usize, backend: Backend, on: b
             stress.start_core("master", &[]);
             stress.start_workers(size.n(2, 8), size.n(4, 8), &[]);
         }
-        Backend::Sqlite => {
-            let mut env = load::ROLE_ENV.to_vec();
-            env.push(("SCHEDR_CONFIG__WORKER__SLOTS", "8"));
-            stress
-                .cluster
-                .start_args("standalone", &["standalone", "--migrate"], &env);
-        }
+        Backend::Sqlite => stress.start_standalone("8"),
         // As scenario 13: spawned, 4 slots a worker.
         Backend::PostgresPython => {
             stress.start_core("master", &[]);

@@ -144,6 +144,15 @@ impl Stress {
         self.cluster.start_as("webserver", "webserver", ROLE_ENV);
     }
 
+    /// Standalone with `slots`. Without `--migrate`: [`Self::new`] has migrated, and whatever
+    /// migrates gets a migration's lease ([`Cluster::command`]), which [`ROLE_ENV`]'s shorter
+    /// worker lease contradicts, so it wouldn't start (B377).
+    pub fn start_standalone(&mut self, slots: &str) {
+        let mut all = ROLE_ENV.to_vec();
+        all.push(("SCHEDR_CONFIG__WORKER__SLOTS", slots));
+        self.cluster.start_as("standalone", "standalone", &all);
+    }
+
     /// Starts worker `id` (its own data directory) with `slots`, and more settings.
     pub fn start_worker(&mut self, id: &str, slots: usize, env: &[(&str, &str)]) {
         let data = self.cluster.dir.path().join(format!("data-{id}"));

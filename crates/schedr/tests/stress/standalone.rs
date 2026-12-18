@@ -21,11 +21,7 @@ pub(super) fn standalone_sqlite(scenario: &'static str, slots: &'static str) {
     let size = stress.size;
     let mut report = Report::new(scenario);
     let dags = command_dags(&stress, "lite", size.n(20, 100), 10, "sleep 0.1", 0);
-    let mut env = load::ROLE_ENV.to_vec();
-    env.push(("SCHEDR_CONFIG__WORKER__SLOTS", slots));
-    stress
-        .cluster
-        .start_args("standalone", &["standalone", "--migrate"], &env);
+    stress.start_standalone(slots);
     stress.wait_for_dags(dags.len(), 10 * MINUTE);
     stress.trigger(&dags, 1);
     stress.wait_for_runs(dags.len(), size.time(20 * MINUTE, 60 * MINUTE), |_| {});
