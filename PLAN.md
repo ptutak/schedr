@@ -324,10 +324,12 @@ To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `don
 | M5.5f | The UI shows what a DAG takes from other deployments: messages and Parcels | done 2026-12-11 | D551 |
 | R1.5 | Release 1.5.0 | done 2026-12-11 |  |
 
-## 1.5.2: 1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations; a Go library
+## 1.5.2: 1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations, refused Parcels, Vault outside Kubernetes; a Go library
 
-**Done when:** 1.6.0 released with the refactors below, annotations (decision 556) and nothing else: otherwise the same behaviour, outputs and performance as 1.5.1, every test of 1.5.1 still
-there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
+**Done when:** 1.6.0 released with the refactors below, its three features (annotations, decision 556; refused Parcels,
+decision 557; Vault outside Kubernetes, decision 560), the Go library `go/v0.1.0` (decision 554) and the
+fixes of the bugs found; otherwise the same behaviour, outputs and throughput as 1.5.1, its tests still there and
+passing. Met on 2026-12-18. Scope, criteria and notes: `plan/1.5.2.toml`.
 
 | Step | Title | State | Decisions |
 |---|---|---|---|

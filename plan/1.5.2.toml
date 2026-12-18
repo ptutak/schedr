@@ -1,8 +1,10 @@
-title = "1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations; a Go library"
+title = "1.6.0 (planned as 1.5.2): refactors, the tests as the safety net; annotations, refused Parcels, Vault outside Kubernetes; a Go library"
 order = 85
 done_when = '''
-1.6.0 released with the refactors below, annotations (decision 556) and nothing else: otherwise the same behaviour, outputs and performance as 1.5.1, every test of 1.5.1 still
-there and passing.
+1.6.0 released with the refactors below, its three features (annotations, decision 556; refused Parcels,
+decision 557; Vault outside Kubernetes, decision 560), the Go library `go/v0.1.0` (decision 554) and the
+fixes of the bugs found; otherwise the same behaviour, outputs and throughput as 1.5.1, its tests still there and
+passing. Met on 2026-12-18.
 '''
 notes = '''
 (the user, 2026-12-14) After a look at `core.rs`: tidying the whole code base, Rust and Python,
@@ -14,7 +16,9 @@ CLI change. M5.6a to M5.6c were moved here from M5. One addition beside the prod
 leaves unchanged (the user, 2026-12-14): a Go library for making and reading schedr's messages
 and Parcels on a bus (`go/`), a module of its own with its own version, released with 1.6.0
 (R1.5.2m). The user made it 1.6.0 on 2026-12-15 (decision 556): messages, Parcels and replies carry
-annotations (R1.5.2n), the one feature. The bug fixes the steps found go in too, each in a commit of its own.
+annotations (R1.5.2n). Two more features joined it: refused Parcels (R1.5.2o, decision 557) and Vault
+outside Kubernetes (R1.5.2p, decision 560); and a migration, 0007, for what a wait was handed (decision
+559) and the Parcels, so it had a candidate first (decision 498). The bug fixes the steps found go in too, each in a commit of its own.
 
 **The tests are the safety net.** They pass before a step and after it, and are changed only
 where the refactor forces it:
