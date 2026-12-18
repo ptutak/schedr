@@ -53,8 +53,15 @@ step touches their code or the user schedules them.
 
 | # | Bug | Score | Severity | Probability | Kind |
 |---|---|---|---|---|---|
-| 1 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
-| 2 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+| 1 | B377: Stress scenarios 09, 09b and 15b can't start: a standalone's lease settings contradict each other | 6 | medium | likely | tests |
+| 2 | B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7) | 2 | low | possible | usability |
+| 3 | B38: an edge between two tasks outside a group can be drawn through its box (after 1.0.0, in M7, with B39) | 2 | low | possible | usability |
+
+## B377: Stress scenarios 09, 09b and 15b can't start: a standalone's lease settings contradict each other
+
+- **Rating:** severity **medium**, probability **likely**, tests (score 6): The stress scenarios that start `schedr standalone --migrate` (09, 09b, 15b's SQLite side) fail every time after 60 s: the test harness gives it a 30 s lease period (B372) and the scenario a 20 s lease timeout, which schedr refuses as it should. SQLite standalone has no stress coverage meanwhile; schedr itself isn't affected.
+- **Found:** the full Stress run after 1.6.0 (50241339698), scenario 09; reproduced with `make stress STRESS='stress_09_standalone_sqlite$'` on piotr-x570. Since c26b74d4 (B372), `Cluster::command` gives whatever has `--migrate` a production's limits (query 10 s, lease period 30 s, lease timeout 60 s); `load::ROLE_ENV`, set after it by `stress/standalone.rs` and `stress/signals.rs`, puts the lease timeout back to 20 s. `make check` leaves the stress suite out and no Stress run with these scenarios came between.
+- **A fix:** these two places migrate first (`cluster.migrate()`, on a migration's limits), then start the standalone without `--migrate`, so a scenario runs on its own limits, as before B372, and its numbers compare with earlier runs.
 
 ## B39: sibling groups on different layers make the run graph far too wide (partly fixed; the rest after 1.0.0, in M7)
 

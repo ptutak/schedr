@@ -10,7 +10,7 @@ approach) are in `plan/notes.md`. A step's decisions are those whose `step` name
 To change the plan: edit `plan/<milestone>.toml` (a step's `status` becomes `done` with its
 `done` date and `commits` when it is committed), then `make records`.
 
-**Next:** R1.5.2l, Release 1.6.0.
+**Next:** M6.1, The recording stub and the comparison.
 
 ## M0: Foundations
 
@@ -353,7 +353,7 @@ there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
 | R1.5.2o | Parcels and receipts: refused | done 2026-12-17 | D557 |
 | R1.5.2m | A Go library for schedr's messages and Parcels | done 2026-12-17 | D554 |
 | R1.5.2q | Where 1.6.0's 1 to 2 % a task goes, against 1.5.1 | done 2026-12-18 |  |
-| R1.5.2l | Release 1.6.0 | **next** |  |
+| R1.5.2l | Release 1.6.0 | done 2026-12-18 |  |
 
 ## M6: Airflow migration tools
 
@@ -361,7 +361,7 @@ there and passing. Scope, criteria and notes: `plan/1.5.2.toml`.
 
 | Step | Title | State | Decisions |
 |---|---|---|---|
-| M6.1 | The recording stub and the comparison | planned | D475 |
+| M6.1 | The recording stub and the comparison | **next** | D475 |
 | M6.2 | The rewrite: the authoring core | planned | D470, D471 |
 | M6.3 | Branching, groups, mapping, trigger rules, emulations | planned | D472, D473 |
 | M6.4 | Templates, XCom, sensors, chained runs, email | planned |  |

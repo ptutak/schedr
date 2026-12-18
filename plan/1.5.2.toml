@@ -518,4 +518,5 @@ adds; the user accepted it before reading (2026-12-18). No library updates (the 
 done_when = '''
 1.6.0 on PyPI, its images and chart on ghcr.io; the paired Stress runs show no slowdown.
 '''
-status = "planned"
+status = "done"
+done = 2026-12-18
